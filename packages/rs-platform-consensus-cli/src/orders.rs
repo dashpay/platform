@@ -2,14 +2,15 @@
 //! heights, and one signing record over all of them.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use platform_consensus::{Time, SECOND};
 use platform_consensus_node::{
     FileLogs, Genesis, LogStore, OrderPlaces, OrderValidator, RocksDatabase, Store, Validator,
 };
-use platform_consensus_safety::{FileRecord, Guard, RecordStore};
+use platform_consensus_safety::{FileRecord, Guard, Record, RecordStore};
 use tracing::warn;
 
 use crate::home::SignerSettings;
@@ -19,13 +20,16 @@ use crate::program::now;
 pub(crate) struct OrderFiles {
     data: PathBuf,
     signer: SignerSettings,
+    /// Whether only the operator says that this validator never voted on the chain.
+    is_claimed_new: bool,
 }
 
 impl OrderFiles {
-    pub(crate) fn new(data: &Path, signer: SignerSettings) -> Self {
+    pub(crate) fn new(data: &Path, signer: SignerSettings, is_claimed_new: bool) -> Self {
         Self {
             data: data.to_path_buf(),
             signer,
+            is_claimed_new,
         }
     }
 
@@ -50,16 +54,60 @@ impl OrderFiles {
         Ok(())
     }
 
-    /// The signing record of the blocks says that there is one of orders. So a node that lost the
+    /// What the signing record of the blocks says about that of the orders. So a node that lost the
     /// latter does not take itself for one that never voted on an order.
     fn note(&self) -> PathBuf {
-        self.data.join("signing.has-orders")
+        self.data.join("signing.orders")
     }
 
-    fn write_note(&self) -> io::Result<()> {
-        fs::File::create(self.note())?.sync_all()?;
+    fn read_note(&self) -> io::Result<Note> {
+        let text = match fs::read_to_string(self.note()) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Note::Nothing),
+            Err(error) => return Err(error),
+        };
+        // A note that is cut short is as good as one of a record.
+        let time = text
+            .strip_prefix(LOST_AT)
+            .and_then(|time| time.strip_suffix('\n'));
+        let time = time.and_then(|time| time.parse().ok());
+        Ok(time.map_or(Note::Exists, |time| Note::LostAt(Time(time))))
+    }
+
+    fn write_note(&self, text: &str) -> io::Result<()> {
+        let mut file = fs::File::create(self.note())?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
         fs::File::open(&self.data)?.sync_all()
     }
+
+    /// Notes that this validator has no record of the blocks. It may have had one, and lost it with
+    /// that of the orders.
+    pub(crate) fn note_loss(&self, now: Time) -> io::Result<()> {
+        self.write_note(&format!("{LOST_AT}{}\n", now.0))
+    }
+
+    /// Whether this validator can have voted on orders since a time, without a record of it.
+    fn may_have_voted_since(&self, start: Time) -> io::Result<bool> {
+        Ok(match self.read_note()? {
+            Note::Nothing => !self.data.join("signing.json").exists(),
+            Note::Exists => true,
+            // The clocks are not exact.
+            Note::LostAt(time) => time.plus(2 * SECOND) >= start,
+        })
+    }
+}
+
+/// How the note starts that a record was lost.
+const LOST_AT: &str = "lost at ";
+
+enum Note {
+    /// There is no note, so there was no record of orders.
+    Nothing,
+    /// There is a record of orders.
+    Exists,
+    /// There was none of the blocks at this time.
+    LostAt(Time),
 }
 
 impl OrderPlaces for OrderFiles {
@@ -78,7 +126,22 @@ impl OrderPlaces for OrderFiles {
     fn validator(&mut self, genesis: &Genesis) -> Result<OrderValidator, String> {
         let text = |error: &dyn std::fmt::Display| error.to_string();
         let (pro_tx_hash, signer, second) = self.signer.open().map_err(|error| text(&error))?;
-        let record = FileRecord::open(&self.data.join("orders.json")).map_err(|e| text(&e))?;
+        let mut record = FileRecord::open(&self.data.join("orders.json")).map_err(|e| text(&e))?;
+        // The record comes first, then the note, and only then a vote. A crash in between leaves
+        // an empty record, and nothing was signed.
+        let start = genesis.time;
+        let is_lost = self
+            .may_have_voted_since(start)
+            .map_err(|error| text(&error))?;
+        let is_missing = record.load().map_err(|error| text(&error))?.is_none();
+        let first = genesis.chain.initial_height;
+        if is_missing && is_lost {
+            warn!("this validator lost a signing record, so it waits before it votes on orders");
+        } else if is_missing && !self.is_claimed_new {
+            // It never voted on an order, whenever it comes to them.
+            let beginning = Record::beginning(&genesis.chain.chain_id, pro_tx_hash, first);
+            record.save(&beginning).map_err(|error| text(&error))?;
+        }
         let mut guard = Guard::open(
             Box::new(record) as Box<dyn RecordStore + Send>,
             signer,
@@ -87,24 +150,94 @@ impl OrderPlaces for OrderFiles {
             now().map_err(|error| text(&error))?,
         )
         .map_err(|error| text(&error))?;
-        // The record comes first, then the note, and only then a vote. A crash in between leaves
-        // an empty record, and nothing was signed.
-        let is_noted = self.note().exists();
-        let has_signed_blocks = self.data.join("signing.json").exists();
-        if guard.record().is_none() {
-            if is_noted || !has_signed_blocks {
-                warn!(
-                    "this validator lost a signing record, so it waits before it votes on orders"
-                );
-            } else {
-                guard
-                    .start_new_chain(genesis.chain.initial_height, 0)
-                    .map_err(|error| text(&error))?;
-            }
+        if is_missing && !is_lost && self.is_claimed_new {
+            guard
+                .start_new_chain(first, 0)
+                .map_err(|error| text(&error))?;
         }
-        if guard.record().is_some() && !is_noted {
-            self.write_note().map_err(|error| text(&error))?;
+        if guard.record().is_some() {
+            self.write_note("").map_err(|error| text(&error))?;
         }
         Ok((Validator { pro_tx_hash, guard }, second))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform_consensus::ConsensusParams;
+    use platform_consensus_node::Chain;
+    use platform_consensus_safety::Position;
+
+    const START: Time = Time(1_000 * SECOND as i128);
+
+    fn genesis(first: i64) -> Genesis {
+        Genesis {
+            chain: Chain {
+                chain_id: "chain/orders".to_string(),
+                initial_height: first,
+            },
+            time: START,
+            core_height: 1,
+            params: ConsensusParams::default(),
+            quorum_type: 100,
+            validators: None,
+            app_state: Vec::new(),
+        }
+    }
+
+    /// Whether a validator may vote on orders at once, after `prepare` set up its files.
+    fn may_vote(is_claimed_new: bool, prepare: impl FnOnce(&OrderFiles)) -> bool {
+        let data = tempfile::tempdir().expect("a directory");
+        let key = data.path().join("key.json");
+        let content = serde_json::json!({
+            "pro_tx_hash": hex::encode([7; 32]),
+            "quorums": {},
+        });
+        fs::write(&key, content.to_string()).expect("a key");
+        let mut files = OrderFiles::new(data.path(), SignerSettings::File(key), is_claimed_new);
+        prepare(&files);
+        let (validator, _) = files.validator(&genesis(50)).expect("a validator");
+        let record = validator.guard.record().cloned();
+        if let Some(record) = &record {
+            assert_eq!(record.position, Position::start_of(50));
+            assert!(matches!(files.read_note(), Ok(Note::Exists)));
+        }
+        drop(validator);
+        // The next start finds what this one left.
+        let (again, _) = files.validator(&genesis(80)).expect("a validator");
+        assert_eq!(again.guard.record(), record.as_ref());
+        record.is_some()
+    }
+
+    fn record_blocks(files: &OrderFiles) {
+        fs::write(files.data.join("signing.json"), "{}").expect("a record");
+    }
+
+    #[test]
+    fn should_vote_on_orders_at_once_when_it_has_only_a_record_of_blocks() {
+        assert!(may_vote(false, record_blocks));
+        assert!(may_vote(true, record_blocks));
+    }
+
+    #[test]
+    fn should_wait_when_it_can_have_voted_on_orders() {
+        assert!(!may_vote(false, |_| {}));
+        assert!(!may_vote(false, |files| {
+            record_blocks(files);
+            files.write_note("").expect("a note");
+        }));
+        assert!(!may_vote(false, |files| {
+            record_blocks(files);
+            files.note_loss(START.plus(SECOND)).expect("a note");
+        }));
+    }
+
+    #[test]
+    fn should_not_wait_for_a_record_that_was_missing_before_there_were_orders() {
+        assert!(may_vote(false, |files| {
+            files.note_loss(START.plus(-60 * SECOND)).expect("a note");
+            record_blocks(files);
+        }));
     }
 }

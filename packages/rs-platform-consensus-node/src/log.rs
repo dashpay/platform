@@ -602,6 +602,38 @@ mod tests {
                 round: 3,
                 lock: None,
             }),
+            Entry::Input(Input::Ready {
+                height: 8,
+                is_careful: true,
+            }),
+            Entry::Input(Input::Restarted),
+            Entry::Input(Input::Ran {
+                height: 8,
+                number: 9,
+                result: RunResult::Built {
+                    response: Box::new(ResponsePrepareProposal {
+                        app_hash: vec![4; 32],
+                        app_version: 18,
+                        ..Default::default()
+                    }),
+                    is_cut: true,
+                },
+            }),
+            Entry::Input(Input::Ran {
+                height: 8,
+                number: 10,
+                result: RunResult::Checked,
+            }),
+            Entry::Input(Input::Ran {
+                height: 8,
+                number: 11,
+                result: RunResult::Failed { at: Some(0) },
+            }),
+            Entry::Input(Input::Ran {
+                height: 8,
+                number: 12,
+                result: RunResult::Failed { at: None },
+            }),
             Entry::Answer(Answer {
                 kind: 3,
                 request: u64::MAX,

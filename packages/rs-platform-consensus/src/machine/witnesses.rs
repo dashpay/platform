@@ -62,7 +62,7 @@ impl Sidecar {
     }
 
     /// Whether they are all here and were found to be good for a block.
-    fn is_good_for(&self, block: &Block) -> bool {
+    pub(super) fn is_good_for(&self, block: &Block) -> bool {
         block.witnesses.is_some()
             && self.belongs_to(block)
             && self.from_block

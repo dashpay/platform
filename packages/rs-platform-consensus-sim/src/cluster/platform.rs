@@ -209,6 +209,12 @@ pub fn fault_of(transaction: &[u8], node: usize) -> Option<bool> {
     (number_after(transaction, "hang") == Some(node)).then_some(false)
 }
 
+/// Whether the application of a node refuses the blocks of others with a transaction that it cannot
+/// run, as Drive does when its Dash Core does not know something yet.
+pub fn refuses(node: usize) -> bool {
+    node.is_multiple_of(2)
+}
+
 /// The application of one node.
 pub struct Platform {
     pub world: Arc<Mutex<World>>,
@@ -590,6 +596,19 @@ impl Application for Platform {
             true => ProposalStatus::Reject,
             false => ProposalStatus::Accept,
         };
+        // The serial protocol stops at such a block when others decide it.
+        let is_ordered = {
+            let state = lock(&self.state);
+            let rule = state.schedule.front();
+            rule.is_some_and(|rule| rule.ordered_from > 0)
+        };
+        let is_broken = |tx: &Vec<u8>| fault_of(tx, self.node) == Some(true);
+        let has_fault = is_ordered && request.txs.iter().any(is_broken);
+        if has_fault && !*lock(&self.is_repaired) {
+            // It knows nothing of the block then.
+            self.ran = None;
+            return Ok(Self::answer(&executed, ProposalStatus::Reject));
+        }
         let answer = Self::answer(&executed, status);
         let hash = request.hash.clone();
         self.ran = Some((request, hash, executed.state));

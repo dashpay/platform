@@ -47,7 +47,7 @@ pub use message::Message;
 pub use params::ConsensusParams;
 pub use part_set::{Part, PartSet};
 pub use proposal::Proposal;
-pub use proposer::{completer, proposer, PreviousBlock};
+pub use proposer::{completer, proposer, PreviousBlock, ROUNDS_TO_EMPTY};
 pub use round_skip::{ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote};
 pub use sign::{
     block_seed_sign_item, is_order_chain, order_chain_id, twin_chain_id, SignItem,

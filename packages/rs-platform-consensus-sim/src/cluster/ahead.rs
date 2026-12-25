@@ -21,14 +21,15 @@ use platform_consensus::{
 };
 use platform_consensus_node::{
     adopt_order, describe_log, order_start, ready_input, Application, Chain, CompletedChain,
-    Control, Genesis, Gossip, GossipSettings, LogStore, Node, NodeError, OrderStart, OrderedChain,
-    Orderer, OtherChain, Parts, Runner, Store, Validator, View, STATE_CHANNEL,
+    Control, Follower, Genesis, Gossip, GossipSettings, LogStore, Node, NodeError, OrderStart,
+    OrderedChain, Orderer, OtherChain, Parts, Runner, Store, Transactions, Validator, View,
+    STATE_CHANNEL,
 };
-use platform_consensus_safety::Guard;
+use platform_consensus_safety::{Guard, Record};
 use prost::Message as _;
 
 use super::parts::{lock, Death, Disk, Disks, Fate, SharedPool, Signed, Signer, CRASH};
-use super::platform::{fault_of, params, Core, Platform, State, Status};
+use super::platform::{fault_of, params, refuses, Core, Platform, State, Status};
 use super::{index_of, peer, Sent};
 use crate::mutate::Random;
 use crate::steps::render_state;
@@ -42,6 +43,8 @@ const TRANSACTION_COST: i64 = 4 * MILLISECOND;
 const SLOW_COST: i64 = 1500 * MILLISECOND;
 /// How long a node waits before it tries again what it could not run.
 const RETRY: i64 = 500 * MILLISECOND;
+/// How long validators wait for a transaction where they come seldom.
+const IDLE_INTERVAL: i64 = 5 * SECOND;
 
 /// What a network goes through.
 #[derive(Debug, Clone)]
@@ -66,8 +69,11 @@ pub struct Settings {
     pub bans: bool,
     /// Whether some transactions cannot be run on some nodes, or are run differently.
     pub faults: bool,
-    /// Whether some transactions kill every node that runs them.
+    /// Whether some transactions kill every node that runs them, for good. A process that dies of
+    /// them keeps what it wrote.
     pub kills: bool,
+    /// Whether transactions come seldom, and validators wait for them.
+    pub idle: bool,
     /// How many times slower the last masternode runs blocks.
     pub slowness: i64,
     /// Whether messages get lost or take long.
@@ -205,7 +211,8 @@ struct Running {
     done: Vec<i64>,
     /// How long it may take from the start when it is to end with what there is.
     limit: Option<i64>,
-    is_deadly: bool,
+    /// The first transaction that ends the process.
+    deadly: Option<Vec<u8>>,
     /// When it gets stuck in a transaction. Nothing can end it from then on but the end of the
     /// process.
     stuck_at: Option<Time>,
@@ -219,6 +226,8 @@ struct Note {
     height: i64,
     deaths: usize,
     is_running: bool,
+    /// The transactions that ended the process.
+    killers: Vec<Vec<u8>>,
 }
 
 struct Member {
@@ -243,6 +252,8 @@ struct Member {
     slowness: i64,
     /// The transactions that came back after their block left them out.
     returned: BTreeSet<Vec<u8>>,
+    /// The transactions that ended the process twice, which it does not propose any more.
+    quarantine: BTreeSet<Vec<u8>>,
 }
 
 /// A running network.
@@ -358,6 +369,7 @@ impl AheadCluster {
                     false => 1,
                 },
                 returned: BTreeSet::new(),
+                quarantine: BTreeSet::new(),
             })
             .collect();
         let mut cluster = Self {
@@ -443,6 +455,7 @@ impl AheadCluster {
         self.check_signatures()?;
         self.check_quorums()?;
         self.replay()?;
+        self.check_pauses()?;
         self.count_changes()?;
         self.report.height = self.lowest_height();
         self.report.signatures = lock(&self.signed).len();
@@ -479,8 +492,9 @@ impl AheadCluster {
 
     fn describe_stall(&self, goal: i64) -> Failure {
         let mut lines = vec![format!(
-            "no progress to height {goal} without faults, or {} transactions are lost",
-            self.promised.len()
+            "no progress to height {goal} without faults, or {} transactions are lost, at {:.3}",
+            self.promised.len(),
+            (self.time().millis() % 100_000_000) as f64 / 1000.0
         )];
         for (index, member) in self.members.iter().enumerate() {
             lines.push(format!(
@@ -488,6 +502,14 @@ impl AheadCluster {
                 height_of(member),
                 member.note,
                 member.running.as_ref().map(|running| running.run.number)
+            ));
+            let orders = self.store(index, Orders);
+            let state = orders.state(self.bls.as_ref()).ok().flatten();
+            lines.push(format!(
+                "  orders from {}: {:?}, state at {:?}",
+                member.orders_from,
+                orders.range().ok().flatten(),
+                state.map(|state| state.last_height)
             ));
             for (side, lane) in &member.lanes {
                 let machine = lane.node.machine();
@@ -509,7 +531,7 @@ impl AheadCluster {
                         .as_ref()
                         .map(|parts| (parts.count(), parts.header().total))
                 ));
-                if height_of(member) < goal {
+                if height_of(member) < goal || index < 4 {
                     lines.extend(lane.gossip.describe_peers());
                 }
             }
@@ -596,10 +618,7 @@ impl AheadCluster {
                 self.gossip()
             }
             Event::Transaction => self.add_transaction(),
-            Event::Activation => {
-                self.submit(b"ahead".to_vec());
-                Ok(())
-            }
+            Event::Activation => self.submit(b"ahead".to_vec()),
             Event::Restart(index) => {
                 if self.members[index].lanes.is_empty() {
                     self.start(index)?;
@@ -639,6 +658,13 @@ impl AheadCluster {
             let (now, skew) = (self.now.clone(), member.skew);
             move || lock(&now).plus(skew)
         };
+        // Whoever has no record never voted on an order: no node here loses one.
+        if side == Orders {
+            lock(&disk.record).get_or_insert_with(|| {
+                let chain = &genesis.chain;
+                Record::beginning(&chain.chain_id, member.pro_tx_hash, chain.initial_height)
+            });
+        }
         let signer = Signer {
             world: self.world.clone(),
             member: member.pro_tx_hash,
@@ -662,7 +688,10 @@ impl AheadCluster {
         Ok(Parts {
             config: Config {
                 create_empty_blocks: true,
-                create_empty_blocks_interval: 0,
+                create_empty_blocks_interval: match self.settings.idle {
+                    true => IDLE_INTERVAL,
+                    false => 0,
+                },
                 proposed_app_version: 7,
             },
             genesis,
@@ -701,6 +730,14 @@ impl AheadCluster {
         if member.note.is_running {
             member.note.is_running = false;
             member.note.deaths += 1;
+            if let [.., one, other] = member.note.killers.as_slice() {
+                if one == other {
+                    member.quarantine.insert(one.clone());
+                }
+            }
+            for transaction in &member.quarantine {
+                Transactions::remove(&mut *lock(&member.pool.0), transaction);
+            }
         }
         let runner = Runner::new(Box::new(Platform {
             world: self.world.clone(),
@@ -896,28 +933,34 @@ impl AheadCluster {
             let state = lanes.collect::<Vec<_>>().join("\n  ");
             return Err(format!("node {index} stopped: {error}\n  {state}"));
         }
+        let member = &mut self.members[index];
+        member.blocks.crash(&mut self.random);
+        member.orders.crash(&mut self.random);
+        self.die(index, is_wrong);
+        if self.settings.trace && is_wrong {
+            eprintln!("node {index} halts: {error}");
+        }
+        Ok(())
+    }
+
+    /// Ends the process of a node. What it wrote stays, unless the disk forgot it before.
+    fn die(&mut self, index: usize, is_wrong: bool) {
         self.report.crashes += 1;
         let member = &mut self.members[index];
         member.lanes.clear();
         member.runner = None;
         member.running = None;
         member.fate.set(None);
-        member.blocks.crash(&mut self.random);
-        member.orders.crash(&mut self.random);
         self.links
             .retain(|(_, one, other), _| *one != index && *other != index);
         let pause = match self.is_calm {
-            true => i64::from(is_wrong) * SECOND,
+            true => i64::from(is_wrong || self.settings.kills) * SECOND,
             false => self.random.below(4000) as i64 * MILLISECOND,
         };
         self.report.halts += usize::from(is_wrong);
-        if self.settings.trace && is_wrong {
-            eprintln!("node {index} halts: {error}");
-        }
         if !is_wrong || self.is_calm {
             self.schedule(pause, Event::Restart(index));
         }
-        Ok(())
     }
 
     fn feed(&mut self, index: usize, side: Side, input: Input) -> Result<(), Failure> {
@@ -1058,6 +1101,9 @@ impl AheadCluster {
             is_short = true;
             // What kills or breaks nodes is not tried for ever.
             let is_plain = transaction.starts_with(b"plain") || transaction.starts_with(b"slow");
+            if member.quarantine.contains(transaction) {
+                continue;
+            }
             if is_plain || member.returned.insert(transaction.clone()) {
                 lock(&member.pool.0).add(transaction.clone());
             }
@@ -1146,7 +1192,7 @@ impl AheadCluster {
     }
 
     fn replay(&self) -> Result<(), Failure> {
-        let app = Platform {
+        let app = || Platform {
             world: self.world.clone(),
             core: self.core.clone(),
             state: Arc::default(),
@@ -1158,13 +1204,62 @@ impl AheadCluster {
             ran: None,
         };
         let last = lock(&self.members[0].state).height;
-        replay(
-            &self.store(0, Blocks),
-            &self.genesis,
-            self.bls.as_ref(),
-            app,
-            last,
-        )
+        let blocks = self.store(0, Blocks);
+        replay(&blocks, &self.genesis, self.bls.as_ref(), app(), last)?;
+
+        // The same by the code that syncs blocks.
+        let empty = Store::new(Arc::new(Disks {
+            disk: Disk::default(),
+            fate: Fate::default(),
+        }));
+        let mut follower = Follower::open(Box::new(app()), empty, self.bls.clone(), &self.genesis)
+            .map_err(|error| error.to_string())?;
+        for height in 1..=last {
+            let text = |error: std::io::Error| error.to_string();
+            let (_, parts) = blocks
+                .block(height)
+                .map_err(text)?
+                .ok_or("a block is gone")?;
+            let commit = blocks.seen_commit(height).map_err(text)?;
+            let commit = commit.ok_or("a commit is gone")?.to_proto().encode_to_vec();
+            follower
+                .apply(&parts.bytes().ok_or("a part is gone")?, &commit, None)
+                .map_err(|error| format!("a new node cannot sync height {height}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// Whether validators that have no transactions wait for the next order.
+    fn check_pauses(&self) -> Result<(), Failure> {
+        if !self.settings.idle {
+            return Ok(());
+        }
+        let store = self.store(0, Orders);
+        let text = |error: std::io::Error| error.to_string();
+        let Some((first, last)) = store.range().map_err(text)? else {
+            return Ok(());
+        };
+        let mut hasty = 0;
+        for height in first + 1..=last {
+            let (Some((order, _)), Some(before)) = (
+                store.block(height).map_err(text)?,
+                store.meta(height - 1).map_err(text)?,
+            ) else {
+                continue;
+            };
+            let before = before.header.and_then(|header| header.time);
+            let pause = order.time().since(Time::from(before.unwrap_or_default()));
+            let is_empty = order.transactions.is_empty();
+            hasty += u64::from(is_empty && pause < IDLE_INTERVAL - SECOND);
+        }
+        // A transaction that an earlier order has already can lead to an empty one.
+        match hasty <= 2 * self.transactions + 4 {
+            true => Ok(()),
+            false => Err(format!(
+                "{hasty} empty orders came early, with {} transactions",
+                self.transactions
+            )),
+        }
     }
 
     /// Counts how often ordering ahead was turned on, and the serial blocks after that.
@@ -1263,19 +1358,25 @@ impl AheadCluster {
         };
         let mut at = run.pause + BLOCK_COST * member.slowness;
         let mut done = Vec::new();
-        let (mut is_deadly, mut fails, mut hangs) = (false, false, false);
+        let (mut deadly, mut fails, mut hangs) = (None, false, false);
         for (place, transaction) in transactions.iter().enumerate() {
             if !without.contains(&place) {
                 let fault = fault_of(transaction, index).filter(|_| !is_repaired);
                 let is_check = matches!(run.task, Task::Check(_));
-                // A build says what failed. A check has nobody to tell, and tries again.
+                // A build says what failed. A check has nobody to tell: it tries again, or the
+                // application refuses the block.
                 if let Some(is_failure) = fault {
-                    fails = is_failure && is_check;
+                    fails = is_failure && is_check && !refuses(index);
                     hangs = !is_failure;
-                    at += RETRY;
+                    at += match is_check {
+                        true => RETRY,
+                        false => 0,
+                    };
                     break;
                 }
-                is_deadly |= transaction.starts_with(b"kill") && !is_repaired;
+                if transaction.starts_with(b"kill") && deadly.is_none() {
+                    deadly = Some(transaction.clone());
+                }
                 at += match transaction.starts_with(b"slow") {
                     true => SLOW_COST,
                     false => TRANSACTION_COST,
@@ -1299,7 +1400,7 @@ impl AheadCluster {
             started: now,
             done,
             limit: None,
-            is_deadly,
+            deadly,
             stuck_at: hangs.then(|| now.plus(at)),
             fails,
         });
@@ -1338,8 +1439,10 @@ impl AheadCluster {
         let Some(running) = member.running.take_if(|running| running.token == token) else {
             return Ok(());
         };
-        if running.is_deadly {
-            return self.fall(index, CRASH);
+        if let Some(transaction) = running.deadly {
+            member.note.killers.push(transaction);
+            self.die(index, false);
+            return Ok(());
         }
         if running.fails {
             self.begin_run(index, running.run);
@@ -1504,10 +1607,23 @@ impl AheadCluster {
         Ok(())
     }
 
-    fn submit(&mut self, transaction: Vec<u8>) {
-        for member in &self.members {
+    /// Gives a transaction to every node, and tells whoever proposes the next block there.
+    fn submit(&mut self, transaction: Vec<u8>) -> Result<(), Failure> {
+        for index in 0..self.members.len() {
+            let member = &self.members[index];
+            if member.quarantine.contains(&transaction) {
+                continue;
+            }
             lock(&member.pool.0).add(transaction.clone());
+            let side = match member.lanes.contains_key(&Orders) {
+                true => Orders,
+                false => Blocks,
+            };
+            if self.settings.idle {
+                self.feed(index, side, Input::TransactionsAvailable)?;
+            }
         }
+        Ok(())
     }
 
     fn add_transaction(&mut self) -> Result<(), Failure> {
@@ -1515,7 +1631,11 @@ impl AheadCluster {
         if self.is_calm {
             return Ok(());
         }
-        let pause = self.random.below(2 * self.settings.pace) as i64 * MILLISECOND;
+        let pace = match self.settings.idle {
+            true => 20 * self.settings.pace,
+            false => self.settings.pace,
+        };
+        let pause = self.random.below(2 * pace) as i64 * MILLISECOND;
         self.schedule(pause, Event::Transaction);
         self.transactions += 1;
         let number = self.transactions;
@@ -1534,8 +1654,7 @@ impl AheadCluster {
         if transaction.starts_with("plain") {
             self.promised.insert(transaction.clone().into_bytes());
         }
-        self.submit(transaction.into_bytes());
-        Ok(())
+        self.submit(transaction.into_bytes())
     }
 
     fn make_trouble(&mut self) -> Result<(), Failure> {
@@ -1859,7 +1978,14 @@ impl AheadCluster {
                 first_order: chain.initial_height,
                 bls: self.bls.clone(),
             };
-            let commit = completed.clone().completed_commit(state.height).ok()?;
+            let mut commit = completed.clone().completed_commit(state.height).ok()?;
+            // A part of the false orders is wrong where only the application can tell.
+            if draw % 4 == 1 {
+                commit = commit.map(|commit| Commit {
+                    threshold_block_signature: vec![7; 96],
+                    ..commit
+                });
+            }
             ahead = pb::OrderedAhead {
                 completed_commit: commit.map(|commit| commit.to_proto()),
             }
@@ -1876,7 +2002,7 @@ impl AheadCluster {
             let header = pb::Header {
                 version: Some(platform_consensus::proto::version::Consensus {
                     block: 14,
-                    app: super::platform::VERSION,
+                    app: super::platform::VERSION + u64::from(draw % 4 == 2),
                 }),
                 time: Some(time.into()),
                 proposer_pro_tx_hash: member.to_vec(),

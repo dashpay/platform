@@ -95,7 +95,11 @@ impl Machine {
         let blocks = [state.held(), locked, state.valid.clone()];
         let known = blocks.into_iter().flatten();
         let known = known.map(|held| {
-            let witnesses = state.known_witnesses(held.id());
+            let own = state.witnesses.as_ref();
+            let own = own
+                .filter(|sidecar| sidecar.is_good_for(&held.block))
+                .cloned();
+            let witnesses = own.or_else(|| state.known_witnesses(held.id()));
             (held, witnesses)
         });
         known.chain(built).find(|(held, witnesses)| {

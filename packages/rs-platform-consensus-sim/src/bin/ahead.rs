@@ -27,7 +27,7 @@ struct Args {
     #[arg(long, default_value_t = 0)]
     limit: u64,
     /// What the networks go through: some of crashes, blackouts, bans, faults, kills, slow, lossy,
-    /// returns, byzantine, rotation, disjoint and big. All of them take turns without this.
+    /// returns, byzantine, rotation, disjoint, idle and big. All of them take turns without this.
     #[arg(long, value_delimiter = ',')]
     with: Vec<String>,
     /// Whether to print every block when the first node decides it.
@@ -35,7 +35,7 @@ struct Args {
     trace: bool,
 }
 
-const ALL: [&str; 11] = [
+const ALL: [&str; 12] = [
     "crashes",
     "blackouts",
     "bans",
@@ -47,6 +47,7 @@ const ALL: [&str; 11] = [
     "byzantine",
     "rotation",
     "disjoint",
+    "idle",
 ];
 
 fn settings(seed: u64, args: &Args) -> Settings {
@@ -82,6 +83,7 @@ fn settings(seed: u64, args: &Args) -> Settings {
         bans: has("bans"),
         faults: has("faults"),
         kills: has("kills"),
+        idle: has("idle"),
         slowness: if has("slow") { 8 } else { 1 },
         bad_network: has("lossy"),
         returns: has("returns"),

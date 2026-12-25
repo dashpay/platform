@@ -467,7 +467,12 @@ impl Application for Runner {
         if !self.is_beside() {
             return self.held().app.verify_vote_extension(request);
         }
-        let is_known = self.known().ran.contains_key(&request.hash);
+        // The application knows nothing of a block that it refused.
+        let is_known = {
+            let known = self.known();
+            let ran = known.ran.get(&request.hash);
+            ran.is_some_and(|ran| ran.response.status() == ProposalStatus::Accept)
+        };
         let is_good = is_known && {
             let own = self.extensions(&request.hash)?;
             let asked = &request.vote_extensions;
@@ -520,5 +525,165 @@ impl Application for Runner {
         known.turn_to(0);
         known.committed = height;
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    /// Knows only blocks that it accepted, as Drive does.
+    #[derive(Default)]
+    struct App {
+        rejects: bool,
+        accepted: Vec<Vec<u8>>,
+        started: Option<std::sync::mpsc::Sender<()>>,
+    }
+
+    impl Application for App {
+        fn info(&mut self) -> Result<AppInfo, String> {
+            Ok(AppInfo::default())
+        }
+        fn init_chain(&mut self, _: RequestInitChain) -> Result<ResponseInitChain, String> {
+            Ok(Default::default())
+        }
+        fn prepare_proposal(
+            &mut self,
+            _: RequestPrepareProposal,
+        ) -> Result<ResponsePrepareProposal, String> {
+            Ok(Default::default())
+        }
+        fn process_proposal(
+            &mut self,
+            request: RequestProcessProposal,
+        ) -> Result<ResponseProcessProposal, String> {
+            let status = match self.rejects {
+                true => ProposalStatus::Reject,
+                false => ProposalStatus::Accept,
+            };
+            if !self.rejects {
+                self.accepted.push(request.hash);
+            }
+            Ok(ResponseProcessProposal {
+                status: status.into(),
+                ..Default::default()
+            })
+        }
+        fn build(
+            &mut self,
+            _: &RequestProcessProposal,
+            _: &BTreeSet<usize>,
+            control: &Control,
+        ) -> Result<Built, String> {
+            if let Some(started) = &self.started {
+                let _ = started.send(());
+            }
+            while control.order() == Order::GoOn {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Ok(Built::Stopped)
+        }
+        fn extend_vote(
+            &mut self,
+            request: RequestExtendVote,
+        ) -> Result<ResponseExtendVote, String> {
+            match self.accepted.contains(&request.hash) {
+                true => Ok(Default::default()),
+                false => Err("which this node has not accepted".to_string()),
+            }
+        }
+        fn verify_vote_extension(
+            &mut self,
+            _: RequestVerifyVoteExtension,
+        ) -> Result<ResponseVerifyVoteExtension, String> {
+            Ok(Default::default())
+        }
+        fn finalize_block(
+            &mut self,
+            _: RequestFinalizeBlock,
+        ) -> Result<ResponseFinalizeBlock, String> {
+            Ok(Default::default())
+        }
+    }
+
+    fn block(hash: u8) -> RequestProcessProposal {
+        RequestProcessProposal {
+            hash: vec![hash; 32],
+            height: 5,
+            ..Default::default()
+        }
+    }
+
+    fn vote(hash: u8) -> RequestVerifyVoteExtension {
+        RequestVerifyVoteExtension {
+            hash: vec![hash; 32],
+            height: 5,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn should_refuse_votes_for_a_block_that_the_application_refused() {
+        let mut runner = Runner::new(Box::new(App {
+            rejects: true,
+            ..App::default()
+        }));
+        runner.run_beside(true);
+        let control = Control::default();
+        let ran = runner.run(&Task::Check(Arc::new(block(1))), &control);
+        assert_eq!(ran, Ok(Some(RunResult::Checked)));
+        let answer = runner.verify_vote_extension(vote(1));
+        assert_eq!(
+            answer.map(|answer| answer.status()),
+            Ok(VerifyStatus::Reject)
+        );
+    }
+
+    #[test]
+    fn should_judge_a_vote_while_another_block_runs() {
+        let (started, has_started) = channel();
+        let mut runner = Runner::new(Box::new(App {
+            started: Some(started),
+            ..App::default()
+        }));
+        runner.run_beside(true);
+        let control = Control::default();
+        runner
+            .run(&Task::Check(Arc::new(block(1))), &control)
+            .unwrap();
+        let (other, its_control) = (runner.clone(), control.clone());
+        let build = std::thread::spawn(move || {
+            let task = Task::Build {
+                order: Arc::new(block(0)),
+                without: BTreeSet::new(),
+            };
+            other.run(&task, &its_control)
+        });
+        has_started.recv().unwrap();
+        let (done, is_done) = channel();
+        let mut asked = runner.clone();
+        let vote = std::thread::spawn(move || {
+            asked.verify_vote_extension(vote(1)).unwrap();
+            let _ = done.send(());
+        });
+        let in_time = is_done.recv_timeout(Duration::from_secs(3)).is_ok();
+        control.stop();
+        assert_eq!(build.join().unwrap(), Ok(None));
+        vote.join().unwrap();
+        assert!(in_time, "the vote waits for the end of the run");
+    }
+
+    #[test]
+    fn should_count_the_time_of_a_run_from_its_start() {
+        let control = Control::default();
+        control.finish_at(0);
+        assert_eq!(control.order(), Order::Finish);
+        let control = Control::default();
+        control.finish_at(60 * 1_000_000_000);
+        control.finish_at(90 * 1_000_000_000);
+        assert_eq!(control.order(), Order::GoOn);
+        control.stop();
+        assert_eq!(control.order(), Order::Stop);
     }
 }

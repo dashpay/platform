@@ -1,18 +1,23 @@
 //! Runs small networks that order blocks ahead, over real connections and in real time.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use platform_consensus_sim::cluster::ahead_live::{AheadNetwork, Settings};
 
 const PATIENCE: Duration = Duration::from_secs(120);
 
 async fn network(quorums: &[u64]) -> AheadNetwork {
+    network_that_waits(quorums, Duration::ZERO).await
+}
+
+async fn network_that_waits(quorums: &[u64], idle: Duration) -> AheadNetwork {
     let settings = Settings {
         seed: 7,
         validators: 4,
         threshold: 3,
         quorums: quorums.to_vec(),
         pace: Duration::from_millis(5),
+        idle,
     };
     AheadNetwork::new(settings).await.expect("a network")
 }
@@ -99,5 +104,30 @@ async fn should_hand_over_to_another_quorum_while_blocks_are_ordered_ahead() {
     start_all(&mut network).await;
     network.reach(60, PATIENCE).await.expect("blocks");
     assert!(network.handovers() >= 2, "{}", network.handovers());
+    network.check().expect("one chain");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_make_blocks_only_for_transactions() {
+    let mut network = network_that_waits(&[0], Duration::from_secs(600)).await;
+    start_all(&mut network).await;
+    for number in 0..5 {
+        let transaction = format!("plain {number}");
+        let sent = network.submit(number % 4, transaction.as_bytes()).await;
+        sent.expect("it is good");
+        let is_there = |network: &AheadNetwork| {
+            let blocks = network.transactions(1);
+            blocks.iter().any(|one| one == transaction.as_bytes())
+        };
+        let start = Instant::now();
+        while !is_there(&network) {
+            assert!(start.elapsed() < PATIENCE, "transaction {number} is lost");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    // At 450 ms, more than twenty would be there by now.
+    assert!(network.is_ahead(0));
+    assert!(network.height(0) < 15, "{}", network.height(0));
     network.check().expect("one chain");
 }

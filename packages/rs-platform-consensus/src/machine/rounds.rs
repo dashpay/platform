@@ -70,7 +70,11 @@ impl Machine {
     }
 
     pub(super) fn enter_propose(&mut self, env: &mut dyn Env, height: i64, round: i32) -> Act {
-        if self.is_past(height, round, Step::Propose) || self.is_waiting() {
+        if self.is_past(height, round, Step::Propose) {
+            return Ok(());
+        }
+        if self.is_waiting() {
+            self.completion.is_due = true;
             return Ok(());
         }
         if self.is_completing() {

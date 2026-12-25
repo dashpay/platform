@@ -80,8 +80,14 @@ fn next_proposer(
     }
 }
 
+/// Every how many rounds the proposer sends a block without any transaction, where blocks are
+/// ordered ahead.
+pub const ROUNDS_TO_EMPTY: i32 = 3;
+
 /// The index of the validator that proposes in a round of the completion of a block, which follows
-/// from the proposer of its order alone.
+/// from the proposer of its order alone. The rounds with an empty block go through the proposers
+/// one by one: with a list whose length can be divided by three they would come to the same third of
+/// it for ever, and all of those may be down.
 pub fn completer(
     validators: &ValidatorSet,
     ordered_by: &[u8; 32],
@@ -92,7 +98,12 @@ pub fn completer(
         .iter()
         .position(|index| validators.validators[*index].pro_tx_hash == *ordered_by)
         .ok_or(ConsensusError::UnknownProposer)?;
-    Ok(proposers[(place + round.max(0) as usize) % proposers.len()])
+    let round = round.max(0);
+    let steps = match round % ROUNDS_TO_EMPTY {
+        0 => round / ROUNDS_TO_EMPTY,
+        _ => round,
+    };
+    Ok(proposers[(place + steps as usize) % proposers.len()])
 }
 
 #[cfg(test)]
@@ -145,8 +156,13 @@ mod tests {
         let validators = validators();
         let of_round = |round| completer(&validators, &[3; 32], round).ok();
         assert_eq!(
-            [0, 1, 2, 3].map(of_round),
-            [Some(2), Some(4), Some(1), Some(2)]
+            [0, 1, 2, 4, 5, 7].map(of_round),
+            [Some(2), Some(4), Some(1), Some(4), Some(1), Some(4)]
+        );
+        // With three of them each round is that of one alone, but not those of the empty blocks.
+        assert_eq!(
+            [3, 6, 9, 12].map(of_round),
+            [Some(4), Some(1), Some(2), Some(4)]
         );
         assert!(completer(&validators, &[4; 32], 0).is_err());
     }

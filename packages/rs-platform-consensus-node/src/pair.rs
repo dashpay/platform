@@ -221,6 +221,8 @@ pub(crate) struct Completing {
     told: Option<i64>,
     /// The first order of the stretch that the node can look at.
     linked: i64,
+    /// The run that the log asked for, until the machine knows whether it has to be careful.
+    held: Option<Output>,
 }
 
 impl Completing {
@@ -231,20 +233,39 @@ impl Completing {
             careful,
             told: None,
             linked,
+            held: None,
         }
     }
 }
 
 impl Aside for Completing {
     fn follow(&mut self, node: &mut Node, outputs: &[Output]) -> Result<Next, NodeError> {
+        let machine = node.machine();
+        let is_careful = self.careful == Some(machine.chain().next_height());
         for output in outputs {
+            // What the log asks for may be what ended the process, and the machine is about to hear
+            // of that. It asks again then, if others have run it.
+            if is_careful && !machine.is_careful() && matches!(output, Output::Run(_)) {
+                self.held = Some(output.clone());
+                continue;
+            }
+            if matches!(output, Output::Run(_) | Output::StopRun) {
+                self.held = None;
+            }
             self.runs.follow(output);
         }
-        let chain = node.machine().chain().clone();
+        if let Some(held) = self.held.take_if(|_| machine.is_careful()) {
+            self.runs.follow(&held);
+        }
+        let chain = machine.chain().clone();
         let last = chain.last_height;
         if self.told != Some(last) {
             self.told = Some(last);
             self.pair.complete(chain.clone());
+            // The application has something for the next block, such as a withdrawal to sign.
+            if machine.state().propose_immediately {
+                self.pair.orders.push_transactions_available();
+            }
         }
         let first = chain.params.ordered_from;
         let Some(ordered) = self.pair.last_order(first).filter(|_| first > 0) else {
@@ -255,7 +276,6 @@ impl Aside for Completing {
             node.link(Box::new(OrderedChain(store)));
             self.linked = first;
         }
-        let is_careful = self.careful == Some(chain.next_height());
         Ok(match ready_input(node, ordered, is_careful) {
             Some(input) => Next::Input(Box::new(input)),
             None => Next::Wait,
@@ -311,6 +331,7 @@ impl Ordering {
         for piece in pending_evidence(orders, usize::MAX)? {
             self.pair.blocks.push_own_evidence(piece);
         }
+        self.pair.blocks.push_transactions_available();
         Ok(())
     }
 
@@ -319,6 +340,8 @@ impl Ordering {
         for piece in pending_evidence(blocks, usize::MAX)? {
             self.pair.orders.push_own_evidence(piece);
         }
+        // Transactions that came before were announced to the other thread.
+        self.pair.orders.push_transactions_available();
         Ok(())
     }
 }

@@ -25,7 +25,7 @@ use crate::proto::abci::response_process_proposal::ProposalStatus;
 use crate::proto::abci::{RequestProcessProposal, ResponsePrepareProposal};
 use crate::{
     completer, is_order_chain, Block, BlockId, Changes, ConsensusError, PartSet, Proposal,
-    Witnesses, MILLISECOND, SECOND,
+    Witnesses, MILLISECOND, ROUNDS_TO_EMPTY, SECOND,
 };
 
 /// How long a validator builds in round 0 before it prevotes nil.
@@ -33,9 +33,9 @@ const BUILD_TIMEOUT: i64 = 10 * SECOND;
 /// How long the first later rounds wait for a proposal that was run. It doubles every few rounds.
 const PROPOSAL_TIMEOUT: i64 = 2 * SECOND;
 const LONGEST_PROPOSAL_TIMEOUT: i64 = 120 * SECOND;
-/// Every how many rounds the proposer sends the block without any transaction, and the time for a
-/// proposal doubles.
-const ROUNDS_TO_EMPTY: i32 = 3;
+/// How long to wait at first before a build that failed starts over. It doubles as well.
+const FIRST_BUILD_PAUSE: i64 = 250 * MILLISECOND;
+const LONGEST_BUILD_PAUSE: i64 = 4 * SECOND;
 /// How long to wait before a decided block runs again that the application refused. It doubles
 /// each time.
 const FIRST_PAUSE: i64 = SECOND;
@@ -149,8 +149,12 @@ pub(super) struct Completion {
     running: Option<(u64, Job)>,
     /// The number of the last run.
     number: u64,
+    /// How often this node failed to build the whole block.
+    failures: u32,
     /// Whether the run was asked to come to an end.
     is_hurried: bool,
+    /// Whether the round would have begun, had the height not waited.
+    pub(super) is_due: bool,
     /// The last round that this validator proposed in.
     proposed: Option<i32>,
 }
@@ -199,6 +203,12 @@ impl Machine {
     /// Whether the height still waits for what [`Input::Ready`] reports.
     pub fn is_waiting(&self) -> bool {
         (self.is_completing() || self.is_ordering()) && !self.completion.is_ready
+    }
+
+    /// Whether the height runs no transactions but those that others have run, as they ended the
+    /// process twice.
+    pub fn is_careful(&self) -> bool {
+        self.completion.is_careful
     }
 
     /// The order that the height completes, once it is here.
@@ -275,7 +285,12 @@ impl Machine {
         height: i64,
         is_careful: bool,
     ) -> Result<(), Halt> {
-        if height != self.state.height || !self.is_waiting() {
+        if height != self.state.height {
+            return Ok(());
+        }
+        if !self.is_waiting() {
+            // A process that died after the start of the height hears of the deaths only now.
+            self.completion.is_careful |= is_careful && self.is_completing();
             return Ok(());
         }
         if self.is_completing() {
@@ -289,10 +304,12 @@ impl Machine {
             self.completion.is_careful = is_careful;
         }
         self.completion.is_ready = true;
+        let is_due = std::mem::take(&mut self.completion.is_due);
         let (round, step) = (self.state.round, self.state.step);
         match step {
             Step::NewHeight => super::settle(self.enter_new_round(env, height, 0))?,
-            Step::NewRound => super::settle(self.enter_propose(env, height, round))?,
+            // The round may still wait for transactions.
+            Step::NewRound if is_due => super::settle(self.enter_propose(env, height, round))?,
             _ => {}
         }
         // Blocks and commits may have come first.
@@ -331,6 +348,12 @@ impl Machine {
                 self.completion.ran.insert(block_id.clone());
                 self.judge_run(env, &block_id)?;
             }
+            // It cannot be a block of this order, and may be one the next time.
+            (Job::Build(_), RunResult::Built { response, .. })
+                if !self.is_of_order_version(&response) =>
+            {
+                self.completion.failures += 1;
+            }
             (Job::Build(extent), RunResult::Built { response, is_cut }) => {
                 let build = self.assemble(*response)?;
                 self.completion.ran.insert(build.held.id().clone());
@@ -341,10 +364,20 @@ impl Machine {
                     _ => self.completion.partial = Some((round, build)),
                 }
             }
-            (Job::Build(_), RunResult::Failed { at }) => self.completion.broken.extend(at),
+            (Job::Build(_), RunResult::Failed { at }) => {
+                self.completion.failures += 1;
+                self.completion.broken.extend(at);
+            }
             _ => return Err(super::halt("a run ended as another one would")),
         }
         self.go_on_with_block(env)
+    }
+
+    fn is_of_order_version(&self, response: &ResponsePrepareProposal) -> bool {
+        self.completion.order.as_ref().is_some_and(|order| {
+            let version = order.block.header.version.unwrap_or_default();
+            version.app == response.app_version
+        })
     }
 
     /// Makes a block of what the application kept of the order.
@@ -383,6 +416,8 @@ impl Machine {
         self.completion.refused.clear();
         self.completion.refusals = 0;
         self.completion.broken.clear();
+        self.completion.failures = 0;
+        self.completion.is_hurried = false;
         self.completion.running = None;
         self.state.uncommitted = None;
         self.state.processed_block_id = BlockId::default();
@@ -619,21 +654,19 @@ impl Machine {
         if let Some(block) = known {
             return Some((block.clone(), true));
         }
-        // What this node built in an earlier life has to run again.
-        let builds = self.completion.builds();
-        let mut builds = builds.map(|build| &build.held.block);
-        if let Some(block) = builds.find(|block| is_new(block)) {
-            return Some((block.clone(), false));
-        }
+        let is_safe = |block: &Block| !self.completion.is_careful || block.transactions.is_empty();
         let proposed = collected.filter(|block| {
             let is_proposed = state
                 .proposal
                 .as_ref()
                 .is_some_and(|proposal| proposal.block_id == block.id);
-            let is_safe = !self.completion.is_careful || block.transactions.is_empty();
-            is_proposed && is_safe && self.check_against_order(block).is_ok()
+            is_proposed && is_safe(block) && self.check_against_order(block).is_ok()
         });
-        proposed.map(|block| (block.clone(), false))
+        // What this node built in an earlier life has to run again.
+        let builds = self.completion.builds();
+        let mut builds = builds.map(|build| &build.held.block);
+        let built = builds.find(|block| is_new(block) && is_safe(block));
+        proposed.or(built).map(|block| (block.clone(), false))
     }
 
     /// What the application is to run now, if anything.
@@ -702,6 +735,15 @@ impl Machine {
         Ok(())
     }
 
+    /// Asks once more for the run in progress, which the process forgot.
+    pub(super) fn ask_again(&mut self) -> Result<(), Halt> {
+        let run = self.current_run()?;
+        self.outputs.extend(run.map(Output::Run));
+        self.completion.is_hurried = false;
+        self.hurry_run();
+        Ok(())
+    }
+
     /// Has the run in progress end early when this validator is to propose and has nothing else.
     fn hurry_run(&mut self) {
         let is_full = matches!(
@@ -723,13 +765,18 @@ impl Machine {
     }
 
     /// The run in progress, as the application gets to hear of it.
-    pub(super) fn current_run(&self) -> Result<Option<Run>, Halt> {
+    fn current_run(&self) -> Result<Option<Run>, Halt> {
         let Some((number, job)) = &self.completion.running else {
             return Ok(None);
         };
         let pause = match (job, self.completion.refusals) {
             (Job::Check(block_id), count) if count > 0 && self.is_decided(block_id) => {
                 (FIRST_PAUSE << (count - 1).min(6)).min(LONGEST_PAUSE)
+            }
+            // The proposer of the round has no time to lose, and leaves out what failed.
+            (Job::Build(Extent::Full), _) if self.completion.failures > 0 => {
+                let doublings = (self.completion.failures - 1).min(6);
+                (FIRST_BUILD_PAUSE << doublings).min(LONGEST_BUILD_PAUSE)
             }
             _ => 0,
         };

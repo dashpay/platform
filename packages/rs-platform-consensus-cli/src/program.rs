@@ -93,6 +93,7 @@ fn open_validator(
     genesis: &Genesis,
     is_new: bool,
     last_height: i64,
+    orders: &OrderFiles,
 ) -> Result<(Validator, Signer), Box<dyn Error>> {
     if is_new && home.state_sync.is_some() {
         return Err("a chain that is new to this masternode has no state to start from".into());
@@ -114,6 +115,9 @@ fn open_validator(
         warn!("this chain has blocks already, so this validator may have voted on it");
     } else if is_new && last_height == 0 && !has_signed {
         guard.start_new_chain(genesis.chain.initial_height, last_height)?;
+    }
+    if guard.record().is_none() {
+        orders.note_loss(now()?)?;
     }
     Ok((Validator { pro_tx_hash, guard }, second))
 }
@@ -209,8 +213,9 @@ pub async fn run(
     }
     let stored = store.range()?;
     let last_height = stored.map_or(0, |(_, last)| last).max(app_info.height);
+    let orders = OrderFiles::new(&home.data, home.signer.clone(), is_new && last_height == 0);
     let validator = (home.mode == Mode::Validator)
-        .then(|| open_validator(home, &genesis, is_new, last_height))
+        .then(|| open_validator(home, &genesis, is_new, last_height, &orders))
         .transpose()?;
     let pro_tx_hash = validator
         .as_ref()
@@ -236,7 +241,7 @@ pub async fn run(
             store,
             logs: Box::new(FileLogs::open(&home.data.join("log"))?),
             validator,
-            orders: Some(Box::new(OrderFiles::new(&home.data, home.signer.clone()))),
+            orders: Some(Box::new(orders)),
             deaths: Deaths::open(&home.data.join("run.json"))?,
             seed_guard,
             seed_window: SEED_WINDOW,

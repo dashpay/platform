@@ -15,6 +15,7 @@ fn settings(seed: u64) -> Settings {
         bans: false,
         faults: false,
         kills: false,
+        idle: false,
         slowness: 1,
         bad_network: false,
         returns: false,
@@ -109,4 +110,14 @@ fn should_go_back_to_serial_blocks_and_forward_again() {
     });
     assert!(sum(&reports, |report| report.serial) > 0);
     assert!(sum(&reports, |report| report.activations) > 3);
+}
+
+#[test]
+fn should_wait_for_transactions_and_come_back_from_a_power_cut_meanwhile() {
+    let reports = run(1..=6, |settings| {
+        settings.idle = true;
+        settings.blackouts = true;
+        settings.crashes = true;
+    });
+    assert!(sum(&reports, |report| report.crashes) > 0);
 }

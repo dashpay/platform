@@ -680,15 +680,19 @@ pub(super) fn ordered_request(
     })
 }
 
-/// What a header's hash leaves out: the core chain locked height, the lock itself, and the
-/// commit's fields next to its signature.
-fn validation_key(block: &Block) -> [u8; 32] {
-    let block = pb::Block {
+/// What a header's hash leaves out: the core chain locked height, the lock itself, the commit's
+/// fields next to its signature, and the commit of a completed block in an order.
+pub(super) fn validation_key(block: &Block) -> [u8; 32] {
+    let rest = pb::Block {
         data: None,
         evidence: None,
         ..block.to_proto()
     };
-    sha256(&block.encode_to_vec())
+    let mut bytes = rest.encode_to_vec();
+    if let Some(completed) = &block.completed_commit {
+        bytes.extend(completed.to_proto().encode_to_vec());
+    }
+    sha256(&bytes)
 }
 
 impl RequestProcessProposal {

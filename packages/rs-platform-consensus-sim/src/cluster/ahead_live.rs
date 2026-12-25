@@ -16,7 +16,7 @@ use platform_consensus_node::{
 use platform_consensus_p2p::{
     NodeAddress, NodeInfo, NodeKey, PeerSettings, RouterSettings, P2P_VERSION,
 };
-use platform_consensus_safety::Guard;
+use platform_consensus_safety::{Guard, Record};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
@@ -39,6 +39,8 @@ pub struct Settings {
     pub quorums: Vec<u64>,
     /// How long a transaction takes to run.
     pub pace: Duration,
+    /// How long validators wait for a transaction before they make an empty block.
+    pub idle: Duration,
 }
 
 struct Member {
@@ -113,7 +115,11 @@ impl OrderPlaces for Places {
             fate: self.fate.clone(),
         };
         let pro_tx_hash = self.signer.member;
-        let mut guard = Guard::open(
+        let chain = &genesis.chain;
+        lock(&self.record.record).get_or_insert_with(|| {
+            Record::beginning(&chain.chain_id, pro_tx_hash, chain.initial_height)
+        });
+        let guard = Guard::open(
             Box::new(record) as Box<_>,
             Box::new(self.signer.clone()) as Box<_>,
             &genesis.chain.chain_id,
@@ -121,12 +127,6 @@ impl OrderPlaces for Places {
             now(),
         )
         .map_err(|error| error.to_string())?;
-        if guard.record().is_none() {
-            let first = genesis.chain.initial_height;
-            guard
-                .start_new_chain(first, 0)
-                .map_err(|error| error.to_string())?;
-        }
         let second = Box::new(self.signer.clone());
         Ok((Validator { pro_tx_hash, guard }, second))
     }
@@ -270,7 +270,7 @@ impl AheadNetwork {
         let parts = RuntimeParts {
             config: Config {
                 create_empty_blocks: true,
-                create_empty_blocks_interval: 0,
+                create_empty_blocks_interval: self.settings.idle.as_nanos() as i64,
                 proposed_app_version: VERSION,
             },
             gossip: GossipSettings {

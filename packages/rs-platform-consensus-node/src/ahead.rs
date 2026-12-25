@@ -221,7 +221,8 @@ impl Orderer {
     /// that settles the height announced another one.
     fn app_version(&self, height: i64) -> io::Result<u64> {
         let settled_by = height - LAG - 1;
-        if settled_by >= self.completed.first_order {
+        // The last block before the orders settled that of the third one.
+        if settled_by >= self.completed.first_order - 1 {
             let response = self.completed.store.response(settled_by)?;
             let response = response.ok_or_else(|| missing("the result", settled_by))?;
             let version = response.announcement.unwrap_or_default().app_version;
@@ -412,9 +413,11 @@ pub fn order_start(
     }
     let state = orders.state(bls)?;
     let blocks = orders.range()?;
+    // The state after the last order may not have reached the disk before the power went. It follows
+    // from the order.
     let reached = state
         .zip(blocks)
-        .map(|(state, (_, last))| state.last_height.min(last));
+        .map(|(state, (_, last))| state.next_height().min(last));
     Ok(
         match reached.is_some_and(|reached| reached >= completed.last_height) {
             true => OrderStart::Go(Box::new(genesis)),
@@ -511,10 +514,12 @@ pub fn order_genesis(last: &ChainState) -> Genesis {
     }
 }
 
-/// What to tell a node when the other chain has reached a height, if it waits for that.
+/// What to tell a node when the other chain has reached a height, if it waits for that, or does not
+/// know yet that it has to be careful there.
 pub fn ready_input(node: &Node, reached: i64, is_careful: bool) -> Option<Input> {
     let machine = node.machine();
-    if !machine.is_waiting() {
+    let is_news = is_careful && machine.is_completing() && !machine.is_careful();
+    if !machine.is_waiting() && !is_news {
         return None;
     }
     let height = machine.state().height;

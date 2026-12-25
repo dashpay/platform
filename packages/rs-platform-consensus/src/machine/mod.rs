@@ -4,6 +4,8 @@
 //! the way, and returns what is to be done afterwards. It has no clock, thread or disk of its
 //! own, so the same inputs and answers always give the same outputs.
 
+#[cfg(test)]
+mod ahead_tests;
 mod commits;
 mod completion;
 mod earlier;
@@ -566,7 +568,7 @@ impl Machine {
     pub fn restart_timers(&mut self) -> Result<Vec<Output>, Halt> {
         self.outputs.extend(self.timeout.map(Output::Schedule));
         self.restart_liveness();
-        self.outputs.extend(self.current_run()?.map(Output::Run));
+        self.ask_again()?;
         Ok(std::mem::take(&mut self.outputs))
     }
 
