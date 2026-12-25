@@ -168,7 +168,7 @@ struct ContactDetailView: View {
             }
         }
         .sheet(isPresented: $showAliasEditor) {
-            ContactLocalFieldEditor(
+            LocalFieldEditor(
                 title: "Alias",
                 prompt: "e.g. Mom",
                 footer: "An alias overrides this contact's display name. Encrypted and synced to your other devices once this identity has two or more contacts.",
@@ -180,7 +180,7 @@ struct ContactDetailView: View {
             )
         }
         .sheet(isPresented: $showNoteEditor) {
-            ContactLocalFieldEditor(
+            LocalFieldEditor(
                 title: "Note",
                 prompt: "Anything to remember about this contact",
                 footer: "Notes are private (encrypted) and synced to your other devices once this identity has two or more contacts.",
@@ -567,54 +567,6 @@ struct PaymentHistoryRow: View {
         case .pending: return .orange
         case .confirmed: return .green
         case .failed: return .red
-        }
-    }
-}
-
-// MARK: - Local field editor
-
-/// Tiny Form-based editor sheet for the device-local alias / note
-/// fields — same shape as `EditAliasView` but writing to the
-/// `DashPayContactMetaStore` instead of a SwiftData row. Saving an
-/// empty value clears the field.
-struct ContactLocalFieldEditor: View {
-    let title: String
-    let prompt: String
-    let footer: String
-    let initialValue: String
-    let identifierPrefix: String
-    let onSave: (String?) -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var value: String = ""
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField(prompt, text: $value)
-                        .accessibilityIdentifier("\(identifierPrefix).field")
-                } footer: {
-                    Text(footer)
-                }
-            }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Cancel") { dismiss() }
-                        .accessibilityIdentifier("\(identifierPrefix).cancel")
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Save") {
-                        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                        onSave(trimmed.isEmpty ? nil : trimmed)
-                        dismiss()
-                    }
-                    .accessibilityIdentifier("\(identifierPrefix).save")
-                }
-            }
-            .onAppear { value = initialValue }
         }
     }
 }
