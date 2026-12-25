@@ -498,3 +498,37 @@ async fn should_sign_past_another_clients_contract_nonce_after_refreshing_the_id
 
     assert_eq!(next(&sdk).await, 7);
 }
+
+/// Loading an identity the wallet already holds is a proved read of it too: the next
+/// transition signs past what another client did meanwhile.
+#[tokio::test]
+async fn should_sign_past_another_clients_nonce_after_loading_a_held_identity_again() {
+    let on_chain = bip32_identity(0, 0x01);
+    let id = on_chain.id();
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    expect_index_lookups(
+        &mut sdk,
+        &SEED,
+        NETWORK,
+        0,
+        &[(KeyType::ECDSA_SECP256K1, on_chain.clone())],
+    )
+    .await;
+    store_identity_nonce(&mut sdk, id, 10).await;
+    let (wallet, _store) = restored_wallet(sdk.clone()).await;
+    let load = || async {
+        wallet
+            .identity()
+            .load_identity_by_index_from_seed(0, &SEED)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    load().await;
+    assert_eq!(next_transition_nonce(&sdk, id).await, 11);
+    store_identity_nonce(&mut sdk, id, 12).await;
+
+    load().await;
+
+    assert_eq!(next_transition_nonce(&sdk, id).await, 13);
+}
