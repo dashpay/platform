@@ -814,8 +814,8 @@ class FfiSmokeTest {
             IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(unknownWallet, id, 2, LongArray(6), 1L)
         })
 
-        assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33)) })
-        assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id) })
+        assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33), 0L) })
+        assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id, 0L) })
 
         assertEquals(1, code { IdentityKeyLimitsNative.latestKeyExpiry(1L, ByteArray(31), 2) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.latestKeyExpiry(unknownWallet, id, 2) })
@@ -1009,6 +1009,29 @@ class FfiSmokeTest {
         assertEquals(
             1000 + 98,
             refusal { IdentityNative.identityNeedsKeyExchangeKeys(unknownWallet, identityId) }.code,
+        )
+    }
+
+    /**
+     * `IdentityNative.classicalDashPayKeys` binds with its descriptor
+     * `(JJ[B)[B` and `IdentityNative.identityNeedsClassicalDashPayKeys` with
+     * `(J[B)Z`, refusing the same input with the same codes as the pair in
+     * [keyExchangeKeySymbolsBindAndRejectInvalidInput].
+     */
+    @Test
+    fun classicalDashPayKeySymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun refusal(block: () -> Unit): DashSDKException = assertThrows(DashSDKException::class.java) { block() }
+        val unknownWallet = Long.MAX_VALUE
+        val shortId = ByteArray(31)
+        val identityId = ByteArray(32) { 1 }
+
+        assertEquals(1, refusal { IdentityNative.classicalDashPayKeys(unknownWallet, 0L, shortId) }.code)
+        assertEquals(1, refusal { IdentityNative.identityNeedsClassicalDashPayKeys(unknownWallet, shortId) }.code)
+        assertEquals(1000 + 3, refusal { IdentityNative.classicalDashPayKeys(unknownWallet, 0L, identityId) }.code)
+        assertEquals(
+            1000 + 98,
+            refusal { IdentityNative.identityNeedsClassicalDashPayKeys(unknownWallet, identityId) }.code,
         )
     }
 

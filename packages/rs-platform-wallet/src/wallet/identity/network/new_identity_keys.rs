@@ -807,7 +807,7 @@ impl IdentityWallet {
             return Ok(None);
         }
         let identity = self
-            .refresh_identity(identity_id)
+            .refresh_identity(identity_id, None)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         // Judged at this device's clock: a provisioning decision, not a check of an entry,
@@ -983,7 +983,7 @@ impl IdentityWallet {
                 .identity_index
         };
         let identity = self
-            .refresh_identity(identity_id)
+            .refresh_identity(identity_id, None)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         let lacks_encryption_key = select_own_encryption_key(&identity).is_err();
@@ -1257,7 +1257,8 @@ impl IdentityWallet {
 /// A registration resumed from a tracked lock calls it once, before anything is relayed or
 /// signed, to check that every key is the one the wallet derives at the lock's slot, and is
 /// refused without it or with another wallet's seed. An identity update asks for it as a new lock's
-/// registration does, for the keys it added. The seed is wiped when the caller drops it.
+/// registration does, for the keys it added, and an identity refresh for the keys no refresh has
+/// checked yet ([`IdentityWallet::refresh_identity`]). The seed is wiped when the caller drops it.
 pub type IdentityKeySeedResolver<'a> =
     &'a (dyn Fn() -> WalletResult<Zeroizing<[u8; 64]>> + Send + Sync);
 
@@ -1330,6 +1331,20 @@ impl IdentityWallet {
         {
             return BTreeSet::new();
         }
+        let Some(seed) = self.own_seed(resolve_seed, identity_index, flow).await else {
+            return BTreeSet::new();
+        };
+        seed_verified_key_ids(&seed, self.core.sdk.network, identity_index, keys, flow)
+    }
+
+    /// The seed `resolve_seed` reads, for a check that can be left out: `None`, logged, when it
+    /// cannot be read or is not shown to be this wallet's.
+    async fn own_seed(
+        &self,
+        resolve_seed: IdentityKeySeedResolver<'_>,
+        identity_index: u32,
+        flow: &str,
+    ) -> Option<Zeroizing<[u8; 64]>> {
         let seed = match resolve_seed() {
             Ok(seed) => seed,
             Err(e) => {
@@ -1340,7 +1355,7 @@ impl IdentityWallet {
                     "could not read the wallet's seed to check the identity's keys; the keys \
                      that need the check are stored without a derivation breadcrumb"
                 );
-                return BTreeSet::new();
+                return None;
             }
         };
         if let Err(e) = self.refuse_a_seed_of_another_wallet(&seed).await {
@@ -1352,9 +1367,73 @@ impl IdentityWallet {
                  wallet's; the keys that need the check are stored without a derivation \
                  breadcrumb"
             );
-            return BTreeSet::new();
+            return None;
         }
-        seed_verified_key_ids(&seed, self.core.sdk.network, identity_index, keys, flow)
+        Some(seed)
+    }
+
+    /// Checks the keys of `identity_id` that no refresh has checked yet against the wallet's seed,
+    /// and stores each one the seed derives at the identity's index and the key's id with the
+    /// breadcrumb of that slot. A key the seed does not derive there is left as it is stored.
+    ///
+    /// The seed is read once, and only when there is such a key and the wallet holds the identity
+    /// at an index. One that cannot be read, or is another wallet's, checks nothing: the next
+    /// refresh asks again.
+    pub(super) async fn link_keys_the_seed_derives(
+        &self,
+        identity_id: &Identifier,
+        resolve_seed: IdentityKeySeedResolver<'_>,
+    ) -> WalletResult<()> {
+        let wallet_id = self.core.wallet_id;
+        let (network, identity_index, keys) = {
+            let state = self.core.ledger().read().await?;
+            let (wallet, info) = state.wallet_and_info();
+            let Some(managed) = info
+                .identity_manager
+                .wallet_identity(&wallet_id, identity_id)
+            else {
+                return Ok(());
+            };
+            let Some(identity_index) = managed.identity_index else {
+                return Ok(());
+            };
+            (
+                wallet.network,
+                identity_index,
+                managed.keys_not_checked_against_seed(),
+            )
+        };
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let not_derived = {
+            let Some(seed) = self
+                .own_seed(resolve_seed, identity_index, "refresh_identity")
+                .await
+            else {
+                return Ok(());
+            };
+            keys_not_derived_at_slot(&seed, network, identity_index, &keys)
+        };
+
+        let mut info = self.core.ledger().write().await?;
+        // The identity may have been removed while its keys were derived.
+        let Some(managed) = info
+            .identity_manager
+            .managed_identity_mut(identity_id)
+            .filter(|managed| managed.identity_index == Some(identity_index))
+        else {
+            return Ok(());
+        };
+        managed
+            .store_seed_checked_keys(
+                wallet_id,
+                identity_index,
+                &keys,
+                &not_derived,
+                &self.persister,
+            )
+            .map_err(|e| self.persister.classify_store_failure(e))
     }
 
     /// Refuses an identity registration resumed from the tracked lock at `out_point` unless
