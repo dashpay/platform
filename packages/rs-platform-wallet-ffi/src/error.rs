@@ -1473,7 +1473,9 @@ pub enum PlatformWalletFFIPaymentDelivery {
     /// null pointer, an invalid handle, an argument that does not parse) or
     /// reported by an export that carries no wallet error. It says nothing
     /// about whether a payment left the wallet, so it never invites a second
-    /// one.
+    /// one. The send and the accept of a contact request through a key
+    /// exchange report a refusal of theirs as [`Self::NotSent`] instead: it is
+    /// made before the wallet is asked to pay.
     Unknown = 4,
 }
 
@@ -1662,6 +1664,17 @@ impl PlatformWalletFFIResult {
             Some(consensus_error) => self.with_consensus_error(consensus_error),
             None => self,
         }
+    }
+
+    /// This failure as one of a payment call that ended before the wallet was
+    /// asked to pay: nothing was sent. A class it carries already is kept, and
+    /// so are its code, its message and `retryable`.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn not_sent(mut self) -> Self {
+        if self.payment_delivery == PlatformWalletFFIPaymentDelivery::Unknown {
+            self.payment_delivery = PlatformWalletFFIPaymentDelivery::NotSent;
+        }
+        self
     }
 
     /// Stamp Platform's own rejection onto an already-built result.

@@ -1,5 +1,7 @@
 //! JNI bridge for DashPay's contact requests through a key exchange (protocol
-//! version 16) and for the host's secure store the wallet asks for the key
+//! version 16: reading, routing, sending and accepting them, from
+//! `platform-wallet-ffi/src/key_exchange_contact_requests.rs`) and for the
+//! host's secure store the wallet asks for the key
 //! the exchanges' secrets are wrapped under
 //! (`platform-wallet-ffi/src/key_exchange_secret_store.rs`).
 //!
@@ -8,15 +10,16 @@
 //! implements over the Android Keystore. Mirrors Swift's
 //! `KeyExchangeContactRequests.swift` and `KeyExchangeSecretStore.swift`.
 
-use crate::dashpay::release_contact_request_handles;
+use crate::dashpay::{read_id32, release_contact_request_handles};
 use crate::support::{guard, take_pwffi_error, JVM};
-use jni::objects::{GlobalRef, JClass, JObject};
-use jni::sys::{jint, jlong, jlongArray};
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject};
+use jni::sys::{jboolean, jint, jlong, jlongArray};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
     dash_sdk_key_exchange_secret_store_create, dash_sdk_key_exchange_secret_store_destroy,
-    platform_wallet_forget_key_exchange_wrapping_key,
+    managed_identity_is_key_exchange_request_pending,
+    platform_wallet_forget_key_exchange_wrapping_key, platform_wallet_get_contact_request_route,
     platform_wallet_sync_private_contact_requests_v2, ContactRequestHandleArray,
     KeyExchangeSecretStoreHandle, KeyExchangeSecretStoreVTable,
     PrivateContactRequestV2SyncReportFFI, KEY_EXCHANGE_SECRET_STORE_FAILED,
@@ -27,6 +30,19 @@ use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use zeroize::Zeroizing;
+
+#[cfg(feature = "shielded")]
+use {
+    crate::dashpay::opt_jstring_to_cstring,
+    crate::narrow::{jint_u32, jint_u8},
+    crate::support::{throw_handback_failure, HANDBACK_MESSAGE},
+    jni::objects::JString,
+    platform_wallet_ffi::error::{platform_wallet_ffi_result_free, PlatformWalletFFIResultCode},
+    platform_wallet_ffi::{
+        contact_request_destroy, platform_wallet_manager_accept_contact_request_v2,
+        platform_wallet_manager_send_private_contact_request_v2,
+    },
+};
 
 /// The length of a wallet id and of a wrapping key, as the callbacks' contract
 /// fixes them.
@@ -253,6 +269,213 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sy
     })
 }
 
+/// How `identityId` sends a contact request to `contactId` now, or replies to
+/// one from it, as one of the C interface's `CONTACT_REQUEST_ROUTE_*` numbers
+/// (bridges `platform_wallet_get_contact_request_route`). A null `contactId`
+/// asks for the identity's own side only. Blocking (network). -1 with an
+/// exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_contactRequestRoute(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+    contact_id: JByteArray,
+) -> jint {
+    guard(&mut env, -1, |env| {
+        let Some(identity) = read_id32(env, &identity_id, "identityId") else {
+            return -1;
+        };
+        let contact = if contact_id.is_null() {
+            None
+        } else {
+            let Some(contact) = read_id32(env, &contact_id, "contactId") else {
+                return -1;
+            };
+            Some(contact)
+        };
+        let mut route = 0u8;
+        let result = unsafe {
+            platform_wallet_get_contact_request_route(
+                wallet_handle as Handle,
+                identity.as_ptr(),
+                contact.as_ref().map_or(ptr::null(), |id| id.as_ptr()),
+                &mut route,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return -1;
+        }
+        jint::from(route)
+    })
+}
+
+/// Whether a contact request through a key exchange to `contactId` is being
+/// paid for, or was and is not read back yet, off a managed-identity handle,
+/// which is a snapshot (bridges
+/// `managed_identity_is_key_exchange_request_pending`). False with an
+/// exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_managedIdentityContactRequestPending(
+    mut env: JNIEnv,
+    _class: JClass,
+    identity_handle: jlong,
+    contact_id: JByteArray,
+) -> jboolean {
+    guard(&mut env, jboolean::from(false), |env| {
+        let Some(contact) = read_id32(env, &contact_id, "contactId") else {
+            return jboolean::from(false);
+        };
+        let mut pending = false;
+        let result = unsafe {
+            managed_identity_is_key_exchange_request_pending(
+                identity_handle as Handle,
+                contact.as_ptr(),
+                &mut pending,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return jboolean::from(false);
+        }
+        jboolean::from(pending)
+    })
+}
+
+/// The longs [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest`]
+/// returns: the request's handle, then one of the C interface's
+/// `KEY_EXCHANGE_REQUEST_OUTCOME_*` numbers.
+#[cfg(feature = "shielded")]
+fn contact_send_longs(request: Handle, outcome: u8) -> [i64; 2] {
+    [request as i64, i64::from(outcome)]
+}
+
+/// Send a contact request through a key exchange, paid from `account`'s
+/// shielded notes (bridges
+/// `platform_wallet_manager_send_private_contact_request_v2`). `intent` is one
+/// of the C interface's `KEY_EXCHANGE_REQUEST_INTENT_*` numbers and
+/// `accountLabel` may be null. Blocks for the Halo 2 proof. Returns the longs
+/// of [`contact_send_longs`]; destroy the `ContactRequest` handle with
+/// `TokensNative.contactRequestDestroy`. Null with an exception pending.
+#[cfg(feature = "shielded")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    secret_store_handle: jlong,
+    account: jint,
+    sender_identity_id: JByteArray,
+    recipient_identity_id: JByteArray,
+    intent: jint,
+    account_label: JString,
+) -> jlongArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(account) = jint_u32(env, account, "account") else {
+            return ptr::null_mut();
+        };
+        let Some(wallet_id) = read_id32(env, &wallet_id, "walletId") else {
+            return ptr::null_mut();
+        };
+        let Some(sender) = read_id32(env, &sender_identity_id, "senderIdentityId") else {
+            return ptr::null_mut();
+        };
+        let Some(recipient) = read_id32(env, &recipient_identity_id, "recipientIdentityId") else {
+            return ptr::null_mut();
+        };
+        // Which numbers are an intent is the C interface's to say
+        let Some(intent) = jint_u8(env, intent, "intent") else {
+            return ptr::null_mut();
+        };
+        let Ok(label) = opt_jstring_to_cstring(env, "accountLabel", &account_label) else {
+            return ptr::null_mut();
+        };
+        let mut request: Handle = 0;
+        let mut outcome = 0u8;
+        let result = unsafe {
+            platform_wallet_manager_send_private_contact_request_v2(
+                manager_handle as Handle,
+                wallet_id.as_ptr(),
+                resolver_handle as *mut MnemonicResolverHandle,
+                secret_store_handle as *const KeyExchangeSecretStoreHandle,
+                account,
+                sender.as_ptr(),
+                recipient.as_ptr(),
+                intent,
+                label.as_ref().map_or(ptr::null(), |label| label.as_ptr()),
+                &mut request,
+                &mut outcome,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+        let longs = contact_send_longs(request, outcome);
+        let handed_back = env.new_long_array(longs.len() as i32).and_then(|out| {
+            env.set_long_array_region(&out, 0, &longs)?;
+            Ok(out.into_raw())
+        });
+        handed_back.unwrap_or_else(|_| {
+            // The request may have been paid for: never a bare allocation error
+            let mut destroyed = contact_request_destroy(request);
+            unsafe { platform_wallet_ffi_result_free(&mut destroyed) };
+            throw_handback_failure(
+                env,
+                PlatformWalletFFIResultCode::ErrorSerialization,
+                HANDBACK_MESSAGE,
+            );
+            ptr::null_mut()
+        })
+    })
+}
+
+/// Accept the incoming contact request `requestHandle`, of any type, with a
+/// request through a key exchange paid from `account`'s shielded notes, or by
+/// adopting the one already sent (bridges
+/// `platform_wallet_manager_accept_contact_request_v2`). Blocks for the Halo 2
+/// proof; returns the `EstablishedContact` handle (destroy with
+/// `TokensNative.establishedContactDestroy`). 0 with an exception pending.
+#[cfg(feature = "shielded")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_acceptContactRequest(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    secret_store_handle: jlong,
+    account: jint,
+    request_handle: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(account) = jint_u32(env, account, "account") else {
+            return 0;
+        };
+        let Some(wallet_id) = read_id32(env, &wallet_id, "walletId") else {
+            return 0;
+        };
+        let mut established: Handle = 0;
+        let result = unsafe {
+            platform_wallet_manager_accept_contact_request_v2(
+                manager_handle as Handle,
+                wallet_id.as_ptr(),
+                resolver_handle as *mut MnemonicResolverHandle,
+                secret_store_handle as *const KeyExchangeSecretStoreHandle,
+                account,
+                request_handle as Handle,
+                &mut established,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        established as jlong
+    })
+}
+
 /// Drop the wrapping key Rust holds for the wallet's session (bridges
 /// `platform_wallet_forget_key_exchange_wrapping_key`): the next read asks the
 /// secure store for it again.
@@ -307,6 +530,108 @@ mod tests {
         assert_eq!(
             signature("forgetWrappingKey"),
             (longs(1), "Unit".to_string())
+        );
+    }
+
+    /// The exports `KeyExchangesNative.kt` does not declare yet: the Rust side is pinned by the
+    /// type of each function, and a Kotlin declaration is held to it from the change that adds it.
+    #[test]
+    fn should_take_the_contact_request_exports_as_kotlin_has_to_declare_them() {
+        let _: extern "system" fn(JNIEnv, JClass, jlong, JByteArray, JByteArray) -> jint =
+            Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_contactRequestRoute;
+        let _: extern "system" fn(JNIEnv, JClass, jlong, JByteArray) -> jboolean =
+            Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_managedIdentityContactRequestPending;
+        #[cfg(feature = "shielded")]
+        {
+            #[allow(clippy::type_complexity)]
+            let _: extern "system" fn(
+                JNIEnv,
+                JClass,
+                jlong,
+                JByteArray,
+                jlong,
+                jlong,
+                jint,
+                JByteArray,
+                JByteArray,
+                jint,
+                JString,
+            ) -> jlongArray =
+                Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest;
+            #[allow(clippy::type_complexity)]
+            let _: extern "system" fn(
+                JNIEnv,
+                JClass,
+                jlong,
+                JByteArray,
+                jlong,
+                jlong,
+                jint,
+                jlong,
+            ) -> jlong =
+                Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_acceptContactRequest;
+        }
+
+        let declarations: [(&str, &[&str], &str); 4] = [
+            (
+                "contactRequestRoute",
+                &["Long", "ByteArray", "ByteArray?"],
+                "Int",
+            ),
+            (
+                "managedIdentityContactRequestPending",
+                &["Long", "ByteArray"],
+                "Boolean",
+            ),
+            (
+                "sendContactRequest",
+                &[
+                    "Long",      // manager_handle
+                    "ByteArray", // wallet_id
+                    "Long",      // resolver_handle
+                    "Long",      // secret_store_handle
+                    "Int",       // account
+                    "ByteArray", // sender_identity_id
+                    "ByteArray", // recipient_identity_id
+                    "Int",       // intent
+                    "String?",   // account_label
+                ],
+                "LongArray?",
+            ),
+            (
+                "acceptContactRequest",
+                &["Long", "ByteArray", "Long", "Long", "Int", "Long"],
+                "Long",
+            ),
+        ];
+        for (name, parameters, returns) in declarations {
+            if !KEY_EXCHANGES_NATIVE_KT.contains(&format!("external fun {name}(")) {
+                continue;
+            }
+            assert_eq!(
+                kotlin_signature_in(KEY_EXCHANGES_NATIVE_KT, name),
+                (
+                    parameters.iter().map(ToString::to_string).collect(),
+                    returns.to_string()
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_hand_back_a_send_as_its_handle_and_its_outcome() {
+        use platform_wallet_ffi::{
+            KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT, KEY_EXCHANGE_REQUEST_OUTCOME_SENT,
+        };
+        assert_eq!(
+            contact_send_longs(41, KEY_EXCHANGE_REQUEST_OUTCOME_SENT),
+            [41, 0]
+        );
+        assert_eq!(
+            contact_send_longs(42, KEY_EXCHANGE_REQUEST_OUTCOME_ALREADY_SENT),
+            [42, 1]
         );
     }
 
