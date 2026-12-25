@@ -27,6 +27,7 @@ import {
 } from '../../components/fields';
 import { numberArg, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
+import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
 import { StartSpv } from '../sync/StartSpv';
 import { dashToDuffs, parsePaymentLink } from './walletLogic';
@@ -38,7 +39,6 @@ const ACCOUNT_TYPES = [
   'bip32',
   'coinJoin',
 ] as const;
-const NETWORKS: readonly Network[] = ['testnet', 'mainnet'];
 
 interface Draft {
   address: string;

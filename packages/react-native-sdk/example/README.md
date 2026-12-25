@@ -162,6 +162,14 @@ from its account field, or `{ kind: 'identity', identityId }` with the
 session's `identityId`; `reviewShieldedTip` passes the same `source`, so pick
 the payer before the review.
 
+**Devnets.** On Wallets > Manager and wallets, `openManager-network-devnet`
+shows two more fields: `openManager-devnetName-input` (for example `mezcal`)
+and `openManager-devnetQuorumUrl-input`, left out when empty. SPV needs no
+peers typed there. The testnet faucet is not shown for a manager on another
+network. All devnets share the app's stored rows: delete the wallets and clear
+the app's data before opening another one, and never use one phrase on two
+devnets.
+
 **Mnemonics.** Use disposable test mnemonics only, never one that holds real
 funds: this is a development app, and the phrase crosses the JavaScript
 bridge as plain text. The `createWallet` and `unlockWalletWithMnemonic` fields
@@ -187,7 +195,7 @@ same phrase makes them work again. `lockWallet` wipes the phrase from memory.
 The suggested values are `configureShielded`'s `dbPath`,
 `<files folder>/shielded-<network>.db`, and `startSpv`'s `dataDir`,
 `<files folder>/SPV/<network>`, each following the network of the open
-manager until it is edited. The rescan buttons of `rescanSpvFilters` fill
+manager until it is edited. For a devnet `<network>` is `devnet-<name>`. The rescan buttons of `rescanSpvFilters` fill
 its `fromHeight` with a height counted back from the SPV progress shown, as
 SwiftExampleApp does. The files folder is the iOS Documents
 directory or Android's `Context.getFilesDir()`, passed by the native side at

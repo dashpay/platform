@@ -72,6 +72,7 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
             contextProvider = args.optString("contextProvider"),
             androidKeySecurityPolicy = args.optString("androidKeySecurityPolicy"),
             storesPostQuantumAddresses = args.optBoolean("storesPostQuantumAddresses"),
+            devnet = args.optObj("devnet")?.let { DevnetOptions(it.string("name"), it.optString("quorumUrl")) },
         )
         registry.open(open, this@DashSdkModule)
     }

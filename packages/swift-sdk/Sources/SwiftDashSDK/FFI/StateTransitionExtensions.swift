@@ -15,7 +15,7 @@ private final class SendableOpaque: @unchecked Sendable { let p: OpaquePointer; 
 ///
 /// `key.keyType.rawValue` is the dpp `KeyType` discriminant (0–13) the Rust
 /// side expects; identity keys only.
-private func signerCanSign(_ signer: OpaquePointer, _ key: IdentityPublicKey) -> Bool {
+func signerCanSign(_ signer: OpaquePointer, _ key: IdentityPublicKey) -> Bool {
     key.data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
         dash_sdk_signer_can_sign(
             signer,
@@ -41,85 +41,40 @@ private func withSignerCreationOptions<T>(
     }
 }
 
-/// Helper to select the appropriate key for signing operations.
+/// The AUTHENTICATION key a document operation signs with: one the supplied
+/// `signer` can sign with (`KeyManager.findDocumentSigningKey`), CRITICAL keys
+/// first, at a level that may sign for a document type requiring
+/// `minimumSecurityLevel`, or for one requiring MEDIUM, the weakest
+/// requirement, when it is not given. No document type can require MASTER (its
+/// schema takes 1 to 3), so leaving out MASTER keys then loses no valid key.
 ///
-/// Key-selection *policy* (rank candidates by purpose / security level) runs
-/// in Swift via `KeyManager.rankSigningCandidates`; the *availability* check
-/// ("does this signer actually hold the private material?") is delegated to
-/// the SUPPLIED `signer` through `dash_sdk_signer_can_sign`. This removes the
-/// old coupling to `KeychainManager.shared`: a signer bound to a different
-/// `KeychainManager`, a raw private-key signer (`KeyManager.createSigner`),
-/// or a hardware-backed callback signer is now consulted directly, so the
-/// preflight matches exactly what will happen at sign time.
-///
-/// When `signer == nil` (no signer available to ask) this falls back to the
-/// shared-Keychain `KeyManager.findSigningKey` path — same behavior as before
-/// the FFI delegation existed.
+/// The order of the keys is Swift's own. The wallet's document calls
+/// (`ManagedPlatformWallet.createDocument` and its siblings) leave the whole
+/// choice to Rust; moving these calls there is dashpay/platform#6505.
 @MainActor
-private func selectSigningKey(
+func selectSigningKey(
     from identity: DPPIdentity,
     operation: String,
-    signer: OpaquePointer?
+    signer: OpaquePointer,
+    minimumSecurityLevel: SecurityLevel? = nil
 ) -> IdentityPublicKey? {
     print("🔑 [\(operation)] Selecting public key for identity \(identity.id.toBase58String())")
-
-    // Contract create/update require a CRITICAL + AUTHENTICATION key;
-    // document ops require any AUTHENTICATION key (prefer CRITICAL).
-    let isContractOp = operation == "CONTRACT CREATE" || operation == "CONTRACT UPDATE"
-    let minimumSecurityLevel: SecurityLevel? = isContractOp ? .critical : nil
-
-    let km = KeyManager.withSharedKeychain()
-
-    // No signer to ask → fall back to the shared-Keychain availability check.
-    guard let signer = signer else {
-        if let k = km.findSigningKey(
-            for: identity,
-            purpose: .authentication,
-            minimumSecurityLevel: minimumSecurityLevel,
-            preferCritical: true
-        ) {
-            if isContractOp {
-                print("📝 [\(operation)] Selected CRITICAL AUTHENTICATION key #\(k.id)")
-            } else {
-                print("📝 [\(operation)] Selected AUTHENTICATION key #\(k.id) (security \(k.securityLevel.name))")
-            }
-            return k
-        }
-        if isContractOp {
-            print("❌ [\(operation)] No CRITICAL AUTHENTICATION key with available private material")
-        } else {
-            print("❌ [\(operation)] No AUTHENTICATION key with available private material")
-        }
+    guard let key = KeyManager.withSharedKeychain().findDocumentSigningKey(
+        for: identity,
+        requirement: minimumSecurityLevel ?? .medium,
+        signer: signer
+    ) else {
+        print("❌ [\(operation)] No AUTHENTICATION key the signer can sign with")
         return nil
     }
+    print("📝 [\(operation)] Selected AUTHENTICATION key #\(key.id) (security \(key.securityLevel.name))")
+    return key
+}
 
-    // Rank candidates by purpose/security in Swift, then delegate the
-    // availability decision to the supplied signer. Prefer a CRITICAL auth
-    // key, but skip any candidate the signer can't actually sign with, so an
-    // identity whose only CRITICAL key is a TRANSFER key (or a CRITICAL auth
-    // key with no stored private material) correctly falls through to its
-    // HIGH auth key.
-    let candidates = km.rankSigningCandidates(
-        for: identity,
-        purpose: .authentication,
-        minimumSecurityLevel: minimumSecurityLevel,
-        preferCritical: true
-    )
-    for k in candidates where signerCanSign(signer, k) {
-        if isContractOp {
-            print("📝 [\(operation)] Selected CRITICAL AUTHENTICATION key #\(k.id)")
-        } else {
-            print("📝 [\(operation)] Selected AUTHENTICATION key #\(k.id) (security \(k.securityLevel.name))")
-        }
-        return k
-    }
-
-    if isContractOp {
-        print("❌ [\(operation)] No CRITICAL AUTHENTICATION key with available private material")
-    } else {
-        print("❌ [\(operation)] No AUTHENTICATION key with available private material")
-    }
-    return nil
+/// Why ``selectSigningKey(from:operation:signer:minimumSecurityLevel:)`` found no key.
+private func noSigningKey(atLeast level: SecurityLevel?) -> SDKError {
+    let required = level.map { " with security \($0.name) or higher" } ?? ""
+    return .invalidParameter("No authentication key\(required) that the signer can sign with")
 }
 
 /// Helper to create a public key handle from an IdentityPublicKey
@@ -538,22 +493,28 @@ extension SDK {
     /// contest a contested document joins, and the owner must hold it;
     /// `nil` states the current fund to join, read just before signing. A
     /// document that joins no contest ignores it.
+    ///
+    /// `minimumSecurityLevel` is the document type's signature security level:
+    /// Platform refuses a key below it. `nil` takes an authentication key of any
+    /// level but MASTER, which signs no document.
     public func documentCreate(
         contractId: String,
         documentType: String,
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
         signer: OpaquePointer,
-        maxContestFund: UInt64? = nil
+        maxContestFund: UInt64? = nil,
+        minimumSecurityLevel: SecurityLevel? = nil
     ) async throws -> [String: Any] {
         try await documentCreate(
             contractId: contractId, documentType: documentType, ownerIdentity: ownerIdentity,
             properties: properties, signer: signer, maxContestFund: maxContestFund,
+            minimumSecurityLevel: minimumSecurityLevel,
             waitEvidence: .discard
         ).value
     }
 
-    /// ``documentCreate(contractId:documentType:ownerIdentity:properties:signer:maxContestFund:)``
+    /// ``documentCreate(contractId:documentType:ownerIdentity:properties:signer:maxContestFund:minimumSecurityLevel:)``
     /// with the evidence of its wait: what Rust verified beside the created document.
     public func documentCreateWithWaitResult(
         contractId: String,
@@ -561,11 +522,13 @@ extension SDK {
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
         signer: OpaquePointer,
-        maxContestFund: UInt64? = nil
+        maxContestFund: UInt64? = nil,
+        minimumSecurityLevel: SecurityLevel? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await documentCreate(
             contractId: contractId, documentType: documentType, ownerIdentity: ownerIdentity,
             properties: properties, signer: signer, maxContestFund: maxContestFund,
+            minimumSecurityLevel: minimumSecurityLevel,
             waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
@@ -577,6 +540,7 @@ extension SDK {
         properties: [String: Any],
         signer: OpaquePointer,
         maxContestFund: UInt64?,
+        minimumSecurityLevel: SecurityLevel?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
@@ -593,8 +557,11 @@ extension SDK {
 
         // Select the signing key on the MainActor (KeyManager is @MainActor)
         // before dispatching the FFI work off-actor.
-        guard let signingKey = selectSigningKey(from: ownerIdentity, operation: "DOCUMENT CREATE", signer: signer) else {
-            throw SDKError.invalidParameter("No public key found for identity")
+        guard let signingKey = selectSigningKey(
+            from: ownerIdentity, operation: "DOCUMENT CREATE", signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel
+        ) else {
+            throw noSigningKey(atLeast: minimumSecurityLevel)
         }
 
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
@@ -773,22 +740,28 @@ extension SDK {
     /// `ownerIdentity` is the identity that signs: the document's owner, or an identity the
     /// document type's permissions grant the replace (protocol version 16), whose key and
     /// identity contract nonce then sign it while the document keeps its owner.
+    ///
+    /// `minimumSecurityLevel` is the document type's signature security level:
+    /// Platform refuses a key below it. `nil` takes an authentication key of any
+    /// level but MASTER, which signs no document.
     public func documentReplace(
         contractId: String,
         documentType: String,
         documentId: String,
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        minimumSecurityLevel: SecurityLevel? = nil
     ) async throws -> [String: Any] {
         try await documentReplace(
             contractId: contractId, documentType: documentType, documentId: documentId,
             ownerIdentity: ownerIdentity, properties: properties, signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel,
             waitEvidence: .discard
         ).value
     }
 
-    /// ``documentReplace(contractId:documentType:documentId:ownerIdentity:properties:signer:)``
+    /// ``documentReplace(contractId:documentType:documentId:ownerIdentity:properties:signer:minimumSecurityLevel:)``
     /// with the evidence of its wait: what Rust verified beside the replaced document.
     public func documentReplaceWithWaitResult(
         contractId: String,
@@ -796,11 +769,13 @@ extension SDK {
         documentId: String,
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        minimumSecurityLevel: SecurityLevel? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await documentReplace(
             contractId: contractId, documentType: documentType, documentId: documentId,
             ownerIdentity: ownerIdentity, properties: properties, signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel,
             waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
@@ -812,6 +787,7 @@ extension SDK {
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
         signer: OpaquePointer,
+        minimumSecurityLevel: SecurityLevel?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
@@ -826,8 +802,11 @@ extension SDK {
 
         // Select the signing key on the MainActor (KeyManager is @MainActor)
         // before dispatching the FFI work off-actor.
-        guard let signingKey = selectSigningKey(from: ownerIdentity, operation: "DOCUMENT REPLACE", signer: signer) else {
-            throw SDKError.invalidParameter("No public key found")
+        guard let signingKey = selectSigningKey(
+            from: ownerIdentity, operation: "DOCUMENT REPLACE", signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel
+        ) else {
+            throw noSigningKey(atLeast: minimumSecurityLevel)
         }
         guard ownerIdentity.id.count == 32 else {
             throw SDKError.invalidParameter("The signing identity's id is not 32 bytes")
@@ -1797,6 +1776,7 @@ extension SDK {
     /// Mint new tokens
     public func tokenMint(
         contractId: String,
+        tokenPosition: UInt16,
         recipientId: String?,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
@@ -1805,16 +1785,17 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         try await tokenMint(
-            contractId: contractId, recipientId: recipientId, amount: amount,
+            contractId: contractId, tokenPosition: tokenPosition, recipientId: recipientId, amount: amount,
             ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
             waitEvidence: .discard
         ).value
     }
 
-    /// ``tokenMint(contractId:recipientId:amount:ownerIdentity:keyId:signer:note:)``
+    /// ``tokenMint(contractId:tokenPosition:recipientId:amount:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the mint.
     public func tokenMintWithWaitResult(
         contractId: String,
+        tokenPosition: UInt16,
         recipientId: String?,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
@@ -1823,7 +1804,7 @@ extension SDK {
         note: String? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await tokenMint(
-            contractId: contractId, recipientId: recipientId, amount: amount,
+            contractId: contractId, tokenPosition: tokenPosition, recipientId: recipientId, amount: amount,
             ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
             waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
@@ -1831,6 +1812,7 @@ extension SDK {
 
     private func tokenMint<Evidence>(
         contractId: String,
+        tokenPosition: UInt16,
         recipientId: String?,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
@@ -1941,7 +1923,7 @@ extension SDK {
                             params.token_contract_id = contractIdCStr
                             params.serialized_contract = nil
                             params.serialized_contract_len = 0
-                            params.token_position = 0 // Default position
+                            params.token_position = tokenPosition
                             params.recipient_id = recipientIdBytes.bindMemory(to: UInt8.self).baseAddress
                             params.amount = amount
 
@@ -2025,6 +2007,7 @@ extension SDK {
     /// Freeze tokens for a target identity
     public func tokenFreeze(
         contractId: String,
+        tokenPosition: UInt16,
         targetIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2032,15 +2015,16 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         try await tokenFreeze(
-            contractId: contractId, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
+            contractId: contractId, tokenPosition: tokenPosition, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
             keyId: keyId, signer: signer, note: note, waitEvidence: .discard
         ).value
     }
 
-    /// ``tokenFreeze(contractId:targetIdentityId:ownerIdentity:keyId:signer:note:)``
+    /// ``tokenFreeze(contractId:tokenPosition:targetIdentityId:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the freeze.
     public func tokenFreezeWithWaitResult(
         contractId: String,
+        tokenPosition: UInt16,
         targetIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2048,13 +2032,14 @@ extension SDK {
         note: String? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await tokenFreeze(
-            contractId: contractId, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
+            contractId: contractId, tokenPosition: tokenPosition, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
             keyId: keyId, signer: signer, note: note, waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
 
     private func tokenFreeze<Evidence>(
         contractId: String,
+        tokenPosition: UInt16,
         targetIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2143,7 +2128,7 @@ extension SDK {
                             params.token_contract_id = contractIdCStr
                             params.serialized_contract = nil
                             params.serialized_contract_len = 0
-                            params.token_position = 0 // Default position
+                            params.token_position = tokenPosition
                             params.target_identity_id = targetIdBytes.bindMemory(to: UInt8.self).baseAddress
 
                             // Handle note
@@ -2206,6 +2191,7 @@ extension SDK {
     /// Unfreeze tokens for a target identity
     public func tokenUnfreeze(
         contractId: String,
+        tokenPosition: UInt16,
         targetIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2213,15 +2199,16 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         try await tokenUnfreeze(
-            contractId: contractId, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
+            contractId: contractId, tokenPosition: tokenPosition, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
             keyId: keyId, signer: signer, note: note, waitEvidence: .discard
         ).value
     }
 
-    /// ``tokenUnfreeze(contractId:targetIdentityId:ownerIdentity:keyId:signer:note:)``
+    /// ``tokenUnfreeze(contractId:tokenPosition:targetIdentityId:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the unfreeze.
     public func tokenUnfreezeWithWaitResult(
         contractId: String,
+        tokenPosition: UInt16,
         targetIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2229,13 +2216,14 @@ extension SDK {
         note: String? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await tokenUnfreeze(
-            contractId: contractId, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
+            contractId: contractId, tokenPosition: tokenPosition, targetIdentityId: targetIdentityId, ownerIdentity: ownerIdentity,
             keyId: keyId, signer: signer, note: note, waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
 
     private func tokenUnfreeze<Evidence>(
         contractId: String,
+        tokenPosition: UInt16,
         targetIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2324,7 +2312,7 @@ extension SDK {
                             params.token_contract_id = contractIdCStr
                             params.serialized_contract = nil
                             params.serialized_contract_len = 0
-                            params.token_position = 0 // Default position
+                            params.token_position = tokenPosition
                             params.target_identity_id = targetIdBytes.bindMemory(to: UInt8.self).baseAddress
 
                             // Handle note
@@ -2387,6 +2375,7 @@ extension SDK {
     /// Burn tokens
     public func tokenBurn(
         contractId: String,
+        tokenPosition: UInt16,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2394,15 +2383,16 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         try await tokenBurn(
-            contractId: contractId, amount: amount, ownerIdentity: ownerIdentity,
+            contractId: contractId, tokenPosition: tokenPosition, amount: amount, ownerIdentity: ownerIdentity,
             keyId: keyId, signer: signer, note: note, waitEvidence: .discard
         ).value
     }
 
-    /// ``tokenBurn(contractId:amount:ownerIdentity:keyId:signer:note:)``
+    /// ``tokenBurn(contractId:tokenPosition:amount:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the burn.
     public func tokenBurnWithWaitResult(
         contractId: String,
+        tokenPosition: UInt16,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2410,13 +2400,14 @@ extension SDK {
         note: String? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await tokenBurn(
-            contractId: contractId, amount: amount, ownerIdentity: ownerIdentity,
+            contractId: contractId, tokenPosition: tokenPosition, amount: amount, ownerIdentity: ownerIdentity,
             keyId: keyId, signer: signer, note: note, waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
 
     private func tokenBurn<Evidence>(
         contractId: String,
+        tokenPosition: UInt16,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2494,7 +2485,7 @@ extension SDK {
                         params.token_contract_id = contractIdCStr
                         params.serialized_contract = nil
                         params.serialized_contract_len = 0
-                        params.token_position = 0 // Default position
+                        params.token_position = tokenPosition
                         params.amount = amount
 
                         // Handle note
@@ -2556,6 +2547,7 @@ extension SDK {
     /// Destroy frozen funds for a frozen identity
     public func tokenDestroyFrozenFunds(
         contractId: String,
+        tokenPosition: UInt16,
         frozenIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2563,15 +2555,16 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         try await tokenDestroyFrozenFunds(
-            contractId: contractId, frozenIdentityId: frozenIdentityId, ownerIdentity: ownerIdentity,
+            contractId: contractId, tokenPosition: tokenPosition, frozenIdentityId: frozenIdentityId, ownerIdentity: ownerIdentity,
             keyId: keyId, signer: signer, note: note, waitEvidence: .discard
         ).value
     }
 
-    /// ``tokenDestroyFrozenFunds(contractId:frozenIdentityId:ownerIdentity:keyId:signer:note:)``
+    /// ``tokenDestroyFrozenFunds(contractId:tokenPosition:frozenIdentityId:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the destruction.
     public func tokenDestroyFrozenFundsWithWaitResult(
         contractId: String,
+        tokenPosition: UInt16,
         frozenIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2579,13 +2572,14 @@ extension SDK {
         note: String? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await tokenDestroyFrozenFunds(
-            contractId: contractId, frozenIdentityId: frozenIdentityId, ownerIdentity: ownerIdentity,
+            contractId: contractId, tokenPosition: tokenPosition, frozenIdentityId: frozenIdentityId, ownerIdentity: ownerIdentity,
             keyId: keyId, signer: signer, note: note, waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
 
     private func tokenDestroyFrozenFunds<Evidence>(
         contractId: String,
+        tokenPosition: UInt16,
         frozenIdentityId: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2674,7 +2668,7 @@ extension SDK {
                             params.token_contract_id = contractIdCStr
                             params.serialized_contract = nil
                             params.serialized_contract_len = 0
-                            params.token_position = 0 // Default position
+                            params.token_position = tokenPosition
                             params.frozen_identity_id = frozenIdBytes.bindMemory(to: UInt8.self).baseAddress
 
                             // Handle note
@@ -2737,6 +2731,7 @@ extension SDK {
     /// Claim tokens from a distribution
     public func tokenClaim(
         contractId: String,
+        tokenPosition: UInt16,
         distributionType: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2744,15 +2739,16 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         try await tokenClaim(
-            contractId: contractId, distributionType: distributionType, ownerIdentity: ownerIdentity,
+            contractId: contractId, tokenPosition: tokenPosition, distributionType: distributionType, ownerIdentity: ownerIdentity,
             keyId: keyId, signer: signer, note: note, waitEvidence: .discard
         ).value
     }
 
-    /// ``tokenClaim(contractId:distributionType:ownerIdentity:keyId:signer:note:)``
+    /// ``tokenClaim(contractId:tokenPosition:distributionType:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the claim.
     public func tokenClaimWithWaitResult(
         contractId: String,
+        tokenPosition: UInt16,
         distributionType: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2760,13 +2756,14 @@ extension SDK {
         note: String? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await tokenClaim(
-            contractId: contractId, distributionType: distributionType, ownerIdentity: ownerIdentity,
+            contractId: contractId, tokenPosition: tokenPosition, distributionType: distributionType, ownerIdentity: ownerIdentity,
             keyId: keyId, signer: signer, note: note, waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
 
     private func tokenClaim<Evidence>(
         contractId: String,
+        tokenPosition: UInt16,
         distributionType: String,
         ownerIdentity: DPPIdentity,
         keyId: KeyID,
@@ -2845,7 +2842,7 @@ extension SDK {
                         params.token_contract_id = contractIdCStr
                         params.serialized_contract = nil
                         params.serialized_contract_len = 0
-                        params.token_position = 0 // Default position
+                        params.token_position = tokenPosition
                         params.distribution_type = distributionTypeEnum
 
                         // Handle note
@@ -2907,6 +2904,7 @@ extension SDK {
     /// Transfer tokens to another identity
     public func tokenTransfer(
         contractId: String,
+        tokenPosition: UInt16,
         recipientId: String,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
@@ -2915,16 +2913,17 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         try await tokenTransfer(
-            contractId: contractId, recipientId: recipientId, amount: amount,
+            contractId: contractId, tokenPosition: tokenPosition, recipientId: recipientId, amount: amount,
             ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
             waitEvidence: .discard
         ).value
     }
 
-    /// ``tokenTransfer(contractId:recipientId:amount:ownerIdentity:keyId:signer:note:)``
+    /// ``tokenTransfer(contractId:tokenPosition:recipientId:amount:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the transfer.
     public func tokenTransferWithWaitResult(
         contractId: String,
+        tokenPosition: UInt16,
         recipientId: String,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
@@ -2933,7 +2932,7 @@ extension SDK {
         note: String? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await tokenTransfer(
-            contractId: contractId, recipientId: recipientId, amount: amount,
+            contractId: contractId, tokenPosition: tokenPosition, recipientId: recipientId, amount: amount,
             ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
             waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
@@ -2941,6 +2940,7 @@ extension SDK {
 
     private func tokenTransfer<Evidence>(
         contractId: String,
+        tokenPosition: UInt16,
         recipientId: String,
         amount: UInt64,
         ownerIdentity: DPPIdentity,
@@ -3017,7 +3017,7 @@ extension SDK {
                             params.token_contract_id = contractIdCStr
                             params.serialized_contract = nil
                             params.serialized_contract_len = 0
-                            params.token_position = 0 // Default position
+                            params.token_position = tokenPosition
                             params.recipient_id = recipientIdBytes.bindMemory(to: UInt8.self).baseAddress
                             params.amount = amount
                             params.private_encrypted_note = nil
@@ -3083,6 +3083,7 @@ extension SDK {
     /// Set token price for direct purchase
     public func tokenSetPrice(
         contractId: String,
+        tokenPosition: UInt16,
         pricingType: String,
         priceData: String?,
         ownerIdentity: DPPIdentity,
@@ -3091,16 +3092,17 @@ extension SDK {
         note: String? = nil
     ) async throws -> [String: Any] {
         try await tokenSetPrice(
-            contractId: contractId, pricingType: pricingType, priceData: priceData,
+            contractId: contractId, tokenPosition: tokenPosition, pricingType: pricingType, priceData: priceData,
             ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
             waitEvidence: .discard
         ).value
     }
 
-    /// ``tokenSetPrice(contractId:pricingType:priceData:ownerIdentity:keyId:signer:note:)``
+    /// ``tokenSetPrice(contractId:tokenPosition:pricingType:priceData:ownerIdentity:keyId:signer:note:)``
     /// with the evidence of its wait: what Rust verified about the new price.
     public func tokenSetPriceWithWaitResult(
         contractId: String,
+        tokenPosition: UInt16,
         pricingType: String,
         priceData: String?,
         ownerIdentity: DPPIdentity,
@@ -3109,7 +3111,7 @@ extension SDK {
         note: String? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await tokenSetPrice(
-            contractId: contractId, pricingType: pricingType, priceData: priceData,
+            contractId: contractId, tokenPosition: tokenPosition, pricingType: pricingType, priceData: priceData,
             ownerIdentity: ownerIdentity, keyId: keyId, signer: signer, note: note,
             waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
@@ -3117,6 +3119,7 @@ extension SDK {
 
     private func tokenSetPrice<Evidence>(
         contractId: String,
+        tokenPosition: UInt16,
         pricingType: String,
         priceData: String?,
         ownerIdentity: DPPIdentity,
@@ -3194,7 +3197,7 @@ extension SDK {
                         params.token_contract_id = contractIdCStr
                         params.serialized_contract = nil
                         params.serialized_contract_len = 0
-                        params.token_position = 0 // Default position
+                        params.token_position = tokenPosition
                         params.pricing_type = pricingTypeEnum
                         params.price_entries = nil
                         params.price_entries_count = 0
@@ -3278,10 +3281,14 @@ extension SDK {
 @MainActor
 extension SDK {
     /// Transfer credits between identities (convenience method with DPPIdentity)
+    ///
+    /// `publicKeyId` is the TRANSFER key to sign with; with 0 Rust takes the
+    /// identity's first one, whether or not `signer` holds it.
     public func transferCredits(
         from identity: DPPIdentity,
         toIdentityId: String,
         amount: UInt64,
+        publicKeyId: KeyID = 0,
         signer: OpaquePointer
     ) async throws -> (senderBalance: UInt64, receiverBalance: UInt64) {
         // Convert DPPIdentity to handle
@@ -3296,7 +3303,7 @@ extension SDK {
             fromIdentity: identityHandle,
             toIdentityId: toIdentityId,
             amount: amount,
-            publicKeyId: 0, // Auto-select TRANSFER key
+            publicKeyId: publicKeyId,
             signer: signer
         )
     }

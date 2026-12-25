@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 27,
-    "identityHash": "7a5308307b88445c1fc4c736ba48b51e",
+    "identityHash": "8cbed10d475ad20dfaba91df5d86903a",
     "entities": [
       {
         "tableName": "wallets",
@@ -897,7 +897,7 @@
       },
       {
         "tableName": "asset_locks",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`outPointHex` TEXT NOT NULL, `walletId` BLOB NOT NULL, `transactionBytes` BLOB NOT NULL, `fundingTypeRaw` INTEGER NOT NULL, `identityIndexRaw` INTEGER NOT NULL, `accountIndexRaw` INTEGER NOT NULL, `amountDuffs` INTEGER NOT NULL, `statusRaw` INTEGER NOT NULL, `proofBytes` BLOB, `recipientPlatformAddressHash` BLOB, `recipientPlatformAddressType` INTEGER, `operationId` BLOB, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `shieldedRecipientRaw43` BLOB, `identityRecipientId` BLOB, `platformAddressRecipients` BLOB, PRIMARY KEY(`outPointHex`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`outPointHex` TEXT NOT NULL, `walletId` BLOB NOT NULL, `transactionBytes` BLOB NOT NULL, `fundingTypeRaw` INTEGER NOT NULL, `identityIndexRaw` INTEGER NOT NULL, `accountIndexRaw` INTEGER NOT NULL, `amountDuffs` INTEGER NOT NULL, `statusRaw` INTEGER NOT NULL, `proofBytes` BLOB, `recipientPlatformAddressHash` BLOB, `recipientPlatformAddressType` INTEGER, `operationId` BLOB, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `shieldedRecipientRaw43` BLOB, `identityRecipientId` BLOB, PRIMARY KEY(`outPointHex`))",
         "fields": [
           {
             "fieldPath": "outPointHex",
@@ -987,11 +987,6 @@
           {
             "fieldPath": "identityRecipientId",
             "columnName": "identityRecipientId",
-            "affinity": "BLOB"
-          },
-          {
-            "fieldPath": "platformAddressRecipients",
-            "columnName": "platformAddressRecipients",
             "affinity": "BLOB"
           }
         ],
@@ -1472,7 +1467,7 @@
       },
       {
         "tableName": "dpns_names",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`networkRaw` INTEGER NOT NULL, `label` TEXT NOT NULL, `normalizedLabel` TEXT NOT NULL, `parentDomainName` TEXT NOT NULL, `normalizedParentDomainName` TEXT NOT NULL, `acquiredAt` INTEGER NOT NULL, `identityId` BLOB NOT NULL, `documentId` BLOB, `isOwned` INTEGER NOT NULL, `priceCredits` INTEGER, `saleStatusRaw` INTEGER NOT NULL, `counterpartyIdentityId` BLOB, `documentCreatedAtMs` INTEGER NOT NULL, `documentUpdatedAtMs` INTEGER NOT NULL, `documentTransferredAtMs` INTEGER NOT NULL, `marketplaceUpdatedAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `lastUpdated` INTEGER NOT NULL, PRIMARY KEY(`networkRaw`, `normalizedParentDomainName`, `normalizedLabel`), FOREIGN KEY(`identityId`) REFERENCES `identities`(`identityId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`networkRaw` INTEGER NOT NULL, `label` TEXT NOT NULL, `normalizedLabel` TEXT NOT NULL, `parentDomainName` TEXT NOT NULL, `normalizedParentDomainName` TEXT NOT NULL, `acquiredAt` INTEGER NOT NULL, `identityId` BLOB NOT NULL, `documentId` BLOB, `isOwned` INTEGER NOT NULL, `priceCredits` INTEGER, `saleStatusRaw` INTEGER NOT NULL, `counterpartyIdentityId` BLOB, `documentCreatedAtMs` INTEGER NOT NULL, `documentUpdatedAtMs` INTEGER NOT NULL, `documentTransferredAtMs` INTEGER NOT NULL, `marketplaceUpdatedAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `lastUpdated` INTEGER NOT NULL, PRIMARY KEY(`networkRaw`, `normalizedParentDomainName`, `normalizedLabel`, `identityId`), FOREIGN KEY(`identityId`) REFERENCES `identities`(`identityId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "networkRaw",
@@ -1585,7 +1580,8 @@
           "columnNames": [
             "networkRaw",
             "normalizedParentDomainName",
-            "normalizedLabel"
+            "normalizedLabel",
+            "identityId"
           ]
         },
         "indices": [
@@ -4643,7 +4639,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '7a5308307b88445c1fc4c736ba48b51e')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '8cbed10d475ad20dfaba91df5d86903a')"
     ]
   }
 }

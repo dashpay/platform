@@ -132,6 +132,7 @@ use crate::error::ContextProviderError;
 use crate::platform::types::epoch::current_epoch_probe_query;
 use crate::platform::{Fetch, ProtocolRequirement, Query, QuerySettings};
 use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
+use crate::sync::ban_unless_quorum_is_shared;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::subscribe_to_events_response::subscribe_to_events_response_v0::{
     Checkpoint, Responses, StateTransitionMatch,
@@ -1176,15 +1177,22 @@ impl Source {
     }
 
     /// Ban the node, or when banning is disabled, only move the next stream off it.
+    ///
+    /// A message signed by a quorum this client has no key for bans the node only while no
+    /// other node has named the same quorum, in a stream or in an answer to a request
+    /// ([`ban_unless_quorum_is_shared`]).
     fn blame(&self, address: Option<&Address>, cause: &Error) {
         let Some(address) = address else {
             return;
         };
         let addresses = self.sdk.address_list();
-        if self.ban_failed_address {
-            addresses.ban_with_reason(address, Some(format!("state transition stream: {cause}")));
-        } else {
+        if !self.ban_failed_address {
             addresses.evict_from_rotation(address);
+            return;
+        }
+        let reason = format!("state transition stream: {cause}");
+        if ban_unless_quorum_is_shared(addresses, address, cause, reason.clone()).is_none() {
+            addresses.ban_with_reason(address, Some(reason));
         }
     }
 
@@ -1495,7 +1503,8 @@ fn block_proof_fault(error: BlockProofError) -> Refusal {
 /// answer: when the context provider cannot give the quorum's key, that is this SDK's own
 /// setup, which ends the subscription, unless the provider's quorum source is only
 /// unavailable for now. Any other failure is the node's, a quorum the provider's source
-/// does not know included.
+/// does not know included: that one bans the node only while no other node names the same
+/// quorum (`Source::blame`).
 fn proof_refusal(error: Error) -> Refusal {
     match error {
         error @ Error::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(_)) => {
@@ -3589,6 +3598,46 @@ mod tests {
         fn get_platform_activation_height(&self) -> Result<CoreBlockHeight, ContextProviderError> {
             Ok(1)
         }
+    }
+
+    /// A block signed by a quorum the provider's source does not know is the node's fault
+    /// while one node alone names that quorum. Once a second node names it, in a stream or
+    /// in an answer to a request, the source is behind the network: neither node is banned,
+    /// and the first one's ban is taken back. Any other fault still bans.
+    #[test]
+    fn should_ban_for_a_quorum_without_a_key_only_the_node_that_alone_names_it() {
+        let subscription = opened(42);
+        let mut addresses = subscription.sdk.address_list().clone();
+        let other: Address = "https://127.0.0.1:2".parse().expect("address");
+        addresses.add(node());
+        addresses.add(other.clone());
+        let unknown_quorum = || {
+            let refusal = proof_refusal(Error::from(
+                drive_proof_verifier::Error::QuorumKeyUnavailable {
+                    quorum_type: 107,
+                    quorum_hash: [9; 32],
+                    core_chain_locked_height: 5232,
+                    error: ContextProviderError::InvalidQuorum("not listed".to_string()),
+                },
+            ));
+            match refusal {
+                Refusal::NodeFault(error) => error,
+                _ => panic!("a quorum the source does not know is taken as the node's fault"),
+            }
+        };
+
+        subscription.blame(Some(&node()), &unknown_quorum());
+        assert!(addresses.is_banned(&node()));
+        assert!(!addresses.get_live_addresses().contains(&node()));
+
+        subscription.blame(Some(&other), &unknown_quorum());
+        assert!(!addresses.is_banned(&node()), "the first ban is taken back");
+        assert!(!addresses.is_banned(&other));
+        assert_eq!(addresses.get_live_addresses().len(), 2);
+
+        subscription.blame(Some(&other), &node_fault("not in the block"));
+        assert!(addresses.is_banned(&other));
+        assert!(!addresses.is_banned(&node()));
     }
 
     /// The key of the quorum that signed a block comes from this SDK's context provider. One

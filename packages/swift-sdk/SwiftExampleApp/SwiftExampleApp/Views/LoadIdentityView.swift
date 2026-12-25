@@ -597,6 +597,16 @@ struct LoadIdentityView: View {
                         loadStartTime = nil
                         return
                     }
+                    // The same id on another network is another identity's
+                    // state: its balance, revision and keys are not mixed
+                    // into this row, as the masternode load and the
+                    // Kotlin app refuse it.
+                    if let existing, existing.network != network {
+                        errorMessage = "This identity is already stored for another network."
+                        isLoading = false
+                        loadStartTime = nil
+                        return
+                    }
                     // A wallet that holds this identity is the only writer
                     // of its key rows and balance (the persister, through
                     // the wallet's proved refresh, which never lets an older
@@ -616,7 +626,6 @@ struct LoadIdentityView: View {
                         // very thing the flag exists to record.)
                         existing.isLocal = true
                         existing.identityType = identityType.rawValue
-                        existing.network = network
                         existing.lastUpdated = Date()
                         row = existing
                     } else {
@@ -649,6 +658,7 @@ struct LoadIdentityView: View {
                     let capturedPublicKeys = fetchedKeys.compactMap { $0.toIdentityPublicKey() }
                     if !walletHeld {
                         row.mergeFetchedPublicKeys(fetchedKeys)
+                        row.raiseRevision(toFetched: identityData)
                     }
 
                     // Match each user-provided private key to its

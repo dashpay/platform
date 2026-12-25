@@ -121,6 +121,9 @@ suspend fun MasternodeVotingKeyStore.storeLoadedIdentity(
     }
 
     writeLoadedRow(database, loaded, existing, balance, proTxHash, identityType, networkRaw, alias, nowMillis)
+    revisionOf(loaded.identityJson)?.let {
+        database.identityDao().raiseRevision(identityId, networkRaw, it, nowMillis)
+    }
 
     val key = storeIfAbsent(database, identityId, networkRaw, votingPrivateKey, nowMillis)
     val identifier = when (key) {
@@ -237,6 +240,13 @@ private fun balanceOf(identityJson: String): Long {
         throw DashSdkError.SerializationError("The loaded identity's balance could not be read, so nothing was stored.")
     }
     return balance
+}
+
+/** The identity JSON's `revision`, null when it cannot be read: the row then keeps its own. */
+private fun revisionOf(identityJson: String): Long? = try {
+    (Json.parseToJsonElement(identityJson).jsonObject["revision"] as? JsonPrimitive)?.longOrNull
+} catch (_: IllegalArgumentException) {
+    null
 }
 
 /** The reason a check carries; empty for a valid one. */

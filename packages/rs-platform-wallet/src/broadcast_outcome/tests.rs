@@ -637,6 +637,34 @@ async fn should_stop_endpoint_retries_when_the_fee_schedule_moves() {
 }
 
 #[tokio::test]
+async fn should_not_treat_witnesses_forbidden_after_a_timeout_as_definite() {
+    let (delivery, count) = tracked(|index| {
+        if index == 0 {
+            return Err(grpc(Code::DeadlineExceeded));
+        }
+        let code = TenderdashErrorCode::WitnessesForbidden;
+        let mut status = Status::new(code.grpc_code(), "node refusal");
+        status
+            .metadata_mut()
+            .insert("code", (code as i32).to_string().parse().unwrap());
+        Err(dash_sdk::Error::DapiClientError(
+            DapiClientError::Transport(TransportError::Grpc(status)),
+        ))
+    })
+    .await;
+    assert_eq!(count, 2);
+    let BroadcastDelivery::MaybeDelivered(error) = delivery else {
+        panic!("the first dispatch may have reached a node");
+    };
+    assert!(!error.is_witnesses_forbidden());
+    assert_eq!(error.tenderdash_code(), None);
+    assert_matches!(error, dash_sdk::Error::StateTransitionResultUnconfirmed(inner)
+        if matches!(&*inner, dash_sdk::Error::DapiClientError(
+            DapiClientError::Transport(TransportError::Grpc(status))
+        ) if status.code() == Code::DeadlineExceeded));
+}
+
+#[tokio::test]
 async fn should_stop_on_typed_witness_refusals_and_check_committed_by_proof() {
     for code in [
         TenderdashErrorCode::TxMalformed,

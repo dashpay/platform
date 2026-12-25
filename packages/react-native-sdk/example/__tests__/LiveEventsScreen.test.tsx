@@ -121,28 +121,70 @@ test('should pass a document type and a start height when they are typed', async
   ]);
 });
 
-test("should subscribe to the session wallet's platform addresses it fills in", async () => {
+test("should subscribe to the session wallet's platform addresses of both kinds it fills in", async () => {
   nativeModule.platformAddresses.mockResolvedValueOnce([
-    { address: 'tdash1qqone' },
-    { address: 'tdash1qqtwo' },
+    { address: 'tdash1kone' },
+    { address: 'tdash1ktwo' },
+  ]);
+  nativeModule.postQuantumAddresses.mockResolvedValueOnce([
+    { address: { hash: 'aa', destination: '01aa', bech32m: 'tdash1qthree' } },
   ]);
   await press('subscribeToEvents-filter-walletAddresses');
   await press('liveEvents-walletAddresses-button');
 
-  expect(nativeModule.platformAddresses.mock.calls).toStrictEqual([
-    ['m', 'ee'.repeat(32)],
-  ]);
+  const wallet = [['m', 'ee'.repeat(32)]];
+  expect(nativeModule.platformAddresses.mock.calls).toStrictEqual(wallet);
+  expect(nativeModule.postQuantumAddresses.mock.calls).toStrictEqual(wallet);
   expect(inputValue('subscribeToEvents-addresses-input')).toBe(
-    'tdash1qqone\ntdash1qqtwo',
+    'tdash1kone\ntdash1ktwo\ntdash1qthree',
   );
   expect(text('liveEvents-walletAddresses')).toBe(
-    "2 platform addresses of the session's wallet",
+    '2 P2PKH platform addresses\n1 post-quantum platform addresses',
   );
 
   await start();
   expect(nativeModule.subscribeToEvents.mock.calls[0][2]).toStrictEqual([
-    { type: 'addresses', addresses: ['tdash1qqone', 'tdash1qqtwo'] },
+    {
+      type: 'addresses',
+      addresses: ['tdash1kone', 'tdash1ktwo', 'tdash1qthree'],
+    },
   ]);
+});
+
+test('should say why it fills in no post-quantum address', async () => {
+  nativeModule.platformAddresses.mockResolvedValueOnce([
+    { address: 'tdash1kone' },
+  ]);
+  nativeModule.postQuantumAddresses.mockResolvedValueOnce([]);
+  await press('subscribeToEvents-filter-walletAddresses');
+  await press('liveEvents-walletAddresses-button');
+
+  expect(inputValue('subscribeToEvents-addresses-input')).toBe('tdash1kone');
+  expect(text('liveEvents-walletAddresses')).toMatch(
+    /^1 P2PKH .*\n0 post-quantum .*storesPostQuantumAddresses true/,
+  );
+});
+
+test('should fill in the addresses it could read when the other read fails', async () => {
+  nativeModule.platformAddresses.mockResolvedValueOnce([
+    { address: 'tdash1kone' },
+  ]);
+  nativeModule.postQuantumAddresses.mockRejectedValueOnce(
+    new Error('walletId names no wallet loaded in this manager'),
+  );
+  await press('subscribeToEvents-filter-walletAddresses');
+  await press('liveEvents-walletAddresses-button');
+
+  expect(inputValue('subscribeToEvents-addresses-input')).toBe('tdash1kone');
+  expect(text('liveEvents-walletAddresses')).toMatch(
+    /^1 P2PKH platform addresses\nPost-quantum: [^]*names no wallet loaded/,
+  );
+
+  // Nothing read: what was typed stays.
+  nativeModule.platformAddresses.mockRejectedValueOnce(new Error('closed'));
+  nativeModule.postQuantumAddresses.mockRejectedValueOnce(new Error('closed'));
+  await press('liveEvents-walletAddresses-button');
+  expect(inputValue('subscribeToEvents-addresses-input')).toBe('tdash1kone');
 });
 
 test('should list each event newest first, heights above 2^53 exact, acknowledging each one', async () => {

@@ -295,6 +295,17 @@ class WalletManagerRoundTripTest {
                     identityIndex = 0,
                 ),
             )
+            // Owned names ride the restore row as strings of their own.
+            for (label in listOf("alice", "bob")) {
+                db.dpnsNameDao().upsert(
+                    org.dashfoundation.dashsdk.persistence.entities.DpnsNameEntity(
+                        networkRaw = Network.TESTNET.ffiValue,
+                        label = label,
+                        normalizedLabel = label,
+                        identityId = identityId,
+                    ),
+                )
+            }
             db.dashpayDao().upsertPayments(
                 listOf(
                     org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity(

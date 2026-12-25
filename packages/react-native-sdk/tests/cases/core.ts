@@ -30,6 +30,10 @@ const openOptions = {
   storesPostQuantumAddresses: true,
   androidKeySecurityPolicy: 'deviceBound' as const,
 };
+const devnetOptions = {
+  network: 'devnet' as const,
+  devnet: { name: 'mezcal', quorumUrl: 'https://quorums.example.org' },
+};
 const walletOptions = { mnemonic: 'abandon '.repeat(11).concat('about'), name: 'Main', birthHeight: 0 };
 export const tipArgs = {
   walletId: W,
@@ -50,6 +54,7 @@ const privateContactArgs = { ...contactArgs, account: 3 };
 export const cases: ForwardCase[] = [
   // Setup
   forward('openManager', [openOptions], 'openManager', [openOptions], M),
+  forward('openManager', [devnetOptions], 'openManager', [devnetOptions], M),
   forward('closeManager', [M], 'closeManager', [M], undefined),
   forward('configureShielded', [M, '/data/shielded.db'], 'configureShielded', [M, '/data/shielded.db'], undefined),
   forward('loadWallets', [M], 'loadWallets', [M], [W]),

@@ -208,6 +208,7 @@
     "platform_wallet_manager_shielded_identity_top_up_from_pool": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_preview_identity_key_limits_update": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
     "platform_wallet_update_identity_key_limits_as_reviewed_with_signer": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
+    "platform_wallet_latest_key_expiry": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
     "platform_wallet_temporary_classical_key_bounds": "packages/rs-platform-wallet-ffi/src/identity_temporary_key_bounds.rs",
     "platform_wallet_refresh_identity": "packages/rs-platform-wallet-ffi/src/wallet.rs",
     "platform_wallet_manager_shielded_token_unshield": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
@@ -1792,7 +1793,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "Room v27 keeps the opaque recipient record on asset_locks (1 to 8192 bytes, written with its row's upsert in one atomic round, immutable, carried through upserts and onto consumed rows, other bytes refused on a live row and skipped on a consumed one, fail-closed loads) and the handler attests bit 19 (0x80000); JNI binds the recipients read (21 and 33 byte addresses) and the recorded-recipients resume, and TrackedAssetLockSnapshot carries hasPlatformAddressRecipients. The example app completes a payment to someone else only to its recorded payees, shown in full before submit, and credits a lock recording none to this wallet only after the user confirms it was not such a payment; it has no screen that starts an external funding. Remaining gates: a funded testnet run of an external funding interrupted and resumed across process death."
+          "reason": "Room v28 keeps the opaque recipient record on asset_locks (1 to 8192 bytes, written with its row's upsert in one atomic round, immutable, carried through upserts and onto consumed rows, other bytes refused on a live row and skipped on a consumed one, fail-closed loads) and the handler attests bit 19 (0x80000); JNI binds the recipients read (21 and 33 byte addresses) and the recorded-recipients resume, and TrackedAssetLockSnapshot carries hasPlatformAddressRecipients. The example app completes a payment to someone else only to its recorded payees, shown in full before submit, and credits a lock recording none to this wallet only after the user confirms it was not such a payment; it has no screen that starts an external funding. Remaining gates: a funded testnet run of an external funding interrupted and resumed across process death."
         }
       },
       "verification": [
@@ -1816,7 +1817,7 @@
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/AssetLockPlatformAddressRecipientsPersistenceTest.kt",
-          "id": "shouldKeepTheLocksOfAVersion26StoreAndRecordNoRecipientsForThem",
+          "id": "shouldKeepTheLocksOfAVersion27StoreAndRecordNoRecipientsForThem",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*AssetLockPlatformAddressRecipientsPersistenceTest*'",
           "covers_restart": false
         },
@@ -7169,7 +7170,8 @@
       "shared_apis": [
         "platform_wallet_preview_identity_key_limits_update",
         "platform_wallet_update_identity_key_limits_as_reviewed_with_signer",
-        "platform_wallet_refresh_identity"
+        "platform_wallet_refresh_identity",
+        "platform_wallet_latest_key_expiry"
       ],
       "required_persistence_capabilities": [],
       "hosts": {
@@ -7177,13 +7179,13 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "UpdateKeyLimitsView (KeyDetailView -> Limits -> Update Limits, the KeysListView Limits swipe, and Settings -> Platform State Transitions) starts from a proved refreshIdentity, asks previewIdentityKeyLimitsUpdate whether the key can be raised and what a change would set, and signs only the reviewed preview with updateIdentityKeyLimits(asReviewed:). TEST_PLAN ID-17 has not been run on a simulator or device. Restart is required: after a submission whose outcome is unknown the sheet locks only until it is closed, and nothing remembers the pending update across reopening or a relaunch (issue #6063). The sheet's KeyLimitsRetryGate (offer the same preview again after a consensus refusal while the wallet shows the reviewed limits) is a decision in the view that #6063 moves to Rust."
+          "reason": "UpdateKeyLimitsView (KeyDetailView -> Limits -> Update Limits, the KeysListView Limits swipe, and Settings -> Platform State Transitions) starts from a proved refreshIdentity, asks previewIdentityKeyLimitsUpdate whether the key can be raised and what a change would set, and signs only the reviewed preview with updateIdentityKeyLimits(asReviewed:). The expiry picker starts no later than latestKeyExpiry gives. TEST_PLAN ID-17 has not been run on a simulator or device. Restart is required: after a submission whose outcome is unknown the sheet locks only until it is closed, and nothing remembers the pending update across reopening or a relaunch (issue #6063). The sheet's KeyLimitsRetryGate (offer the same preview again after a consensus refusal while the wallet shows the reviewed limits) is a decision in the view that #6063 moves to Rust."
         },
         "kotlin": {
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "IdentityUpdates.previewKeyLimitsUpdate, updateKeyLimitsAsReviewed and refreshIdentity bridge the three shared functions through IdentityKeyLimitsNative, one JNI export each; the preview crosses JNI as six long slots whose round trip is pinned on both sides. KotlinExampleApp shows the budget, remaining budget and expiry on KeyDetailScreen and KeysListScreen, and UpdateKeyLimitsScreen (Limits -> Update Limits, or the Limits action on a key row) is the Swift sheet with Swift's keyLimits.update.* identifiers as testTags. Unlike Swift, it does not copy KeyLimitsRetryGate: every failed submission locks the screen until it is reopened. The form and the lock live in SavedStateHandle, so a process killed while the screen is in the back stack comes back locked when it died during a submission (unit-tested); a pending update is still not remembered once the screen is left or the task is removed (issue #6063), so restart stays required. Partial until TEST_PLAN ID-21 is run on an emulator."
+          "reason": "IdentityUpdates.previewKeyLimitsUpdate, updateKeyLimitsAsReviewed and refreshIdentity bridge the preview, update and refresh functions through IdentityKeyLimitsNative, one JNI export each (platform_wallet_latest_key_expiry is not bridged yet, so the expiry picker starts 30 days after the old expiry, a date a temporary classical key is refused from protocol version 16); the preview crosses JNI as six long slots whose round trip is pinned on both sides. KotlinExampleApp shows the budget, remaining budget and expiry on KeyDetailScreen and KeysListScreen, and UpdateKeyLimitsScreen (Limits -> Update Limits, or the Limits action on a key row) is the Swift sheet with Swift's keyLimits.update.* identifiers as testTags. Unlike Swift, it does not copy KeyLimitsRetryGate: every failed submission locks the screen until it is reopened. The form and the lock live in SavedStateHandle, so a process killed while the screen is in the back stack comes back locked when it died during a submission (unit-tested); a pending update is still not remembered once the screen is left or the task is removed (issue #6063), so restart stays required. Partial until TEST_PLAN ID-21 is run on an emulator."
         }
       },
       "verification": [

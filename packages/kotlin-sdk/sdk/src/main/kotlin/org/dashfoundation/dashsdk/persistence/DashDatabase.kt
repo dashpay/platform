@@ -295,7 +295,15 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * wallet's rows. Rows are kept, and a wallet that lost its rows to one still
  * on the device gets them back (see [DashDatabase.MIGRATION_25_26]).
  *
- * Version 27 (recipients of an external Platform-address funding,
+ * Version 27 (DPNS names per identity): rebuilds `dpns_names` with the
+ * identity in its primary key, `(networkRaw, normalizedParentDomainName,
+ * normalizedLabel, identityId)`. A name sold or transferred between two
+ * identities on the device used to have one row, which followed the identity
+ * synced last, so the seller lost its "Sold" row to the buyer or the buyer
+ * its name to the seller (SQLite `V034__dpns_name_state_per_identity`). Every
+ * row is kept; the ones already replaced are not in the store any more.
+ *
+ * Version 28 (recipients of an external Platform-address funding,
  * dashpay/platform#5824): adds the nullable
  * `asset_locks.platformAddressRecipients` column, the opaque record of the
  * Platform addresses such a lock was built to pay, which native writes
@@ -309,7 +317,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * 8192 bytes (see `createPlatformAddressRecipientsTriggers`).
  */
 @Database(
-    version = 27,
+    version = 28,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -1140,6 +1148,46 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
+         * v26 → v27: `dpns_names` keyed by name and identity, see the
+         * version-27 class doc above. The new key contains the old one, so no
+         * two rows can collide and every row is copied.
+         */
+        val MIGRATION_26_27: Migration = object : Migration(26, 27) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `_new_dpns_names` (`networkRaw` INTEGER NOT NULL, " +
+                        "`label` TEXT NOT NULL, `normalizedLabel` TEXT NOT NULL, `parentDomainName` " +
+                        "TEXT NOT NULL, `normalizedParentDomainName` TEXT NOT NULL, `acquiredAt` " +
+                        "INTEGER NOT NULL, `identityId` BLOB NOT NULL, `documentId` BLOB, `isOwned` " +
+                        "INTEGER NOT NULL, `priceCredits` INTEGER, `saleStatusRaw` INTEGER NOT NULL, " +
+                        "`counterpartyIdentityId` BLOB, `documentCreatedAtMs` INTEGER NOT NULL, " +
+                        "`documentUpdatedAtMs` INTEGER NOT NULL, `documentTransferredAtMs` INTEGER NOT " +
+                        "NULL, `marketplaceUpdatedAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, " +
+                        "`lastUpdated` INTEGER NOT NULL, PRIMARY KEY(`networkRaw`, " +
+                        "`normalizedParentDomainName`, `normalizedLabel`, `identityId`), FOREIGN " +
+                        "KEY(`identityId`) REFERENCES `identities`(`identityId`) ON UPDATE NO ACTION " +
+                        "ON DELETE CASCADE )",
+                )
+                val columns = "`networkRaw`, `label`, `normalizedLabel`, `parentDomainName`, " +
+                    "`normalizedParentDomainName`, `acquiredAt`, `identityId`, `documentId`, " +
+                    "`isOwned`, `priceCredits`, `saleStatusRaw`, `counterpartyIdentityId`, " +
+                    "`documentCreatedAtMs`, `documentUpdatedAtMs`, `documentTransferredAtMs`, " +
+                    "`marketplaceUpdatedAt`, `createdAt`, `lastUpdated`"
+                db.execSQL("INSERT INTO `_new_dpns_names` ($columns) SELECT $columns FROM `dpns_names`")
+                db.execSQL("DROP TABLE `dpns_names`")
+                db.execSQL("ALTER TABLE `_new_dpns_names` RENAME TO `dpns_names`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_dpns_names_identityId` " +
+                        "ON `dpns_names` (`identityId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_dpns_names_documentId` " +
+                        "ON `dpns_names` (`documentId`)",
+                )
+            }
+        }
+
+        /**
          * A lock's identity recipient is a 32-byte identity id, permanent
          * once stored, as the SQLite store's
          * `V026__asset_lock_identity_recipient` column check and trigger make
@@ -1174,11 +1222,11 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
-         * v26 -> v27: the nullable `asset_locks.platformAddressRecipients`
-         * column, see the version-27 class doc above. NULL for every
+         * v27 -> v28: the nullable `asset_locks.platformAddressRecipients`
+         * column, see the version-28 class doc above. NULL for every
          * pre-existing lock.
          */
-        val MIGRATION_26_27: Migration = object : Migration(26, 27) {
+        val MIGRATION_27_28: Migration = object : Migration(27, 28) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `asset_locks` ADD COLUMN `platformAddressRecipients` BLOB")
                 createPlatformAddressRecipientsTriggers(db)
@@ -1190,7 +1238,7 @@ abstract class DashDatabase : RoomDatabase() {
          * an external funding pays: the record is a blob of 1 to 8192 bytes,
          * permanent once stored, as the SQLite store's
          * `V033__asset_lock_platform_address_recipients` makes it.
-         * [MIGRATION_26_27] creates the triggers for an upgraded database and
+         * [MIGRATION_27_28] creates the triggers for an upgraded database and
          * [assetLockRecipientTriggersCallback] for a new one.
          */
         internal fun createPlatformAddressRecipientsTriggers(db: SupportSQLiteDatabase) {
@@ -1266,6 +1314,7 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_24_25,
                     MIGRATION_25_26,
                     MIGRATION_26_27,
+                    MIGRATION_27_28,
                 )
                 .addCallback(assetLockRecipientTriggersCallback)
                 .build()

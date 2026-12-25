@@ -58,9 +58,9 @@ use platform_wallet_ffi::{
     AddressBalanceEntryFFI, AssetLockEntryFFI, ContactIgnoredSenderFFI,
     ContactProfileRestoreEntryFFI, ContactRequestFFI, ContactRequestRemovalFFI,
     CoreAddressEntryFFI, CoreHistoryTransactionFFI, DashPayBackfillCoveredContactFFI,
-    DpnsNameStateFFI, IdentityEntryFFI, IdentityKeyEntryFFI, IdentityKeyRemovalFFI,
-    IdentityKeyRestoreFFI, IdentityRestoreEntryFFI, InvitationEntryFFI, OutPointFFI,
-    PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
+    DpnsNameStateFFI, DpnsNameStateKeyFFI, IdentityEntryFFI, IdentityKeyEntryFFI,
+    IdentityKeyRemovalFFI, IdentityKeyRestoreFFI, IdentityRestoreEntryFFI, InvitationEntryFFI,
+    OutPointFFI, PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
     PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
     TokenBalanceUpsertFFI, TransactionAccountingFFI, TransactionRecordFFI,
@@ -2308,7 +2308,7 @@ unsafe extern "C" fn tramp_persist_dpns_name_states(
     wallet_id: *const u8,
     rows_ptr: *const DpnsNameStateFFI,
     rows_count: usize,
-    removed_ptr: *const [u8; 32],
+    removed_ptr: *const DpnsNameStateKeyFFI,
     removed_count: usize,
 ) -> i32 {
     with_bridge(context, |env, bridge| {
@@ -2349,14 +2349,15 @@ unsafe extern "C" fn tramp_persist_dpns_name_states(
                 return Ok(code);
             }
         }
-        for document_id in slice_or_empty(removed_ptr, removed_count) {
+        for key in slice_or_empty(removed_ptr, removed_count) {
             let code = env.with_local_frame(8, |env| {
-                let document_id = env.byte_array_from_slice(document_id)?;
+                let document_id = env.byte_array_from_slice(&key.document_id)?;
+                let identity_id = env.byte_array_from_slice(&key.wallet_identity_id)?;
                 env.call_method(
                     bridge,
                     "onRemoveDpnsNameState",
-                    "([B[B)I",
-                    &[(&wid).into(), (&document_id).into()],
+                    "([B[B[B)I",
+                    &[(&wid).into(), (&document_id).into(), (&identity_id).into()],
                 )?
                 .i()
             })?;
@@ -3719,11 +3720,13 @@ unsafe fn free_provider_special_txs(
 
 /// Staged identity-restore row: FFI struct with `keys` / `contacts` /
 /// `ignored_senders` / `payments` / `contact_profiles` still null / 0
-/// until sealed, plus the owned per-row staging. `dpns_names` /
-/// `contested_dpns_names` are left null / 0 this pass (not yet ported).
+/// until sealed, plus the owned per-row staging. `dpns_names` is sealed the
+/// same way; `contested_dpns_names` is left null / 0 (not yet ported).
 struct IdentityRestoreStaged {
     /// FFI entry with the nested arrays still null / 0 until sealed.
     entry: IdentityRestoreEntryFFI,
+    /// Labels of the names the identity owns.
+    dpns_names: Vec<CString>,
     keys: Vec<IdentityKeyRestoreStaged>,
     contacts: Vec<ContactRestoreStaged>,
     /// Bare 32-byte ignored-sender ids (per-sender mute) — POD, minted
@@ -3947,12 +3950,19 @@ fn seal_wallet_entries(staged: Vec<WalletRestoreStaged>) -> Vec<WalletRestoreEnt
                     .map(
                         |IdentityRestoreStaged {
                              mut entry,
+                             dpns_names,
                              keys,
                              contacts,
                              ignored_senders,
                              payments,
                              contact_profiles,
                          }| {
+                            let dpns_names: Vec<*const c_char> = dpns_names
+                                .into_iter()
+                                .map(|label| label.into_raw() as *const c_char)
+                                .collect();
+                            (entry.dpns_names, entry.dpns_names_count) = vec_into_raw(dpns_names);
+
                             let keys: Vec<IdentityKeyRestoreFFI> = keys
                                 .into_iter()
                                 .map(
@@ -4805,7 +4815,7 @@ fn build_platform_address_balances(
 /// contract-bounds doc-type C-string stay owned here (empty vec / `None`
 /// respectively when absent); the raw buffers the wallet-list free
 /// trampoline frees are minted by [`seal_wallet_entries`] only once the
-/// whole load succeeded. DPNS arrays are left null / 0 this pass.
+/// whole load succeeded. The contested DPNS array is left null / 0.
 fn build_identity_restore(
     env: &mut JNIEnv,
     holder: &JObject,
@@ -4815,6 +4825,7 @@ fn build_identity_restore(
     let revision = env.get_field(holder, "revision", "J")?.j()? as u64;
     let identity_index = env.get_field(holder, "identityIndex", "I")?.i()? as u32;
     let status = env.get_field(holder, "status", "B")?.b()? as u8;
+    let dpns_names = read_cstring_array_field(env, holder, "dpnsNames")?;
 
     let keys_obj = env
         .get_field(
@@ -4930,6 +4941,7 @@ fn build_identity_restore(
     };
     Ok(IdentityRestoreStaged {
         entry,
+        dpns_names,
         keys,
         contacts,
         ignored_senders,
@@ -5407,10 +5419,10 @@ unsafe extern "C" fn tramp_load_wallet_list_free(
             // contract-bounds doc-type C-string; each contact's three byte
             // payloads, three metadata C-strings and `accepted_accounts`
             // u32 buffer; each payment's txid/memo C-strings; each contact
-            // profile's four optional C-strings). Mirrors exactly what
-            // `seal_wallet_entries` minted. The dpns_names /
-            // contested_dpns_names arrays are never minted this pass
-            // (staged null / 0), so there is nothing to reclaim for them.
+            // profile's four optional C-strings; each DPNS label). Mirrors
+            // exactly what `seal_wallet_entries` minted. The
+            // contested_dpns_names array is never minted (staged null / 0),
+            // so there is nothing to reclaim for it.
             if !e.identities.is_null() && e.identities_count > 0 {
                 let idents: Box<[IdentityRestoreEntryFFI]> =
                     Box::from_raw(std::ptr::slice_from_raw_parts_mut(
@@ -5418,6 +5430,9 @@ unsafe extern "C" fn tramp_load_wallet_list_free(
                         e.identities_count,
                     ));
                 for ident in idents.iter() {
+                    free_boxed_slice(ident.dpns_names, ident.dpns_names_count, |label| {
+                        free_raw_cstring(*label)
+                    });
                     if !ident.keys.is_null() && ident.keys_count > 0 {
                         let keys: Box<[IdentityKeyRestoreFFI]> =
                             Box::from_raw(std::ptr::slice_from_raw_parts_mut(
@@ -6232,6 +6247,33 @@ fn read_u32_array_field(
     let mut buf = vec![0i32; len];
     env.get_int_array_region(&arr, 0, &mut buf)?;
     Ok(buf.into_iter().map(|v| v as u32).collect())
+}
+
+/// Read an `Array<String>` field into owned `CString`s. A null element or an
+/// interior NUL fails the load, as in [`read_req_cstring_field`].
+fn read_cstring_array_field(
+    env: &mut JNIEnv,
+    holder: &JObject,
+    field: &str,
+) -> Result<Vec<CString>, jni::errors::Error> {
+    let arr: jni::objects::JObjectArray = env
+        .get_field(holder, field, "[Ljava/lang/String;")?
+        .l()?
+        .into();
+    let len = env.get_array_length(&arr)?;
+    let mut out = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        out.push(
+            env.with_local_frame(4, |env| -> Result<CString, jni::errors::Error> {
+                let element = JString::from(env.get_object_array_element(&arr, i)?);
+                read_jcstring(env, &element).map_err(|e| {
+                    log::error!("load: field `{field}`[{i}] {e}");
+                    e.into()
+                })
+            })?,
+        );
+    }
+    Ok(out)
 }
 
 /// Read an `Array<ByteArray>` field of 32-byte ids into an owned

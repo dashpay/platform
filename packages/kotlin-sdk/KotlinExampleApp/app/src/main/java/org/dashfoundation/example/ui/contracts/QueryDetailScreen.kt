@@ -40,6 +40,7 @@ import org.dashfoundation.example.navigation.AddressQueries
 import org.dashfoundation.example.navigation.BlockExplorer
 import org.dashfoundation.example.navigation.DecisionProposalsList
 import org.dashfoundation.example.navigation.Diagnostics
+import org.dashfoundation.example.navigation.DpnsTest
 import org.dashfoundation.example.navigation.EmergencySwitchesList
 import org.dashfoundation.example.navigation.GroveDbPathElements
 import org.dashfoundation.example.navigation.LiveEvents
@@ -220,6 +221,19 @@ fun QueriesListScreen(navController: NavHostController) {
                 modifier = Modifier
                     .clickable { navController.navigate(Diagnostics) }
                     .testTag("queries.row.runAllQueries"),
+            )
+            // ← PlatformQueriesView's Diagnostics category, beside Run All Queries
+            ListItem(
+                headlineContent = { Text("Test DPNS Native Queries") },
+                supportingContent = {
+                    Text(
+                        "Check whether a name is available, as it is typed",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                modifier = Modifier
+                    .clickable { navController.navigate(DpnsTest) }
+                    .testTag("queries.row.testDPNSQueries"),
             )
         }
     }

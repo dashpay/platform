@@ -1287,7 +1287,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(400L, retained.marketplaceUpdatedAt)
 
         handler.onChangesetBegin(walletId)
-        handler.onRemoveDpnsNameState(walletId, documentId)
+        handler.onRemoveDpnsNameState(walletId, documentId, identityId)
         handler.onChangesetEnd(walletId, success = true)
         assertNull(db.dpnsNameDao().getByDocumentId(documentId))
         val labelCache = db.dpnsNameDao().observeMarketplaceByIdentity(identityId, testnet).first().single()

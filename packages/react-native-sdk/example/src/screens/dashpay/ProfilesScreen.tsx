@@ -16,10 +16,10 @@ import {
 import type { Network, PaymentAddressKind } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
+import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
 
 const ADDRESS_KINDS = ['core', 'platform', 'shielded'] as const;
-const NETWORKS = ['testnet', 'mainnet'] as const;
 
 export function ProfilesScreen() {
   const { managerId, walletId, identityId } = useSession();

@@ -99,7 +99,17 @@ runs:
 
     - name: Start local network
       shell: bash
-      run: yarn start
+      # The wait for ready nodes never gives up, and a job that hits its own
+      # time limit is cancelled without printing the node logs. Fail first.
+      # A slow but healthy start takes about 6 minutes.
+      run: |
+        timeout --kill-after=30s 8m yarn start || {
+          status=$?
+          if (( status == 124 || status == 137 )); then
+            echo "::error::The local network was not ready after 8 minutes; see the Docker logs"
+          fi
+          exit "$status"
+        }
       env:
         DEBUG: 1
 

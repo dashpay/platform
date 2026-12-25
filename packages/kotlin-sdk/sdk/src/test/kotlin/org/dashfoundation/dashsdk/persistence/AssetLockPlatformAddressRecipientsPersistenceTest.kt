@@ -158,23 +158,23 @@ class AssetLockPlatformAddressRecipientsPersistenceTest {
     }
 
     /**
-     * A version 26 store, built from its exported schema, opens at version 27
+     * A version 27 store, built from its exported schema, opens at version 28
      * with its locks as they were, none of them recording recipients, and
      * under the same triggers a new store has. Room checks the migrated
-     * schema against version 27 when it opens. `DashDatabaseMigrationTest`
+     * schema against version 28 when it opens. `DashDatabaseMigrationTest`
      * covers the same step on a device.
      */
     @Test
-    fun shouldKeepTheLocksOfAVersion26StoreAndRecordNoRecipientsForThem() = runTest {
+    fun shouldKeepTheLocksOfAVersion27StoreAndRecordNoRecipientsForThem() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val file = File.createTempFile("version26", ".db").also { it.delete() }
+        val file = File.createTempFile("version27", ".db").also { it.delete() }
         val op = outpoint(20)
         val hex = encodeOutPointHex(op)
         val identity = ByteArray(32) { 0x0C }
         try {
             SQLiteDatabase.openOrCreateDatabase(file, null).use { old ->
                 val schema = JSONObject(
-                    File("schemas/${DashDatabase::class.java.name}/26.json").readText(),
+                    File("schemas/${DashDatabase::class.java.name}/27.json").readText(),
                 ).getJSONObject("database")
                 val entities = schema.getJSONArray("entities")
                 for (i in 0 until entities.length()) {
@@ -193,16 +193,16 @@ class AssetLockPlatformAddressRecipientsPersistenceTest {
                         "createdAt, updatedAt) VALUES (?, ?, x'0102', 4, 0, 3, 100000, 1, ?, 5, 6)",
                     arrayOf(hex, walletId, identity),
                 )
-                old.version = 26
+                old.version = 27
             }
 
             val migrated = Room.databaseBuilder(context, DashDatabase::class.java, file.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(DashDatabase.MIGRATION_26_27)
+                .addMigrations(DashDatabase.MIGRATION_27_28)
                 .build()
             try {
                 val lock = requireNotNull(migrated.assetLockDao().getByOutPointHex(hex))
-                assertEquals(27, migrated.openHelper.readableDatabase.version)
+                assertEquals(28, migrated.openHelper.readableDatabase.version)
                 assertArrayEquals(walletId, lock.walletId)
                 assertArrayEquals(byteArrayOf(1, 2), lock.transactionBytes)
                 assertEquals(

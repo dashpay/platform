@@ -43,8 +43,8 @@ registerEmitter((handler) => NativeDashSdkSync.onEvent(handler));
 
 /**
  * Options for {@link startSpv}: `PlatformSpvStartConfig` on iOS, the
- * arguments of `startSpv` on Android. The manager's network is used; devnet
- * settings are left out, as this version supports mainnet and testnet only.
+ * arguments of `startSpv` on Android. The manager's network is used, and on a
+ * devnet the name the manager was opened with.
  *
  * On iOS a string here that contains a NUL character is refused with a
  * `bridge` error: the Swift SDK passes these to Rust as C strings, which end
@@ -58,11 +58,17 @@ export interface StartSpvConfig {
    * `<filesDir>/spv/<network>` on Android.
    */
   dataDir: string;
-  /** `host:port` peers to connect to. Empty: the network's own seeds. */
+  /**
+   * `host:port` peers to connect to. Empty: the network's own seeds. A devnet
+   * has none, so there the active masternodes its quorum service lists are
+   * used, and the call rejects with a `bridge` error when it lists none, or
+   * when {@link stopSpv} is called while they are looked up.
+   */
   peers: string[];
   /**
    * Whether to connect to `peers` only. Both reference apps pass `true`
-   * exactly when `peers` is not empty.
+   * exactly when `peers` is not empty. `true` with no peers connects to
+   * nothing, on a devnet too.
    */
   restrictToConfiguredPeers: boolean;
   /** The user agent the client announces. Omitted: the SDK's own. */
