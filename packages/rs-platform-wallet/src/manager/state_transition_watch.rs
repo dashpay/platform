@@ -833,6 +833,7 @@ impl StateTransitionWatch {
             // It is polled only while a match is held: without this, the first one held after a
             // quiet hour would make up for an hour of missed ticks.
             held_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+            let mut interrupted = false;
             loop {
                 tokio::select! {
                     biased;
@@ -858,7 +859,11 @@ impl StateTransitionWatch {
                     }
                     event = subscription.next() => match event {
                         Ok(SubscriptionEvent::StateTransition(event)) => {
-                            self.set_streamed(&covered, profiles_from);
+                            // A lagging node can replay a match below the checkpoint
+                            // while the subscription still needs polling.
+                            if !interrupted {
+                                self.set_streamed(&covered, profiles_from);
+                            }
                             delay = FIRST_RESUBSCRIBE_DELAY;
                             // Acting on a match can wait for a wallet's lock. A shutdown does
                             // not wait for its holder: what the match would have marked is kept
@@ -870,10 +875,12 @@ impl StateTransitionWatch {
                             }
                         }
                         Ok(SubscriptionEvent::Checkpoint { .. } | SubscriptionEvent::Resumed) => {
+                            interrupted = false;
                             self.set_streamed(&covered, profiles_from);
                             delay = FIRST_RESUBSCRIBE_DELAY;
                         }
                         Ok(SubscriptionEvent::Interrupted) => {
+                            interrupted = true;
                             tracing::debug!("state transition stream interrupted; polling");
                             self.stop_streaming();
                         }

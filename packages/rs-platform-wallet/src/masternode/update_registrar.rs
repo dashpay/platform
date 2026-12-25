@@ -78,10 +78,7 @@ pub async fn prepare_masternode_update_registrar<S: TransactionSigner + ?Sized +
     owner: OwnerSecret,
     signer: &S,
 ) -> WalletResult<SignedCoreTransaction> {
-    let summaries = spv
-        .current_masternode_list_summaries()
-        .await
-        .ok_or(PlatformWalletError::MasternodeListUnavailable)?;
+    let summaries = spv.current_masternode_list().await?.summaries;
 
     let registration_tx = fetch_registration_transaction(wallet, &params.pro_tx_hash).await?;
     let registration = registration_payload(&registration_tx)?.clone();

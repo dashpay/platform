@@ -6,11 +6,12 @@ use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, Docume
 use dpp::data_contract::document_type::property_constraints::referenced_fields;
 use dpp::data_contract::document_type::reference_lookup::owner_can_change;
 use dpp::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentReferenceKind, PropertyReference, ReferenceCombinator,
-    ReferenceHolder,
+    DocumentPropertyReferenceTarget, DocumentReferenceKind, KeyReferenceIdentityProperty,
+    PropertyReference, ReferenceCombinator, ReferenceHolder,
 };
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
+use dpp::identity::KeyID;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
 use dpp::platform_value::{Identifier, Value};
 use dpp::version::PlatformVersion;
@@ -27,9 +28,9 @@ use super::super::super::v2::{
 };
 use crate::error::Error;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
-use crate::execution::types::execution_operation::ValidationOperation;
+use crate::execution::types::execution_operation::{RetrieveIdentityInfo, ValidationOperation};
 
-/// Prices the document reads that a create or replace may make from its submitted values.
+/// Prices reference reads on creates and replaces from their submitted values.
 /// Only check tx calls this generation. Blocks validate references and bill the reads directly.
 pub(in super::super) fn reference_lookup_reservation_v0(
     action: &StateTransitionAction,
@@ -49,7 +50,7 @@ pub(in super::super) fn reference_lookup_reservation_v0(
         FeeResult::new_from_processing_fee(query_allowance),
     );
     let mut reservation = CheckTxReservation::default();
-    let mut foreign_contract_fee = None;
+    let mut contract_fetch_fee = None;
     for transition in batch.transitions() {
         let (base, data, replace) = match transition {
             BatchedTransitionAction::DocumentAction(DocumentTransitionAction::CreateAction(
@@ -80,15 +81,39 @@ pub(in super::super) fn reference_lookup_reservation_v0(
         let mut documents_by_id = BTreeSet::new();
         let mut foreign_contracts = BTreeSet::new();
         let mut immutable_clear_contract_reads = 0;
+        // Unlike the contract of a referenced document, a referenced contract is read again by
+        // every value that names it, the declaring contract included.
+        let mut referenced_contract_reads = 0;
         // The delete of a document this create consumes is priced once per consumed type.
         let mut consumed_delete_fees: BTreeMap<&str, Credits> = BTreeMap::new();
         for (holder, reference) in document_type.reference_declarations() {
             let (target, on_elements, reads_an_identifier) = match reference {
-                PropertyReference::KeyId(_) => continue,
+                PropertyReference::KeyId(reference) => {
+                    if key_id_reference_reads_a_key(
+                        holder.path(),
+                        &reference.identity_property,
+                        data,
+                        creator_id,
+                        changed_fields,
+                    ) {
+                        reservation
+                            .billed
+                            .push(ValidationOperation::RetrieveIdentity(
+                                RetrieveIdentityInfo::one_key(),
+                            ));
+                    }
+                    continue;
+                }
                 PropertyReference::Value(target) => (target, false, true),
                 PropertyReference::Elements { target, .. } => (target, true, true),
                 PropertyReference::Revealed(target) => (target, false, false),
             };
+            // A sole identity target needs no read for the owner or creator.
+            if !matches!(holder, ReferenceHolder::Property(_))
+                && matches!(target, DocumentPropertyReferenceTarget::Identity)
+            {
+                continue;
+            }
             let path = holder.path();
             // The immutable-field check reads the removed target before ordinary reference
             // validation, using a separate document and contract fetch.
@@ -153,7 +178,65 @@ pub(in super::super) fn reference_lookup_reservation_v0(
             if values == 0 {
                 continue;
             }
+            // A block decodes each identifier before reading the referenced entity.
+            let identifiers = referenced_document_ids(
+                holder,
+                data,
+                element_ids.as_ref(),
+                None,
+                owner_id,
+                creator_id,
+            )
+            .len();
             for (leaf, leaf_when_held) in leaves_as_the_write_holds(target) {
+                match leaf {
+                    DocumentPropertyReferenceTarget::Identity => {
+                        let reads = std::iter::repeat_n(
+                            ValidationOperation::RetrieveIdentity(
+                                RetrieveIdentityInfo::only_revision(),
+                            ),
+                            identifiers,
+                        );
+                        if leaf_when_held.checked {
+                            reservation.billed.extend(reads);
+                        } else {
+                            reservation.bounds.extend(reads);
+                        }
+                        continue;
+                    }
+                    DocumentPropertyReferenceTarget::IdentityPublicKey {
+                        key_id_property, ..
+                    } => {
+                        if holds_a_key_id(data, key_id_property) {
+                            reservation.billed.extend(std::iter::repeat_n(
+                                ValidationOperation::RetrieveIdentity(
+                                    RetrieveIdentityInfo::one_key(),
+                                ),
+                                identifiers,
+                            ));
+                        }
+                        continue;
+                    }
+                    DocumentPropertyReferenceTarget::Contract { .. } => {
+                        referenced_contract_reads += identifiers;
+                        continue;
+                    }
+                    DocumentPropertyReferenceTarget::Token => {
+                        reservation
+                            .bounds
+                            .extend(std::iter::repeat_n(query_bound.clone(), identifiers));
+                        continue;
+                    }
+                    DocumentPropertyReferenceTarget::PermanentDocument { .. }
+                    | DocumentPropertyReferenceTarget::PermanentDocumentLookup { .. }
+                    | DocumentPropertyReferenceTarget::DeletableDocument { .. }
+                    | DocumentPropertyReferenceTarget::DeletableDocumentLookup { .. }
+                    | DocumentPropertyReferenceTarget::ModeratedDocument { .. }
+                    | DocumentPropertyReferenceTarget::ListElement(_)
+                    | DocumentPropertyReferenceTarget::DynamicDocument(_)
+                    | DocumentPropertyReferenceTarget::AnyOf(_)
+                    | DocumentPropertyReferenceTarget::AllOf(_) => {}
+                }
                 let Some((declaration, lookup)) = leaf
                     .as_any_document_reference()
                     .and_then(|declaration| Some((declaration, declaration.lookup?)))
@@ -161,17 +244,6 @@ pub(in super::super) fn reference_lookup_reservation_v0(
                     let Some((target_contract, target_type, list_id_path, may_read_removal)) =
                         resolve_by_id_target(leaf, data, contract.id())
                     else {
-                        if matches!(leaf, DocumentPropertyReferenceTarget::Contract { .. }) {
-                            let ids = referenced_document_ids(
-                                holder,
-                                data,
-                                element_ids.as_ref(),
-                                None,
-                                owner_id,
-                                creator_id,
-                            );
-                            foreign_contracts.extend(ids.into_iter().map(Identifier::from));
-                        }
                         continue;
                     };
                     // The block resolves the foreign contract before reading a list
@@ -280,9 +352,10 @@ pub(in super::super) fn reference_lookup_reservation_v0(
             }
         }
         foreign_contracts.remove(&contract.id());
-        let contract_reads = foreign_contracts.len() + immutable_clear_contract_reads;
+        let contract_reads =
+            foreign_contracts.len() + immutable_clear_contract_reads + referenced_contract_reads;
         if contract_reads > 0 {
-            let fee = match foreign_contract_fee {
+            let fee = match contract_fetch_fee {
                 Some(fee) => fee,
                 None => {
                     let fee = drive
@@ -291,7 +364,7 @@ pub(in super::super) fn reference_lookup_reservation_v0(
                             platform_version,
                         )?
                         .processing_fee;
-                    foreign_contract_fee = Some(fee);
+                    contract_fetch_fee = Some(fee);
                     fee
                 }
             };
@@ -304,6 +377,38 @@ pub(in super::super) fn reference_lookup_reservation_v0(
         }
     }
     Ok(reservation)
+}
+
+/// Whether the write holds a key id at `path`.
+fn holds_a_key_id(data: &BTreeMap<String, Value>, path: &str) -> bool {
+    matches!(
+        data.get_optional_integer_at_path::<KeyID>(path),
+        Ok(Some(_))
+    )
+}
+
+/// A key read requires both the key id and the identity. Replaces check the owner's key
+/// every time because ownership can change independently of the document properties.
+/// Other keys are checked again only when the key id or its identity changes.
+fn key_id_reference_reads_a_key(
+    path: &str,
+    identity_property: &KeyReferenceIdentityProperty,
+    data: &BTreeMap<String, Value>,
+    creator_id: Option<Identifier>,
+    changed_fields: Option<&BTreeSet<String>>,
+) -> bool {
+    let changed = |path: &str| changed_fields.is_none_or(|changed| is_changed_field(changed, path));
+    let checked = match identity_property {
+        KeyReferenceIdentityProperty::OwnerId => true,
+        KeyReferenceIdentityProperty::CreatorId => creator_id.is_some() && changed(path),
+        KeyReferenceIdentityProperty::Property(identity_path) => {
+            matches!(
+                data.get_optional_identifier_at_path(identity_path),
+                Ok(Some(_))
+            ) && (changed(path) || changed(identity_path))
+        }
+    };
+    checked && holds_a_key_id(data, path)
 }
 
 /// Resolves a by-id lookup's target from its declaration or the submitted document.
@@ -333,8 +438,8 @@ fn resolve_by_id_target<'a>(
     Some((target_contract, target_type, None, may_read_removal))
 }
 
-/// The primary keys a leaf can read. A list membership reference reads the document named
-/// by its agreement's `$id` property. For a replace, the owner and creator are the identities
+/// The identifiers a reference leaf can read. A list membership reference takes the document
+/// id from its agreement's `$id` property. For a replace, the owner and creator are the identities
 /// established by the transformer from the stored document.
 fn referenced_document_ids(
     holder: ReferenceHolder<'_>,
@@ -434,6 +539,23 @@ fn leaves_as_the_write_holds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_reserve_a_creator_key_only_with_a_known_creator() {
+        let data = BTreeMap::from([("keyId".to_owned(), Value::U32(0))]);
+        let changed = BTreeSet::from(["keyId".to_owned()]);
+        let reads_key = |creator| {
+            key_id_reference_reads_a_key(
+                "keyId",
+                &KeyReferenceIdentityProperty::CreatorId,
+                &data,
+                creator,
+                Some(&changed),
+            )
+        };
+        assert!(!reads_key(None));
+        assert!(reads_key(Some(Identifier::from([1; 32]))));
+    }
 
     #[test]
     fn should_keep_distinct_owner_and_creator_keys_for_document_reads() {
