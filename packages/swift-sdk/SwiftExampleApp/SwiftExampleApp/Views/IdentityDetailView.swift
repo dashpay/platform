@@ -1301,6 +1301,22 @@ struct DashPayProfileEditorView: View {
             || publicMessage.count > Self.publicMessageLimit
     }
 
+    /// Whether Create has nothing to publish: Platform takes no profile
+    /// without a field, and the SDK refuses one before signing.
+    private var isEmptyCreate: Bool {
+        isCreating && !Self.hasContent(
+            texts: [displayName, publicMessage, avatarUrl],
+            setsPaymentAddress: paymentAddresses.setsAddress
+        )
+    }
+
+    /// Whether a new profile with these fields has any. A text counts as
+    /// `save()` sends it, without surrounding whitespace.
+    static func hasContent(texts: [String], setsPaymentAddress: Bool) -> Bool {
+        setsPaymentAddress
+            || texts.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
     var body: some View {
         NavigationView {
             Form {
@@ -1381,7 +1397,10 @@ struct DashPayProfileEditorView: View {
                         ProgressView()
                     } else {
                         Button(isCreating ? "Create" : "Save") { save() }
-                            .disabled(overLimit || paymentAddresses.hasIncompleteSet || heldMessage != nil)
+                            .disabled(
+                                overLimit || isEmptyCreate || paymentAddresses.hasIncompleteSet
+                                    || heldMessage != nil
+                            )
                             .accessibilityIdentifier("dashpay.profile.save")
                     }
                 }
