@@ -122,8 +122,8 @@ enum AskedBack {
         /// The nonce Platform stores, as it was read.
         stored: Option<IdentityNonce>,
     },
-    /// None waits for a transition, or Platform could not be read: the usual
-    /// path runs as if nothing had been asked back.
+    /// None waits for a transition: the usual path runs as if nothing had
+    /// been asked back.
     NotAsked,
 }
 
@@ -368,10 +368,12 @@ impl NonceCache {
     /// Platform's nonce is read here, with the nonces below it that Platform
     /// has not seen, and what it no longer accepts is forgotten: a nonce that
     /// was used meanwhile, by the transition that held it or by another
-    /// client, is never signed again. A response from a node behind the
-    /// highest nonce the cache has seen Platform hold decides nothing: it
-    /// could show a nonce unused that the later state has used, so nothing is
-    /// handed out on it and nothing is forgotten.
+    /// client, is never signed again. A response from a node that is behind
+    /// decides nothing: one proved at a block below the highest this SDK has
+    /// taken an answer from ([`Sdk::last_seen_height`]), or showing a lower
+    /// nonce than the cache has seen Platform hold. It could show a nonce
+    /// unused that the later state has used, so nothing is handed out on it
+    /// and nothing is forgotten.
     ///
     /// The entry of the identity is reconciled with that read as with any
     /// other. When a nonce is handed out, it keeps the higher of its own and
@@ -395,22 +397,16 @@ impl NonceCache {
             return Ok(AskedBack::NotAsked);
         }
         // With the nonces below it that Platform has not seen, in its upper
-        // bits. A read that fails leaves the request for the next transition:
-        // this one takes a new nonce, from the cache when the cache can serve
-        // one, as it would have without the request.
-        let stored = match IdentityNonceFetcher::fetch_with_settings(
+        // bits. A read that fails fails the transition, as a failed read of a
+        // new nonce does, and leaves the request for the next one: nothing is
+        // read a second time.
+        let (stored, metadata) = IdentityNonceFetcher::fetch_with_metadata(
             sdk,
             identity_id,
-            settings.request_settings,
+            Some(settings.request_settings),
         )
-        .await
-        {
-            Ok(stored) => stored.map(|fetcher| fetcher.0),
-            Err(error) => {
-                tracing::debug!(identity_id = %identity_id, %error, "nonce cache: could not read whether a nonce asked back is still unused");
-                return Ok(AskedBack::NotAsked);
-            }
-        };
+        .await?;
+        let stored = stored.map(|fetcher| fetcher.0);
         let accepted = |nonce| match stored {
             Some(stored) => validate_identity_nonce_update(stored, nonce, identity_id).is_valid(),
             None => validate_new_identity_nonce(nonce, identity_id).is_valid(),
@@ -420,8 +416,10 @@ impl NonceCache {
         // Held until the entry holds the nonce, as a reservation holds it.
         let mut entries = self.identity_nonces.lock().await;
         let cached = entries.peek(&identity_id).copied();
-        let lagging =
-            cached.is_some_and(|entry| entry.last_fetched_platform_nonce > platform_nonce);
+        // Proved at a block below one this SDK already took an answer from, or
+        // showing a lower nonce than Platform was seen to hold.
+        let lagging = metadata.height < sdk.last_seen_height()
+            || cached.is_some_and(|entry| entry.last_fetched_platform_nonce > platform_nonce);
         let reservation_id = next_reservation_id();
         let nonce = if lagging {
             None
@@ -2031,6 +2029,47 @@ mod nonce_cache_tests {
         assert_eq!(next_identity_nonce(&sdk, identity_id).await, 12);
         assert_eq!(sdk.nonce_cache.asked_back().len(), 1);
         store_identity_nonce(&mut sdk, identity_id, 10 | not_seen(10, 6)).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+    }
+
+    /// The same for a node one block behind that shows the same nonce as
+    /// Platform's highest: which lower nonces it has not seen is the older
+    /// state's word, and the later state may have used the one asked back.
+    #[tokio::test]
+    async fn should_not_hand_out_a_nonce_asked_back_on_a_read_proved_at_an_older_block() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(10 | not_seen(10, 6)).await;
+        sdk.mock().set_response_height(100);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 11);
+        assert_eq!(sdk.last_seen_height(), 100);
+        sdk.mock()
+            .set_response_height_for::<IdentityNonceFetcher, _>(identity_id, 99);
+
+        sdk.reuse_identity_nonce(identity_id, 6);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 12);
+        assert_eq!(sdk.nonce_cache.asked_back().len(), 1);
+        sdk.mock()
+            .set_response_height_for::<IdentityNonceFetcher, _>(identity_id, 100);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+    }
+
+    /// A read that fails fails the transition and keeps the request: the next
+    /// transition is handed the nonce asked back.
+    #[tokio::test]
+    async fn should_keep_a_nonce_asked_back_when_platform_cannot_be_read() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(4 | not_seen(4, 1)).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+        sdk.reuse_identity_nonce(identity_id, 1);
+        sdk.mock()
+            .remove_fetch_expectation::<IdentityNonceFetcher, _>(identity_id)
+            .await;
+
+        sdk.get_identity_nonce(identity_id, true, None)
+            .await
+            .expect_err("no node answers the nonce read");
+
+        store_identity_nonce(&mut sdk, identity_id, 4 | not_seen(4, 1)).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 1);
         assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
     }
 
