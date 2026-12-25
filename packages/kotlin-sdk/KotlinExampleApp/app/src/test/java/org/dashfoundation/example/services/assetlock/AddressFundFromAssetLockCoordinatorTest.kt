@@ -443,7 +443,7 @@ class AddressFundFromAssetLockCoordinatorTest {
         val refund = coordinator.refundRecordedPayment(walletA, lock) { refunds++; throw held }
         advanceUntilIdle()
         assertEquals(FundingPurpose.Refund, refund.purpose)
-        assertEquals("Money not returned", (refund.phase.value as Phase.Failed).title)
+        assertEquals("Nothing was sent", (refund.phase.value as Phase.Failed).title)
         coordinator.completeRecordedPayment(walletA, lock) { paid++ }
         advanceUntilIdle()
         assertEquals("the unknown payment is not sent again", 1, paid)
@@ -458,6 +458,126 @@ class AddressFundFromAssetLockCoordinatorTest {
         assertEquals(Phase.Completed(null), refund.phase.value)
     }
 
+    private val used = DashSdkError.fromNative(
+        DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 24, "used", 0, 0, 2, false, null),
+    )
+    private val notStarted = RefundNotStartedException("no mnemonic")
+
+    /**
+     * An attempt of either kind that may have gone through is not settled by a
+     * later refund that sent nothing: the payment stays blocked and the entry
+     * stays listed.
+     */
+    @Test
+    fun `a refund that sent nothing does not settle an unknown attempt before it`() = runTest {
+        val coordinator = coordinator()
+        val lock = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
+        val unknown = walletError(delivery = 2, retryable = false)
+        val held = walletError(delivery = 3, retryable = false, held = heldRaw)
+        for ((index, paymentFirst) in listOf(true, false).withIndex()) {
+            val wallet = ByteArray(32) { index.toByte() }
+            if (paymentFirst) {
+                coordinator.completeRecordedPayment(wallet, lock) { throw unknown }
+            } else {
+                coordinator.refundRecordedPayment(wallet, lock) { throw unknown }
+            }
+            advanceUntilIdle()
+            for (sentNothing in listOf(notStarted, held, notStarted)) {
+                val refund = coordinator.refundRecordedPayment(wallet, lock) { throw sentNothing }
+                advanceUntilIdle()
+                assertEquals("Nothing was sent", (refund.phase.value as Phase.Failed).title)
+                assertFalse(refund.isRefundDismissible)
+                assertFalse(coordinator.dismissRefund(refund))
+                assertSame(refund, coordinator.recordedPayment(wallet, lock.outPointHex))
+
+                var paid = false
+                assertSame(refund, coordinator.completeRecordedPayment(wallet, lock) { paid = true })
+                advanceUntilIdle()
+                assertFalse("payment first: $paymentFirst, after $sentNothing", paid)
+            }
+        }
+    }
+
+    /** Try Again asks for the very same refund, in the same slot, until it is done. */
+    @Test
+    fun `a failed refund runs again as it was`() = runTest {
+        val coordinator = coordinator()
+        val lock = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
+        val outcomes = ArrayDeque(listOf(notStarted, walletError(delivery = 2, retryable = false), used, null))
+        val finish = CompletableDeferred<Unit>()
+        var runs = 0
+        val refund = coordinator.refundRecordedPayment(walletA, lock) {
+            runs++
+            outcomes.removeFirst()?.let { throw it }
+            finish.await()
+        }
+        repeat(3) {
+            advanceUntilIdle()
+            assertTrue(refund.phase.value is Phase.Failed)
+            assertTrue(coordinator.retryRefund(refund))
+            assertEquals(Phase.InFlight, refund.phase.value)
+        }
+        runCurrent()
+        assertEquals(4, runs)
+        assertFalse("already running", coordinator.retryRefund(refund))
+        assertFalse("nor cleared while it runs", coordinator.dismissRefund(refund))
+        finish.complete(Unit)
+        runCurrent()
+        assertEquals(Phase.Completed(null), refund.phase.value)
+        assertFalse(coordinator.retryRefund(refund))
+        advanceUntilIdle()
+        assertNull("a retry that succeeds is swept too", coordinator.recordedPayment(walletA, lock.outPointHex))
+    }
+
+    @Test
+    fun `dismiss clears a failed refund that sent nothing and frees the slot`() = runTest {
+        val coordinator = coordinator()
+        val lock = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
+        val refund = coordinator.refundRecordedPayment(walletA, lock) { throw notStarted }
+        advanceUntilIdle()
+        assertTrue(coordinator.dismissRefund(refund))
+        assertNull(coordinator.recordedPayment(walletA, lock.outPointHex))
+
+        val next = coordinator.refundRecordedPayment(walletA, lock) { throw notStarted }
+        advanceUntilIdle()
+        assertTrue(next !== refund)
+        assertFalse("a stale screen touches nothing", coordinator.dismissRefund(refund))
+        assertFalse(coordinator.retryRefund(refund))
+        assertSame(next, coordinator.recordedPayment(walletA, lock.outPointHex))
+
+        val payment = coordinator.completeRecordedPayment(walletB, lock) { throw notStarted }
+        advanceUntilIdle()
+        assertFalse("a payment has its own rules", coordinator.dismissRefund(payment))
+        assertFalse(coordinator.retryRefund(payment))
+    }
+
+    /**
+     * The report that a lock is used lets the entry be cleared, also after an
+     * unknown attempt, but it proves nothing: the payment stays blocked while
+     * the entry exists, and a later unknown attempt keeps the entry again.
+     */
+    @Test
+    fun `a lock reported as used can be cleared but not paid`() = runTest {
+        val coordinator = coordinator()
+        val lock = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
+        val unknown = walletError(delivery = 2, retryable = false)
+        var paid = false
+        fun attempt(error: Throwable): AddressFundFromAssetLockController {
+            val refund = coordinator.refundRecordedPayment(walletA, lock) { throw error }
+            advanceUntilIdle()
+            assertSame(refund, coordinator.completeRecordedPayment(walletA, lock) { paid = true })
+            advanceUntilIdle()
+            assertFalse("after $error", paid)
+            return refund
+        }
+        assertFalse(attempt(unknown).isRefundDismissible)
+        assertTrue(attempt(used).isRefundDismissible)
+        assertTrue("nothing newer is unknown", attempt(notStarted).isRefundDismissible)
+        assertFalse(attempt(unknown).isRefundDismissible)
+        assertTrue(coordinator.dismissRefund(attempt(used)))
+        assertNull(coordinator.recordedPayment(walletA, lock.outPointHex))
+    }
+
     /** A refund refused because the payment can still be made leaves the payment available. */
     @Test
     fun `a payment runs after a refund that sent nothing`() = runTest {
@@ -465,7 +585,7 @@ class AddressFundFromAssetLockCoordinatorTest {
         val lock = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
         for ((index, error) in listOf(
             walletError(delivery = 3, retryable = false, held = heldRaw),
-            RefundNotStartedException(IllegalStateException("no mnemonic")),
+            RefundNotStartedException("no mnemonic"),
         ).withIndex()) {
             val wallet = ByteArray(32) { index.toByte() }
             var paid = 0

@@ -21,6 +21,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -309,18 +310,50 @@ fun AddressFundProgressScreen(route: AddressFundProgress, navController: NavHost
                     // the user confirmed the original payment in the history;
                     // a held lock stays on the resume path (← Swift), and a
                     // refund simply runs again.
-                    if (purpose != FundingPurpose.Refund) ReleasePaymentHoldButton(p.failure, testTagPrefix = "addressFundProgress") {
-                        if (recordedLock != null) {
-                            coordinator.releaseRecordedPayment(walletId, recordedLock)
-                        } else {
-                            coordinator.release(walletId, route.platformAccountIndex, recipientHash)
+                    if (purpose == FundingPurpose.Refund) {
+                        RefundFailedActions(
+                            isDismissible = controller.isRefundDismissible,
+                            onRetry = { coordinator.retryRefund(controller) },
+                            onDismiss = { if (coordinator.dismissRefund(controller)) navController.popBackStack() },
+                        )
+                    } else {
+                        ReleasePaymentHoldButton(p.failure, testTagPrefix = "addressFundProgress") {
+                            if (recordedLock != null) {
+                                coordinator.releaseRecordedPayment(walletId, recordedLock)
+                            } else {
+                                coordinator.release(walletId, route.platformAccountIndex, recipientHash)
+                            }
+                            navController.popBackStack()
                         }
-                        navController.popBackStack()
                     }
                 }
                 else -> Unit
             }
         }
+    }
+}
+
+/**
+ * What the user can do after a failed refund: run it again, always, and clear
+ * the entry when no attempt may have gone through. ← Swift `refundFailedSection`.
+ */
+@Composable
+internal fun RefundFailedActions(isDismissible: Boolean, onRetry: () -> Unit, onDismiss: () -> Unit) {
+    Button(
+        onClick = onRetry,
+        modifier = Modifier.fillMaxWidth().testTag("addressFundProgress.refund.retry"),
+    ) { Text("Try Again") }
+    if (isDismissible) {
+        OutlinedButton(
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth().testTag("addressFundProgress.refund.dismiss"),
+        ) { Text("Dismiss") }
+        Text(
+            "Dismiss clears this entry only. The asset lock stays listed under Pending Platform Top Ups " +
+                "while it may still hold the money.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

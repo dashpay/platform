@@ -300,41 +300,90 @@ class RecordedPayeesTest {
         }
     }
 
-    @Test
-    fun `a refund that never started says so`() = runTest {
-        var refunded = false
+    private fun walletError(code: Int, delivery: Int, detail: String = "why") = DashSdkError.fromNative(
+        DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, detail, 0, 0, delivery, false, null),
+    )
+
+    /** The outcome of a refund whose addresses could not be derived and that then ended with [refund]. */
+    private suspend fun afterFailedDerivation(refund: () -> Unit): Pair<Int, Throwable?> {
+        var refunds = 0
         val failure = runCatching {
             refundConfirmedPayment(
                 RefundConfirmation(outPointHex, loaded.payees), { 1L }, { error("no mnemonic") },
-            ) { refunded = true }
+            ) {
+                refunds++
+                assertEquals(loaded.payees, it)
+                refund()
+            }
         }.exceptionOrNull()
-        assertTrue("$failure", failure is RefundNotStartedException)
-        assertFalse(refunded)
-        val shown = RefundFailure.of(failure!!)
-        assertEquals("Money not returned", shown.title)
-        assertTrue(shown.message, shown.message.endsWith("no mnemonic"))
+        return refunds to failure
+    }
+
+    /** A refund that went through but was not stored needs no address to be stored now. */
+    @Test
+    fun `a failed derivation does not stop a refund that succeeds`() = runTest {
+        assertEquals(1 to null, afterFailedDerivation { })
     }
 
     @Test
-    fun `a failed refund says whether the money came back`() {
-        fun error(code: Int, delivery: Int) = DashSdkError.fromNative(
-            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, "why", 0, 0, delivery, false, null),
-        )
-        // The used lock is said plainly under any delivery class.
-        for (delivery in 1..3) {
-            val used = RefundFailure.of(error(24, delivery))
-            assertEquals("Asset lock already used", used.title)
-            assertTrue(used.message, "may have been paid after all" in used.message)
-            assertFalse(used.message, "still holds it" in used.message)
+    fun `a failed derivation is the reason when the refund then sent nothing`() = runTest {
+        for (delivery in listOf(1, 3)) {
+            val (refunds, failure) = afterFailedDerivation { throw walletError(99, delivery) }
+            assertEquals(1, refunds)
+            assertTrue("$failure", failure is RefundNotStartedException)
+            val shown = RefundFailure.of(failure!!)
+            assertEquals("Nothing was sent", shown.title)
+            assertTrue(shown.message, shown.message.endsWith("of this wallet ready: no mnemonic"))
         }
-        assertEquals("not sent", "Money not returned", RefundFailure.of(error(99, 1)).title)
-        assertEquals("lock held", "Money not returned", RefundFailure.of(error(61, 3)).title)
-        for (unknown in listOf(error(99, 2), RuntimeException("unclassified"))) {
-            val shown = RefundFailure.of(unknown)
-            assertEquals("Refund not confirmed", shown.title)
-            assertTrue(shown.message, "You can try again" in shown.message)
-            assertFalse(shown.message, "do not send it again" in shown.message)
+    }
+
+    @Test
+    fun `a refund that may have been sent reports its own error after a failed derivation`() = runTest {
+        for (own in listOf(walletError(99, 2), walletError(99, 4), walletError(24, 2), IllegalStateException("closed"))) {
+            val (refunds, failure) = afterFailedDerivation { throw own }
+            assertEquals(1, refunds)
+            assertTrue("$failure", failure === own)
         }
+    }
+
+    @Test
+    fun `a cancelled derivation or refund propagates at once`() = runTest {
+        var refunds = 0
+        val derivation = runCatching {
+            refundConfirmedPayment(
+                RefundConfirmation(outPointHex, loaded.payees), { 1L }, { throw CancellationException("gone") },
+            ) { refunds++ }
+        }.exceptionOrNull()
+        assertTrue("$derivation", derivation is CancellationException)
+        assertEquals("no refund after a cancelled derivation", 0, refunds)
+        assertTrue(afterFailedDerivation { throw CancellationException("gone") }.second is CancellationException)
+    }
+
+    /** An earlier attempt may have gone through, so no text says where the money is. */
+    @Test
+    fun `a failed refund speaks of its own attempt only`() {
+        val shown = listOf(
+            // Reported as used, whatever class came with it.
+            walletError(24, 1) to "Reported as already used",
+            walletError(24, 2) to "Reported as already used",
+            walletError(24, 3) to "Reported as already used",
+            walletError(99, 1) to "Nothing was sent",
+            walletError(61, 3) to "Nothing was sent",
+            RefundNotStartedException("The wallet is not loaded.") to "Nothing was sent",
+            walletError(99, 2) to "Refund not confirmed",
+            RuntimeException("unclassified") to "Refund not confirmed",
+        ).map { (error, title) ->
+            RefundFailure.of(error).also { assertEquals(error.toString(), title, it.title) }
+        }
+        for (failure in shown) {
+            assertTrue(failure.message, "You can try again" in failure.message)
+            assertFalse(failure.message, "still holds" in failure.message)
+            assertFalse(failure.message, "do not send it again" in failure.message)
+        }
+        val used = shown.first().message
+        assertTrue(used, used.startsWith("Platform reported this asset lock as already used."))
+        assertTrue(used, "payees may have been paid after all, or a refund may have gone through" in used)
+        assertTrue(used, "Post-Quantum Addresses" in used)
     }
 
     @Test

@@ -45,6 +45,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.AddressFundProgress
 import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController
 import org.dashfoundation.example.services.assetlock.FundingPurpose
+import org.dashfoundation.example.services.assetlock.RefundNotStartedException
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.SubmitButton
@@ -390,17 +391,22 @@ fun FundFromAssetLockScreen(
                     if (offersRefund) {
                         val confirmation = refundConfirmation ?: return@SubmitButton
                         container.addressFundCoordinator.refundRecordedPayment(walletId, lock) {
+                            // Looked up on every run: Try Again can come after
+                            // the manager was replaced.
+                            val loaded = container.walletManagerStore.activeManager.value
+                            val own = loaded?.wallet(walletId)
+                                ?: throw RefundNotStartedException("The wallet is not loaded.")
                             refundConfirmedPayment(
                                 confirmation,
-                                missingAddresses = { w.p2pqkhAddressesToDerive() },
-                                deriveAddresses = { w.deriveP2pqkhAddresses(mgr.mnemonicResolverHandle) },
+                                missingAddresses = { own.p2pqkhAddressesToDerive() },
+                                deriveAddresses = { own.deriveP2pqkhAddresses(loaded.mnemonicResolverHandle) },
                             ) { payees ->
-                                w.refundUnpayableExternalFunding(
+                                own.refundUnpayableExternalFunding(
                                     outPointTxid = txid,
                                     outPointVout = vout,
                                     confirmedRecipients = payees,
-                                    signerHandle = mgr.signerHandle,
-                                    coreSignerHandle = mgr.mnemonicResolverHandle,
+                                    signerHandle = loaded.signerHandle,
+                                    coreSignerHandle = loaded.mnemonicResolverHandle,
                                 )
                             }
                         }

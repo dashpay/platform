@@ -11,6 +11,7 @@
     "dpns_name_states",
     "invitations",
     "pending_contact_crypto",
+    "platform_p2pqkh_addresses",
     "private_contact_request_scan_state",
     "provider_transactions",
     "shielded_viewing_keys",
@@ -1923,6 +1924,7 @@
         "asset_lock_funding_indices",
         "asset_lock_platform_address_recipients",
         "atomic_changesets",
+        "platform_p2pqkh_addresses",
         "tracked_asset_locks",
         "wallet_restore"
       ],

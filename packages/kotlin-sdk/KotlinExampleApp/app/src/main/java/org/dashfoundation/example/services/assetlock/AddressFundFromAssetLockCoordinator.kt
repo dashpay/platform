@@ -161,10 +161,40 @@ class AddressFundFromAssetLockCoordinator(
                 now = now,
                 recordedLockOutPointHex = lock.outPointHex,
                 purpose = purpose,
-                heldPayment = (previous?.phase?.value as? AddressFundFromAssetLockController.Phase.Failed)
-                    ?.failure?.takeUnless { it.permitsRestart(lock) },
+                earlier = previous,
             )
         }
+
+    /**
+     * Run the failed refund of [controller] again in its slot, with the payees
+     * the user confirmed for it. Does nothing once another controller took the
+     * slot. Returns whether it started. ← Swift `retryRefund`.
+     */
+    fun retryRefund(controller: AddressFundFromAssetLockController): Boolean {
+        val key = ownSlot(controller) ?: return false
+        if (!controller.submitRefundAgain()) return false
+        scheduleRetentionSweep(key, controller)
+        return true
+    }
+
+    /**
+     * Drop the failed refund of [controller] when it may be cleared
+     * ([AddressFundFromAssetLockController.isRefundDismissible]). Its lock
+     * stays in the pending list, where the refund can be opened again. Returns
+     * whether it was dropped.
+     */
+    fun dismissRefund(controller: AddressFundFromAssetLockController): Boolean {
+        val key = ownSlot(controller) ?: return false
+        if (!controller.isRefundDismissible) return false
+        _controllers.update { it - key }
+        return true
+    }
+
+    /** The slot of the recorded lock [controller] still holds, or null. */
+    private fun ownSlot(controller: AddressFundFromAssetLockController): SlotKey? =
+        controller.recordedLockOutPointHex
+            ?.let { recordedKey(controller.walletId, it) }
+            ?.takeIf { _controllers.value[it] === controller }
 
     private fun start(
         key: SlotKey,
@@ -243,8 +273,9 @@ class AddressFundFromAssetLockCoordinator(
      * [release] for the payment recorded on the lock at [outPointHex]. The
      * lock stays in the pending list and can only be resumed to the same
      * recipients, so releasing the slot cannot pay twice. A failed refund is
-     * not released: it can run again as it is, and its slot is what still
-     * offers it when the refund went through but could not be stored.
+     * not released here but runs again ([retryRefund]) or is dismissed
+     * ([dismissRefund]): when it went through and could not be stored, only
+     * running it again stores it.
      */
     fun releaseRecordedPayment(walletId: ByteArray, outPointHex: String): Boolean =
         release(recordedKey(walletId, outPointHex))

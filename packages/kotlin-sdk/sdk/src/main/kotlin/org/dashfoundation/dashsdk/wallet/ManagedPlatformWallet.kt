@@ -1278,9 +1278,10 @@ class ManagedPlatformWallet internal constructor(
      * no recipients. The last is an owned funding or a payment tracked before
      * recipients were recorded: resume the latter to the list saved for it
      * with [resumeFundFromAssetLockExternal], and use
-     * [resumeFundFromAssetLock] only for a lock known to fund this wallet. A
-     * payment the network can no longer make is refused too: see
-     * [externalFundingIsUnpayable].
+     * [resumeFundFromAssetLock] only for a lock known to fund this wallet.
+     *
+     * A payment the network can no longer make will be refused, by the wallet
+     * or, once submitted, by Platform: see [externalFundingIsUnpayable].
      *
      * Cancellation as for [fundFromAssetLockToDestinations]: a payment that
      * completed after the caller was cancelled still returns its result.
@@ -1377,8 +1378,10 @@ class ManagedPlatformWallet internal constructor(
      * - the refusals of [resumeFundFromAssetLockToRecordedRecipients].
      *
      * [AssetLockAlreadyConsumed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockAlreadyConsumed]
-     * says that the lock is already used, as when the recipients were paid
-     * after all: nothing was credited twice.
+     * says that the lock was reported as already used, as when the recipients
+     * were paid after all: nothing was credited twice. A node's report is not
+     * a proof, so the wallet may keep the lock tracked and calling again is
+     * allowed.
      *
      * The refunded lock keeps its recorded recipients and ends at status 7
      * (Refunded), which a paid one never has. When the outcome is not known

@@ -71,12 +71,8 @@ class AddressFundFromAssetLockController(
     } else {
         FundingPurpose.OwnAddress
     },
-    /**
-     * For a refund: the failure of the payment it follows, when that payment
-     * may not run again. A failed refund keeps it, so trying a refund never
-     * unlocks a payment whose outcome is unknown.
-     */
-    private val heldPayment: PaymentFailure? = null,
+    /** The controller this one replaces in its slot, whose unsettled attempts it takes over. */
+    earlier: AddressFundFromAssetLockController? = null,
 ) {
     /**
      * Funding phase. Flow: [Idle] → [InFlight] (submit) →
@@ -105,7 +101,8 @@ class AddressFundFromAssetLockController(
          *
          * For a refund, [refund] holds what the user reads: the texts of a
          * payment would tell them not to try again. [failure] then only says
-         * what a payment of the same lock may do.
+         * what a payment of the same lock may do, and stays the one that
+         * blocks it when a later refund fails without sending anything.
          */
         data class Failed(val failure: PaymentFailure, val refund: RefundFailure? = null) : Phase {
             val title: String get() = refund?.title ?: failure.title
@@ -149,6 +146,29 @@ class AddressFundFromAssetLockController(
 
     private var task: Job? = null
 
+    /**
+     * The failure that keeps the payment of [recordedLockOutPointHex] from
+     * being sent, of any attempt in this slot. Only leaving the slot lifts it.
+     */
+    private var paymentHold: PaymentFailure? = earlier?.paymentHold
+
+    /**
+     * Whether an attempt of this slot, a payment or a refund, may have gone
+     * through. A later refund that sent nothing does not settle that; one the
+     * lock was reported as used for does. ← Swift `hasUnsettledAttempt`.
+     */
+    private var hasUnsettledAttempt: Boolean = earlier?.hasUnsettledAttempt ?: false
+
+    /** The last refund, kept so that it can run again with the payees the user confirmed for it. */
+    private var lastRefund: Pair<suspend () -> Long?, AssetLockBuiltOutPoint?>? = null
+
+    /**
+     * Whether a failed refund may be cleared from the pending list. Its lock
+     * stays listed, so the refund can be opened again. ← Swift `isDismissible`.
+     */
+    val isRefundDismissible: Boolean
+        get() = purpose == FundingPurpose.Refund && _phase.value is Phase.Failed && !hasUnsettledAttempt
+
     /** Composite id for stable list diffing — wallet hex + account + recipient hex, or the lock. */
     val slotRowId: String
         get() = walletId.toHex() + "-" +
@@ -170,18 +190,36 @@ class AddressFundFromAssetLockController(
         if (!_phase.value.permitsSubmit(resuming, purpose)) return
         _phase.value = Phase.InFlight
         lastSubmittedAt = now()
+        if (purpose == FundingPurpose.Refund) lastRefund = body to resuming
         task = scope.launch {
             try {
                 val newBalance = body()
                 _phase.value = Phase.Completed(newBalance)
             } catch (e: Throwable) {
-                _phase.value = if (purpose == FundingPurpose.Refund) {
-                    Phase.Failed(heldPayment ?: refundPaymentFailure(e), refund = RefundFailure.of(e))
-                } else {
-                    Phase.Failed(PaymentFailure.of(e))
-                }
+                _phase.value = failedPhase(e, resuming)
             }
         }
+    }
+
+    /** Run the failed refund again as it was. Returns whether it started. ← Swift `submitRefundAgain`. */
+    fun submitRefundAgain(): Boolean {
+        val (body, resuming) = lastRefund ?: return false
+        if (_phase.value !is Phase.Failed) return false
+        submit(body, resuming)
+        return true
+    }
+
+    private fun failedPhase(error: Throwable, resuming: AssetLockBuiltOutPoint?): Phase.Failed {
+        if (recordedLockOutPointHex == null) return Phase.Failed(PaymentFailure.of(error))
+        val isRefund = purpose == FundingPurpose.Refund
+        val failure = if (isRefund) refundPaymentFailure(error) else PaymentFailure.of(error)
+        if (paymentHold == null && !failure.permitsRestart(resuming)) paymentHold = failure
+        if (isRefund && error is DashSdkError.PlatformWallet.AssetLockAlreadyConsumed) {
+            hasUnsettledAttempt = false
+        } else if (failure.releasableAfterReconciliation) {
+            hasUnsettledAttempt = true
+        }
+        return Phase.Failed(paymentHold ?: failure, RefundFailure.of(error).takeIf { isRefund })
     }
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
@@ -200,45 +238,51 @@ class AddressFundFromAssetLockController(
 }
 
 /**
- * What had to be done before a refund failed, so the refund was never asked
- * for and nothing was sent.
+ * A refund that was not submitted because something it needs is missing.
+ * [message] says what; nothing was sent to Platform.
  */
-class RefundNotStartedException(cause: Throwable) : Exception(cause.message, cause)
+class RefundNotStartedException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-/** The class of [error] of a refund; one that never started sent nothing. */
-private fun refundPaymentFailure(error: Throwable): PaymentFailure =
-    if (error is RefundNotStartedException) {
-        PaymentFailure(PaymentRecovery.Wait, PaymentFailure.of(error.cause ?: error).detail)
-    } else {
-        PaymentFailure.of(error)
-    }
+/** What a failed refund allows a payment of the same lock to do. */
+private fun refundPaymentFailure(error: Throwable): PaymentFailure = when (error) {
+    is RefundNotStartedException -> PaymentFailure(PaymentRecovery.Wait, error.message.orEmpty())
+    // Reported as used, so a payment is not sent, whatever class came with it.
+    is DashSdkError.PlatformWallet.AssetLockAlreadyConsumed ->
+        PaymentFailure(PaymentRecovery.Reconcile, PaymentFailure.of(error).detail)
+    else -> PaymentFailure.of(error)
+}
 
-/** What the user reads after a failed refund of a payment to someone else. */
+/**
+ * What the user reads after a failed refund of a payment to someone else. It
+ * speaks of that attempt only: an earlier one may have gone through, so it
+ * never says where the money is.
+ */
 data class RefundFailure(val title: String, val message: String) {
     companion object {
         fun of(error: Throwable): RefundFailure {
             val failure = refundPaymentFailure(error)
             return when {
-                // The code alone says it, whatever delivery class came with it.
+                // A node's report, which nothing proves: the wallet may keep the lock.
                 error is DashSdkError.PlatformWallet.AssetLockAlreadyConsumed -> RefundFailure(
-                    "Asset lock already used",
-                    "Nothing was returned by this attempt: the asset lock is already used. The payees may " +
-                        "have been paid after all, or an earlier refund may have gone through. Nothing was " +
-                        "credited twice. ${failure.detail}",
+                    "Reported as already used",
+                    "Platform reported this asset lock as already used. The payees may have been paid after " +
+                        "all, or a refund may have gone through: Platform Balance → Post-Quantum Addresses shows " +
+                        "whether this wallet got the money. You can try again; the lock can be credited only " +
+                        "once. ${failure.detail}",
                 )
-                // Not sent, or refused while the lock still holds the value.
+                // Both classes say that nothing of this attempt reached Platform.
                 !failure.holdsSlot || failure.lockHeld -> RefundFailure(
-                    "Money not returned",
-                    "The money was not returned. The asset lock still holds it. $TRY_AGAIN ${failure.detail}",
+                    "Nothing was sent",
+                    "This attempt sent nothing to Platform, so it returned no money. You can try again. " +
+                        failure.detail,
                 )
                 else -> RefundFailure(
                     "Refund not confirmed",
-                    "It is not known whether the money was returned. $TRY_AGAIN That returns it, or shows " +
-                        "that the asset lock is already used. Nothing can be credited twice. ${failure.detail}",
+                    "It is not known whether the money was returned. You can try again: that returns it, or " +
+                        "ends with a report that the asset lock is already used. The lock can be credited " +
+                        "only once. ${failure.detail}",
                 )
             }
         }
-
-        private const val TRY_AGAIN = "You can try again: resume the lock under Pending Platform Top Ups."
     }
 }

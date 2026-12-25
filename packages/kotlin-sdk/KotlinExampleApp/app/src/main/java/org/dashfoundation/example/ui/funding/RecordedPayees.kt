@@ -14,6 +14,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
@@ -109,8 +111,8 @@ internal suspend fun checkRecordedPayment(
 /**
  * Whether the form offers to take the payment back instead of completing it:
  * once its payees are on screen, the lock is not used up and the wallet said
- * the payment can no longer be made. Without an answer the payment stays, as
- * Rust refuses an impossible one before sending anything.
+ * the payment can no longer be made. Without an answer the payment stays: an
+ * impossible one will be refused.
  *
  * A failed refund of this session ([purpose], [phase]) stays offered without
  * an answer too: when it went through but could not be stored, the check only
@@ -162,8 +164,12 @@ internal fun canSubmitRefund(
 /**
  * Take the payment back with [refund], given exactly the payees the user
  * confirmed. The refund goes to an unused post-quantum address, so the ones
- * the wallet is missing ([missingAddresses]) are derived first; a failure
- * there is a [RefundNotStartedException], as nothing was sent.
+ * the wallet is missing ([missingAddresses]) are derived first.
+ *
+ * A failure there does not stop the refund: the wallet may still hold an
+ * unused address, and a refund that went through but was not stored needs
+ * none to be stored now. Only when the refund then sent nothing is that
+ * failure the reason, as a [RefundNotStartedException].
  */
 internal suspend fun refundConfirmedPayment(
     confirmation: RefundConfirmation,
@@ -171,14 +177,24 @@ internal suspend fun refundConfirmedPayment(
     deriveAddresses: suspend () -> Unit,
     refund: suspend (List<PlatformAddressDestinationFunding>) -> Unit,
 ) {
-    try {
+    val unprepared = try {
         if (missingAddresses() > 0) deriveAddresses()
+        null
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        throw RefundNotStartedException(e)
+        e
     }
-    refund(confirmation.payees)
+    try {
+        refund(confirmation.payees)
+    } catch (e: DashSdkError) {
+        val sentNothing = e.delivery == PaymentDelivery.NOT_SENT || e.delivery == PaymentDelivery.LOCK_HELD
+        if (unprepared == null || !sentNothing) throw e
+        throw RefundNotStartedException(
+            "Could not get a post-quantum address of this wallet ready: ${PaymentFailure.of(unprepared).detail}",
+            unprepared,
+        )
+    }
 }
 
 /**
@@ -308,8 +324,8 @@ internal fun heldText(purpose: FundingPurpose?, phase: Phase?): String = when {
         "The money of this payment is being returned to this wallet. Open it under Pending Platform " +
             "Top Ups to see where it stands."
     else ->
-        "Taking this payment back was tried here and did not finish. The payment is not sent while its " +
-            "outcome is unknown."
+        "Taking this payment back was tried here and did not finish, so the payment is not sent. Open it " +
+            "under Pending Platform Top Ups to try again."
 }
 
 @Composable
