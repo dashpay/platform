@@ -233,7 +233,7 @@ impl E2eConfig {
             "core-rpc" => QuorumSource::CoreRpc,
             "trusted-http" => {
                 let devnet_name = value("DEVNET_NAME");
-                let url = value("QUORUMS_URL");
+                let url = value("QUORUMS_URL").map(|s| s.trim_end_matches('/').to_owned());
                 if let Some(url) = &url {
                     validate_url("QUORUMS_URL", url)?;
                 } else {
@@ -502,5 +502,18 @@ mod remote_tests {
         assert!(build_sdk(&cfg).is_ok());
         vars.insert("DAPI_CA_CERT", "nonexistent.pem");
         assert!(build_sdk(&load(&vars).unwrap()).is_err());
+    }
+
+    #[test]
+    fn should_trim_quorum_base_before_the_provider_appends_its_route() {
+        let cfg = load(&HashMap::from([
+            ("NETWORK", "testnet"),
+            ("QUORUMS_URL", "https://example.org/api///"),
+        ]))
+        .unwrap();
+        assert!(matches!(
+            cfg.quorum_source,
+            QuorumSource::TrustedHttp { url: Some(base), .. } if base == "https://example.org/api"
+        ));
     }
 }
