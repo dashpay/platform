@@ -188,6 +188,8 @@ where
     // has no key for. When the last of them names a quorum another node named too, the
     // request reports that the client's quorum source is behind, not a failed proof.
     let mut every_attempt_lacked_a_quorum_key = true;
+    // Whether the last attempt that reached a node named a quorum another node named too.
+    let mut last_quorum_shared = false;
 
     loop {
         let mut result = future_factory_fn(current_settings).await;
@@ -238,12 +240,17 @@ where
                         );
                         // Wrap the last meaningful error in NoAvailableAddresses, unless
                         // every attempt was spared, this one included: it reached no node,
-                        // rather than failing on the nodes it reached
-                        let inner = if every_attempt_spared
-                            && matches!(
-                                error.inner,
-                                Error::DapiClientError(DapiClientError::NoAvailableAddresses)
-                            ) {
+                        // rather than failing on the nodes it reached. The same when every
+                        // answer lacked a quorum key and the last one named a quorum another
+                        // node named too: the quorum source is behind, whatever banned the
+                        // other nodes.
+                        let reached_no_node = matches!(
+                            error.inner,
+                            Error::DapiClientError(DapiClientError::NoAvailableAddresses)
+                        );
+                        let inner = if (every_attempt_spared && reached_no_node)
+                            || (every_attempt_lacked_a_quorum_key && last_quorum_shared)
+                        {
                             prev_error.inner.into_exhausted_error()
                         } else {
                             Error::NoAvailableAddressesToRetry(Box::new(prev_error.inner))
@@ -265,6 +272,7 @@ where
                 // Transport failures before the attempt's answer do not change what the answer
                 // was, so they do not clear this.
                 every_attempt_lacked_a_quorum_key &= quorum_shared.is_some();
+                last_quorum_shared = quorum_shared == Some(true);
 
                 // Count requests sent in this attempt
                 let requests_sent = error.retries + 1;
@@ -1283,6 +1291,59 @@ mod quorum_without_key_tests {
 
         assert!(
             error.inner.is_quorum_source_unavailable(),
+            "{:?}",
+            error.inner
+        );
+    }
+
+    /// The request runs out of nodes after answers that named a quorum more than one node
+    /// names: other requests banned every node for something else meanwhile. It still
+    /// reports the quorum source, not a lack of nodes.
+    #[tokio::test]
+    async fn should_report_the_quorum_source_when_the_nodes_run_out() {
+        let list = nodes(3);
+        let answers = std::sync::atomic::AtomicUsize::new(0);
+        let answer = |_node: &rs_dapi_client::Address| {
+            // While the second node answers, with an answer that corroborates the first,
+            // other requests ban every node, the first one included.
+            if answers.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                for ban in list.ban_info() {
+                    let node: rs_dapi_client::Address = ban.uri.parse().expect("address");
+                    list.ban_with_reason(&node, Some("does not answer".to_string()));
+                }
+            }
+            Err(names_unlisted_quorum([0x5c; 32]))
+        };
+
+        let error = request_answered_with(&list, answer, FIVE_RETRIES)
+            .await
+            .expect_err("no answer can be verified yet");
+
+        assert_eq!(answers.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            error.inner.is_quorum_source_unavailable(),
+            "{:?}",
+            error.inner
+        );
+        assert!(!error.can_retry());
+    }
+
+    /// A lone node that names a quorum, then no node left: that node may have made the
+    /// quorum up, so the request ends with its failed proof, wrapped as before.
+    #[tokio::test]
+    async fn should_report_the_failed_proof_when_a_lone_node_runs_the_nodes_out() {
+        let list = nodes(1);
+
+        let error = request_answered_with(
+            &list,
+            |_node| Err(names_unlisted_quorum([0x5c; 32])),
+            FIVE_RETRIES,
+        )
+        .await
+        .expect_err("no answer verifies");
+
+        assert!(
+            matches!(&error.inner, Error::NoAvailableAddressesToRetry(inner) if matches!(**inner, Error::Proof(_))),
             "{:?}",
             error.inner
         );

@@ -449,6 +449,8 @@ impl Error {
     ///   ([`is_platform_quorum_type`]). Every honest node uses that type, so another type is
     ///   the node's own lie, such as a proof signed by a quorum of a lower threshold, however
     ///   many nodes send it;
+    /// * for a Core chain-locked height no Core block can have (above [`MAX_CORE_HEIGHT`]),
+    ///   which no source will ever give a key for;
     /// * for a source that gave no answer ([`ContextProviderError::QuorumSourceUnavailable`])
     ///   and for a provider that is not set up to give keys ([`ContextProviderError::Config`]),
     ///   which [`From<drive_proof_verifier::Error>`] turns into errors that are not `Proof`
@@ -463,10 +465,12 @@ impl Error {
             Self::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
                 quorum_type,
                 quorum_hash,
+                core_chain_locked_height,
                 ..
-            }) if PLATFORM_NETWORKS
-                .iter()
-                .any(|network| is_platform_quorum_type(*network, *quorum_type)) =>
+            }) if *core_chain_locked_height <= MAX_CORE_HEIGHT
+                && PLATFORM_NETWORKS
+                    .iter()
+                    .any(|network| is_platform_quorum_type(*network, *quorum_type)) =>
             {
                 let mut named = Vec::with_capacity(4 + quorum_hash.len());
                 named.extend_from_slice(&quorum_type.to_le_bytes());
@@ -532,6 +536,18 @@ impl Error {
     }
 }
 
+/// Every network, for the quorum types that sign Platform blocks on any of them.
+const PLATFORM_NETWORKS: [Network; 4] = [
+    Network::Mainnet,
+    Network::Testnet,
+    Network::Devnet,
+    Network::Regtest,
+];
+
+/// The highest height a Core block can have: Dash Core keeps block heights as signed 32-bit
+/// integers.
+const MAX_CORE_HEIGHT: u32 = i32::MAX as u32;
+
 /// A trusted source outage is not the responding node's fault. Preserve that
 /// attribution and quorum context. A missing context provider, or one configured so that
 /// it cannot serve a lookup the verifier makes (a quorum key, or a data contract or token
@@ -542,14 +558,6 @@ impl Error {
 /// is the request's to change ([`Error::InvalidRequest`]), and a verified document with
 /// properties the client's contract does not know means the contract has to be fetched again
 /// ([`Error::StaleDataContract`]); every other verifier failure stays `Proof`.
-/// Every network, for the quorum types that sign Platform blocks on any of them.
-const PLATFORM_NETWORKS: [Network; 4] = [
-    Network::Mainnet,
-    Network::Testnet,
-    Network::Devnet,
-    Network::Regtest,
-];
-
 impl From<drive_proof_verifier::Error> for Error {
     fn from(value: drive_proof_verifier::Error) -> Self {
         match value {
@@ -1082,6 +1090,30 @@ mod tests {
         assert!(other_type
             .quorum_without_key()
             .is_some_and(|other| other != named));
+
+        // A Core height no block can have is the node's own lie.
+        for core_chain_locked_height in [MAX_CORE_HEIGHT + 1, u32::MAX] {
+            let impossible = Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type: 107,
+                quorum_hash: [0x5c; 32],
+                core_chain_locked_height,
+                error: ContextProviderError::InvalidQuorum(
+                    "quorum type 107 at core height is not a Platform quorum".to_string(),
+                ),
+            });
+            assert_eq!(
+                impossible.quorum_without_key(),
+                None,
+                "{core_chain_locked_height}"
+            );
+        }
+        let highest = Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+            quorum_type: 107,
+            quorum_hash: [0x5c; 32],
+            core_chain_locked_height: MAX_CORE_HEIGHT,
+            error: ContextProviderError::InvalidQuorum("not listed".to_string()),
+        });
+        assert!(highest.quorum_without_key().is_some());
 
         // A type that signs Platform blocks on no network is the node's own lie.
         for quorum_type in [1, 2, 3, 5, 100, 255, u32::MAX] {
