@@ -19,19 +19,32 @@ enum PlatformRecipientInput {
     /// The storage bytes `text` names on `network`, or `nil` when it names no
     /// Platform address there.
     ///
-    /// Three forms are read: a bech32m address of any type (`dash1…` on
-    /// mainnet, `tdash1…` elsewhere), which Rust decodes; the storage bytes
-    /// in hex, which Rust judges; and the older bare 20-byte hash in hex (40
-    /// characters), which names a P2PKH address.
+    /// Two forms are read: a bech32m address of any type (`dash1…` on
+    /// mainnet, `tdash1…` elsewhere), which Rust decodes, and the older bare
+    /// 20-byte hash in hex (40 characters), which names a P2PKH address.
     static func storageBytes(from text: String, network: Network) -> Data? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let hash = hash20(fromHex: trimmed) {
             return p2pkhStorageBytes(hash: hash)
         }
+        return addressBytes(trimmed, network: network)
+    }
+
+    /// The storage bytes `text` names on `network`, given as a bech32m address
+    /// or as the storage bytes themselves in hex; Rust judges both.
+    ///
+    /// A bare hash is refused: next to storage bytes it could as well be
+    /// storage bytes with the last characters missing, a different recipient.
+    static func storageBytesOfFullAddress(from text: String, network: Network) -> Data? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if AddressValidator.validateRecipientAddressHex(trimmed) {
             return Data(hexString: trimmed)
         }
-        guard case .platform(let storageBytes) = DashAddress.parse(trimmed, network: network).type
+        return addressBytes(trimmed, network: network)
+    }
+
+    private static func addressBytes(_ text: String, network: Network) -> Data? {
+        guard case .platform(let storageBytes) = DashAddress.parse(text, network: network).type
         else { return nil }
         return storageBytes
     }

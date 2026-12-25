@@ -15,7 +15,7 @@ extension View {
     ///
     /// A form has one such state and one such modifier for everything it can
     /// say: of two `.alert(item:)` on the same view only the last one presents,
-    /// so a second one makes the first show nothing (`FormAlertUseTests`).
+    /// so a second one makes the first show nothing (`scripts/test_form_alert_use.py`).
     func formAlert(_ alert: Binding<FormAlert?>, close: @escaping () -> Void = {}) -> some View {
         self.alert(item: alert) { shown in
             Alert(

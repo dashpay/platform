@@ -36,9 +36,7 @@ public enum AddressValidator {
     /// decides whether the bytes are an address, so a post-quantum address
     /// (33 bytes) passes and a type byte or length no address has does not.
     public static func validateRecipientAddressHex(_ hex: String) -> Bool {
-        // `Data(hexString:)` parses byte by byte and would take "+1".
-        guard hex.unicodeScalars.allSatisfy({ hexCharacterSet.contains($0) }),
-              let bytes = Data(hexString: hex) else { return false }
+        guard let bytes = Data(hexString: hex) else { return false }
         // The network only picks the prefix of the text, which is not used.
         return DashPayProfile.paymentAddressString(kind: .platform, bytes: bytes, network: .testnet) != nil
     }

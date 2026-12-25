@@ -2720,6 +2720,9 @@ struct TransferIdentityToAddressesView: View {
   @State private var isLoading = false
   @State private var result: (identityBalance: UInt64, addressInfos: PlatformAddressInfosResult?)?
   @State private var errorMessage: String?
+  /// The last transfer's failure. While it holds its slot (the transfer may
+  /// have gone through) the form sends no other one.
+  @State private var paymentFailure: PaymentFailure?
   @State private var showResult = false
 
   var body: some View {
@@ -2856,11 +2859,11 @@ struct TransferIdentityToAddressesView: View {
           }
           .frame(maxWidth: .infinity)
           .padding()
-          .background(isLoading || !isFormValid ? Color.gray : Color.orange)
+          .background(isLoading || !isFormValid || !permitsTransfer ? Color.gray : Color.orange)
           .foregroundColor(.white)
           .cornerRadius(10)
         }
-        .disabled(isLoading || !isFormValid || appState.sdk == nil)
+        .disabled(isLoading || !isFormValid || !permitsTransfer || appState.sdk == nil)
         .padding(.horizontal)
 
         // Result
@@ -2879,6 +2882,13 @@ struct TransferIdentityToAddressesView: View {
               .padding()
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
+              if let paymentFailure {
+                ReleasePaymentHoldButton(failure: paymentFailure) {
+                  self.paymentFailure = nil
+                  errorMessage = nil
+                  showResult = false
+                }
+              }
             } else if let result = result {
               VStack(alignment: .leading, spacing: 12) {
                 Label("Transfer Successful!", systemImage: "checkmark.circle.fill")
@@ -2942,7 +2952,7 @@ struct TransferIdentityToAddressesView: View {
 
   /// The storage bytes of the address to pay, read by Rust.
   private var outputAddress: Data? {
-    PlatformRecipientInput.storageBytes(from: outputAddressText, network: appState.currentNetwork)
+    PlatformRecipientInput.storageBytesOfFullAddress(from: outputAddressText, network: appState.currentNetwork)
   }
 
   /// The loaded wallet that holds the identity and its keys, if any.
@@ -2979,7 +2989,12 @@ struct TransferIdentityToAddressesView: View {
     ).isValid
   }
 
+  private var permitsTransfer: Bool {
+    PaymentFailure.permitsFreshPayment(after: paymentFailure)
+  }
+
   private func executeTransfer() {
+    guard !isLoading, permitsTransfer else { return }
     guard let outputAddress, let amount = UInt64(outputAmount) else {
       errorMessage = "Invalid input data"
       showResult = true
@@ -3035,9 +3050,12 @@ struct TransferIdentityToAddressesView: View {
     Task { @MainActor in
       do {
         let (balance, addressInfos) = try await transfer()
+        paymentFailure = nil
         result = (balance, addressInfos)
       } catch {
-        errorMessage = PlatformRefusalText.describe(error)
+        paymentFailure = PaymentFailure.keptAfter(paymentFailure, error: error)
+        errorMessage =
+          PaymentFailure.ofPayment(error)?.message ?? PlatformRefusalText.describe(error)
       }
       showResult = true
       isLoading = false
@@ -3317,7 +3335,7 @@ struct CreateIdentityFromAddressesView: View {
 
   /// The storage bytes of the change address, read by Rust.
   private var changeAddress: Data? {
-    PlatformRecipientInput.storageBytes(from: changeAddressText, network: appState.currentNetwork)
+    PlatformRecipientInput.storageBytesOfFullAddress(from: changeAddressText, network: appState.currentNetwork)
   }
 
   private var isFormValid: Bool {
