@@ -7,6 +7,7 @@ use crate::wallet::identity::network::identity_handle::derive_identity_key_from_
 use async_trait::async_trait;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::address_funds::AddressWitness;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
@@ -933,6 +934,40 @@ fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash
         ),
         _ => dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(cause))),
     }
+}
+
+/// An update Platform refused, as a node took it or in a block a receipt proved, keeps the
+/// consensus code and is marked as Platform's refusal. It stays possibly sent: a block's refusal
+/// charged its fee.
+#[test]
+fn should_keep_platform_s_verdict_of_a_refused_update() {
+    for shape in [0, 1] {
+        let error = identity_update_failure(revision_refusal(Identifier::default(), 5, shape));
+
+        assert_eq!(
+            error.consensus_error().map(ErrorWithCode::code),
+            Some(40203),
+            "shape {shape}: {error:?}"
+        );
+        assert!(error.is_platform_refusal(), "shape {shape}: {error:?}");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    }
+}
+
+/// An outcome nothing settled stays unconfirmed, with no verdict, and any other failure keeps
+/// its context as text.
+#[test]
+fn should_report_no_verdict_of_an_update_nothing_settled() {
+    let unconfirmed = identity_update_failure(dash_sdk::Error::StateTransitionResultUnconfirmed(
+        Box::new(revision_refusal(Identifier::default(), 5, 0)),
+    ));
+    assert_matches!(&unconfirmed, PlatformWalletError::Sdk(source)
+        if source.is_state_transition_result_unconfirmed());
+    assert!(!unconfirmed.is_platform_refusal(), "{unconfirmed:?}");
+
+    let failed = identity_update_failure(dash_sdk::Error::Generic("no node answered".into()));
+    assert_matches!(&failed, PlatformWalletError::InvalidIdentityData(message)
+        if message == "Failed to broadcast identity update: SDK error: no node answered");
 }
 
 #[tokio::test]
