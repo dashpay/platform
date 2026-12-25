@@ -21,6 +21,7 @@ use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePr
 use key_wallet::Network;
 
 use crate::changeset::PersistenceError;
+use crate::spv::MasternodeListNotCurrentError;
 
 pub use dash_sdk::platform::transition::asset_lock_submission::{
     as_asset_lock_proof_cl_height_too_low, as_state_transition_max_size_exceeded,
@@ -905,13 +906,9 @@ pub enum PlatformWalletError {
     #[error("Invalid parameter: {0}")]
     InvalidParameter(String),
 
-    /// The SPV masternode list is not available or does not follow the chain yet (still syncing, or
-    /// a list more than two blocks behind the header tip), so a masternode-list-dependent action
-    /// (locating an entry, re-asserting its service values) cannot proceed. It clears once sync
-    /// catches up. FFI maps it to the same masternode-list-unavailable code the locator already
-    /// returns.
-    #[error("the masternode list is not available yet")]
-    MasternodeListUnavailable,
+    /// A list-backed action requires a running, synced client and a current header tip.
+    #[error("the masternode list is not available yet: {0}")]
+    MasternodeListUnavailable(#[from] MasternodeListNotCurrentError),
 
     #[error(
         "no selectable inputs: only funded addresses appear as destinations \

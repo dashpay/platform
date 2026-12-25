@@ -88,7 +88,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::AddressSync(_) => 59,
         E::AddressOperation(_) => 60,
         E::InvalidParameter(_) => 61,
-        E::MasternodeListUnavailable => 62,
+        E::MasternodeListUnavailable(_) => 62,
         E::OnlyOutputAddressesFunded { .. } => 63,
         E::OnlyDustInputs { .. } => 64,
         E::ChangeBelowMinimumOutput { .. } => 65,
@@ -630,7 +630,10 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::AddressSync(s()), MaybeSent),
         (E::AddressOperation(s()), MaybeSent),
         (E::InvalidParameter(s()), NotSent),
-        (E::MasternodeListUnavailable, NotSent),
+        (
+            E::MasternodeListUnavailable(MasternodeListNotCurrentError::Syncing),
+            NotSent,
+        ),
         (
             E::OnlyOutputAddressesFunded {
                 funded_outputs: vec![PlatformAddress::P2pkh([7; 20])],

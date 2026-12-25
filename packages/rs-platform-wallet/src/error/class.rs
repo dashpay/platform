@@ -162,7 +162,7 @@ impl PlatformWalletError {
             | Self::DocumentNotFound { .. }
             | Self::ContestedNameNotTradable { .. }
             | Self::InvalidParameter(_)
-            | Self::MasternodeListUnavailable
+            | Self::MasternodeListUnavailable(_)
             | Self::OnlyOutputAddressesFunded { .. }
             | Self::OnlyDustInputs { .. }
             | Self::ChangeBelowMinimumOutput { .. }

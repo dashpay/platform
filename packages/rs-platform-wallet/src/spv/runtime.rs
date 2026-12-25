@@ -18,9 +18,11 @@ use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::masternode_list_entry::MasternodeListEntry;
 use dashcore::{PubkeyHash, QuorumHash, Transaction};
 
+use dash_spv::error::MasternodeListResult;
 use dash_spv::network::PeerNetworkManager;
 use dash_spv::{
-    BroadcastResult, ClientConfig, DashSpvClient, EventHandler, SyncProgress, SyncState,
+    BroadcastResult, ClientConfig, DashSpvClient, EventHandler, MasternodeListNotCurrentError,
+    SyncProgress,
 };
 
 use key_wallet_manager::WalletManager;
@@ -39,21 +41,6 @@ fn quorum_lookup_key(display_order: [u8; 32]) -> QuorumHash {
     let mut internal_order = display_order;
     internal_order.reverse();
     QuorumHash::from_byte_array(internal_order)
-}
-
-const MASTERNODE_LIST_TIP_LAG: u32 = 2;
-
-fn is_synced_to_tip(progress: &SyncProgress) -> bool {
-    progress
-        .headers()
-        .is_ok_and(|headers| headers.state() == SyncState::Synced)
-        && progress.masternodes().is_ok_and(|masternodes| {
-            masternodes.state() == SyncState::Synced
-                && masternodes
-                    .current_height()
-                    .saturating_add(MASTERNODE_LIST_TIP_LAG)
-                    >= masternodes.block_header_tip_height()
-        })
 }
 
 /// A quorum public key from the SPV masternode state, see
@@ -329,16 +316,21 @@ impl SpvRuntime {
         self.client.try_read().map(|c| c.is_some()).unwrap_or(false)
     }
 
-    /// Whether sync is running and dash-spv's current progress reports both
-    /// header and masternode-list synchronization complete, with the newest
-    /// masternode list at the header tip or just behind it.
+    /// Check whether dash-spv's newest masternode list is current without copying it.
+    pub async fn check_masternode_list(&self) -> MasternodeListResult<()> {
+        let client_guard = self.client.read().await;
+        let client = client_guard
+            .as_ref()
+            .ok_or(MasternodeListNotCurrentError::NotRunning)?;
+        client.check_masternode_list().await
+    }
+
+    /// Whether the client can serve quorum keys, even with an old tip.
     pub async fn is_ready(&self) -> bool {
-        if !self.is_running() {
-            return false;
-        }
-        self.sync_progress()
-            .await
-            .is_some_and(|progress| is_synced_to_tip(&progress))
+        matches!(
+            self.check_masternode_list().await,
+            Ok(()) | Err(MasternodeListNotCurrentError::TipStale { .. })
+        )
     }
 
     /// Whether SPV sync is running or starting. `false` once background sync has failed, although
@@ -674,21 +666,8 @@ impl SpvRuntime {
         Some(MasternodeListSummary::all_from_list(&list))
     }
 
-    pub(crate) async fn masternode_list_entries(&self) -> Option<Vec<MasternodeListEntry>> {
-        let list = {
-            let client_guard = self.client.read().await;
-            client_guard.as_ref()?.latest_masternode_list().await?
-        };
-        Some(
-            list.masternodes
-                .values()
-                .map(|qualified| qualified.masternode_list_entry.clone())
-                .collect(),
-        )
-    }
-
     /// [`Self::masternode_list_summaries`], but only while the list follows
-    /// the chain ([`Self::is_ready`]). The plain read also returns a list
+    /// the chain ([`Self::check_masternode_list`]). The plain read also returns a list
     /// restored from disk while sync is still catching up, and a transaction
     /// that restates an entry's fields must not copy them from such a list.
     pub(crate) async fn current_masternode_list_summaries(
@@ -706,37 +685,33 @@ impl SpvRuntime {
         block_on(self.current_masternode_list()).map(|list| list.summaries)
     }
 
-    /// The masternode list with its height, only while it follows the chain ([`Self::is_ready`]).
-    /// Fails with [`PlatformWalletError::MasternodeListUnavailable`] otherwise, or when SPV
-    /// restarted during the read.
+    async fn read_current_list(&self) -> WalletResult<MasternodeList> {
+        let client_guard = self.client.read().await;
+        let read = match client_guard.as_ref() {
+            Some(client) => client.current_masternode_list().await,
+            None => Err(MasternodeListNotCurrentError::NotRunning),
+        };
+        Ok(read.inspect_err(|reason| tracing::debug!(%reason, "masternode list refused"))?)
+    }
+
+    /// The list and its height when [`Self::check_masternode_list`] passes at read time.
+    /// Otherwise returns [`PlatformWalletError::MasternodeListUnavailable`].
     pub async fn current_masternode_list(&self) -> WalletResult<CurrentMasternodeList> {
-        // TODO: read the list from dash-spv once it returns it only while following the chain (rust-dashcore follow-up).
-        self.while_following_the_chain(async {
-            let list = {
-                let client_guard = self.client.read().await;
-                client_guard.as_ref()?.latest_masternode_list().await?
-            };
-            Some(CurrentMasternodeList::from_list(&list))
-        })
-        .await
-        .ok_or(PlatformWalletError::MasternodeListUnavailable)
+        Ok(CurrentMasternodeList::from_list(
+            &self.read_current_list().await?,
+        ))
     }
 
-    pub(crate) async fn current_masternode_list_entries(&self) -> Option<Vec<MasternodeListEntry>> {
-        self.while_following_the_chain(self.masternode_list_entries())
-            .await
-    }
-
-    async fn while_following_the_chain<T>(
+    pub(crate) async fn current_masternode_list_entries(
         &self,
-        read: impl Future<Output = Option<T>>,
-    ) -> Option<T> {
-        let session = self.run_session();
-        if !self.is_ready().await {
-            return None;
-        }
-        let value = read.await?;
-        (self.run_session() == session).then_some(value)
+    ) -> WalletResult<Vec<MasternodeListEntry>> {
+        Ok(self
+            .read_current_list()
+            .await?
+            .masternodes
+            .values()
+            .map(|qualified| qualified.masternode_list_entry.clone())
+            .collect())
     }
 
     pub(crate) async fn latest_coinbase(&self) -> Option<CoinbasePayload> {
