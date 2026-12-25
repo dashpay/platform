@@ -150,6 +150,30 @@ class DpnsNamePerIdentityTest {
         assertSold(from = alice, to = bob)
     }
 
+    @Test
+    fun shouldReportAMainNameOnlyWhileTheIdentityOwnsIt() = runTest {
+        handler.onPersistWalletMetadata(wallet, TESTNET, wallet, 0)
+        identity(wallet, alice)
+        identity(wallet, bob)
+        for (id in listOf(alice, bob)) db.identityDao().updateMainDpnsName(id, "Alice", 0)
+        suspend fun mainName(id: ByteArray) =
+            db.dpnsNameDao().ownedMainName(db.identityDao().getByIdentityId(id)!!)
+        assertEquals("trusted before any name is stored", "Alice", mainName(alice))
+
+        identity(wallet, bob, "Alice")
+        assertNull("another identity owns it", mainName(alice))
+
+        round(wallet) {
+            row(wallet, alice, soldTo = bob)
+            row(wallet, bob)
+        }
+        db.dpnsNameDao().upsert(
+            DpnsNameEntity(networkRaw = MAINNET, label = "Alice", normalizedLabel = "a11ce", identityId = alice),
+        )
+        assertNull("sold here, whatever it owns on another network", mainName(alice))
+        assertEquals("Alice", mainName(bob))
+    }
+
     /** Rust finds a sale by comparing these labels with Platform's list. */
     @Test
     fun shouldRestoreANameOnlyForTheIdentityThatOwnsIt() = runTest {

@@ -24,7 +24,7 @@ use dash_sdk::platform::{DocumentQuery, FetchMany};
 
 use crate::changeset::{
     DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry, DpnsNameStateKey,
-    PersistenceError,
+    IdentityChangeSet, Merge, PersistenceError, PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::types::key_storage::DpnsNameInfo;
@@ -338,6 +338,17 @@ fn current_row_rank(entry: &DpnsNameStateEntry) -> (bool, u64, Identifier) {
         entry.last_synced_at_ms,
         entry.document_id,
     )
+}
+
+/// What a trade or a sync pass changes about the wallet's names, stored together.
+#[derive(Default)]
+struct DpnsNameUpdate {
+    entries: Vec<DpnsNameStateEntry>,
+    removed: Vec<DpnsNameStateKey>,
+    /// Labels of names that left the identity.
+    labels_dropped: Vec<(Identifier, String)>,
+    /// Labels of names the identity received.
+    labels_added: Vec<(Identifier, DpnsNameInfo)>,
 }
 
 fn insert_sync_row(
@@ -742,29 +753,97 @@ impl IdentityWallet {
         entries: Vec<DpnsNameStateEntry>,
         removed: Vec<DpnsNameStateKey>,
     ) {
-        if entries.is_empty() && removed.is_empty() {
-            return;
-        }
-        let mut cs = DpnsNameStateChangeSet::default();
-        for entry in entries {
-            cs.names.insert(entry.key(), entry);
-        }
-        cs.removed.extend(removed);
+        self.record_dpns_names(DpnsNameUpdate {
+            entries,
+            removed,
+            ..Default::default()
+        })
+        .await;
+    }
+
+    /// Apply `update` and store it as one changeset, so a host never holds a label dropped without
+    /// the row that says where the name went. Rows of an identity the wallet no longer holds are
+    /// left out: it may have been removed while the update was being fetched.
+    ///
+    /// If the store fails, the labels go back to what they were: the next sync finds a departure by
+    /// a label that is still there, and stores an owned name again only when its label is missing.
+    async fn record_dpns_names(&self, update: DpnsNameUpdate) {
         let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
-        info.dpns_name_states.extend(cs.names.clone());
-        for key in &cs.removed {
+        let wallet_id = &self.core.wallet_id;
+        let mut names_before = BTreeMap::new();
+        let mut identities = IdentityChangeSet::default();
+        for (identity_id, label) in update.labels_dropped {
+            let Some(managed) = info
+                .identity_manager
+                .wallet_identity_mut(wallet_id, &identity_id)
+            else {
+                continue;
+            };
+            let before = managed.dpns_names.clone();
+            managed.dpns_names.retain(|name| name.label != label);
+            if managed.dpns_names.len() != before.len() {
+                names_before.entry(identity_id).or_insert(before);
+                identities.merge(managed.snapshot_changeset());
+            }
+        }
+        for (identity_id, name) in update.labels_added {
+            let Some(managed) = info
+                .identity_manager
+                .wallet_identity_mut(wallet_id, &identity_id)
+            else {
+                continue;
+            };
+            if managed.dpns_names.iter().all(|n| n.label != name.label) {
+                names_before
+                    .entry(identity_id)
+                    .or_insert_with(|| managed.dpns_names.clone());
+                managed.dpns_names.push(name);
+                identities.merge(managed.snapshot_changeset());
+            }
+        }
+        let rows = DpnsNameStateChangeSet {
+            names: update
+                .entries
+                .into_iter()
+                .filter(|entry| {
+                    info.identity_manager
+                        .wallet_identity(wallet_id, &entry.wallet_identity_id)
+                        .is_some()
+                })
+                .map(|entry| (entry.key(), entry))
+                .collect(),
+            removed: update.removed.into_iter().collect(),
+        };
+        if rows.is_empty() && identities.is_empty() {
+            return;
+        }
+        info.dpns_name_states.extend(rows.names.clone());
+        for key in &rows.removed {
             info.dpns_name_states.remove(key);
         }
-        if let Err(e) = self.persister.store(cs.into()) {
-            tracing::error!("Failed to persist DPNS name states: {e}");
+        let changeset = PlatformWalletChangeSet {
+            identities: (!identities.is_empty()).then_some(identities),
+            dpns_name_states: (!rows.is_empty()).then_some(rows),
+            ..Default::default()
+        };
+        if let Err(e) = self.persister.store(changeset) {
+            tracing::error!("Failed to persist DPNS names, the next sync retries: {e}");
+            for (identity_id, names) in names_before {
+                if let Some(managed) = info
+                    .identity_manager
+                    .wallet_identity_mut(wallet_id, &identity_id)
+                {
+                    managed.dpns_names = names;
+                }
+            }
         }
     }
 
     /// Record a confirmed purchase or transfer of `state` from `from` to `to` for whichever side
     /// is an identity of this wallet: the label moves, `from` keeps a row with the `departed`
-    /// status and `to` gets an owned one. When both are ours the two rows go out in one changeset.
+    /// status and `to` gets an owned one.
     async fn record_dpns_handover(
         &self,
         state: &DpnsDomainState,
@@ -773,17 +852,22 @@ impl IdentityWallet {
         departed: DpnsNameSaleStatus,
     ) {
         let now = now_ms();
-        let mut entries = Vec::with_capacity(2);
-        if self.is_wallet_identity(from).await {
-            self.remove_dpns_label(from, &state.label).await;
-            entries.push(state.to_entry(*from, departed, now));
-        }
-        if self.is_wallet_identity(to).await {
-            self.add_dpns_label_if_missing(to, &state.label, state.transferred_at_ms.or(Some(now)))
-                .await;
-            entries.push(state.to_entry(*to, DpnsNameSaleStatus::Owned, now));
-        }
-        self.record_dpns_name_states(entries, vec![]).await;
+        self.record_dpns_names(DpnsNameUpdate {
+            entries: vec![
+                state.to_entry(*from, departed, now),
+                state.to_entry(*to, DpnsNameSaleStatus::Owned, now),
+            ],
+            removed: vec![],
+            labels_dropped: vec![(*from, state.label.clone())],
+            labels_added: vec![(
+                *to,
+                DpnsNameInfo {
+                    label: state.label.clone(),
+                    acquired_at: state.transferred_at_ms.or(Some(now)),
+                },
+            )],
+        })
+        .await;
     }
 
     async fn add_dpns_label_if_missing(
@@ -811,19 +895,6 @@ impl IdentityWallet {
             },
             &self.persister,
         );
-    }
-
-    async fn remove_dpns_label(&self, identity_id: &Identifier, label: &str) {
-        let Ok(mut info) = self.core.ledger().write().await else {
-            return;
-        };
-        let Some(managed) = info
-            .identity_manager
-            .wallet_identity_mut(&self.core.wallet_id, identity_id)
-        else {
-            return;
-        };
-        managed.remove_dpns_name(label, &self.persister);
     }
 
     pub(super) fn removed_while_signing<S: ?Sized>(
@@ -1074,7 +1145,7 @@ impl IdentityWallet {
             .before_dispatch());
         }
         let gated = GatedSigner::new(signer, self);
-        let confirmed = self
+        let (confirmed, seller_id) = self
             .purchase_document_in_contract(
                 contract,
                 DPNS_DOCUMENT_TYPE,
@@ -1086,7 +1157,6 @@ impl IdentityWallet {
             .await
             .map_err(|error| self.removed_while_signing(&gated, error))?;
         let confirmed_state = DpnsDomainState::from_document(&confirmed)?;
-        let seller_id = state.owner_id;
 
         self.record_dpns_handover(
             &confirmed_state,
@@ -1242,6 +1312,7 @@ impl IdentityWallet {
         let mut summary = DpnsMarketplaceSyncSummary::default();
         let mut rows_to_write: BTreeMap<DpnsNameStateKey, DpnsNameStateEntry> = BTreeMap::new();
         let mut rows_to_remove: BTreeSet<DpnsNameStateKey> = BTreeSet::new();
+        let mut labels_dropped: Vec<(Identifier, String)> = Vec::new();
         let mut sellers_to_refresh: Vec<Identifier> = Vec::new();
         let now = now_ms();
         let contract = self.dpns_contract().await?;
@@ -1368,8 +1439,7 @@ impl IdentityWallet {
                     DepartureResolution::Resolved => {}
                 }
                 departures_processed += 1;
-                self.remove_dpns_label(&identity_id, &previous_name.label)
-                    .await;
+                labels_dropped.push((identity_id, previous_name.label));
                 if let Some(entry) = resolved.entry {
                     insert_sync_row(&mut rows_to_write, entry);
                 }
@@ -1401,10 +1471,12 @@ impl IdentityWallet {
         }
 
         rows_to_remove.retain(|key| !rows_to_write.contains_key(key));
-        self.record_dpns_name_states(
-            rows_to_write.into_values().collect(),
-            rows_to_remove.into_iter().collect(),
-        )
+        self.record_dpns_names(DpnsNameUpdate {
+            entries: rows_to_write.into_values().collect(),
+            removed: rows_to_remove.into_iter().collect(),
+            labels_dropped,
+            labels_added: vec![],
+        })
         .await;
         sellers_to_refresh.sort();
         sellers_to_refresh.dedup();

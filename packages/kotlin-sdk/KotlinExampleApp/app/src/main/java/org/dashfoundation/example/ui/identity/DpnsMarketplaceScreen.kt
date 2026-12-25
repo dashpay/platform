@@ -357,13 +357,15 @@ private fun OwnedNameCard(
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("${row.label}.${row.parentDomainName}", style = MaterialTheme.typography.titleMedium)
             Text(
-                when (row.saleStatusRaw) {
-                    0 -> row.priceCredits
+                when {
+                    row.saleStatusRaw == 1 -> "Sold"
+                    row.saleStatusRaw == 2 -> "Transferred"
+                    row.saleStatusRaw != 0 -> "Unknown status"
+                    // It left the identity, and the sync found no sale or transfer to explain it
+                    !row.isOwned -> "No longer owned"
+                    else -> row.priceCredits
                         ?.let { "Owned · ${formatCredits(it.toULong())}" }
                         ?: "Owned · not listed"
-                    1 -> "Sold"
-                    2 -> "Transferred"
-                    else -> "Unknown status"
                 },
             )
             row.counterpartyIdentityId?.let { Text("Counterparty ${Base58.encode(it)}") }

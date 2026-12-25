@@ -1379,7 +1379,12 @@ async fn a_handle_of_a_replaced_generation_writes_nothing() {
     let mut row = name_state_entry(identifier(0xE2), owner_id, DpnsNameSaleStatus::Owned);
     row.label = "Bob".to_string();
     wallet.record_dpns_name_states(vec![row], vec![]).await;
-    wallet.remove_dpns_label(&owner_id, DEPARTED_LABEL).await;
+    wallet
+        .record_dpns_names(DpnsNameUpdate {
+            labels_dropped: vec![(owner_id, DEPARTED_LABEL.to_string())],
+            ..Default::default()
+        })
+        .await;
     wallet
         .add_dpns_label_if_missing(&owner_id, "Bob", Some(2))
         .await;
@@ -1396,6 +1401,27 @@ async fn a_handle_of_a_replaced_generation_writes_nothing() {
         .map(|name| name.label.clone())
         .collect();
     assert_eq!(labels, vec![DEPARTED_LABEL.to_string()]);
+}
+
+async fn wallet_with_identities(
+    mirror: Arc<MirrorPersister>,
+    identities: &[Identifier],
+) -> IdentityWallet {
+    let wallet = mirror_backed_identity_wallet(mirror);
+    let mut wm = wallet.core.wallet_manager.write().await;
+    let info = wm.info_mut(&wallet.core.wallet_id);
+    for (index, id) in identities.iter().enumerate() {
+        info.identity_manager
+            .add_identity(
+                fixtures::identity(*id, BTreeMap::new()),
+                index as u32,
+                wallet.core.wallet_id,
+                &wallet.persister,
+            )
+            .unwrap();
+    }
+    drop(wm);
+    wallet
 }
 
 /// The rows the wallet holds for `identity_id`, as `(status, price)`.
@@ -1418,21 +1444,7 @@ async fn should_track_a_name_traded_between_two_identities_of_one_wallet_on_both
     let alice = identifier(0xF2);
     let bob = identifier(0xF3);
     let mirror = Arc::new(MirrorPersister::hydrated(Vec::new()));
-    let wallet = mirror_backed_identity_wallet(Arc::clone(&mirror));
-    {
-        let mut wm = wallet.core.wallet_manager.write().await;
-        let info = wm.info_mut(&wallet.core.wallet_id);
-        for (index, id) in [alice, bob].into_iter().enumerate() {
-            info.identity_manager
-                .add_identity(
-                    fixtures::identity(id, BTreeMap::new()),
-                    index as u32,
-                    wallet.core.wallet_id,
-                    &wallet.persister,
-                )
-                .unwrap();
-        }
-    }
+    let wallet = wallet_with_identities(Arc::clone(&mirror), &[alice, bob]).await;
     let held_by = |owner, price| {
         DpnsDomainState::from_document(&listed_domain_document(document_id, owner, price)).unwrap()
     };
@@ -1478,6 +1490,70 @@ async fn should_track_a_name_traded_between_two_identities_of_one_wallet_on_both
     );
     assert_eq!(row_states(&wallet, &bob).await, sold(alice));
     assert!(row_states(&wallet, &outsider).await.is_empty());
+}
+
+/// Two stores would let an interrupted app keep a seller without the label and without the row
+/// that says where the name went, which no later sync could rebuild.
+#[tokio::test]
+async fn should_store_the_labels_and_the_rows_of_a_sale_together_or_not_at_all() {
+    let (alice, bob) = (identifier(0xF6), identifier(0xF7));
+    let mirror = Arc::new(MirrorPersister::hydrated(Vec::new()));
+    let wallet = wallet_with_identities(Arc::clone(&mirror), &[alice, bob]).await;
+    let name = DpnsNameInfo {
+        label: DEPARTED_LABEL.to_string(),
+        acquired_at: Some(1),
+    };
+    wallet
+        .record_dpns_names(DpnsNameUpdate {
+            labels_added: vec![(alice, name)],
+            ..Default::default()
+        })
+        .await;
+    let state =
+        DpnsDomainState::from_document(&listed_domain_document(identifier(0xF5), bob, None))
+            .unwrap();
+    let sell =
+        || wallet.record_dpns_handover(&state, &alice, &bob, DpnsNameSaleStatus::Sold { to: bob });
+
+    mirror.fail_stores();
+    sell().await;
+    assert_eq!(
+        dpns_labels(&wallet, &alice).await,
+        vec![DEPARTED_LABEL],
+        "the label is what the next sync finds the departure by"
+    );
+    assert!(dpns_labels(&wallet, &bob).await.is_empty());
+
+    mirror.fail_stores.store(false, Ordering::SeqCst);
+    let stores_before = mirror.store_order().len();
+    sell().await;
+    assert_eq!(mirror.store_order()[stores_before..], ["rows", "identity"]);
+    assert_eq!(mirror.stored_dpns.lock().unwrap().len(), 1);
+    assert_eq!(
+        mirror.stored_label_lists(&alice).last(),
+        Some(&Vec::<String>::new())
+    );
+    assert_eq!(
+        mirror.stored_label_lists(&bob).last(),
+        Some(&vec![DEPARTED_LABEL.to_string()])
+    );
+}
+
+/// A pass that was reading Platform while the identity was removed must not bring its rows back.
+#[tokio::test]
+async fn should_record_no_row_for_an_identity_the_wallet_does_not_hold() {
+    let mirror = Arc::new(MirrorPersister::hydrated(Vec::new()));
+    let wallet = mirror_backed_identity_wallet(Arc::clone(&mirror));
+    let row = name_state_entry(identifier(1), identifier(2), DpnsNameSaleStatus::Owned);
+
+    wallet.record_dpns_name_states(vec![row], vec![]).await;
+
+    assert!(wallet
+        .local_dpns_name_states(None)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(mirror.store_order().is_empty());
 }
 
 fn listed_domain_document(

@@ -1,6 +1,7 @@
 //! Apply a [`PlatformWalletChangeSet`] onto a [`PlatformWalletInfo`]
 //! during restore.
 
+use dpp::prelude::Identifier;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::Wallet;
 
@@ -24,6 +25,13 @@ pub enum ApplyError {
 }
 
 impl PlatformWalletInfo {
+    /// Drop the marketplace rows of an identity that leaves the wallet. A row another identity
+    /// holds for one of the same names stays.
+    pub(crate) fn forget_dpns_names_of(&mut self, identity_id: &Identifier) {
+        self.dpns_name_states
+            .retain(|(owner, _), _| owner != identity_id);
+    }
+
     /// Apply a [`PlatformWalletChangeSet`] onto this `PlatformWalletInfo`, using `wallet` as the
     /// source of HD key material for any account types that need to be re-derived.
     ///
@@ -80,6 +88,7 @@ impl PlatformWalletInfo {
             }
             for removed_id in &removed {
                 self.identity_manager.remove_for_apply(removed_id);
+                self.forget_dpns_names_of(removed_id);
             }
         }
 

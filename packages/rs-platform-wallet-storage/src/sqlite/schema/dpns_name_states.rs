@@ -105,6 +105,17 @@ pub fn apply(
     Ok(())
 }
 
+/// Delete every row a wallet keeps for one of its identities.
+pub fn delete_for_identity(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    identity_id: &Identifier,
+) -> Result<(), WalletStorageError> {
+    tx.prepare_cached("DELETE FROM dpns_name_states WHERE wallet_id = ?1 AND identity_id = ?2")?
+        .execute(params![wallet_id.as_slice(), identity_id.as_slice()])?;
+    Ok(())
+}
+
 /// Single source of truth for the `dpns_name_states.status` TEXT-column
 /// domain + counterparty flattening. The `CHECK (status IN …)` in
 /// `migrations/V034__dpns_name_state_per_identity.rs` must list exactly these values.
@@ -417,6 +428,37 @@ mod tests {
         let mut cs = DpnsNameStateChangeSet::default();
         cs.removed.insert(owned.key());
         assert_eq!(apply_one(cs), [sold]);
+    }
+
+    /// The table has no foreign key to `identities`, so the removal deletes
+    /// the rows itself, in this wallet only.
+    #[test]
+    fn should_delete_an_identitys_rows_with_the_identity() {
+        let (wallet_id, other_wallet): (WalletId, WalletId) = ([0x24; 32], [0x25; 32]);
+        let mut conn = crate::sqlite::migrations::wallet_db(&wallet_id);
+        crate::sqlite::migrations::insert_test_wallet(&conn, &other_wallet, 0);
+        let buyer = Identifier::from([0xBB; 32]);
+        let sold = entry(1, DpnsNameSaleStatus::Sold { to: buyer }, None);
+        let mut owned = entry(1, DpnsNameSaleStatus::Owned, None);
+        owned.wallet_identity_id = buyer;
+        let cs = DpnsNameStateChangeSet {
+            names: [&sold, &owned].map(|row| (row.key(), row.clone())).into(),
+            removed: Default::default(),
+        };
+        let removal = platform_wallet::changeset::IdentityChangeSet {
+            removed: [buyer].into(),
+            ..Default::default()
+        };
+
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet_id, &cs).unwrap();
+        apply(&tx, &other_wallet, &cs).unwrap();
+        crate::sqlite::schema::identities::apply_removals(&tx, &wallet_id, &removal).unwrap();
+        tx.commit().unwrap();
+
+        let rows = |wallet| read_all(&conn, wallet).unwrap().into_values();
+        assert_eq!(rows(&wallet_id).collect::<Vec<_>>(), [sold]);
+        assert_eq!(rows(&other_wallet).count(), 2);
     }
 
     /// `price` is `Credits` (u64) in Rust and the writer routes it through

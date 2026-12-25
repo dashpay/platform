@@ -308,7 +308,9 @@ public final class PersistentIdentity {
     public var ownedMainDpnsName: String? {
         guard let mainDpnsName, !mainDpnsName.isEmpty else { return nil }
         let normalized = PersistentDPNSName.normalize(mainDpnsName)
-        let names = dpnsNames
+        // The relationship also holds the names another network stored for a
+        // shared identity.
+        let names = dpnsNames.filter { $0.networkRaw == self.networkRaw }
         guard names.isEmpty else {
             return names.contains { $0.isOwned && $0.normalizedLabel == normalized } ? mainDpnsName : nil
         }

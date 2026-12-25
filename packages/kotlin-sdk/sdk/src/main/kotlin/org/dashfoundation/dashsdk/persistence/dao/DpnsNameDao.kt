@@ -6,6 +6,8 @@ import androidx.room.Query
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 import org.dashfoundation.dashsdk.persistence.entities.DpnsNameEntity
+import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.normalizeDpnsLabel
 
 /**
  * Queries over [DpnsNameEntity], mirroring
@@ -87,6 +89,31 @@ interface DpnsNameDao {
         normalizedLabel: String,
         identityId: ByteArray,
     ): DpnsNameEntity?
+
+    /** Whether any identity on this device owns the name on [networkRaw]. */
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM dpns_names WHERE networkRaw = :networkRaw " +
+            "AND normalizedParentDomainName = 'dash' AND normalizedLabel = :normalizedLabel " +
+            "AND isOwned = 1)"
+    )
+    suspend fun isOwnedOnThisDevice(networkRaw: Int, normalizedLabel: String): Boolean
+
+    /**
+     * The main-name pick of [identity] while it owns the name, else null: the stored pick outlives
+     * a sale. With no name rows yet the pick is trusted, unless another identity on this device
+     * owns the name. Mirror of Swift `PersistentIdentity.ownedMainDpnsName`.
+     */
+    suspend fun ownedMainName(identity: IdentityEntity): String? {
+        val pick = identity.mainDpnsName?.takeIf { it.isNotEmpty() } ?: return null
+        val normalized = normalizeDpnsLabel(pick)
+        val names = getAllByIdentityOnNetwork(identity.identityId, identity.networkRaw)
+        val owned = if (names.isEmpty()) {
+            !isOwnedOnThisDevice(identity.networkRaw, normalized)
+        } else {
+            names.any { it.isOwned && it.normalizedLabel == normalized }
+        }
+        return pick.takeIf { owned }
+    }
 
     @Query("SELECT * FROM dpns_names WHERE networkRaw = :networkRaw")
     fun observeByNetwork(networkRaw: Int): Flow<List<DpnsNameEntity>>

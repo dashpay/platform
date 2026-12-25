@@ -409,6 +409,20 @@ async fn should_keep_the_row_of_the_identity_that_sold_a_given_up_name() {
     let seller = identifier(0xC7);
     let document_id = Identifier::from(DOCUMENT);
     let (wallet, _mirror) = wallet_with_name(PLAIN_LABEL, owner).await;
+    wallet
+        .core
+        .wallet_manager
+        .write()
+        .await
+        .info_mut(&wallet.core.wallet_id)
+        .identity_manager
+        .add_identity(
+            fixtures::identity(seller, BTreeMap::new()),
+            7,
+            wallet.core.wallet_id,
+            &wallet.persister,
+        )
+        .unwrap();
     let mut sold = owned_row(document_id, seller, PLAIN_LABEL);
     sold.status = DpnsNameSaleStatus::Sold { to: owner };
     wallet

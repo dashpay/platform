@@ -326,14 +326,19 @@ struct DpnsMarketplaceView: View {
     }
 
     private func trackedNameRow(_ row: PersistentDPNSName, status: DpnsNameSaleStatus) -> some View {
-        let price = row.listedPriceCredits
+        let isOwned = row.isOwned && status == .owned
+        // A departed row can still hold the price it was listed at.
+        let price = isOwned ? row.listedPriceCredits : nil
         return HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("\(row.label).dash")
                     .font(.headline)
-                Text(DpnsMarketplaceUI.status(status))
+                // An owned status on a name that left: the sync found no sale
+                // or transfer to explain it.
+                Text(status == .owned && !isOwned ? "No longer owned" : DpnsMarketplaceUI.status(status))
                     .font(.subheadline)
-                    .foregroundStyle(DpnsMarketplaceUI.statusColor(status))
+                    .foregroundStyle(
+                        status == .owned && !isOwned ? .secondary : DpnsMarketplaceUI.statusColor(status))
                 if let price {
                     Text(DpnsMarketplaceUI.price(price))
                         .font(.caption)
@@ -345,7 +350,7 @@ struct DpnsMarketplaceView: View {
             }
             Spacer()
             Menu {
-                if row.isOwned, status == .owned {
+                if isOwned {
                     Button("List or re-price", systemImage: "tag") {
                         startTrade(.setPrice(name: row.label, currentPrice: price))
                     }

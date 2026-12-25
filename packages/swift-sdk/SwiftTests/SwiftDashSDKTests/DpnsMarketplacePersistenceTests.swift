@@ -636,6 +636,13 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         XCTAssertEqual(seller.displayName, "Bob")
         let buyer = try XCTUnwrap(PersistentIdentity.fetch(in: readContext, identityId: nextOwnerId))
         XCTAssertEqual(buyer.ownedMainDpnsName, "Alice")
+
+        // Owning the same label on another network does not bring it back.
+        let elsewhere = PersistentDPNSName(identity: seller, label: "Alice")
+        elsewhere.networkRaw = Network.mainnet.rawValue
+        readContext.insert(elsewhere)
+        try readContext.save()
+        XCTAssertNil(seller.ownedMainDpnsName)
     }
 
     /// An identity with a pick and no name rows yet: another identity's owned
