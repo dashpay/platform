@@ -27,15 +27,25 @@ export function assertRunningReplicas(running, expected) {
   }
 }
 
-function stoppedExpected(containers, expected) {
+function checkBeforeRestart({ containers, running }, expected, recovering) {
+  if (recovering.length) {
+    assertRunningReplicas(running, { core: 1, dashmate_helper: 1 });
+    for (const service of recovering) {
+      const instances = containers.filter(({ Service }) => Service === service);
+      if (!expected[service] || instances.length !== expected[service]
+        || instances.some(({ State }) => !['running', 'restarting'].includes(State))) {
+        throw new Error(`The node is only partially running. Cannot recover ${service}.`);
+      }
+    }
+  }
   const stopped = new Set(
     containers
       .filter(({ State: state }) => state !== 'running')
       .map(({ Service: service }) => service),
   );
-  return Object.fromEntries(
-    Object.entries(expected).filter(([name]) => stopped.has(name)),
-  );
+  assertRunningReplicas(running, Object.fromEntries(
+    Object.entries(expected).filter(([name]) => stopped.has(name) && !recovering.includes(name)),
+  ));
 }
 
 /**
@@ -195,7 +205,7 @@ export async function probeUpdatedNode(
  */
 export default async function restartUpdatedNode(config, {
   docker, dockerCompose, getServiceList, homeDir, assertPlatformCanStart, assertGatewayCanStart,
-  checkConfigBeforeStop, restartNodeTask, flags, dkgTimeoutMs, dkgSignal, onBeforeStop,
+  checkConfigBeforeStop, restartNodeTask, flags, dkgTimeoutMs, dkgSignal, onBeforeStop, recovering = [],
   expectedImage = DASHMATE_HELPER_DOCKER_IMAGE,
 }) {
   if (config.get('network') === NETWORK_LOCAL) {
@@ -221,7 +231,7 @@ export default async function restartUpdatedNode(config, {
   if (!(expected.core > 0 && expected.dashmate_helper > 0)) {
     throw new Error('The target Compose config must start Core and the Dashmate helper before it can be applied.');
   }
-  assertRunningReplicas(initial.running, stoppedExpected(initial.containers, expected));
+  checkBeforeRestart(initial, expected, recovering);
 
   await assertPlatformCanStart(config);
   assertGatewayCanStart();
@@ -260,7 +270,7 @@ export default async function restartUpdatedNode(config, {
       }
       return guarded.status;
     }
-    assertRunningReplicas(guarded.running, stoppedExpected(guarded.containers, expected));
+    checkBeforeRestart(guarded, expected, recovering);
     if (config.get('core.masternode.enable') === false) {
       await withAbort(dkgSignal, () => assertLiveCoreIsFullnode(config, dockerCompose, dkgSignal));
     }

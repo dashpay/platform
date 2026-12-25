@@ -93,16 +93,17 @@ function callsOf(name: string): unknown[][] {
   return nativeCalls()[name] ?? [];
 }
 
-function sdkError(delivery: string | null, message = 'refused') {
+function sdkError(delivery: string | null, message = 'refused', platformRefusal = false) {
   return Object.assign(new Error(message), {
     code: NATIVE_ERROR_CODE,
     userInfo: {
       domain: 'wallet',
       code: 1,
-      consensusCode: null,
-      consensusKind: null,
+      consensusCode: platformRefusal ? 40706 : null,
+      consensusKind: platformRefusal ? 'state' : null,
       delivery,
       retryable: false,
+      platformRefusal,
       message,
     },
   });
@@ -983,6 +984,23 @@ describe('sync cards', () => {
 
     await type('masternodeDetail-proTxHash-input', '12'.repeat(32));
     expect(text('masternodeDetail-claimable')).toBe('-');
+  });
+
+  test('should say Platform refused a withdrawal the package marked, and keep its warning', async () => {
+    await open('masternodeDetail');
+    nativeModule.masternodeWithdraw.mockRejectedValueOnce(
+      sdkError('maybeSent', 'refused', true),
+    );
+    await press('masternodeWithdraw-button');
+    expect(shown('masternodeDetail-unconfirmed')).toBe(true);
+    expect(text('masternodeDetail-unconfirmed')).toContain(
+      'Platform refused this (consensus error code 40706). Check before trying again.',
+    );
+    expect(text('masternodeDetail-unconfirmed')).not.toContain('may have gone through');
+
+    nativeModule.masternodeWithdraw.mockRejectedValueOnce(sdkError('maybeSent'));
+    await press('masternodeWithdraw-button');
+    expect(text('masternodeDetail-unconfirmed')).toContain('may have gone through');
   });
 
   test('should keep the warning of a withdrawal that ended while the balance was being read', async () => {

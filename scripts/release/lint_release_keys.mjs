@@ -101,7 +101,11 @@ export function lintReleaseKeys(
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const allow = args.length === 1 && args[0] === '--allow-unpopulated-signers';
-  if (args.length && !allow) { throw new Error('Unknown keyring validation option'); }
+  const tag = args.length === 1 && /^--release-tag=v\d+\.\d+\.\d+(-(alpha|beta|rc|dev)\.\d+)?$/.exec(args[0]);
+  if (tag && !tag[1] && RELEASE_SIGNERS.length < RELEASE_POLICY.unattendedThreshold) {
+    throw new Error('A final release requires two enrolled maintainers for unattended updates');
+  }
+  if (args.length && !allow && !tag) { throw new Error('Unknown keyring validation option'); }
   lintImageKeys(allow);
   lintReleaseKeys(RELEASE_SIGNERS, keyringDir, new Date(), allow);
 }

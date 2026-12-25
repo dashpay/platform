@@ -16,7 +16,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,7 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-import org.dashfoundation.example.LocalSecureScreen
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 
 /**
  * Read-only recovery-phrase reveal, gated by biometric auth on the caller
@@ -43,11 +42,7 @@ fun SeedPhraseRevealSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val setSecure = LocalSecureScreen.current
-    DisposableEffect(Unit) {
-        setSecure(true)
-        onDispose { setSecure(false) }
-    }
+    HoldSecureWindow()
 
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {

@@ -128,6 +128,49 @@ class UpdateContractFieldsTest {
         assertFalse(canSubmitUpdate(configReview, fields, target, true, false, true))
     }
 
+    /**
+     * A possibly sent update Rust marked as Platform's refusal says Platform refused it, with
+     * its code, instead of "its outcome is unknown", and holds Update Contract off the same way.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun shouldSayPlatformRefusedAnUpdateRustMarkedAndStillHoldIt() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            runTest(dispatcher) {
+                val fields = UpdateContractFields(documents = "{\"note\":{}}")
+                for (marked in listOf(true, false)) {
+                    val state = UpdateContractViewModel()
+                    state.replaceReview(review(fields, preview()))
+                    state.submit(
+                        fields,
+                        target,
+                        update = { _, _, _ ->
+                            throw consensusRefusal(
+                                "permissions changed",
+                                10246,
+                                PaymentDelivery.MAYBE_SENT,
+                                platformRefusal = marked,
+                            )
+                        },
+                        refresh = { null },
+                    )
+                    advanceUntilIdle()
+                    assertTrue(state.unconfirmedUpdateSent)
+                    assertEquals(marked, state.unconfirmedUpdateRefused)
+                    val outcome = state.outcome!!
+                    assertEquals("Update Unconfirmed", outcome.title)
+                    assertEquals(marked, outcome.message.startsWith("Platform refused this. Check before trying again."))
+                    assertEquals(!marked, outcome.message.contains("its outcome is unknown"))
+                    assertTrue(outcome.message, outcome.message.contains("permissions changed\n\nConsensus error code: 10246"))
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     /** A refusal classed as possibly sent holds the update, and still names Platform's rule. */
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test

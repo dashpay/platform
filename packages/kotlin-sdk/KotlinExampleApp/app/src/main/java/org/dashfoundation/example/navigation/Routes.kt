@@ -196,6 +196,9 @@ import kotlinx.serialization.Serializable
  */
 @Serializable data class PlatformBalanceHistory(val walletIdHex: String)
 
+/** The wallet's own post-quantum Platform addresses (← `PostQuantumAddressesView.swift`). */
+@Serializable data class PostQuantumAddresses(val walletIdHex: String)
+
 /**
  * Live address-funding progress (← `AddressFundFromAssetLockProgressView.swift`).
  * Resolves its controller from the coordinator by

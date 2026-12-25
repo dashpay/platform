@@ -220,6 +220,35 @@ class DashSdkErrorTest {
         assertNull(DashSdkError.fromNative(DashSDKException(offset + 6, "legacy")).delivery)
     }
 
+    /**
+     * Whether a failure reads as Platform's refusal is the native result's
+     * marker, read as it is: Kotlin derives nothing from the consensus code
+     * or the class, and the class stays MAYBE_SENT beside it.
+     */
+    @Test
+    fun shouldReadThePlatformRefusalMarkerFromTheNativeResultAlone() {
+        val offset = DashSdkError.PLATFORM_WALLET_CODE_OFFSET
+        val refused = DashSdkError.fromNative(
+            DashSDKException(offset + 99, "refused", 40706, 4, MAYBE_SENT, false, null, true),
+        )
+        assertTrue(refused.isPlatformRefusal)
+        assertEquals(PaymentDelivery.MAYBE_SENT, refused.delivery)
+        assertFalse(refused.isRetryable)
+        assertEquals(40706, refused.consensusError?.code)
+
+        // The same code and class without Rust's marker are not a refusal:
+        // nothing here decides it from them.
+        val unmarked = DashSdkError.fromNative(
+            DashSDKException(offset + 99, "refused", 40706, 4, MAYBE_SENT, false),
+        )
+        assertFalse(unmarked.isPlatformRefusal)
+
+        // Errors with no platform-wallet result behind them carry no marker.
+        assertFalse(DashSdkError.fromNative(DashSDKException(5, "refused", 40706, 4)).isPlatformRefusal)
+        assertFalse(DashSdkError.fromNative(DashSDKException(offset + 6, "legacy")).isPlatformRefusal)
+        assertFalse(DashSdkError.PlatformWallet.WalletOperation("raised by Kotlin").isPlatformRefusal)
+    }
+
     @Test
     fun shouldReadRetryabilityFromTheNativeResultAlone() {
         val offset = DashSdkError.PLATFORM_WALLET_CODE_OFFSET

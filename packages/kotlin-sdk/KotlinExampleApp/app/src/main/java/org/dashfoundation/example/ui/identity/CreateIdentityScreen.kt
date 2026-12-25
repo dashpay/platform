@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
@@ -46,7 +47,9 @@ import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.wallet.toHexString
+import org.dashfoundation.example.util.OwnFundingRecipient
 import org.dashfoundation.example.util.PaymentFailure
+import org.dashfoundation.example.util.ShieldedCreationFallback
 import org.dashfoundation.example.util.formatDuffs
 
 /**
@@ -304,15 +307,20 @@ fun CreateIdentityScreen(navController: NavHostController) {
                         val shieldedFallbackAddress = if (
                             submission.fundingSource == CreateIdentityFundingSource.ShieldedBalance
                         ) {
-                            val fallbackInput = wallet.addressesWithBalances().firstOrNull()
-                            if (fallbackInput == null) {
-                                error = "This wallet has no Platform-payment address for " +
-                                    "the required Type-20 creation-failure fallback. Fund " +
-                                    "a Platform address first (Wallet → Platform Balance → " +
-                                    "Top Up from Core)."
-                                return@launch
+                            // Rust names the address type the network credits:
+                            // a post-quantum one from protocol version 16,
+                            // where a P2PKH fallback is refused.
+                            val fallback = ShieldedCreationFallback.of(
+                                OwnFundingRecipient.ask(wallet),
+                                container.database.platformAddressDao().observeByWallet(wallet.walletId).first(),
+                            )
+                            when (fallback) {
+                                is ShieldedCreationFallback.Use -> fallback.destination.storageBytes
+                                is ShieldedCreationFallback.Refuse -> {
+                                    error = fallback.reason
+                                    return@launch
+                                }
                             }
-                            byteArrayOf(fallbackInput.addressType.toByte()) + fallbackInput.hash
                         } else {
                             null
                         }
@@ -433,10 +441,8 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                 // Type-20: spend a fixed-denomination note from
                                 // the bound shielded pool. `amount` holds the
                                 // chosen denomination (credits) from the picker.
-                                // The 21-byte fallback failure address is REQUIRED
-                                // — build it from the wallet's first Platform-
-                                // payment address (1 variant tag + 20-byte hash),
-                                // the same (addressType, hash) pairing ID-08 feeds.
+                                // The fallback failure address is REQUIRED; it was
+                                // resolved above, before any key was derived.
                                 val fallbackAddress = shieldedFallbackAddress
                                     ?: error("Shielded fallback address was not prepared")
                                 coordinator.startRegistration(

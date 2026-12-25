@@ -73,7 +73,7 @@ export default class SetupCommand extends BaseCommand {
     'node-count': Flags.integer({ char: 'c', description: 'number of nodes to setup' }),
     'miner-interval': Flags.string({ char: 'm', description: 'interval between blocks' }),
     'auto-update': Flags.string({
-      description: 'automatic update policy for a mainnet or testnet preset',
+      description: 'automatic updates on mainnet or testnet (default: on-lock-in)',
       options: AUTO_UPDATE_MODES,
     }),
     'enable-tor': Flags.boolean({ description: 'run a Tor sidecar so Core reaches onion peers and publishes an onion service (default: enabled)', allowNo: true }),

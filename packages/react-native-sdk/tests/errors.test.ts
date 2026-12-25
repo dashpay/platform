@@ -6,7 +6,7 @@ beforeEach(() => {
 });
 
 describe('errors', () => {
-  it('should read heldAssetLock and the batch fields missing from an error object as null', () => {
+  it('should read heldAssetLock and the batch fields missing from an error object as null, and platformRefusal as false', () => {
     const error = new api.DashSdkError({
       domain: 'wallet',
       code: 7,
@@ -20,6 +20,35 @@ describe('errors', () => {
     expect(error.heldAssetLock).toBeNull();
     expect(error.batchIntent).toBeNull();
     expect(error.batchMayStillExecute).toBeNull();
+    expect(error.platformRefusal).toBe(false);
+  });
+
+  it('should copy the Platform refusal marker of a maybeSent rejection as native sent it', async () => {
+    nativeModule.closeManager.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'refused',
+      userInfo: {
+        domain: 'wallet',
+        code: 99,
+        consensusCode: 40706,
+        consensusKind: 'state',
+        delivery: 'maybeSent',
+        heldAssetLock: null,
+        retryable: false,
+        platformRefusal: true,
+        message: 'refused',
+      },
+    });
+
+    const error = await api.closeManager('manager-1').catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({
+      consensusCode: 40706,
+      delivery: 'maybeSent',
+      retryable: false,
+      platformRefusal: true,
+    });
   });
 
   it('should keep a null code and delivery as native sent them', async () => {
