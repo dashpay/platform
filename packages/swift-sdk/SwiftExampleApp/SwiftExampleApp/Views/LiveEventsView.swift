@@ -29,7 +29,8 @@ struct LiveEventsView: View {
     @State private var filterKind: FilterKind = .contract
     @State private var contractIdText = ""
     @State private var documentTypeText = ""
-    @State private var postQuantum = PostQuantumAddressList.reading
+    /// What was read, and what it was read for (`postQuantum`).
+    @State private var postQuantumRead: (request: PostQuantumRequest, list: PostQuantumAddressList)?
     @State private var inputError: String?
 
     var body: some View {
@@ -248,15 +249,27 @@ struct LiveEventsView: View {
     // MARK: - The active wallet's addresses
 
     private struct PostQuantumRequest: Equatable {
+        let networkRaw: UInt32
         let walletId: Data?
         let stored: Set<Data>
     }
 
     private var postQuantumRequest: PostQuantumRequest {
         let walletId = walletManager.firstWallet?.walletId
+        let networkRaw = appState.currentNetwork.rawValue
         return PostQuantumRequest(
+            networkRaw: networkRaw,
             walletId: walletId,
-            stored: Set(storedPostQuantum.filter { $0.walletId == walletId }.map(\.addressHash)))
+            stored: Set(storedPostQuantum
+                .filter { $0.walletId == walletId && $0.networkRaw == networkRaw }
+                .map(\.addressHash)))
+    }
+
+    /// The active wallet's list. One read for another wallet or network, or before an address was
+    /// added, is not it: the new read has not ended yet.
+    private var postQuantum: PostQuantumAddressList {
+        guard let postQuantumRead, postQuantumRead.request == postQuantumRequest else { return .reading }
+        return postQuantumRead.list
     }
 
     /// The addresses a subscription watches, `nil` until the post-quantum ones were read.
@@ -284,7 +297,8 @@ struct LiveEventsView: View {
         // Not while the addresses are being read; also when the wallet was removed.
         if model.isRunning, let running = model.watching, running.addressCount > 0,
            walletManager.firstWallet == nil || watchedAddresses != nil,
-           running != currentTarget {
+           // The key names the list whatever its order, which changes when an address is used.
+           running.key != currentTarget?.key {
             earlierListSize = running.addressCount
         }
         guard walletManager.firstWallet != nil else {
@@ -294,13 +308,13 @@ struct LiveEventsView: View {
     }
 
     private func readPostQuantumAddresses() async {
-        postQuantum = .reading
+        let request = postQuantumRequest
         guard let wallet = walletManager.firstWallet else { return }
-        let result = await PostQuantumAddressList.readUntilComplete(stored: postQuantumRequest.stored) {
+        let list = await PostQuantumAddressList.readUntilComplete(stored: request.stored) {
             try wallet.platformAddressWallet().p2pqkhAddresses().map {
                 (hash: $0.address.hash, bech32m: $0.address.bech32m, isUsed: $0.isUsed)
             }
         }
-        if let result, !Task.isCancelled { postQuantum = result }
+        if let list, !Task.isCancelled { postQuantumRead = (request, list) }
     }
 }
