@@ -609,6 +609,61 @@ test('a key row opens its detail, and its disable link fills the update', async 
   ]);
 });
 
+/** The rows `prepareClassicalDashPayKeys` gives an identity with keys 0 to 5. */
+const CLASSICAL_PAIR = [1, 2].map(purpose => ({
+  ...KEY,
+  keyId: 5 + purpose,
+  purpose,
+  securityLevel: 3,
+  contractBounds: {
+    kind: 'singleContractDocumentType',
+    id: 'cc'.repeat(32),
+    documentTypeName: 'contactRequest',
+  },
+}));
+
+test('should add the classical DashPay keys the wallet prepared with one update, their rows unchanged', async () => {
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(true);
+  nativeModule.prepareClassicalDashPayKeys.mockResolvedValue(CLASSICAL_PAIR);
+  nativeModule.updateIdentity.mockResolvedValue(undefined);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('identityNeedsClassicalDashPayKeys-button');
+  expect(output('identityNeedsClassicalDashPayKeys')).toStrictEqual({ call: 1, ok: true, value: true });
+  await press('prepareClassicalDashPayKeys-button');
+  expect(nativeCalls().updateIdentity).toBeUndefined();
+  await press('updateIdentity-button');
+
+  expect(nativeCalls().identityNeedsClassicalDashPayKeys).toStrictEqual([['m', W, I]]);
+  expect(nativeCalls().prepareClassicalDashPayKeys).toStrictEqual([['m', W, I]]);
+  expect(nativeCalls().updateIdentity).toStrictEqual([
+    ['m', W, I, { addPublicKeys: CLASSICAL_PAIR, disablePublicKeyIds: [] }],
+  ]);
+});
+
+test('should show an empty list and leave nothing to add for an identity that needs no classical DashPay key', async () => {
+  nativeModule.prepareClassicalDashPayKeys.mockResolvedValue([]);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('prepareClassicalDashPayKeys-button');
+  expect(output('prepareClassicalDashPayKeys')).toStrictEqual({ call: 1, ok: true, value: [] });
+  expect(inputValue('updateIdentity-addPublicKeys-input')).toBe('[]');
+});
+
+test('should drop classical DashPay keys that arrive after the update names another identity', async () => {
+  let finish: (rows: unknown) => void = () => {};
+  nativeModule.prepareClassicalDashPayKeys.mockImplementation(
+    () =>
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+  );
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('prepareClassicalDashPayKeys-button');
+  await type('updateIdentity-identityId-input', 'cc'.repeat(32));
+  await settle(() => finish(CLASSICAL_PAIR));
+  expect(output('prepareClassicalDashPayKeys')).toStrictEqual({ call: 1, ok: true, value: CLASSICAL_PAIR });
+  expect(inputValue('updateIdentity-addPublicKeys-input')).toBe('[]');
+});
+
 test('should name the added keys the wallet did not derive in an update', async () => {
   const browserKey = { keyId: 5, keyType: 2, purpose: 0, securityLevel: 2, publicKey: 'ab'.repeat(20), readOnly: false };
   nativeModule.updateIdentity.mockResolvedValue(undefined);

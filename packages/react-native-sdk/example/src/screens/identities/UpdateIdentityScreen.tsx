@@ -6,9 +6,18 @@
  * Opened with `managerId` and `walletId` (each missing one is the
  * session's), it derives under those and takes in only the keys they
  * derived, so a key of another wallet never joins this update.
+ *
+ * An identity without the classical DashPay keys, such as one created at
+ * protocol version 16, gets them here too, as the reference apps' "Turn on
+ * contact requests" card does it: ask whether it needs them, prepare them
+ * (their rows fill the keys to add), and send the update.
  */
-import React, { useState } from 'react';
-import { updateIdentity } from '@dashevo/react-native-sdk';
+import React, { useRef, useState } from 'react';
+import {
+  identityNeedsClassicalDashPayKeys,
+  prepareClassicalDashPayKeys,
+  updateIdentity,
+} from '@dashevo/react-native-sdk';
 import type { IdentityKey } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Button, Section, TextField } from '../../components/fields';
@@ -33,6 +42,11 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
   const identityIndex = identities.find(
     entry => entry.row.identityId === identityId && entry.managerId === managerId,
   )?.row.identityIndex;
+  // Whose keys a preparation gives. Its rows are dropped when they arrive
+  // after the screen names another identity, wallet or manager.
+  const target = `${managerId}\n${walletId}\n${identityId}`;
+  const currentTarget = useRef(target);
+  currentTarget.current = target;
 
   return (
     <>
@@ -67,6 +81,28 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
           }}
         />
       </Section>
+
+      <Section
+        title="Classical DashPay keys"
+        note="The two keys contact requests are encrypted with and to. An identity created at protocol version 16 has neither until this adds them. The identity is updateIdentity's identityId below."
+      />
+
+      <Action
+        call="identityNeedsClassicalDashPayKeys"
+        note="Uses managerId, walletId and identityId below. Whether the identity lacks a key to send or to receive a contact request with."
+        run={() => identityNeedsClassicalDashPayKeys(managerId, walletId, identityId)}
+      />
+
+      <Action
+        call="prepareClassicalDashPayKeys"
+        note="Uses managerId, walletId and identityId below. The SDK derives the missing keys and stores their private keys. Replaces addPublicKeys below with their rows: send them unchanged with updateIdentity. An empty list means none is needed: do not press updateIdentity then."
+        run={() => prepareClassicalDashPayKeys(managerId, walletId, identityId)}
+        onSuccess={rows => {
+          if (Array.isArray(rows) && currentTarget.current === target) {
+            setAddKeys(JSON.stringify(rows));
+          }
+        }}
+      />
 
       <Action
         call="updateIdentity"

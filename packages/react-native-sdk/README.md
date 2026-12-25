@@ -880,10 +880,16 @@ On iOS:
   no slot for them, so `storeMasternodeKey('owner' | 'payout')` rejects on
   Android and stores them on iOS only. Stored-key votes need only the voting
   key, which `loadAndStoreMasternodeIdentity` stores on both platforms.
-- Contacts for identities created at protocol version 16 need the
-  post-quantum contact flow, which is not built in the SDKs yet (see
-  [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16)).
-  `prepareShieldedIdentityAddress` refuses such identities until
+- **Contact requests through a key exchange.** The post-quantum contact flow
+  of protocol version 16 (see
+  [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16))
+  has no call here, nor do the keys an older identity needs for it. An identity
+  created at version 16 makes contacts with the calls of this package once it
+  has added the classical DashPay keys: pass the rows of
+  `prepareClassicalDashPayKeys` to `updateIdentity` unchanged
+  (`identityNeedsClassicalDashPayKeys` says whether it needs any).
+- `prepareShieldedIdentityAddress` refuses identities created at protocol
+  version 16 until
   [#6651](https://github.com/dashpay/platform/issues/6651).
 
 ## Packaging
