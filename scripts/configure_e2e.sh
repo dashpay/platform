@@ -4,8 +4,8 @@
   set +x
   set -euo pipefail
   umask 077
-  if [[ $# -ne 0 ]]; then
-    echo "Usage: configure_e2e.sh" >&2
+  if [[ $# -gt 1 || ($# -eq 1 && $1 != --mint) ]]; then
+    echo "Usage: configure_e2e.sh [--mint]" >&2
     exit 1
   fi
 
@@ -20,7 +20,9 @@
   fi
 
   tmp=$(mktemp "$file.XXXXXX")
-  trap 'rm -f "$tmp"' EXIT
+  mint_dir=
+  trap 'rm -f "$tmp"; if [[ -n "$mint_dir" ]]; then rm -rf "$mint_dir"; fi' EXIT
+  config=${DASHMATE_HOME_DIR:-$HOME/.dashmate}/config.json
   echo "$header" > "$tmp"
   # The seed can mine without serving DAPI. Select the gateway independently.
   jq -er '
@@ -47,8 +49,32 @@
       "DASH_E2E_CORE_RPC_USER=dashmate",
       "DASH_E2E_CORE_RPC_PASSWORD=\($password)",
       "DASH_E2E_JOBS=4"
-  ' < "${DASHMATE_HOME_DIR:-$HOME/.dashmate}/config.json" >> "$tmp"
-  if [[ -f "$file" ]]; then
+  ' < "$config" >> "$tmp"
+  if [[ ${1:-} == --mint ]]; then
+    miner=$(jq -er '.configs | to_entries[] | select(.value.group == "local" and .value.core.miner.enable == true) | .key' < "$config")
+    mint_dir=$(mktemp -d "${TMPDIR:-/tmp}/e2e-mint.XXXXXX")
+    echo "Minting local E2E faucet funds"
+    # Both channels may contain the key, even on failure. Never replay them.
+    status=0
+    yarn dashmate wallet mint --verbose --config="$miner" "${E2E_FAUCET_MINT_DASH:-50}" \
+      > "$mint_dir/out" 2> "$mint_dir/err" || status=$?
+    if (( status != 0 )); then
+      echo "Faucet mint failed (exit $status)" >&2
+      exit "$status"
+    fi
+    if ! awk '
+      /(^|[[:space:]])Address:/ { a++; address=$NF }
+      /(^|[[:space:]])Private key:/ { k++; key=$NF }
+      END {
+        if (a != 1 || k != 1 || address !~ /^[A-Za-z0-9_-]+$/ || key !~ /^[A-Za-z0-9_-]+$/) exit 1
+        print "DASH_E2E_FAUCET_ADDRESS=" address
+        print "DASH_E2E_FAUCET_PRIVATE_KEY=" key
+      }
+    ' "$mint_dir/out" >> "$tmp"; then
+      echo "Expected exactly one Address and Private key in mint output (exit $status)" >&2
+      exit 1
+    fi
+  elif [[ -f "$file" ]]; then
     awk '/^DASH_E2E_FAUCET_(PRIVATE_KEY|ADDRESS)=/' "$file" >> "$tmp"
   fi
   mv "$tmp" "$file"
