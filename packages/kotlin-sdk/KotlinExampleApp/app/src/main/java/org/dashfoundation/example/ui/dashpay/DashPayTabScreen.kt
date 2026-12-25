@@ -310,6 +310,16 @@ fun DashPayTabScreen(navController: NavHostController) {
                             }
                         }
 
+                        val activeManager = manager
+                        if (activeManager != null && managed != null) {
+                            KeyExchangeKeysCard(
+                                manager = activeManager,
+                                wallet = managed,
+                                identityId = identity.identityId,
+                                walletStorage = container.walletStorage,
+                            )
+                        }
+
                         BalanceRow(
                             manager = manager,
                             walletId = identity.walletId,

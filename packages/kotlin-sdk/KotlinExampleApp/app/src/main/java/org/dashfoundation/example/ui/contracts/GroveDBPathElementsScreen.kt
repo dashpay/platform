@@ -117,9 +117,8 @@ fun GroveDBPathElementsScreen(navController: NavHostController) {
                     onClick = {
                         // Bounded example: the DPNS system contract under the
                         // DataContractDocuments root (RootTree byte 0x40).
-                        pathText = "[\"40\"]"
-                        keysText =
-                            "[\"e668c659af66aee1e72c186dde7b5b7e0a1d712a09c40d5721f622bf53c53155\"]"
+                        pathText = QueryTestData.PATH_ELEMENTS_PATH_JSON
+                        keysText = QueryTestData.PATH_ELEMENTS_KEYS_JSON
                         didRun = false
                         elements = emptyList()
                         errorMessage = null

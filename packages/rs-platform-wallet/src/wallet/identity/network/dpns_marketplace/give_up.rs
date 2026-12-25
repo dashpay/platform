@@ -18,7 +18,9 @@ use dpp::prelude::DataContract;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
 
-use crate::changeset::{DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry};
+use crate::changeset::{
+    DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry, DpnsNameStateKey,
+};
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
 
 use super::super::gated_signer::GatedSigner;
@@ -486,13 +488,14 @@ impl IdentityWallet {
         let Ok(mut info) = self.core.ledger().write().await else {
             return;
         };
-        let mut removed: BTreeSet<Identifier> = info
+        let mut removed: BTreeSet<DpnsNameStateKey> = info
             .dpns_name_states
             .values()
             .filter(|entry| same_name(entry))
-            .map(|entry| entry.document_id)
+            .map(DpnsNameStateEntry::key)
             .collect();
-        removed.insert(target.choices.document_id);
+        let target_key = (*owner_identity_id, target.choices.document_id);
+        removed.insert(target_key);
         let rows = DpnsNameStateChangeSet {
             removed: removed.clone(),
             ..Default::default()
@@ -505,25 +508,23 @@ impl IdentityWallet {
                  the label and a row of the name so the next marketplace sync removes both: \
                  {error:?}"
             );
-            info.dpns_name_states
-                .entry(target.choices.document_id)
-                .or_insert_with(|| {
-                    target
-                        .state
-                        .to_entry(*owner_identity_id, DpnsNameSaleStatus::Owned, now_ms())
-                });
+            info.dpns_name_states.entry(target_key).or_insert_with(|| {
+                target
+                    .state
+                    .to_entry(*owner_identity_id, DpnsNameSaleStatus::Owned, now_ms())
+            });
             return;
         }
-        for document_id in &removed {
-            info.dpns_name_states.remove(document_id);
+        for key in &removed {
+            info.dpns_name_states.remove(key);
         }
 
         let mut keep_label = true;
         for _ in 0..STORED_ROW_LOOKUPS {
             match self.persister.get_dpns_name_state(owner_identity_id, label) {
-                Ok(Some(entry)) if same_name(&entry) && !removed.contains(&entry.document_id) => {
+                Ok(Some(entry)) if same_name(&entry) && !removed.contains(&entry.key()) => {
                     let row = DpnsNameStateChangeSet {
-                        removed: BTreeSet::from([entry.document_id]),
+                        removed: BTreeSet::from([entry.key()]),
                         ..Default::default()
                     };
                     if let Err(error) = self.persister.withdraw_durably(row.into()) {
@@ -535,7 +536,7 @@ impl IdentityWallet {
                         );
                         break;
                     }
-                    removed.insert(entry.document_id);
+                    removed.insert(entry.key());
                 }
                 Ok(Some(entry))
                     if matches!(entry.status, DpnsNameSaleStatus::Owned)

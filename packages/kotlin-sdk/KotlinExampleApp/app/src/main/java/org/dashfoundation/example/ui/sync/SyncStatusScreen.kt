@@ -426,21 +426,7 @@ fun SyncStatusScreen() {
                 LabeledContent("New Notes", shielded.totalNewNotes.toString())
                 LabeledContent("Syncs Since Launch", shielded.syncCountSinceLaunch.toString())
 
-                if (shielded.treeTotalTarget > 0) {
-                    LinearProgressIndicator(
-                        progress = {
-                            (shielded.treeLeavesCommitted.toFloat() /
-                                shielded.treeTotalTarget.toFloat()).coerceIn(0f, 1f)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                    )
-                    LabeledContent(
-                        "Tree",
-                        "${shielded.treeLeavesCommitted} / ${shielded.treeTotalTarget} leaves",
-                    )
-                }
+                ShieldedTreeProgress(shielded.treeLeavesCommitted, shielded.treeTotalTarget)
             }
         }
     }
@@ -538,6 +524,24 @@ private fun yesNo(value: Boolean?): String = when (value) {
     null -> "Unknown"
     true -> "Yes"
     false -> "No"
+}
+
+/**
+ * The commitment tree's progress; nothing until its size is known. Takes the two counts as
+ * values, not the sync state: the bar reads its `progress` lambda again outside composition,
+ * where a state reset to 0 of 0 since the size was checked would divide to NaN, which the
+ * bar's semantics refuse with an exception.
+ */
+@Composable
+internal fun ShieldedTreeProgress(leavesCommitted: Long, totalTarget: Long) {
+    if (totalTarget <= 0) return
+    LinearProgressIndicator(
+        progress = { (leavesCommitted.toFloat() / totalTarget.toFloat()).coerceIn(0f, 1f) },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+    )
+    LabeledContent("Tree", "$leavesCommitted / $totalTarget leaves")
 }
 
 /**

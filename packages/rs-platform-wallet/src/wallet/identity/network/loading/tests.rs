@@ -350,6 +350,18 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
             })
         );
     }
+
+    // Loaded again, the identity it holds has its coordinates written again: what heals a row
+    // that was stored without them.
+    wallet
+        .identity()
+        .load_identity_by_index_from_seed(0, &SEED)
+        .await
+        .unwrap()
+        .unwrap();
+    let relinked = store.stored_key(identity_id, 3).unwrap();
+    assert_eq!(relinked.wallet_id, Some(wallet_id));
+    assert!(relinked.derivation_indices.is_some());
 }
 
 #[tokio::test]

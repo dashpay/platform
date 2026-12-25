@@ -43,6 +43,13 @@ row again. A missing row means "not yet accounted", never zero. Once the
 marker is set, later loads skip the read. Deleting a wallet deletes its rows;
 deleting a transaction cascades to them.
 
+V7 also adds the identity to the uniqueness key of `PersistentDPNSName`:
+`(networkRaw, normalizedParentDomainName, normalizedLabel, identity)`. A name
+traded between two identities on the device has a row for each, the seller's
+kept as history and the buyer's owned. The new key contains the published V6
+one, so every migrated row is kept unchanged and none can collide. V6 kept only
+one side of such a trade, and the migration cannot restore the other.
+
 The route decision is logged as `store_migration_route` with the validated
 `source_version`, `source_checksum` and one of `new-store`,
 `accepted-v1-to-v3`, `historical-v2-to-v3`, `previous-live-v2-current-shape`,

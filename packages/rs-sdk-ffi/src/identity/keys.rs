@@ -117,6 +117,28 @@ pub unsafe extern "C" fn dash_sdk_identity_get_signing_key_for_transition(
     DashSDKResult::error(DashSDKError::new(DashSDKErrorCode::NotFound, error_msg))
 }
 
+/// Whether an authentication key at `key_level` may sign a document whose type
+/// requires `required_level`
+/// ([`SecurityLevel::document_signing_levels`](dash_sdk::dpp::identity::SecurityLevel::document_signing_levels)):
+/// a `MASTER` key signs only for a requirement of `MASTER`, although it is the
+/// strongest.
+///
+/// Both are security level numbers (0 = MASTER, 1 = CRITICAL, 2 = HIGH,
+/// 3 = MEDIUM); `false` for any other number.
+#[no_mangle]
+pub extern "C" fn dash_sdk_document_signing_level_allowed(
+    required_level: u8,
+    key_level: u8,
+) -> bool {
+    match (
+        SecurityLevel::try_from(required_level),
+        SecurityLevel::try_from(key_level),
+    ) {
+        (Ok(required), Ok(key)) => required.document_signing_levels().contains(&key),
+        _ => false,
+    }
+}
+
 /// Get the private key data for a transfer key
 ///
 /// This function retrieves the private key data that corresponds to the
@@ -393,5 +415,21 @@ mod tests {
             ));
             unsafe { dash_sdk_error_free(result.error) };
         }
+    }
+
+    /// A `MASTER` key signs no document whose type requires another level, and a
+    /// number that is no level allows nothing.
+    #[test]
+    fn should_allow_the_levels_that_sign_a_document_of_the_required_level() {
+        let allowed = |required| -> Vec<u8> {
+            (0..=4)
+                .filter(|key| dash_sdk_document_signing_level_allowed(required, *key))
+                .collect()
+        };
+        assert_eq!(allowed(0), [0]);
+        assert_eq!(allowed(1), [1]);
+        assert_eq!(allowed(2), [1, 2]);
+        assert_eq!(allowed(3), [1, 2, 3]);
+        assert!(allowed(4).is_empty());
     }
 }

@@ -54,7 +54,8 @@ suspend fun Sdk.protocolVersionInfo(): ProtocolVersionInfo = queryGate.op {
  * `SDK.getStatus() async -> [String: Any]`, over
  * `dash_sdk_get_platform_status`. Returns the JSON object Rust writes
  * (`version`, `network`, `blockHeight`, `coreHeight`: the protocol version of
- * the newest epoch and the heights of its first block), as text.
+ * the newest epoch and the heights of the latest Platform block of the node
+ * that answered), as text.
  */
 suspend fun Sdk.platformStatus(): String = queryGate.op {
     withContext(Dispatchers.IO) {
@@ -64,22 +65,36 @@ suspend fun Sdk.platformStatus(): String = queryGate.op {
 
 /**
  * The finalized epoch infos: port of Swift
- * `SDK.getFinalizedEpochInfos(startEpoch:count:ascending:)`, which reads the
- * epochs query (`dash_sdk_system_get_epochs_info`), as this does through
- * [SystemQueries.epochsInfo]: both SDKs return the same epochs for the same
- * arguments. [startEpoch] null starts from epoch 0 when [ascending]; [count]
- * 0 (the default) asks for the SDK's default page of 100 epochs. Returns
- * the JSON array of epochs; `[]` when the query answers none, as the Swift
- * SDK's `getEpochsInfo` does.
+ * `SDK.getFinalizedEpochInfos(startEpoch:count:ascending:)`, over
+ * `dash_sdk_system_get_finalized_epoch_infos`, read with a proof.
+ *
+ * An epoch is finalized once it has ended and Platform has recorded what it
+ * paid out, so the running epoch is never listed. Looks at [count]
+ * consecutive epochs, up from [startEpoch] and oldest first when [ascending],
+ * else down from it and newest first. [startEpoch] null is epoch 0 when
+ * [ascending] and is refused otherwise; [count] 0 (the default) asks for the
+ * SDK's default of 100 epochs.
+ *
+ * Returns a JSON array, `[]` when none is finalized. Each entry has the keys
+ * of a [SystemQueries.epochsInfo] entry, and `total_blocks_in_epoch`,
+ * `next_epoch_start_core_block_height`, the fee and reward totals in credits
+ * (`total_processing_fees`, `total_distributed_storage_fees`,
+ * `total_created_storage_fees`, `core_block_rewards`,
+ * `total_distributed_archive_fees`, `total_created_archive_fees`) and
+ * `block_proposers` (`pro_tx_hash`, `count`).
  */
 suspend fun Sdk.finalizedEpochInfos(
     startEpoch: Long? = null,
     count: Int = 0,
     ascending: Boolean = true,
-): String {
+): String = queryGate.op {
     require(startEpoch == null || startEpoch in 0..UInt.MAX_VALUE.toLong()) {
         "startEpoch must be a 32-bit epoch index, got $startEpoch"
     }
     require(count >= 0) { "count must be non-negative, got $count" }
-    return system.epochsInfo(startEpoch?.toString(), count, ascending) ?: "[]"
+    withContext(Dispatchers.IO) {
+        mapNativeErrors {
+            PlatformInfoNative.finalizedEpochInfos(handle, startEpoch?.toString(), count, ascending)
+        }
+    }
 }

@@ -248,26 +248,21 @@ fn single_domain_changeset(domain: Domain) -> PlatformWalletChangeSet {
             use platform_wallet::changeset::{
                 DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry,
             };
-            let document_id = Identifier::from([0x0F; 32]);
-            let mut names = BTreeMap::new();
-            names.insert(
-                document_id,
-                DpnsNameStateEntry {
-                    document_id,
-                    wallet_identity_id: Identifier::from([0x10; 32]),
-                    label: "Alice".to_string(),
-                    normalized_label: "a11ce".to_string(),
-                    normalized_parent_domain_name: "dash".to_string(),
-                    price: None,
-                    status: DpnsNameSaleStatus::Owned,
-                    created_at_ms: None,
-                    updated_at_ms: None,
-                    transferred_at_ms: None,
-                    last_synced_at_ms: 0,
-                },
-            );
+            let entry = DpnsNameStateEntry {
+                document_id: Identifier::from([0x0F; 32]),
+                wallet_identity_id: Identifier::from([0x10; 32]),
+                label: "Alice".to_string(),
+                normalized_label: "a11ce".to_string(),
+                normalized_parent_domain_name: "dash".to_string(),
+                price: None,
+                status: DpnsNameSaleStatus::Owned,
+                created_at_ms: None,
+                updated_at_ms: None,
+                transferred_at_ms: None,
+                last_synced_at_ms: 0,
+            };
             cs.dpns_name_states = Some(DpnsNameStateChangeSet {
-                names,
+                names: BTreeMap::from([(entry.key(), entry)]),
                 removed: Default::default(),
             });
         }

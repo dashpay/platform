@@ -173,6 +173,32 @@ class ResumableTopUpsTest {
     }
 
     /**
+     * A payment to someone else interrupted before it was sent stays at Built
+     * and has no other surface. An owned lock at Built is not listed, and
+     * neither is a payment that completed.
+     */
+    @Test
+    fun `surfaces a Built lock that records whom it pays`() = runTest {
+        fun external(outPoint: String, status: Int) =
+            lock(outPoint, fundingTypeRaw = 4, statusRaw = status).copy(platformAddressRecipients = byteArrayOf(1))
+        val unsent = external("unsent:0", 0)
+        val observer = RecordingObserver(
+            mapOf(
+                (walletAHex to 4) to listOf(
+                    lock("owned:0", fundingTypeRaw = 4, statusRaw = 0),
+                    unsent,
+                    external("paid:0", 4),
+                ),
+            ),
+        )
+
+        val rows = resumableTopUpsAcrossWallets(listOf(walletAHex), observer::observe, listing = notADrain).first()
+
+        assertEquals(listOf(walletAHex to unsent), rows)
+        assertEquals(FundFromAssetLock(walletAHex, "unsent:0"), resumeRouteFor(walletAHex, unsent))
+    }
+
+    /**
      * With no wallets loaded the flow must still emit — `combine` over an
      * empty source list never emits, which would leave the section pinned to
      * its initial value instead of resolving to "nothing to recover".

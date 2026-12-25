@@ -33,6 +33,7 @@ import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
 import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.FundingNative
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
+import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPoolNative
 import org.dashfoundation.dashsdk.ffi.ShieldedTokenPurchaseNative
@@ -58,9 +59,14 @@ import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.security.PendingIdentityKeyDelete
 import org.dashfoundation.dashsdk.security.MnemonicResolverAndPersister
 import org.dashfoundation.dashsdk.security.WalletStorage
+import org.dashfoundation.dashsdk.security.withKeyExchangeSecretStore
 import org.dashfoundation.dashsdk.tokens.ContactRequestRef
+import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.EstablishedContactRef
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRules
 import org.dashfoundation.dashsdk.voting.MasternodeVotingSigner
+import org.dashfoundation.dashsdk.voting.withCheckedVotingKey
 import java.util.concurrent.atomic.AtomicLong
 
 /** Effective native persistence contract exposed for initialization diagnostics. */
@@ -132,6 +138,18 @@ data class PlatformWalletPersistenceCapabilities(
          */
         const val ASSET_LOCK_IDENTITY_RECIPIENTS: Long =
             NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
+
+        /**
+         * The Platform addresses an external Platform-address funding pays
+         * survive store and load with its row. Required before native builds
+         * one ([ManagedPlatformWallet.fundFromAssetLockExternal],
+         * [ManagedPlatformWallet.fundFromAssetLockExternalToDestinations]).
+         * Mirrors
+         * `PersistenceCapabilities::ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS`
+         * (bit 19).
+         */
+        const val ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS: Long =
+            NativePersistenceBridge.CAPABILITY_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS
     }
 }
 
@@ -707,10 +725,13 @@ class PlatformWalletManager(
      * returns or throws, votes still in flight are awaited and the dedicated signer is
      * freed; the voter cannot be used afterwards.
      *
+     * Both overloads consult Rust's recorded voting key rule and, when required, check
+     * the key against Platform and save the answer before opening the signer.
      * The manager's teardown waits for the whole call.
      *
      * @param identifier the identity's `IdentityEntity.votingPrivateKeyIdentifier`, as
      *   [MasternodeVotingKeyStore.store] returned it.
+     * @throws MasternodeVotingKeyRefusedException if the key cannot vote or its check cannot be saved.
      * @throws MasternodeVotingKeyNotStoredException when no identity row names [identifier],
      *   no readable voting key is stored under it, or it is not a voting key identifier.
      * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
@@ -730,6 +751,7 @@ class PlatformWalletManager(
      * stored the identity with `MasternodeVotingKeyStore.storeLoadedIdentity`.
      *
      * @param identityId the loaded identity's 32-byte id, the one its row is stored under.
+     * @throws MasternodeVotingKeyRefusedException if the key cannot vote or its check cannot be saved.
      * @throws MasternodeVotingKeyNotStoredException when no row of [identityId] is stored on
      *   this manager's network, the row names no voting key, or no readable key is stored
      *   under the one it names.
@@ -740,29 +762,41 @@ class PlatformWalletManager(
         identityId: ByteArray,
         block: suspend (voter: MasternodeVotingSigner) -> T,
     ): T = teardownGate.withOp {
-        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, identityId, network.ffiValue)
+        val id = identityId.copyOf()
+        val identifier = MasternodeVotingKeyStore.storedIdentifierOf(database, id, network.ffiValue)
             ?: throw MasternodeVotingKeyNotStoredException()
-        signWithStoredVotingKey(identifier, block)
+        signWithStoredVotingKey(identifier, block, id)
     }
 
     /** The body of both [withStoredMasternodeVotingKey] forms, inside the caller's teardown gate. */
     private suspend fun <T> signWithStoredVotingKey(
         identifier: String,
         block: suspend (voter: MasternodeVotingSigner) -> T,
+        expectedIdentityId: ByteArray? = null,
     ): T {
         val keys = MasternodeVotingKeyStore(walletStorage)
-        val votingAddress = try {
-            keys.votingAddressOf(identifier)
+        val identityId = try {
+            keys.identityIdOf(identifier)
         } catch (_: IllegalArgumentException) {
             throw MasternodeVotingKeyNotStoredException()
         }
-        // An entry no identity row names is not a loaded voter (a clear or an interrupted
-        // write left it), however readable it is.
-        if (!database.identityDao().existsByVotingPrivateKeyIdentifier(identifier) ||
-            !keys.isStored(identifier)
-        ) {
+        if ((expectedIdentityId != null && !identityId.contentEquals(expectedIdentityId)) || !keys.isStored(identifier)) {
             throw MasternodeVotingKeyNotStoredException()
         }
+        return withCheckedVotingKey(
+            database, identityId, network.ffiValue, identifier, MasternodeVotingKeyRules.Native,
+            sdk.voting::checkMasternodeVotingKey,
+        ) { hash, address ->
+            withVotingSigner(identifier, hash, address.bytes, block)
+        }
+    }
+
+    private suspend fun <T> withVotingSigner(
+        identifier: String,
+        proTxHash: ByteArray?,
+        votingAddress: ByteArray,
+        block: suspend (MasternodeVotingSigner) -> T,
+    ): T {
         // Bound to the one voting key: no fallback to wallet keys, no platform address
         // derivation, and no invalidation hook (that bookkeeping is for wallet keys).
         val dedicated = KeystoreSigner.forBoundKey(
@@ -770,7 +804,7 @@ class PlatformWalletManager(
             KeystoreSigner.BoundKey(votingAddress, KeystoreSigner.KEY_TYPE_ECDSA_HASH160, identifier),
         )
         return try {
-            val voter = MasternodeVotingSigner.create(votingAddress, dedicated)
+            val voter = MasternodeVotingSigner.create(votingAddress, dedicated, network, proTxHash)
             try {
                 block(voter)
             } finally {
@@ -1169,7 +1203,11 @@ class PlatformWalletManager(
      * wallet handle + [signerHandle] into each call.
      */
     val identityUpdates: org.dashfoundation.dashsdk.identity.IdentityUpdates =
-        org.dashfoundation.dashsdk.identity.IdentityUpdates(teardownGate) { signerHandle }
+        org.dashfoundation.dashsdk.identity.IdentityUpdates(
+            teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
+        )
 
     /**
      * Review, sign and submit a state transition an app built (App Connect
@@ -4367,6 +4405,50 @@ class PlatformWalletManager(
     }
 
     /**
+     * Read DashPay's contact requests through a key exchange (protocol version
+     * 16, the only ones that can be created from it) for every identity of
+     * [walletId], and track them as contact requests and contacts. They reach
+     * Room through the persister, as every other contact request does. Rust
+     * reads the wallet's key exchanges first.
+     *
+     * The entries are opened with keys derived from the wallet's mnemonic,
+     * read through this manager's resolver. Each exchange's secret is kept
+     * wrapped under a key this manager's [WalletStorage] keeps, encrypted by
+     * the Android Keystore. A Keystore that refuses that key as locked ends
+     * nothing: [Dashpay.KeyExchangeContactSyncResult.wrappingKeyUnavailable]
+     * is set and a later read opens what this one left. That covers this key
+     * only. The mnemonic is read several times during the call, so on a device
+     * that is locked, or locks meanwhile, the call may throw instead: treat
+     * either as a reason to read again after an unlock.
+     *
+     * Throws [DashSdkError.PlatformWallet.ProtocolVersionNotActive] below
+     * protocol version 16. What was tracked before an error stays tracked.
+     * Port of Swift's
+     * `ManagedPlatformWallet.syncKeyExchangeContactRequests(secretStore:)`,
+     * here on the manager so the key is only ever kept in the storage
+     * [removeWallet] deletes it from.
+     *
+     * @throws IllegalArgumentException when this manager has not loaded [walletId].
+     */
+    suspend fun syncKeyExchangeContactRequests(
+        walletId: ByteArray,
+    ): Dashpay.KeyExchangeContactSyncResult = teardownGate.op {
+        val wallet = requireNotNull(_wallets.value[walletId.toHex()]) { "the wallet is not loaded" }
+        val counters = mapNativeErrors {
+            withKeyExchangeSecretStore(walletStorage) { secretStoreHandle ->
+                KeyExchangesNative.syncContactRequests(
+                    wallet.handle,
+                    mnemonicResolver.nativeHandle,
+                    secretStoreHandle,
+                )
+            }
+        }
+        Dashpay.KeyExchangeContactSyncResult.of(
+            checkNotNull(counters) { "native syncContactRequests returned no report" },
+        )
+    }
+
+    /**
      * Shielded → Core L1 withdrawal (Type 19) — port of Swift's
      * `PlatformWalletManager.shieldedWithdraw(walletId:account:toCoreAddress:amount:coreFeePerByte:)`
      * (`PlatformWalletManagerShieldedSync.swift`). Spends notes from
@@ -5036,10 +5118,15 @@ class PlatformWalletManager(
      * mnemonic is untouched, so a wallet created as [MnemonicStorage.STORED]
      * keeps signing. A call already reading the phrase finishes with it.
      *
+     * The key exchange wrapping key Rust holds for a loaded wallet is dropped
+     * too, so the next key exchange read asks the Keystore for it again.
+     *
      * @return whether a mnemonic was held.
      */
     fun lockWallet(walletId: ByteArray): Boolean {
         require(walletId.size == 32) { "walletId must be 32 bytes, got ${walletId.size}" }
+        // Fails only for a wallet Rust no longer knows, which holds no key.
+        _wallets.value[walletId.toHex()]?.let { runCatching { KeyExchangesNative.forgetWrappingKey(it.handle) } }
         return walletStorage.forgetHeldMnemonic(walletId)
     }
 

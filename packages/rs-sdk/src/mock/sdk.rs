@@ -65,6 +65,9 @@ pub struct MockDashPlatformSdk {
     /// The block height the metadata of a response answered from an expectation reports
     /// ([Self::set_response_height]); 0 unless set.
     response_height: u64,
+    /// The chain-locked Core height the metadata of a response answered from an expectation
+    /// reports ([Self::set_response_core_chain_locked_height]); 0 unless set.
+    response_core_chain_locked_height: u32,
     /// The block height the metadata of a response of one type answered from an expectation
     /// reports, by the type's name ([Self::set_response_height_of]), over `response_height`.
     response_heights_of: BTreeMap<&'static str, u64>,
@@ -128,6 +131,7 @@ impl MockDashPlatformSdk {
             response_time_ms: 0,
             response_protocol_version: dpp::version::LATEST_VERSION,
             response_height: 0,
+            response_core_chain_locked_height: 0,
             response_heights_of: BTreeMap::new(),
             response_heights_for: BTreeMap::new(),
             encoding_version: None,
@@ -166,6 +170,14 @@ impl MockDashPlatformSdk {
     /// reports, for code under test that reads the height a response was proved at.
     pub fn set_response_height(&mut self, height: u64) -> &mut Self {
         self.response_height = height;
+        self
+    }
+
+    /// Sets the chain-locked Core height the metadata of every response answered from an
+    /// expectation reports, for code under test that reads the Core height a response was
+    /// proved at.
+    pub fn set_response_core_chain_locked_height(&mut self, height: u32) -> &mut Self {
+        self.response_core_chain_locked_height = height;
         self
     }
 
@@ -762,6 +774,7 @@ impl MockDashPlatformSdk {
                             .or_else(|| self.response_heights_of.get(std::any::type_name::<O>()))
                             .copied()
                             .unwrap_or(self.response_height),
+                        core_chain_locked_height: self.response_core_chain_locked_height,
                         ..Default::default()
                     },
                     Proof::default(),

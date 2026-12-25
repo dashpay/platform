@@ -5,6 +5,7 @@ use crate::sdk::WasmSdk;
 use dash_sdk::dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dash_sdk::dpp::dashcore::ProTxHash;
 use dash_sdk::platform::fetch_current_no_parameters::FetchCurrent;
+use dash_sdk::platform::types::finalized_epoch::FinalizedEpochsPage;
 use dash_sdk::platform::types::proposed_blocks::ProposedBlockCountEx;
 use dash_sdk::platform::{FetchMany, LimitQuery, QueryStartInfo};
 use js_sys::{BigInt, Map, Number};
@@ -89,7 +90,8 @@ export interface FinalizedEpochsQuery {
   startEpoch: number;
 
   /**
-   * Maximum number of epochs to return.
+   * How many consecutive epochs to look at, at least 1 and at most 100. Those
+   * not finalized are left out.
    * @default 100
    */
   count?: number;
@@ -118,15 +120,9 @@ struct FinalizedEpochsQueryInput {
     ascending: Option<bool>,
 }
 
-struct FinalizedEpochsQueryParsed {
-    start_epoch: u16,
-    count: u16,
-    ascending: bool,
-}
-
 fn parse_finalized_epochs_query(
     query: FinalizedEpochsQueryJs,
-) -> Result<FinalizedEpochsQueryParsed, WasmSdkError> {
+) -> Result<FinalizedEpochsPage, WasmSdkError> {
     let input: FinalizedEpochsQueryInput =
         deserialize_required_query(query, "Query object is required", "finalized epochs query")?;
 
@@ -134,11 +130,9 @@ fn parse_finalized_epochs_query(
         WasmSdkError::invalid_argument("startEpoch is required for finalized epoch queries")
     })?;
 
-    let count = input.count.unwrap_or(100).max(1);
-
-    Ok(FinalizedEpochsQueryParsed {
-        start_epoch,
-        count,
+    Ok(FinalizedEpochsPage {
+        start: Some(start_epoch),
+        count: input.count.map(u32::from),
         ascending: input.ascending.unwrap_or(true),
     })
 }
@@ -263,43 +257,8 @@ impl WasmSdk {
         &self,
         query: FinalizedEpochsQueryJs,
     ) -> Result<Map, WasmSdkError> {
-        use dash_sdk::platform::types::finalized_epoch::FinalizedEpochQuery;
-
-        let FinalizedEpochsQueryParsed {
-            start_epoch,
-            count,
-            ascending,
-        } = parse_finalized_epochs_query(query)?;
-
-        // Calculate end epoch based on direction and count
-        let span = count.saturating_sub(1);
-        let end_epoch = if ascending {
-            start_epoch.saturating_add(span)
-        } else {
-            start_epoch.saturating_sub(span)
-        };
-
-        let query = if ascending {
-            FinalizedEpochQuery {
-                start_epoch_index: start_epoch,
-                start_epoch_index_included: true,
-                end_epoch_index: end_epoch,
-                end_epoch_index_included: true,
-            }
-        } else {
-            FinalizedEpochQuery {
-                start_epoch_index: end_epoch,
-                start_epoch_index_included: true,
-                end_epoch_index: start_epoch,
-                end_epoch_index_included: true,
-            }
-        };
-
-        let epochs_result: drive_proof_verifier::types::FinalizedEpochInfos =
-            dash_sdk::dpp::block::finalized_epoch_info::FinalizedEpochInfo::fetch_many(
-                self.as_ref(),
-                query,
-            )
+        let epochs_result = parse_finalized_epochs_query(query)?
+            .fetch(self.as_ref())
             .await?;
 
         Ok(Map::from_entries(epochs_result.into_iter().map(
@@ -447,38 +406,8 @@ impl WasmSdk {
         &self,
         query: FinalizedEpochsQueryJs,
     ) -> Result<ProofMetadataResponseWasm, WasmSdkError> {
-        use dash_sdk::platform::types::finalized_epoch::FinalizedEpochQuery;
-
-        let FinalizedEpochsQueryParsed {
-            start_epoch,
-            count,
-            ascending,
-        } = parse_finalized_epochs_query(query)?;
-
-        let span = count.saturating_sub(1);
-        let end_epoch = if ascending {
-            start_epoch.saturating_add(span)
-        } else {
-            start_epoch.saturating_sub(span)
-        };
-
-        let query = if ascending {
-            FinalizedEpochQuery {
-                start_epoch_index: start_epoch,
-                start_epoch_index_included: true,
-                end_epoch_index: end_epoch,
-                end_epoch_index_included: true,
-            }
-        } else {
-            FinalizedEpochQuery {
-                start_epoch_index: end_epoch,
-                start_epoch_index_included: true,
-                end_epoch_index: start_epoch,
-                end_epoch_index_included: true,
-            }
-        };
-
-        let (epochs_result, metadata, proof) = dash_sdk::dpp::block::finalized_epoch_info::FinalizedEpochInfo::fetch_many_with_metadata_and_proof(self.as_ref(), query, None)
+        let (epochs_result, metadata, proof) = parse_finalized_epochs_query(query)?
+            .fetch_with_metadata_and_proof(self.as_ref())
             .await?;
 
         let epochs_map =

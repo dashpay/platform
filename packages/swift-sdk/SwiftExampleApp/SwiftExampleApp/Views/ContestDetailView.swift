@@ -556,7 +556,7 @@ struct ContestDetailView: View {
             try await call.run(
                 as: voter,
                 modelContainer: modelContext.container,
-                network: appState.currentNetwork
+                sdk: sdk
             )
             voteResultMessage = "Vote accepted by Platform."
             voteResultIsError = false
@@ -564,7 +564,7 @@ struct ContestDetailView: View {
             // Pull fresh tallies after a successful cast.
             await refreshVoteState()
         } catch {
-            voteResultMessage = "Vote rejected: \(error.localizedDescription)"
+            voteResultMessage = "Vote rejected: \(PlatformRefusalText.describe(error))"
             voteResultIsError = true
             showVoteSheet = false
         }
@@ -598,7 +598,7 @@ extension ContestDetailView {
             showWalletMasternodeVoteSheet = false
             await refreshVoteState()
         } catch let error where PaymentFailure.holdsSubmission(after: error) {
-            let detail = error.localizedDescription
+            let detail = PlatformRefusalText.detail(for: error)
             // The vote may be recorded: say so instead of "rejected", and
             // refresh so the tallies can be checked before voting again.
             voteResultMessage = "Vote outcome unconfirmed. It may have been recorded; check the tallies before voting again. \(detail)"
@@ -606,7 +606,7 @@ extension ContestDetailView {
             showWalletMasternodeVoteSheet = false
             await refreshVoteState()
         } catch {
-            voteResultMessage = "Vote rejected: \(error.localizedDescription)"
+            voteResultMessage = "Vote rejected: \(PlatformRefusalText.describe(error))"
             voteResultIsError = true
             showWalletMasternodeVoteSheet = false
         }

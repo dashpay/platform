@@ -20,7 +20,7 @@ use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
@@ -144,6 +144,44 @@ pub unsafe extern "C" fn platform_wallet_preview_identity_key_limits_update(
     });
     let preview = unwrap_result_or_return!(result);
     *out_preview = preview.into();
+    PlatformWalletFFIResult::ok()
+}
+
+/// The latest expiry a key limits update may give the key `key_id` of the
+/// identity now, for a client to start a date picker from. Signs and sends
+/// nothing, and asks the network nothing.
+///
+/// `*out_has_latest` is false when the network does not bound the expiry of
+/// such a key; otherwise `*out_latest_expires_at` is the latest one, block
+/// time in milliseconds. It bounds the expiry alone:
+/// [`platform_wallet_preview_identity_key_limits_update`] still judges the
+/// change.
+///
+/// An error result when the wallet, the identity or the key is unknown, or
+/// when the key is bounded and the wallet has proved no block time to count
+/// from: `platform_wallet_refresh_identity` proves one. Also inside a Tokio
+/// runtime, as in a callback of the wallet, where this cannot block.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_latest_key_expiry(
+    wallet_handle: Handle,
+    identity_id: *const u8,
+    key_id: u32,
+    out_has_latest: *mut bool,
+    out_latest_expires_at: *mut u64,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_has_latest);
+    check_ptr!(out_latest_expires_at);
+    let id = unwrap_result_or_return!(read_identifier(identity_id));
+    unwrap_result_or_return!(ensure_not_on_runtime("latest key expiry"));
+
+    let option =
+        PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone());
+    let identity_wallet = unwrap_option_or_return!(option);
+    let result =
+        block_on_worker(async move { identity_wallet.latest_key_expiry(&id, key_id).await });
+    let latest = unwrap_result_or_return!(result);
+    *out_has_latest = latest.is_some();
+    *out_latest_expires_at = latest.unwrap_or_default();
     PlatformWalletFFIResult::ok()
 }
 
@@ -289,6 +327,60 @@ mod tests {
             )
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
+
+    #[test]
+    fn should_leave_the_latest_expiry_unwritten_when_it_cannot_be_read() {
+        let identity_id = [1u8; 32];
+        let (mut has_latest, mut latest) = (true, 7u64);
+        let null = PlatformWalletFFIResultCode::ErrorNullPointer;
+        for (out_has_latest, out_latest, code) in [
+            (std::ptr::null_mut(), &mut latest as *mut u64, null),
+            (&mut has_latest as *mut bool, std::ptr::null_mut(), null),
+            (
+                &mut has_latest as *mut bool,
+                &mut latest as *mut u64,
+                PlatformWalletFFIResultCode::NotFound,
+            ),
+        ] {
+            let result = unsafe {
+                platform_wallet_latest_key_expiry(
+                    Handle::MAX,
+                    identity_id.as_ptr(),
+                    3,
+                    out_has_latest,
+                    out_latest,
+                )
+            };
+            assert_eq!(result.code, code);
+        }
+        assert!(has_latest);
+        assert_eq!(latest, 7);
+    }
+
+    #[test]
+    fn should_refuse_to_read_the_latest_expiry_inside_a_runtime() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let _inside = runtime.enter();
+        let identity_id = [1u8; 32];
+        let (mut has_latest, mut latest) = (true, 7u64);
+        let result = unsafe {
+            platform_wallet_latest_key_expiry(
+                Handle::MAX,
+                identity_id.as_ptr(),
+                3,
+                &mut has_latest,
+                &mut latest,
+            )
+        };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert!(has_latest);
+        assert_eq!(latest, 7);
     }
 
     #[test]

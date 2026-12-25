@@ -313,7 +313,7 @@ extension SDK {
     /// ``castMultipleChoiceProposalVote(proposalId:choice:proTxHash:votingPrivateKey:)``,
     /// but no key bytes cross the FFI: the Rust side builds the masternode's
     /// voting key from `votingAddress` and asks `signer` to sign with it. Use
-    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:isolation:perform:)``
+    /// ``KeychainSigner/withStoredMasternodeVotingKey(identityId:proTxHash:sdk:isolation:perform:)``
     /// to make a loaded masternode identity's stored voting key signable for
     /// the call.
     ///
@@ -361,6 +361,7 @@ extension SDK {
         signer: KeychainSigner,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> Evidence {
+        try signer.verifyCheckedVotingScope(network: network, proTxHash: proTxHash, votingAddress: votingAddress)
         // The FFI reads exactly 32 and 20 bytes through these pointers.
         guard proTxHash.count == 32 else {
             throw SDKError.invalidParameter("proTxHash must be exactly 32 bytes")

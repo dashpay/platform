@@ -42,7 +42,7 @@ impl<C> Platform<C> {
     }
 
     /// Return the effective per-block witness byte limit (`0` when paused or non-positive),
-    /// falling back to the protocol version's default when no committed record exists.
+    /// requiring the record installed by InitChain or the activation block.
     pub(crate) fn effective_max_witness_bytes(
         &self,
         transaction: TransactionArg,
@@ -59,7 +59,15 @@ impl<C> Platform<C> {
                     })?
                     .max_witness_bytes
             }
-            None => platform_version.consensus.max_witness_bytes,
+            None if !platform_version.consensus.segregated_witness_active => {
+                platform_version.consensus.max_witness_bytes
+            }
+            None => {
+                return Err(ExecutionError::CorruptedCachedState(
+                    "missing active consensus parameter record".into(),
+                )
+                .into())
+            }
         };
         Ok(usize::try_from(limit).unwrap_or_default())
     }
@@ -106,13 +114,30 @@ mod tests {
     }
 
     #[test]
-    fn should_resolve_effective_max_witness_bytes_from_record_or_protocol_default() {
+    fn should_require_a_consensus_params_record_only_after_activation() {
         let platform = TestPlatformBuilder::new().build_with_mock_rpc();
-        let version = &TEST_PLATFORM_V8;
-        assert_eq!(
-            platform.effective_max_witness_bytes(None, version).unwrap(),
-            usize::try_from(version.consensus.max_witness_bytes).unwrap()
-        );
+        for protocol in 1..=15 {
+            let version = PlatformVersion::get(protocol).unwrap();
+            assert_eq!(
+                platform.effective_max_witness_bytes(None, version).unwrap(),
+                0
+            );
+        }
+        let version = PlatformVersion::latest();
+        let tx = platform.drive.grove.start_transaction();
+        for transaction in [None, Some(&tx)] {
+            assert!(matches!(
+                platform.effective_max_witness_bytes(transaction, version),
+                Err(Error::Execution(ExecutionError::CorruptedCachedState(message)))
+                    if message == "missing active consensus parameter record"
+            ));
+        }
+    }
+
+    #[test]
+    fn should_resolve_effective_max_witness_bytes_from_record() {
+        let platform = TestPlatformBuilder::new().build_with_mock_rpc();
+        let version = PlatformVersion::latest();
 
         for (stored, expected) in [(131_072, 131_072), (0, 0), (-1, 0)] {
             let tx = platform.drive.grove.start_transaction();

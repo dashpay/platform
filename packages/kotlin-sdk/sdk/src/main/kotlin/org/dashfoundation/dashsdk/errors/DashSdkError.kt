@@ -185,6 +185,9 @@ sealed class DashSdkError(
      * get dedicated types; everything else falls through to the
      * [PlatformWallet] catch-all which still carries the native code + Rust
      * message.
+     *
+     * A native code gets its own type when a host needs one, so types are
+     * added over time: keep an `else` branch in a `when` over them.
      */
     sealed class PlatformWallet(
         message: String,
@@ -358,6 +361,12 @@ sealed class DashSdkError(
          * resumable, on a resume and on an assignment that names another
          * identity alike: for a lock recovered from the chain it is maybe
          * sent, with no held lock, and needs reconciliation instead.
+         *
+         * Also a Platform-address lock that recorded the addresses it pays,
+         * resumed to any others or as an owned funding
+         * (`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`,
+         * dashpay/platform#5824): this call submitted nothing. Resume it with
+         * [org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.resumeFundFromAssetLockToRecordedRecipients].
          */
         class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
@@ -1322,6 +1331,90 @@ sealed class DashSdkError(
         )
 
         /**
+         * `ErrorKeyExchangeNoShieldedFunds` (native code 120). The shielded
+         * account that would pay for a key exchange has no spendable notes, as
+         * of a note scan completed in this process. Refused before anything was
+         * signed or sent. Not retryable as it is: wait for pending spends to
+         * settle, or shield funds into the account.
+         * ← Swift `PlatformWalletError.keyExchangeNoShieldedFunds`.
+         */
+        class KeyExchangeNoShieldedFunds(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorKeyExchangeShieldedBalanceNotKnown` (native code 121). The
+         * account that would pay for a key exchange shows no notes, and no
+         * shielded scan has completed since launch, so Rust cannot say it is
+         * empty. Refused before anything was signed or sent. Run the shielded
+         * sync, then call again.
+         * ← Swift `PlatformWalletError.keyExchangeShieldedBalanceNotKnown`.
+         */
+        class KeyExchangeShieldedBalanceNotKnown(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorKeyExchangeSigningKeyMissing` (native code 122). The identity
+         * that would write a key exchange holds no key that signs one. Refused
+         * before anything was signed or sent. Add the keys with an identity
+         * update first (`IdentityRegistration.keyExchangeKeys`).
+         * ← Swift `PlatformWalletError.keyExchangeSigningKeyMissing`.
+         */
+        class KeyExchangeSigningKeyMissing(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorKeyExchangeRecipientUnavailable` (native code 123). The
+         * recipient of a key exchange is proved to hold no key one can be
+         * written to, or proved not to exist. Refused before anything was signed
+         * or sent. Not retryable: nobody can write to it until it adds a key.
+         * ← Swift `PlatformWalletError.keyExchangeRecipientUnavailable`.
+         */
+        class KeyExchangeRecipientUnavailable(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorKeyExchangePending` (native code 124). An earlier key exchange
+         * between the two identities is paid for and unconfirmed. Nothing was
+         * signed or sent by this call. Show the pair as pending: the shielded
+         * sync settles the payment, and a key exchange read then finds the
+         * exchange if it was appended.
+         * ← Swift `PlatformWalletError.keyExchangePending`.
+         */
+        class KeyExchangePending(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorKeyExchangeAlreadyEstablished` (native code 125). The wallet
+         * already keeps a key exchange with the counterparty that still takes
+         * new documents. Refused before anything was signed or sent.
+         * ← Swift `PlatformWalletError.keyExchangeAlreadyEstablished`.
+         */
+        class KeyExchangeAlreadyEstablished(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorKeyExchangeReadNotSettled` (native code 126). A key exchange was
+         * not written because what Rust read to decide it was not settled: the
+         * buckets are not read to their end, a proof was too old, or the
+         * recipient's keys could not be settled. Never a verdict on either
+         * identity. Refused before anything was paid or sent. [isRetryable] says
+         * whether to call again.
+         * ← Swift `PlatformWalletError.keyExchangeReadNotSettled`.
+         */
+        class KeyExchangeReadNotSettled(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
+         * `ErrorKeyExchangeSigningTurnedOff` (native code 127). The network
+         * turned ECDSA P-384 off, and no reader accepts a key exchange appended
+         * after that. Refused before anything was signed or sent. Not
+         * retryable.
+         * ← Swift `PlatformWalletError.keyExchangeSigningTurnedOff`.
+         */
+        class KeyExchangeSigningTurnedOff(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorIdentityUpdateKeysAlreadyHeld` (native code 106). An identity
          * update would add keys that conflict with keys the identity
          * [identityId] (base58) already holds: by key id, or as the same key
@@ -1843,6 +1936,14 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
+            120 -> PlatformWallet.KeyExchangeNoShieldedFunds(message, cause)
+            121 -> PlatformWallet.KeyExchangeShieldedBalanceNotKnown(message, cause)
+            122 -> PlatformWallet.KeyExchangeSigningKeyMissing(message, cause)
+            123 -> PlatformWallet.KeyExchangeRecipientUnavailable(message, cause)
+            124 -> PlatformWallet.KeyExchangePending(message, cause)
+            125 -> PlatformWallet.KeyExchangeAlreadyEstablished(message, cause)
+            126 -> PlatformWallet.KeyExchangeReadNotSettled(message, cause)
+            127 -> PlatformWallet.KeyExchangeSigningTurnedOff(message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.
