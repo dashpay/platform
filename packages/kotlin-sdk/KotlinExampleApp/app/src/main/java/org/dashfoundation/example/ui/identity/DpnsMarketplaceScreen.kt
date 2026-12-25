@@ -261,6 +261,7 @@ fun DpnsMarketplaceScreen(identityIdHex: String, navController: NavHostControlle
                     error = e.message
                     return@MarketplaceConfirmationDialog
                 }
+                val sent = form.inputs
                 launch(trade = true) {
                     val marketplace = activeManager.dpnsMarketplace
                     val signer = activeManager.signerHandle
@@ -279,7 +280,7 @@ fun DpnsMarketplaceScreen(identityIdHex: String, navController: NavHostControlle
                         )
                     }
                     tradeFailure = null
-                    form.finished(action)
+                    form.finished(sent)
                     // The trade is done; a failed refresh after it must not
                     // read as a failed trade.
                     try {

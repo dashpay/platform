@@ -22,7 +22,7 @@ class MarketplaceTradeFormTest {
         form.price = "5000000000"
         val listing = form.trade(list) as MarketplaceTrade.SetPrice
         form.dismiss()
-        form.finished(list)
+        form.finished(form.inputs)
         assertEquals("", form.price)
         assertEquals("alice", listing.name)
         assertEquals(5_000_000_000uL, listing.priceCredits)
@@ -31,7 +31,8 @@ class MarketplaceTradeFormTest {
         form.recipient = " ${Base58.encode(recipientId)} "
         val handover = form.trade(transfer) as MarketplaceTrade.Transfer
         form.dismiss()
-        form.finished(transfer)
+        form.finished(form.inputs)
+        assertEquals("", form.recipient)
         assertArrayEquals(recipientId, handover.recipientId)
     }
 
@@ -62,13 +63,27 @@ class MarketplaceTradeFormTest {
     fun shouldLeaveAnActionOpenedMeanwhileAlone() {
         form.open(list)
         form.price = "42"
+        val sent = form.inputs
         form.dismiss()
         val next = MarketplaceAction.SetPrice("bob")
         form.open(next)
         form.price = "7"
-        form.finished(list)
+        form.finished(sent)
         assertEquals("7", form.price)
         assertEquals(next, form.action)
+    }
+
+    /** The same name can be opened again while its trade is still running. */
+    @Test
+    fun shouldLeaveANewValueForTheSameActionAlone() {
+        form.open(list)
+        form.price = "42"
+        val sent = form.inputs
+        form.dismiss()
+        form.open(list)
+        form.price = "43"
+        form.finished(sent)
+        assertEquals("43", form.price)
     }
 
     @Test

@@ -45,6 +45,11 @@ internal class MarketplaceTradeForm {
     /** The action [price] and [recipient] were typed for. */
     private var typedFor: MarketplaceAction? = null
 
+    /** What the form holds now, to tell later whether it still does ([finished]). */
+    val inputs: Inputs get() = Inputs(typedFor, price, recipient)
+
+    data class Inputs(val action: MarketplaceAction?, val price: String, val recipient: String)
+
     fun open(action: MarketplaceAction) {
         if (typedFor != action) clear()
         typedFor = action
@@ -74,9 +79,9 @@ internal class MarketplaceTradeForm {
         is MarketplaceAction.Purchase -> MarketplaceTrade.Purchase(action.name, action.expectedPriceCredits)
     }
 
-    /** [action]'s trade succeeded: forget its inputs, unless another action was opened meanwhile. */
-    fun finished(action: MarketplaceAction) {
-        if (typedFor == action) clear()
+    /** The trade built from [sent] succeeded: forget them, unless something else was typed since. */
+    fun finished(sent: Inputs) {
+        if (inputs == sent) clear()
     }
 
     private fun clear() {
