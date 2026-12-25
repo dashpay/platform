@@ -3,6 +3,7 @@ package org.dashfoundation.example.ui.wallet
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -38,8 +39,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavHostController
 import org.dashfoundation.example.ui.components.HoldSecureWindow
@@ -185,7 +188,7 @@ fun SeedBackupScreen(
 
 /** Step 1: the numbered word grid + "I wrote it down" gate (← SeedBackupView). */
 @Composable
-private fun PhraseStep(
+internal fun PhraseStep(
     words: List<String>,
     wroteItDown: Boolean,
     onWroteItDownChange: (Boolean) -> Unit,
@@ -235,10 +238,15 @@ private fun PhraseStep(
  * Step 2: tap-the-words-in-order confirmation quiz. A wrong tap resets the
  * sequence; duplicates in the phrase are handled by matching on the word
  * text at the expected position (any chip carrying the right word counts).
+ *
+ * The chips of 24 words can be taller than the screen, so the count stays
+ * above what scrolls. A wrong tap is told in that same line: a small screen
+ * with a large font has no room for a second one next to the chips. The words
+ * tapped so far come after the chips and do not move them as they grow.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuizStep(
+internal fun QuizStep(
     words: List<String>,
     onDoneChange: (Boolean) -> Unit,
     onFinish: () -> Unit,
@@ -254,112 +262,122 @@ private fun QuizStep(
     LaunchedEffect(done) { onDoneChange(done) }
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Confirm Your Phrase", style = MaterialTheme.typography.titleLarge)
-        Text(
-            "Tap the words in the order of your recovery phrase.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
         LinearProgressIndicator(
             progress = { progress.toFloat() / words.size },
             modifier = Modifier.fillMaxWidth(),
         )
         Text(
-            "$progress of ${words.size} words",
+            if (mistake) "Wrong word. Start over." else "$progress of ${words.size} words",
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (mistake) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        if (mistake) {
-            Text(
-                "That wasn't the next word — starting over.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-
-        // The words tapped so far, in order.
-        if (progress > 0) {
-            Card(Modifier.fillMaxWidth()) {
-                Text(
-                    words.take(progress).joinToString(" "),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
-
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            shuffled.forEach { wordIndex ->
-                val used = consumed.contains(wordIndex)
-                FilterChip(
-                    selected = used,
-                    enabled = !used && !done,
-                    onClick = {
-                        if (words[wordIndex] == words[progress]) {
-                            // Consume the chip whose word matches the next
-                            // expected word (duplicate-safe: prefer this
-                            // exact chip; identity by index keeps chips
-                            // one-shot).
-                            consumed = consumed + wordIndex
-                            mistake = false
-                        } else {
-                            consumed = emptySet()
-                            mistake = true
-                        }
-                    },
-                    label = { Text(words[wordIndex]) },
-                    modifier = Modifier.testTag("seedBackup.quizWord.${words[wordIndex]}"),
-                )
-            }
-        }
-
-        Button(
-            onClick = onFinish,
-            enabled = done,
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .testTag("seedBackup.createWalletButton"),
-        ) { Text(if (done) "Done" else "Tap the words in order") }
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text("Confirm Your Phrase", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Tap the words in the order of your recovery phrase.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                shuffled.forEach { wordIndex ->
+                    val used = consumed.contains(wordIndex)
+                    FilterChip(
+                        selected = used,
+                        enabled = !used && !done,
+                        onClick = {
+                            if (words[wordIndex] == words[progress]) {
+                                // Consume the chip whose word matches the next
+                                // expected word (duplicate-safe: prefer this
+                                // exact chip; identity by index keeps chips
+                                // one-shot).
+                                consumed = consumed + wordIndex
+                                mistake = false
+                            } else {
+                                consumed = emptySet()
+                                mistake = true
+                            }
+                        },
+                        label = { Text(words[wordIndex]) },
+                        modifier = Modifier.testTag("seedBackup.quizWord.${words[wordIndex]}"),
+                    )
+                }
+            }
+
+            // The words tapped so far, in order.
+            if (progress > 0) {
+                Card(Modifier.fillMaxWidth()) {
+                    Text(
+                        words.take(progress).joinToString(" "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+
+            Button(
+                onClick = onFinish,
+                enabled = done,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("seedBackup.createWalletButton"),
+            ) { Text(if (done) "Done" else "Tap the words in order") }
+        }
     }
 }
 
-/** Two-column numbered word grid shared with the reveal sheet. */
+/**
+ * Numbered word grid shared with the reveal sheet: two columns, or one when a
+ * word would not fit its half on one line (a small screen with a large font).
+ * A recovery word broken over two lines is easily written down wrong.
+ */
 @Composable
 internal fun WordGrid(words: List<String>) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        words.chunked(2).forEachIndexed { rowIndex, pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                pair.forEachIndexed { colIndex, word ->
-                    val number = rowIndex * 2 + colIndex + 1
-                    Card(Modifier.weight(1f)) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                "%2d.".format(number),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                word,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontFamily = FontFamily.Monospace,
-                            )
+    val style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val widestWord = remember(words, style, density) {
+            words.maxOfOrNull { measurer.measure(it, style).size.width } ?: 0
+        }
+        val number = remember(style, density) { measurer.measure("24.", style).size.width }
+        val cardWidth = with(density) { (widestWord + number).toDp() } +
+            WORD_GAP + WORD_CARD_PADDING * 2
+        val columns = if (cardWidth * 2 + WORD_GAP <= maxWidth) 2 else 1
+        Column(verticalArrangement = Arrangement.spacedBy(WORD_GAP)) {
+            words.withIndex().chunked(columns).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(WORD_GAP)) {
+                    row.forEach { (index, word) ->
+                        Card(Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = WORD_CARD_PADDING, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(WORD_GAP),
+                            ) {
+                                Text(
+                                    "%2d.".format(index + 1),
+                                    style = style,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(word, style = style)
+                            }
                         }
                     }
+                    if (row.size < columns) Box(Modifier.weight(1f))
                 }
-                if (pair.size == 1) Box(Modifier.weight(1f))
             }
         }
     }
 }
+
+private val WORD_GAP = 8.dp
+private val WORD_CARD_PADDING = 12.dp
