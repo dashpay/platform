@@ -1,4 +1,4 @@
-use versioned_feature_core::FeatureVersion;
+use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
 
 pub mod v1;
 pub mod v2;
@@ -134,4 +134,9 @@ pub struct DriveContractQueryMethodVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DriveContractCostsMethodVersions {
     pub add_estimation_costs_for_contract_insertion: FeatureVersion,
+    /// `Drive::estimated_contract_fetch_cost`: what fetching a stored contract of the most it can
+    /// take costs, priced without reading state. `None` before protocol version 16, where
+    /// nothing asks; `Some(0)` from 16, where check tx reserves it for each other contract a
+    /// permission role leaf reads.
+    pub estimated_contract_fetch_cost: OptionalFeatureVersion,
 }

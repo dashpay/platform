@@ -206,7 +206,42 @@ pub unsafe extern "C" fn platform_wallet_wallet_id_from_mnemonic(
     check_ptr!(out_wallet_id);
 
     let mnemonic = unwrap_result_or_return!(CStr::from_ptr(mnemonic).to_str());
-    let wallet_id = unwrap_result_or_return!(wallet_id_for_mnemonic(mnemonic, network.into()));
+    let wallet_id = unwrap_result_or_return!(wallet_id_for_mnemonic(mnemonic, "", network.into()));
+    ptr::copy_nonoverlapping(wallet_id.as_ptr(), out_wallet_id, 32);
+    PlatformWalletFFIResult::ok()
+}
+
+/// Writes the 32-byte id the platform wallet manager gives the wallet of
+/// `mnemonic` and the BIP-39 `passphrase` on `network`, without creating a
+/// wallet: the id
+/// `platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase`
+/// returns for them. A host can store the passphrase under this id before it
+/// creates the wallet. See [`platform_wallet::wallet_id_for_mnemonic`].
+///
+/// A null or empty `passphrase` gives the id
+/// [`platform_wallet_wallet_id_from_mnemonic`] gives. A phrase in no supported
+/// wordlist fails with `ErrorInvalidParameter`, and so does a passphrase the
+/// create export refuses (`PASSPHRASE_RESOLVER_BUFFER_CAPACITY` bytes or
+/// more): an id is given only for a wallet that can be created and resolved.
+///
+/// # Safety
+/// `mnemonic` must point to a valid null-terminated UTF-8 C string,
+/// `passphrase` must be null or point to one, and `out_wallet_id` must point
+/// to 32 writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_wallet_id_from_mnemonic_with_passphrase(
+    mnemonic: *const c_char,
+    passphrase: *const c_char,
+    network: FFINetwork,
+    out_wallet_id: *mut u8,
+) -> PlatformWalletFFIResult {
+    check_ptr!(mnemonic);
+    check_ptr!(out_wallet_id);
+
+    let mnemonic = unwrap_result_or_return!(CStr::from_ptr(mnemonic).to_str());
+    let passphrase = unwrap_result_or_return!(resolver_passphrase_from_c_str(passphrase));
+    let wallet_id =
+        unwrap_result_or_return!(wallet_id_for_mnemonic(mnemonic, passphrase, network.into()));
     ptr::copy_nonoverlapping(wallet_id.as_ptr(), out_wallet_id, 32);
     PlatformWalletFFIResult::ok()
 }
@@ -232,8 +267,11 @@ pub unsafe extern "C" fn platform_wallet_first_receive_address_from_mnemonic(
     check_ptr!(mnemonic);
 
     let mnemonic = unwrap_result_or_return!(CStr::from_ptr(mnemonic).to_str());
-    let address =
-        unwrap_result_or_return!(first_receive_address_for_mnemonic(mnemonic, network.into()));
+    let address = unwrap_result_or_return!(first_receive_address_for_mnemonic(
+        mnemonic,
+        "",
+        network.into()
+    ));
     *out_address = unwrap_result_or_return!(CString::new(address.to_string())).into_raw();
     PlatformWalletFFIResult::ok()
 }
@@ -277,7 +315,7 @@ mod tests {
         let english = c(ENGLISH);
         assert_eq!(
             wallet_id(english.as_ptr()),
-            Ok(wallet_id_for_mnemonic(ENGLISH, Network::Testnet).unwrap())
+            Ok(wallet_id_for_mnemonic(ENGLISH, "", Network::Testnet).unwrap())
         );
         assert_eq!(
             address(english.as_ptr()).as_deref(),
@@ -289,6 +327,59 @@ mod tests {
         assert_eq!(address(gibberish.as_ptr()), Err(ErrorInvalidParameter));
         assert_eq!(wallet_id(ptr::null()), Err(ErrorNullPointer));
         assert_eq!(address(ptr::null()), Err(ErrorNullPointer));
+    }
+
+    #[test]
+    fn should_give_the_wallet_id_of_the_mnemonic_and_its_passphrase() {
+        let wallet_id = |phrase: *const c_char, passphrase: *const c_char| {
+            let mut id = [0u8; 32];
+            let r = unsafe {
+                platform_wallet_wallet_id_from_mnemonic_with_passphrase(
+                    phrase,
+                    passphrase,
+                    FFINetwork::Testnet,
+                    id.as_mut_ptr(),
+                )
+            };
+            (r.code == Success).then_some(id).ok_or(r.code)
+        };
+        let english = c(ENGLISH);
+        let without_passphrase = wallet_id_for_mnemonic(ENGLISH, "", Network::Testnet).unwrap();
+        let with_passphrase = wallet_id_for_mnemonic(ENGLISH, "TREZOR", Network::Testnet).unwrap();
+        assert_ne!(with_passphrase, without_passphrase);
+
+        assert_eq!(
+            wallet_id(english.as_ptr(), ptr::null()),
+            Ok(without_passphrase)
+        );
+        assert_eq!(
+            wallet_id(english.as_ptr(), c("").as_ptr()),
+            Ok(without_passphrase)
+        );
+        assert_eq!(
+            wallet_id(english.as_ptr(), c("TREZOR").as_ptr()),
+            Ok(with_passphrase)
+        );
+
+        assert_eq!(
+            wallet_id(c(GIBBERISH).as_ptr(), c("TREZOR").as_ptr()),
+            Err(ErrorInvalidParameter)
+        );
+        assert_eq!(
+            wallet_id(ptr::null(), c("TREZOR").as_ptr()),
+            Err(ErrorNullPointer)
+        );
+
+        // The passphrases the create export refuses get no id here either.
+        let longest = "a".repeat(rs_sdk_ffi::PASSPHRASE_RESOLVER_BUFFER_CAPACITY - 1);
+        assert_eq!(
+            wallet_id(english.as_ptr(), c(&longest).as_ptr()),
+            Ok(wallet_id_for_mnemonic(ENGLISH, &longest, Network::Testnet).unwrap())
+        );
+        assert_eq!(
+            wallet_id(english.as_ptr(), c(&format!("{longest}a")).as_ptr()),
+            Err(ErrorInvalidParameter)
+        );
     }
 
     #[test]

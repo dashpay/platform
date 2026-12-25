@@ -1,6 +1,8 @@
 //! Shield credits from an identity balance straight into the Orchard pool.
 
-use super::broadcast::{shield_from_identity_requirement, BroadcastStateTransition};
+use super::broadcast::{
+    shield_from_identity_requirement, BroadcastStateTransition, TypedWaitResult,
+};
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use crate::platform::transition::waitable::Waitable;
@@ -44,6 +46,48 @@ impl ShieldFromIdentity for Identity {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(Credits, u64), Error> {
+        self.shield_from_identity_with_wait_result(
+            sdk,
+            amount,
+            bundle,
+            signing_transfer_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value, waited.metadata.height))
+    }
+}
+
+/// The [`ShieldFromIdentity`] write that returns the identity's balance with what its wait
+/// established. The height the plain form returns is `metadata.height`.
+#[async_trait::async_trait]
+pub trait ShieldFromIdentityWithWaitResult: ShieldFromIdentity {
+    /// [`ShieldFromIdentity::shield_from_identity`] that returns the identity's balance after
+    /// the shield with the guarantee, the metadata, the receipt and the state before the
+    /// transition's block.
+    async fn shield_from_identity_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        amount: u64,
+        bundle: OrchardBundleParams,
+        signing_transfer_key_to_use: Option<&IdentityPublicKey>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Credits>, Error>;
+}
+
+#[async_trait::async_trait]
+impl ShieldFromIdentityWithWaitResult for Identity {
+    async fn shield_from_identity_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        amount: u64,
+        bundle: OrchardBundleParams,
+        signing_transfer_key_to_use: Option<&IdentityPublicKey>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Credits>, Error> {
         if amount == 0 {
             return Err(Error::Generic(
                 "shield amount must be greater than zero".to_string(),
@@ -92,12 +136,12 @@ impl ShieldFromIdentity for Identity {
             })
             .await?;
 
-        let (st_result, metadata) = state_transition
-            .broadcast_and_wait_for_affected_state_with_metadata::<StateTransitionProofResult>(
+        let waited = state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
                 sdk, settings,
             )
             .await?;
-        match st_result {
+        waited.try_map(|st_result| match st_result {
             StateTransitionProofResult::VerifiedPartialIdentity(identity) => {
                 if identity.id != self.id() {
                     return Err(Error::InvalidProvedResponse(format!(
@@ -111,12 +155,12 @@ impl ShieldFromIdentity for Identity {
                         "identity proof did not include updated balance".to_string(),
                     )
                 })?;
-                Ok((balance, metadata.height))
+                Ok(balance)
             }
             other => Err(Error::InvalidProvedResponse(format!(
                 "identity balance proof was expected for {:?}, but received {:?}",
                 state_transition, other
             ))),
-        }
+        })
     }
 }

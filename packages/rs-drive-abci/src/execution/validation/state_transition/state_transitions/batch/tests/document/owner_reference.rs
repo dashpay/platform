@@ -343,6 +343,7 @@ mod owner_reference_tests {
                 data_contract: contract_fetch_info.expect("the contract is in state"),
                 token_cost: None,
                 shielded_token_payment: None,
+                external_token_payment: None,
                 gas_fees_paid_by: GasFeesPaidBy::default(),
                 contract_gas_fees_paid_by: GasFeesPaidBy::default(),
                 declared_action_fee: None,
@@ -359,6 +360,7 @@ mod owner_reference_tests {
             let result = base
                 .validate_document_references(
                     &data,
+                    self.id(who),
                     self.id(who),
                     creator.map(|creator| self.id(creator)),
                     &DocumentSystemValues::default(),

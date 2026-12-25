@@ -57,7 +57,7 @@ fn bundle_compute_fee() -> Credits {
 /// The card game contract with a burned creation cost in its own pooled token 0, whose card
 /// creation offers the contract owner for the gas. That offer accepts both an insistence and a
 /// preference, so it is the one offer every test here needs.
-fn sponsoring_card_game_contract(
+pub(super) fn sponsoring_card_game_contract(
     platform: &TempPlatform<MockCoreRPCLike>,
     owner_id: Identifier,
     platform_version: &PlatformVersion,

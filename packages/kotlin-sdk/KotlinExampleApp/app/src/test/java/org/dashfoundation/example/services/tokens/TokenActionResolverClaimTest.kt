@@ -1,5 +1,6 @@
 package org.dashfoundation.example.services.tokens
 
+import org.dashfoundation.dashsdk.persistence.tokens.TokenMaterializer
 import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity

@@ -377,7 +377,9 @@ mod walker {
 mod fixtures {
     use super::*;
     use crate::drive::credit_pools::epochs::operations_factory::EpochOperations;
-    use crate::drive::credit_pools::operations::update_lifetime_storage_fee_pool_operation;
+    use crate::drive::credit_pools::operations::{
+        add_update_archive_fee_distribution_pool_operation, update_lifetime_storage_fee_pool_operation,
+    };
     use crate::drive::document::lifecycle::DocumentLifecycleState;
     use crate::drive::system::core_fork_activations::CoreFork;
     use crate::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
@@ -1532,8 +1534,8 @@ mod fixtures {
     }
 
     /// An epoch while it runs, then after it was paid out: payout deletes the
-    /// proposers and both fee items and keeps the epoch tree. The finished
-    /// epoch info is written at payout, so no epoch ever holds all nine keys.
+    /// proposers and fee items and keeps the epoch tree. Only a paid epoch
+    /// holds the finished epoch info.
     fn current_then_paid_epoch(run: &mut FixtureRun) {
         let platform_version = PlatformVersion::latest();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
@@ -1549,6 +1551,18 @@ mod fixtures {
             &mut batch,
         );
         batch.push(epoch.update_proposer_block_count_operation(&[7; 32], 3));
+        batch.push(
+            add_update_archive_fee_distribution_pool_operation(100)
+                .expect("expected the archive pool operation"),
+        );
+        drive
+            .add_update_epoch_archive_fee_pools_operations(
+                &mut batch,
+                [(epoch.index, 50)].into_iter().collect(),
+                None,
+                platform_version,
+            )
+            .expect("expected to spread archive fees");
         // The first block of an epoch starts it and pays its fees into the
         // pools in one batch, so a running epoch holds its processing fees
         // from the start. The shape of the layer depends on that.
@@ -1581,6 +1595,7 @@ mod fixtures {
         // Payout deletes and writes in one batch
         let mut batch = GroveDbOpBatch::new();
         epoch.add_mark_as_paid_operations(&mut batch);
+        batch.push(epoch.delete_archive_credits_for_distribution_operation());
         batch.push(
             drive
                 .add_epoch_final_info_operation(

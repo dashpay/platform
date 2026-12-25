@@ -599,6 +599,24 @@ pub struct MasternodeListItemWithUpdates {
     pub updates: BTreeMap<u32, MasternodeListItem>,
 }
 
+/// Generate regular masternodes with scalar and sole-entry script payouts.
+pub fn script_payout_masternodes(
+    scalar: u16,
+    sole_entry: u16,
+    rng: &mut StdRng,
+) -> Vec<MasternodeListItemWithUpdates> {
+    let (mut nodes, _) =
+        generate_test_masternodes(scalar + sole_entry, 0, None, rng, &mut None, &mut None);
+    for (index, node) in nodes.iter_mut().enumerate() {
+        let owner = rng.gen();
+        node.masternode.set_script_payouts(owner, rng.gen());
+        if index >= usize::from(scalar) {
+            node.masternode.set_owner_payout_list(&[owner]);
+        }
+    }
+    nodes
+}
+
 impl MasternodeListItemWithUpdates {
     pub(crate) fn pro_tx_hash(&self) -> ProTxHash {
         self.masternode.pro_tx_hash

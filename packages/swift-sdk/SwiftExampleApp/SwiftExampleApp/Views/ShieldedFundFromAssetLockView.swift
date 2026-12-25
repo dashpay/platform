@@ -6,10 +6,13 @@
 //
 //   * Core Balance  → the Type 18 asset-lock flow described below
 //     (build lock → wait IS-lock → Halo 2 proof → ShieldFromAssetLock).
-//   * Platform Balance → a Type 15 shield (`shieldedShield(...)`) that
-//     spends Platform credits from a DIP-17 Platform Payment account
-//     INTO this wallet's own shielded pool (always shield-to-self;
-//     no recipient choice). Single awaited FFI call, no asset-lock
+//   * Platform Balance → a Type 15 shield
+//     (`shieldedShieldWithP2pqkh(...)`) that spends Platform credits
+//     from a DIP-17 Platform Payment account, from its addresses of
+//     both types (P2PKH and P2PQKH), INTO this wallet's own shielded
+//     pool (always shield-to-self; no recipient choice). Rust's
+//     preflight (`shieldedShieldPreflightWithP2pqkh`) gives the fee
+//     reserve and the maximum. Single awaited FFI call, no asset-lock
 //     controller/coordinator — Halo 2 proof (~30s) runs inside.
 //
 // The resume-from-asset-lock path is Core-only and never shows the
@@ -81,10 +84,21 @@ struct ShieldedFundFromAssetLockView: View {
     /// (the Platform-source branch). Unused by the Core branch.
     @Query private var allAccounts: [PersistentAccount]
 
-    /// All persisted platform addresses. Summed per Platform Payment
-    /// account inside `platformAccountOptions` to show each account's
-    /// spendable credit balance in the picker.
+    /// All persisted (classical, P2PKH) platform addresses. Summed per
+    /// Platform Payment account inside `platformAccountOptions`, with the
+    /// P2PQKH balances, to show each account's credits in the picker.
     @Query private var allPlatformAddresses: [PersistentPlatformAddress]
+
+    /// The wallet's post-quantum (P2PQKH) address records as Rust holds
+    /// them, read by `refreshPostQuantumRecords()`.
+    @State private var postQuantumRecords: [ManagedPlatformAddressWallet.P2pqkhAddressRecord] = []
+
+    /// Rust's shield preflight for the selected Platform account
+    /// (`shieldedShieldPreflightWithP2pqkh`): fee reserve and maximum.
+    /// `nil` until it answered for that account.
+    @State private var platformShieldQuote: PlatformShieldQuote? = nil
+    /// Why the preflight gave no answer.
+    @State private var platformShieldQuoteProblem: String? = nil
 
     // MARK: - Source selection
 
@@ -102,7 +116,8 @@ struct ShieldedFundFromAssetLockView: View {
 
     @State private var fundingCoreAccountIndex: UInt32? = nil
     /// DIP-17 Platform Payment account index the Platform branch
-    /// spends credits from. `paymentAccount` arg to `shieldedShield`.
+    /// spends credits from. `paymentAccount` arg to
+    /// `shieldedShieldWithP2pqkh`.
     @State private var platformAccountIndex: UInt32? = nil
     /// 43-byte raw recipient Orchard address. Defaults to the
     /// wallet's bound shielded default in `autoSelectDefaults`.
@@ -136,7 +151,7 @@ struct ShieldedFundFromAssetLockView: View {
 
     /// Platform-branch submit lifecycle. The Platform path does NOT
     /// go through the asset-lock controller/coordinator — it's a
-    /// single awaited `shieldedShield(...)` FFI call — so it tracks
+    /// single awaited `shieldedShieldWithP2pqkh(...)` FFI call — so it tracks
     /// its own minimal phase here. Mirrors the Core controller's
     /// terminal-section shape visually only.
     private enum PlatformShieldPhase: Equatable {
@@ -152,7 +167,7 @@ struct ShieldedFundFromAssetLockView: View {
     /// 1 DASH = 1e8 duffs (Core side).
     private static let duffsPerDash: UInt64 = 100_000_000
     /// 1 DASH = 1e11 Platform credits. The Platform branch types an
-    /// amount in DASH but `shieldedShield` takes credits, so the
+    /// amount in DASH but the shield takes credits, so the
     /// Platform path multiplies by this (vs. `duffsPerDash` on Core).
     private static let creditsPerDash: UInt64 = 100_000_000_000
     /// The asset-lock floor mirrors
@@ -360,7 +375,7 @@ struct ShieldedFundFromAssetLockView: View {
     /// Platform Payment account picker — the credit source for the
     /// Platform branch. Mirrors `FundFromAssetLockPlatformAddressView`'s
     /// `platformAccountSection`. The chosen index becomes the
-    /// `paymentAccount` argument to `shieldedShield`.
+    /// `paymentAccount` argument to `shieldedShieldWithP2pqkh`.
     @ViewBuilder
     private var platformAccountSection: some View {
         let options = platformAccountOptions
@@ -373,20 +388,77 @@ struct ShieldedFundFromAssetLockView: View {
                 Picker("Platform Account", selection: $platformAccountIndex) {
                     Text("Select…").tag(Optional<UInt32>.none)
                     ForEach(options, id: \.accountIndex) { opt in
-                        Text("Account #\(opt.accountIndex) — \(formatCredits(opt.totalCredits))")
+                        Text(platformAccountLabel(opt))
                             .tag(Optional(opt.accountIndex))
                     }
                 }
+                .accessibilityIdentifier("shieldFromPlatform.accountPicker")
+                platformShieldQuoteRows
             }
         } header: {
             Text("Platform Source")
         } footer: {
             Text(
                 "Platform Payment account whose credits are spent into the "
-                    + "shielded pool. Picker shows each account's current credit "
-                    + "balance."
+                    + "shielded pool, from its addresses of both types. The fee "
+                    + "reserve and the maximum are the wallet's own figures."
             )
         }
+        // Covers the first appearance and every account change.
+        .task(id: platformAccountIndex) {
+            await resolvePlatformShieldQuote()
+        }
+    }
+
+    private func platformAccountLabel(_ option: PlatformAccountOption) -> String {
+        let total = "Account #\(option.accountIndex) — \(formatCredits(option.funds.total))"
+        guard option.funds.postQuantum > 0 else { return total }
+        return "\(total), \(KeyLimitsFormatting.dash(option.funds.postQuantum)) post-quantum"
+    }
+
+    /// The preflight's fee reserve and maximum for the selected account,
+    /// Rust's reason when it cannot shield, or why the typed amount is
+    /// refused.
+    @ViewBuilder
+    private var platformShieldQuoteRows: some View {
+        if let quote = selectedPlatformShieldQuote {
+            if quote.canShield {
+                platformShieldFigureRow(
+                    "Fee reserve",
+                    value: "up to \(KeyLimitsFormatting.dash(quote.feeReserveCredits))",
+                    identifier: "shieldFromPlatform.feeReserve"
+                )
+                platformShieldFigureRow(
+                    "Maximum",
+                    value: KeyLimitsFormatting.dash(quote.maxShieldableCredits),
+                    identifier: "shieldFromPlatform.max"
+                )
+            }
+            if let refusal = quote.refusal(forAmount: platformAmountCredits ?? 0) {
+                Text(refusal)
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .accessibilityIdentifier("shieldFromPlatform.reason")
+            }
+        } else if let problem = platformShieldQuoteProblem {
+            Text("The fee reserve could not be read, so Shield stays hidden. \(problem)")
+                .font(.caption)
+                .foregroundColor(.orange)
+                .accessibilityIdentifier("shieldFromPlatform.quoteProblem")
+        }
+    }
+
+    private func platformShieldFigureRow(
+        _ label: String, value: String, identifier: String
+    ) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            Text(value)
+                .foregroundColor(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(identifier)
     }
 
     /// Amount field for the Platform branch. The number is in DASH
@@ -419,7 +491,7 @@ struct ShieldedFundFromAssetLockView: View {
         }
     }
 
-    /// Read-only recipient row for the Platform branch. `shieldedShield`
+    /// Read-only recipient row for the Platform branch. The shield call
     /// has no recipient parameter — it always shields into this
     /// wallet's own shielded pool (account 0). We surface the actual
     /// default address when it's resolvable, falling back to a static
@@ -804,27 +876,58 @@ struct ShieldedFundFromAssetLockView: View {
     // MARK: - Submit
 
     private func submit() {
-        // Platform branch: a single awaited `shieldedShield(...)` that
-        // moves `credits` from the chosen Platform Payment account into
-        // this wallet's own shielded pool (account 0). No recipient,
-        // no asset-lock controller/coordinator — the Halo 2 proof runs
-        // inside the call. Mirrors the `SendViewModel` self-shield path.
+        // Platform branch: a single awaited `shieldedShieldWithP2pqkh(...)`
+        // that moves `credits` from the chosen Platform Payment account
+        // (its addresses of both types) into this wallet's own shielded
+        // pool (account 0). No recipient, no asset-lock
+        // controller/coordinator — the Halo 2 proof runs inside the call.
+        // Mirrors the `SendViewModel` self-shield path.
         if resumeFromLock == nil && source == .platformBalance {
             guard
                 let paymentAccount = platformAccountIndex,
                 let credits = platformAmountCredits
             else { return }
-            let signer = KeychainSigner(modelContainer: modelContext.container)
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: wallet.network ?? platformState.currentNetwork)
             let manager = walletManager
             let walletId = wallet.walletId
             platformShieldPhase = .inFlight
-            Task {
+            Task { @MainActor in
+                // The fee the screen showed is the shield's limit: Rust
+                // plans the inputs again and refuses, before signing, a
+                // shield that would keep more. The preflight is also read
+                // again here, so the screen then shows the new fee and
+                // nothing is sent when it refuses the amount. Its own
+                // failure spent nothing and is not a payment failure.
+                let shownFeeReserve = platformShieldQuote?.feeReserveCredits
+                let quote: PlatformShieldQuote
                 do {
-                    try await manager.shieldedShield(
+                    quote = PlatformShieldQuote(
+                        paymentAccount: paymentAccount,
+                        preflight: try await manager.shieldedShieldPreflightWithP2pqkh(
+                            walletId: walletId, paymentAccount: paymentAccount)
+                    )
+                } catch {
+                    platformShieldPhase = .idle
+                    submitError = SubmitError(
+                        message: "The shield could not be checked, so nothing was sent: "
+                            + PlatformRefusalText.describe(error)
+                    )
+                    return
+                }
+                platformShieldQuote = quote
+                platformShieldQuoteProblem = nil
+                if let refusal = quote.refusal(forAmount: credits) {
+                    platformShieldPhase = .idle
+                    submitError = SubmitError(message: "\(refusal) Nothing was sent.")
+                    return
+                }
+                do {
+                    try await manager.shieldedShieldWithP2pqkh(
                         walletId: walletId,
                         shieldedAccount: 0,
                         paymentAccount: paymentAccount,
                         amount: credits,
+                        maxFeeCredits: shownFeeReserve ?? quote.feeReserveCredits,
                         addressSigner: signer
                     )
                     await MainActor.run { platformShieldPhase = .completed }
@@ -1012,6 +1115,7 @@ struct ShieldedFundFromAssetLockView: View {
             fundingAccountIndex: quote.fundingAccountIndex,
             recipientRaw43: recipient,
             minimumLockDuffs: quote.preview.estimatedLockDuffs,
+            minimumRecipientCredits: quote.preview.estimatedRecipientCredits,
             walletManager: walletManager
         ) {
         case .started(let controller):
@@ -1061,35 +1165,72 @@ struct ShieldedFundFromAssetLockView: View {
 
     private struct PlatformAccountOption {
         let accountIndex: UInt32
-        let totalCredits: UInt64
+        /// The account's credits over both address types.
+        let funds: PlatformAccountFunds
     }
 
     /// DIP-17 Platform Payment accounts on this wallet with their
-    /// summed credit balance. Mirrors
-    /// `FundFromAssetLockPlatformAddressView.platformAccountOptions`:
-    /// `accountType == 14` is the PlatformPayment discriminant; per-
-    /// account credits are summed from the wallet's platform addresses.
+    /// credits over both address types. `accountType == 14` is the
+    /// PlatformPayment discriminant; the classical part is summed from
+    /// the wallet's `PersistentPlatformAddress` rows, the post-quantum
+    /// part from the balances proven for its P2PQKH addresses. An account
+    /// with only P2PQKH credits is listed too.
     private var platformAccountOptions: [PlatformAccountOption] {
-        let accounts = allAccounts
-            .filter { $0.wallet.walletId == wallet.walletId }
-            .filter { $0.accountType == 14 }
-            .sorted { $0.accountIndex < $1.accountIndex }
-        return accounts.map { acct in
-            let total = allPlatformAddresses
-                .filter {
-                    $0.walletId == wallet.walletId && $0.accountIndex == acct.accountIndex
-                }
-                .reduce(into: UInt64(0)) { acc, addr in acc &+= addr.balance }
-            return PlatformAccountOption(accountIndex: acct.accountIndex, totalCredits: total)
+        let walletId = wallet.walletId
+        let classical: [OwnPlatformFunds.Entry] = allPlatformAddresses
+            .filter { $0.walletId == walletId }
+            .map { (accountIndex: $0.accountIndex, credits: $0.balance) }
+        let funds = OwnPlatformFunds.byAccount(
+            classical: classical,
+            postQuantum: OwnPlatformFunds.postQuantumEntries(postQuantumRecords)
+        )
+        let persisted = allAccounts
+            .filter { $0.wallet.walletId == walletId && $0.accountType == 14 }
+            .map { $0.accountIndex }
+        return Set(persisted).union(funds.keys).sorted().map { accountIndex in
+            PlatformAccountOption(
+                accountIndex: accountIndex,
+                funds: funds[accountIndex]
+                    ?? PlatformAccountFunds(accountIndex: accountIndex, classical: 0, postQuantum: 0)
+            )
         }
     }
 
-    /// Credit balance of the currently-selected Platform Payment
-    /// account, or `0` if none is selected. Gates `canSubmit` on the
-    /// Platform branch (`creditsWanted <= balance`).
-    private var selectedPlatformAccountCredits: UInt64 {
-        guard let idx = platformAccountIndex else { return 0 }
-        return platformAccountOptions.first(where: { $0.accountIndex == idx })?.totalCredits ?? 0
+    /// The preflight's answer for the account selected now, `nil` until
+    /// Rust answered for it.
+    private var selectedPlatformShieldQuote: PlatformShieldQuote? {
+        guard let quote = platformShieldQuote, quote.paymentAccount == platformAccountIndex
+        else { return nil }
+        return quote
+    }
+
+    /// Read the wallet's P2PQKH address records from Rust again. No network
+    /// call and no mnemonic.
+    private func refreshPostQuantumRecords() {
+        let records = OwnPlatformFunds.postQuantumRecords(
+            walletManager: walletManager, walletId: wallet.walletId)
+        if records != postQuantumRecords { postQuantumRecords = records }
+    }
+
+    /// Read Rust's shield preflight for the selected Platform account.
+    /// Cached balances only: no network call, no mnemonic.
+    private func resolvePlatformShieldQuote() async {
+        refreshPostQuantumRecords()
+        guard let paymentAccount = platformAccountIndex else {
+            platformShieldQuote = nil
+            platformShieldQuoteProblem = nil
+            return
+        }
+        do {
+            let preflight = try await walletManager.shieldedShieldPreflightWithP2pqkh(
+                walletId: wallet.walletId, paymentAccount: paymentAccount)
+            platformShieldQuote = PlatformShieldQuote(
+                paymentAccount: paymentAccount, preflight: preflight)
+            platformShieldQuoteProblem = nil
+        } catch {
+            platformShieldQuote = nil
+            platformShieldQuoteProblem = PlatformRefusalText.describe(error)
+        }
     }
 
     /// Platform branch: the DASH the user typed converted to credits
@@ -1135,16 +1276,16 @@ struct ShieldedFundFromAssetLockView: View {
             return (lockBoundRecipient ?? recipientRaw43) != nil && activeController == nil
         }
         // Platform branch: a chosen account, an idle phase (and no
-        // Core controller running), a positive credit amount that
-        // the account can cover. No min-floor — the Platform credits
-        // already exist, unlike the L1 asset-lock floor.
+        // Core controller running), and a positive credit amount that
+        // Rust's preflight for that account allows (it can shield, and
+        // the amount is within its maximum). No answer yet, no submit.
         if source == .platformBalance {
             let credits = platformAmountCredits ?? 0
-            return platformAccountIndex != nil
-                && platformShieldPhase == .idle
+            guard let quote = selectedPlatformShieldQuote else { return false }
+            return platformShieldPhase == .idle
                 && activeController == nil
                 && credits > 0
-                && credits <= selectedPlatformAccountCredits
+                && quote.refusal(forAmount: credits) == nil
         }
         // Max: only a quote read for this wallet and account index gates
         // submit. The recipient is not checked here: it is always the
@@ -1175,10 +1316,12 @@ struct ShieldedFundFromAssetLockView: View {
         // Platform branch: default to the first Platform Payment
         // account (prefer one with a credit balance), mirroring the
         // Core auto-select. Cheap even when the Core source is active.
+        refreshPostQuantumRecords()
         if platformAccountIndex == nil {
-            platformAccountIndex = platformAccountOptions
-                .first { $0.totalCredits > 0 }?.accountIndex
-                ?? platformAccountOptions.first?.accountIndex
+            let options = platformAccountOptions
+            platformAccountIndex = options
+                .first { $0.funds.total > 0 }?.accountIndex
+                ?? options.first?.accountIndex
         }
         if recipientRaw43 == nil {
             // Default to the wallet's own bound shielded address —

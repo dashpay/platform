@@ -6,11 +6,16 @@ import kotlinx.coroutines.Dispatchers
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.UInt64Value
+import org.dashfoundation.dashsdk.persistence.entities.DataContractEntity
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
+import org.dashfoundation.dashsdk.persistence.entities.PlatformP2pqkhAddressEntity
+import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.security.MasternodeVotingKeyStore
 import org.dashfoundation.dashsdk.security.PlaintextIdentityKeysKeystore
 import org.dashfoundation.dashsdk.security.VotingKeyAssignment
@@ -81,6 +86,32 @@ class DataManagerTest {
         assertNull(db.identityDao().getByIdentityId(identityId))
         assertFalse(storage.hasPrivateKey(votingIdentifier))
         assertTrue(storage.hasPrivateKey(walletKeyHex))
+    }
+
+    @Test
+    fun shouldDeleteThePostQuantumAddressesWhenClearingEverything() = runBlocking {
+        val walletId = ByteArray(32) { 3 }
+        db.platformP2pqkhAddressDao().upsert(
+            PlatformP2pqkhAddressEntity(
+                walletId = walletId,
+                accountIndex = 0,
+                keyClass = 0,
+                keyType = 12,
+                addressIndex = 0,
+                addressHash = ByteArray(32) { 9 },
+                balance = 5,
+                isUsed = true,
+                createdAtMillis = 1,
+                lastUpdatedMillis = 1,
+            ),
+        )
+
+        assertEquals(1L, manager.count(DataManager.Category.PLATFORM_ADDRESSES).first())
+
+        manager.clearAll()
+
+        assertTrue(db.platformP2pqkhAddressDao().byWallet(walletId).isEmpty())
+        assertEquals(0L, manager.count(DataManager.Category.PLATFORM_ADDRESSES).first())
     }
 
     /** The keys go first: a clear interrupted after them leaves rows to clear again. */
@@ -210,5 +241,20 @@ class DataManagerTest {
 
         assertTrue(storage.hasPrivateKey(votingIdentifier))
         assertEquals(votingIdentifier, db.identityDao().getByIdentityId(identityId)?.votingPrivateKeyIdentifier)
+    }
+
+    @Test
+    fun shouldCountTheRowsSwiftDataStatisticsReports() = runBlocking {
+        db.dataContractDao().upsert(
+            DataContractEntity(id = ByteArray(32) { 9 }, name = "c", serializedContract = ByteArray(1), networkRaw = 1),
+        )
+        db.tokenDao().insertBalance(
+            TokenBalanceEntity(tokenId = "t", identityId = identityId, balance = UInt64Value(1u), networkRaw = 1),
+        )
+
+        assertEquals(
+            DataManager.DataStatistics(identities = 1, documents = 0, contracts = 1, tokenBalances = 1),
+            manager.getDataStatistics(),
+        )
     }
 }

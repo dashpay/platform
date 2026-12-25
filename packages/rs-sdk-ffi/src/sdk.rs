@@ -1061,6 +1061,25 @@ pub unsafe extern "C" fn dash_sdk_create_handle_with_mock(
     create_handle_with_mock(dump_dir, None)
 }
 
+/// Give an offline mock a verified answer at the latest protocol version
+/// for tests that need a network version before requesting address data.
+/// Returns false for a null handle or a real network SDK.
+///
+/// # Safety
+/// A non-null handle must remain a live SDK handle for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_mock_verify_latest_protocol_version(
+    handle: *const SDKHandle,
+) -> bool {
+    let Some(wrapper) = handle.cast::<SDKWrapper>().as_ref() else {
+        return false;
+    };
+    wrapper
+        .sdk
+        .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .is_ok()
+}
+
 /// [`dash_sdk_create_handle_with_mock`], with the SDK's protocol version seeded at
 /// `initial_version` instead of the network default.
 ///

@@ -1,0 +1,166 @@
+use super::*;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+fn test_wallet() -> Wallet {
+    Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::None).unwrap()
+}
+
+#[test]
+fn key_derivation_is_deterministic_and_domain_separated() {
+    let wallet = test_wallet();
+
+    let keys_a = derive_contact_info_keys(&wallet, Network::Testnet, 0, 2, 0).unwrap();
+    let keys_a2 = derive_contact_info_keys(&wallet, Network::Testnet, 0, 2, 0).unwrap();
+    assert_eq!(*keys_a.enc_to_user_id_key, *keys_a2.enc_to_user_id_key);
+    assert_ne!(*keys_a.enc_to_user_id_key, *keys_a.private_data_key);
+
+    let keys_b = derive_contact_info_keys(&wallet, Network::Testnet, 0, 2, 1).unwrap();
+    assert_ne!(*keys_a.enc_to_user_id_key, *keys_b.enc_to_user_id_key);
+}
+
+#[test]
+fn private_data_dip15_round_trips() {
+    for data in [
+        ContactInfoPrivateData {
+            alias_name: Some("Alice".to_string()),
+            note: Some("met at devnet UAT".to_string()),
+            display_hidden: true,
+            accepted_accounts: vec![1, 0xDEAD_BEEF, 42],
+        },
+        ContactInfoPrivateData::default(),
+        ContactInfoPrivateData {
+            alias_name: None,
+            note: Some("note only".to_string()),
+            display_hidden: false,
+            accepted_accounts: vec![],
+        },
+    ] {
+        let decoded = decode_private_data(&encode_private_data(&data)).unwrap();
+        assert_eq!(decoded, data);
+    }
+}
+
+#[test]
+fn private_data_wire_format_byte_vector() {
+    let data = ContactInfoPrivateData {
+        alias_name: Some("AB".to_string()),
+        note: None,
+        display_hidden: true,
+        accepted_accounts: vec![1],
+    };
+    let encoded = encode_private_data(&data);
+    assert_eq!(
+        encoded,
+        vec![
+            0x00, 0x00, 0x00, 0x00, // version = 0
+            0x02, 0x41, 0x42, // aliasName: len 2, "AB"
+            0x00, // note: len 0
+            0x01, // displayHidden = 1
+            0x01, 0x01, 0x00, 0x00, 0x00, // acceptedAccounts: count 1, [1]
+            0x00, 0x00, 0x00, // padding to the 17-byte plaintext floor
+        ]
+    );
+    assert_eq!(decode_private_data(&encoded).unwrap(), data);
+}
+
+#[test]
+fn private_data_pads_to_plaintext_floor() {
+    let empty = ContactInfoPrivateData::default();
+    let encoded = encode_private_data(&empty);
+    assert!(
+        encoded.len() >= MIN_PLAINTEXT_LEN,
+        "tiny payloads must be padded to ≥{MIN_PLAINTEXT_LEN} plaintext bytes (got {})",
+        encoded.len()
+    );
+    assert_eq!(decode_private_data(&encoded).unwrap(), empty);
+}
+
+#[test]
+fn private_data_over_cap_is_rejected_at_cap_is_accepted() {
+    let over = ContactInfoPrivateData {
+        alias_name: None,
+        note: Some("x".repeat(2100)),
+        display_hidden: false,
+        accepted_accounts: Vec::new(),
+    };
+    assert!(encode_private_data_bounded(&over).is_err());
+
+    let mut at_cap = ContactInfoPrivateData {
+        alias_name: None,
+        note: Some(String::new()),
+        display_hidden: false,
+        accepted_accounts: Vec::new(),
+    };
+    let overhead = {
+        let probe = ContactInfoPrivateData {
+            alias_name: None,
+            note: Some("y".repeat(300)),
+            display_hidden: false,
+            accepted_accounts: Vec::new(),
+        };
+        encode_private_data(&probe).len() - 300
+    };
+    at_cap.note = Some("y".repeat(MAX_PLAINTEXT_LEN - overhead));
+    let encoded = encode_private_data_bounded(&at_cap).unwrap();
+    assert_eq!(encoded.len(), MAX_PLAINTEXT_LEN);
+    assert_eq!(decode_private_data(&encoded).unwrap(), at_cap);
+}
+
+#[test]
+fn decode_ignores_trailing_higher_minor_fields() {
+    let data = ContactInfoPrivateData {
+        alias_name: Some("X".to_string()),
+        note: None,
+        display_hidden: false,
+        accepted_accounts: vec![7],
+    };
+    let mut wire = encode_private_data(&data);
+    wire.extend_from_slice(&[0xAB, 0xCD, 0xEF, 0x99, 0x01]);
+    assert_eq!(decode_private_data(&wire).unwrap(), data);
+}
+
+#[test]
+fn decode_rejects_incompatible_major() {
+    let mut wire = encode_private_data(&ContactInfoPrivateData::default());
+    wire[0..4].copy_from_slice(&(1u32 << 16).to_le_bytes());
+    assert!(decode_private_data(&wire).is_err());
+}
+
+#[test]
+fn decode_truncated_errors() {
+    assert!(decode_private_data(&[0x00, 0x00]).is_err());
+    assert!(decode_private_data(&[0x00, 0x00, 0x00, 0x00, 0x05, 0x41]).is_err());
+}
+
+#[test]
+fn full_contact_info_encryption_round_trip() {
+    let wallet = test_wallet();
+    let keys = derive_contact_info_keys(&wallet, Network::Testnet, 0, 2, 0).unwrap();
+
+    let contact_id = [0x5Au8; 32];
+    let enc = platform_encryption::encrypt_enc_to_user_id(&keys.enc_to_user_id_key, &contact_id);
+    assert_eq!(
+        platform_encryption::decrypt_enc_to_user_id(&keys.enc_to_user_id_key, &enc),
+        contact_id
+    );
+
+    let data = ContactInfoPrivateData {
+        alias_name: Some("Bob".to_string()),
+        note: None,
+        display_hidden: false,
+        accepted_accounts: vec![3],
+    };
+    let iv = [0x77u8; 16];
+    let blob = platform_encryption::encrypt_private_data(
+        &keys.private_data_key,
+        &iv,
+        &encode_private_data(&data),
+    );
+    assert!(
+        (PRIVATE_DATA_MIN_LEN..=2048).contains(&blob.len()),
+        "blob must satisfy the schema's 48..=2048 bounds, got {}",
+        blob.len()
+    );
+    let plain = platform_encryption::decrypt_private_data(&keys.private_data_key, &blob).unwrap();
+    assert_eq!(decode_private_data(&plain).unwrap(), data);
+}

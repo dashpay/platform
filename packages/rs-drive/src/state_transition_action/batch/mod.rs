@@ -6,7 +6,7 @@ use derive_more::From;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV1Getters};
 use dpp::data_contract::document_type::DocumentTypeRef;
-use dpp::data_contract::DataContract;
+use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
 use crate::drive::contract_groups::types::ContractGroupMembershipsForContract;
 use dpp::fee::fee_result::FeeResult;
@@ -478,6 +478,25 @@ impl BatchTransitionAction {
                         let base = document_action.base();
                         base.agrees_to_a_moderators_discount()
                             .then(|| base.data_contract_id())
+                    }
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// The tokens of other contracts that the owner's token balance pays the token costs of the
+    /// batch's document transitions in, as the contract issuing each and its position there.
+    /// Paying in one moves it to the owner of the document's contract, so from protocol version
+    /// 16 advanced structure validation holds the signing key to what a transfer of it asks.
+    pub fn external_token_payments(&self) -> BTreeSet<(Identifier, TokenContractPosition)> {
+        match self {
+            BatchTransitionAction::V0(v0) => v0
+                .transitions
+                .iter()
+                .filter_map(|transition| match transition {
+                    BatchedTransitionAction::DocumentAction(document_action) => {
+                        document_action.base().external_token_payment()
                     }
                     _ => None,
                 })

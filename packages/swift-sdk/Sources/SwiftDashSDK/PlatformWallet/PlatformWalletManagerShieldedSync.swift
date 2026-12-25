@@ -168,7 +168,7 @@ extension ShieldedSpendPlan {
 
 /// Run `body` with a pointer to `plan`'s 32-byte digest, or `nil` with no
 /// plan; a digest of any other length throws before any FFI call.
-private func withPlanDigest<R>(
+func withPlanDigest<R>(
     _ plan: ShieldedSpendPlan?,
     _ body: (UnsafePointer<UInt8>?) throws -> R
 ) throws -> R {
@@ -336,9 +336,9 @@ extension PlatformWalletManager {
 
     func handleShieldedSyncCompleted(_ event: ShieldedSyncEvent, generation: UInt64) {
         // Drop a trailing event that the Rust drain already dispatched but
-        // the main actor only delivers after stop/clear returned. The FFI
+        // the main actor only delivers after the stop returned. The FFI
         // callback snapshots `shieldedSyncGeneration` at enqueue time; a
-        // stop/clear bumps the counter, so a stale event's snapshot no
+        // stop bumps the counter, so a stale event's snapshot no
         // longer matches and is dropped — even if a restart happened in the
         // same actor turn (the restart does not reset the counter). Shutdown
         // suppresses callbacks immediately, while leaving the generation
@@ -364,11 +364,10 @@ extension PlatformWalletManager {
     /// Clear the four per-pass live-progress mirrors so the next pass
     /// starts from nil. Routed through by every path that ends a pass:
     /// the normal completion (`handleShieldedSyncCompleted`) plus the
-    /// `stopShieldedSync()` / `clearShielded()` paths that suppress the
-    /// trailing completion event — without this, a pass stopped/cleared
-    /// mid-flight would leave the last published `currentShielded*`
-    /// values visible (stale UI) between passes. Main-actor-isolated
-    /// like every other member of this `@MainActor` class.
+    /// `stopShieldedSync()` path that suppresses the trailing completion
+    /// event — without this, a pass stopped mid-flight would leave the
+    /// last published `currentShielded*` values visible (stale UI)
+    /// between passes. Main-actor-isolated like every other member of this `@MainActor` class.
     private func resetCurrentShieldedProgress() {
         currentShieldedSyncScanned = nil
         currentShieldedSyncBlockHeight = nil
@@ -382,9 +381,9 @@ extension PlatformWalletManager {
     /// gets it through ShieldedService.
     ///
     /// Generation-guarded like `handleShieldedSyncCompleted`: a stale
-    /// progress hop delivered after a stop/clear bumped the generation
+    /// progress hop delivered after a stop bumped the generation
     /// must be dropped so it can't re-publish phantom progress over the
-    /// `resetCurrentShieldedProgress()` mirrors the stop/clear just reset.
+    /// `resetCurrentShieldedProgress()` mirrors the stop just reset.
     /// Dropped outright while an async stop is in flight, for the same
     /// reason.
     func handleShieldedSyncProgress(
@@ -406,9 +405,9 @@ extension PlatformWalletManager {
     /// publish; UI gets it through ShieldedService.
     ///
     /// Generation-guarded like `handleShieldedSyncCompleted`: a stale
-    /// tree-progress hop delivered after a stop/clear bumped the
+    /// tree-progress hop delivered after a stop bumped the
     /// generation must be dropped so it can't re-publish phantom progress
-    /// over the `resetCurrentShieldedProgress()` mirrors the stop/clear
+    /// over the `resetCurrentShieldedProgress()` mirrors the stop
     /// just reset. Dropped outright while an async stop is in flight, for
     /// the same reason.
     func handleShieldedTreeProgress(
@@ -714,9 +713,9 @@ extension PlatformWalletManager {
     /// requested once a shutdown has begun throws `invalidHandle` before any
     /// native work. While the stop is in flight:
     /// - [`startShieldedSync(intervalSeconds:)`], [`syncShieldedNow()`],
-    ///   [`syncShieldedWalletNow(walletId:)`], the blocking stop,
-    ///   [`clearShielded()`] and [`bindShielded(walletId:resolver:accounts:)`]
-    ///   throw `walletOperation`;
+    ///   [`syncShieldedWalletNow(walletId:)`], the blocking stop and
+    ///   [`bindShielded(walletId:resolver:accounts:)`] throw
+    ///   `walletOperation`;
     /// - the synchronous native operations that refuse to run beside an
     ///   admitted async operation (wallet create, load and delete) throw
     ///   `invalidHandle`;
@@ -770,66 +769,6 @@ extension PlatformWalletManager {
         if let failure {
             throw failure
         }
-    }
-
-    /// Reset the Rust-side shielded state on this manager:
-    /// stops the background sync loop, drops every wallet
-    /// registration on the network-scoped coordinator, and
-    /// resets the caught-up cooldown stamp.
-    ///
-    /// Use this from the host's "Clear" flow before wiping
-    /// host-side persistence (e.g. SwiftData rows). The single
-    /// per-network SQLite commitment-tree file stays open —
-    /// Clear semantics are "wipe my host persistence and
-    /// re-sync from index 0 on the shared tree", not "blow
-    /// away the chain-wide cache". After Clear, the next
-    /// [`bindShielded`] call repopulates the coordinator's
-    /// registries and the next sync pass re-saves notes via
-    /// the changeset path.
-    ///
-    /// Throws `walletOperation` while an async [`stopShieldedSync()`] is in
-    /// flight: Clear quiesces the same loop and would wait on the calling
-    /// thread for the pass that stop is draining.
-    ///
-    /// Throws `PlatformWalletError.shieldedOperationInProgress` at once,
-    /// without waiting, while a shielded operation is in flight (a bind, an
-    /// account being added, a token pool transfer or unshield, a DashPay
-    /// profile write, a tip address preparation or a shielded tip being
-    /// sent, or another Clear). Rust
-    /// decides that and changed nothing: the sync loop keeps running, and
-    /// this manager keeps its sync generation, progress mirrors and any
-    /// local balance read in flight. The host must not wipe its own rows;
-    /// call again once the operation has finished.
-    ///
-    /// Throws the same error, before Rust is called, while an async native
-    /// operation is admitted on this manager (for example a shielded spend
-    /// or a wallet drain): Clear would wipe the recovery state that
-    /// operation is about to write or has armed. Nothing changed here
-    /// either.
-    public func clearShielded() throws {
-        try ensureShieldedLifecycleAllowed("clearShielded")
-        try ensureNoShieldedStopInFlight(before: "clearing shielded state")
-        guard !hasAdmittedNativeOp else {
-            // Raised here, before Rust is asked: no payment class and no
-            // retry decision, which only Rust gives (`payment` is nil).
-            throw PlatformWalletError.shieldedOperationInProgress(
-                "an async native operation is in flight; clearShielded rejected")
-        }
-        try ensureSyncNativeOpAllowed("clearShielded")
-        // Every throw, the refusal included, leaves before the bump and the
-        // progress reset below.
-        try withShieldedLocalBalanceMutation {
-            try platform_wallet_manager_shielded_clear(handle).check()
-        }
-        // The Rust drain returned; bump the generation so any trailing
-        // completion event the main actor delivers after Clear is dropped
-        // (it would otherwise briefly repopulate the mirror the host is
-        // about to wipe).
-        shieldedSyncGeneration.bump()
-        // The dropped completion would normally clear the per-pass
-        // progress mirrors; do it here so a pass cleared mid-flight
-        // doesn't leave stale `currentShielded*` values on the UI.
-        resetCurrentShieldedProgress()
     }
 
     public func isShieldedSyncRunning() throws -> Bool {
@@ -1058,15 +997,24 @@ extension PlatformWalletManager {
         return present ? isOwn : nil
     }
 
-    /// Build the Halo 2 proving key on a background thread so the
+    /// Build the Halo 2 proving key in the background so the
     /// first shielded send doesn't pay the ~30 s build cost
-    /// inline. Idempotent and safe to call from any thread; later
+    /// inline, and return once it is built. Safe to call from any
+    /// thread; a call made during the build waits for it, and later
     /// calls return immediately. Independent of any wallet — the
     /// cache is process-global on the Rust side.
+    ///
+    /// There is no failure to handle: the build reads no input, and a panic
+    /// in it ends the process, as any Rust panic does in the iOS builds.
     public static func warmUpShieldedProver() async {
-        await Task.detached(priority: .background) {
-            platform_wallet_shielded_warm_up_prover()
-        }.value
+        // The C call blocks for the whole build, so it parks a GCD
+        // thread and not one of Swift's cooperative pool.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                platform_wallet_shielded_warm_up_prover()
+                continuation.resume()
+            }
+        }
     }
 
     /// Whether the Halo 2 proving key has been built yet. Useful
@@ -1162,12 +1110,38 @@ extension PlatformWalletManager {
     /// notes than one transition spends would cover the amount, and
     /// `networkProtocolVersionUnsupported` when the network runs a protocol
     /// version this SDK has no tables for, as the spends do.
+    ///
+    /// Withdrawal estimates assume P2PKH. Use `shieldedPlanWithdrawal` to
+    /// confirm a withdrawal to a destination with another script length.
     public func shieldedPlanSpend(
         walletId: Data,
         account: UInt32 = 0,
         kind: ShieldedSpendKind,
         amount: ShieldedSpendAmount,
         coreFeePerByte: UInt32? = nil
+    ) async throws -> ShieldedSpendPlan {
+        try await planShieldedSpend(
+            walletId: walletId, account: account, kind: kind, amount: amount,
+            coreFeePerByte: coreFeePerByte, toCoreAddress: nil)
+    }
+
+    /// Plan an exact or sweep withdrawal using the destination's Core script.
+    /// Use the same destination and fee rate when submitting the plan.
+    public func shieldedPlanWithdrawal(
+        walletId: Data,
+        account: UInt32 = 0,
+        toCoreAddress: String,
+        amount: ShieldedSpendAmount,
+        coreFeePerByte: UInt32
+    ) async throws -> ShieldedSpendPlan {
+        try await planShieldedSpend(
+            walletId: walletId, account: account, kind: .withdrawal, amount: amount,
+            coreFeePerByte: coreFeePerByte, toCoreAddress: toCoreAddress)
+    }
+
+    private func planShieldedSpend(
+        walletId: Data, account: UInt32, kind: ShieldedSpendKind,
+        amount: ShieldedSpendAmount, coreFeePerByte: UInt32?, toCoreAddress: String?
     ) async throws -> ShieldedSpendPlan {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
@@ -1193,8 +1167,9 @@ extension PlatformWalletManager {
         // Admitted through the call and the delivery of the plan, as in
         // `shieldedTransfer`. The plan reads the shielded store under its
         // lock: off the caller's actor.
-        let planSpend = nativeShieldedSpendCalls.planSpend
-        return try await withAdmittedNativeOperation("shieldedPlanSpend") {
+        let calls = nativeShieldedSpendCalls
+        let operation = toCoreAddress == nil ? "shieldedPlanSpend" : "shieldedPlanWithdrawal"
+        return try await withAdmittedNativeOperation(operation) {
             handle -> ShieldedSpendPlan in
             try walletId.withUnsafeBytes { widRaw in
                 guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
@@ -1203,10 +1178,19 @@ extension PlatformWalletManager {
                 }
                 // A plain value struct: nothing in it is allocated by Rust.
                 var out = ShieldedSpendPlanFFI()
-                try planSpend(
-                    handle, widPtr, account, kind.rawValue, credits, sweepAll,
-                    coreFeePerByte ?? 0, &out
-                ).check()
+                if let toCoreAddress {
+                    try toCoreAddress.withCString { address in
+                        try calls.planWithdrawal(
+                            handle, widPtr, account, address, credits, sweepAll,
+                            coreFeePerByte ?? 0, &out
+                        ).check()
+                    }
+                } else {
+                    try calls.planSpend(
+                        handle, widPtr, account, kind.rawValue, credits, sweepAll,
+                        coreFeePerByte ?? 0, &out
+                    ).check()
+                }
                 return try ShieldedSpendPlan(ffi: out)
             }
         }
@@ -1395,9 +1379,32 @@ extension PlatformWalletManager {
     /// wallet policy rather than globally optimized over later balances. A
     /// fragmented/no-capacity account returns `canShield == false` with
     /// meaningful numeric fields and a reason; it is not thrown as an error.
+    ///
+    /// From protocol version 16 the transition's bytes are paid for, and
+    /// `feeReserveCredits` includes their archive fee.
+    /// [`shieldedShieldPreflightWithP2pqkh`] also counts the wallet's own
+    /// P2PQKH addresses.
     public func shieldedShieldPreflight(
         walletId: Data,
         paymentAccount: UInt32 = 0
+    ) async throws -> ShieldedShieldPreflight {
+        try await shieldPreflight(
+            "shieldedShieldPreflight", walletId: walletId, paymentAccount: paymentAccount,
+            export: platform_wallet_manager_shielded_shield_preflight)
+    }
+
+    /// A shield preflight export: both have this shape.
+    typealias ShieldPreflightExport = @Sendable (
+        Handle, UnsafePointer<UInt8>?, UInt32, UnsafeMutablePointer<ShieldedShieldPreflightFFI>?
+    ) -> PlatformWalletFFIResult
+
+    /// Body of both shield preflights: run `export` admitted as `operation`
+    /// and convert what it wrote.
+    func shieldPreflight(
+        _ operation: String,
+        walletId: Data,
+        paymentAccount: UInt32,
+        export: @escaping ShieldPreflightExport
     ) async throws -> ShieldedShieldPreflight {
         guard isConfigured, handle != NULL_HANDLE else {
             throw PlatformWalletError.invalidHandle(
@@ -1412,7 +1419,7 @@ extension PlatformWalletManager {
 
         // Admitted through the detached call and the result delivery, like
         // `shieldedShieldFromIdentityToRecipient`.
-        try admitNativeOp("shieldedShieldPreflight")
+        try admitNativeOp(operation)
         defer { finishNativeOp() }
         let handle = self.handle
         return try await Task.detached(priority: .userInitiated) {
@@ -1433,12 +1440,7 @@ extension PlatformWalletManager {
                     )
                 }
                 return PlatformWalletResult(
-                    platform_wallet_manager_shielded_shield_preflight(
-                        handle,
-                        walletIdPointer,
-                        paymentAccount,
-                        &out
-                    )
+                    export(handle, walletIdPointer, paymentAccount, &out)
                 )
             }
             try result.throwIfError()
@@ -1458,7 +1460,7 @@ extension PlatformWalletManager {
     /// account on `walletId` into the bound shielded sub-wallet's
     /// pool. Inputs are auto-selected from the account's addresses
     /// in lexicographic Platform-address order until they cover `amount` plus
-    /// a conservative on-chain fee buffer; the actual fee is
+    /// the fee reserve [`shieldedShieldPreflight`] reports; the actual fee is
     /// deducted from input 0 by the network via the shield
     /// transition's fee strategy.
     ///
@@ -1482,11 +1484,20 @@ extension PlatformWalletManager {
     /// wallet, which can wait for a ChainLock with no deadline, so
     /// `shutdown()` then waits as long and `deleteWallet` stays refused; do
     /// not stop SPV while a funding is in flight (#6003).
+    ///
+    /// `maxFeeCredits`, when given, is the most the shield may keep for its
+    /// fee: the `feeReserveCredits` [`shieldedShieldPreflight`] showed. Rust
+    /// plans the inputs again when the shield runs, and one that would keep
+    /// more throws `.addressFeeAboveLimit(feeCredits:maxFeeCredits:payment:)`
+    /// before anything is signed, proved or sent (`payment` is not sent).
+    /// Show `feeCredits` and shield again with it as the limit once the user
+    /// accepts it. `nil` sets no limit.
     public func shieldedShield(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
         paymentAccount: UInt32 = 0,
         amount: UInt64,
+        maxFeeCredits: UInt64? = nil,
         addressSigner: KeychainSigner
     ) async throws {
         guard isConfigured, handle != NULL_HANDLE else {
@@ -1520,9 +1531,16 @@ extension PlatformWalletManager {
                     else {
                         throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
                     }
-                    try calls.shield(
-                        handle, widPtr, shieldedAccount, paymentAccount, amount, signerHandle
-                    ).check()
+                    if let maxFeeCredits {
+                        try calls.shieldWithinFeeLimit(
+                            handle, widPtr, shieldedAccount, paymentAccount, amount,
+                            maxFeeCredits, signerHandle
+                        ).check()
+                    } else {
+                        try calls.shield(
+                            handle, widPtr, shieldedAccount, paymentAccount, amount, signerHandle
+                        ).check()
+                    }
                 }
             }
         }
@@ -1768,6 +1786,8 @@ extension PlatformWalletManager {
     /// Admitted until its result is delivered, as [`shieldedTransfer`] is.
     /// It queues behind an asset-lock funding on the same wallet, with the
     /// shutdown caveat of [`shieldedShield`] (#6003).
+    ///
+    /// `maxFeeCredits` holds the shield to a fee as in [`shieldedShield`].
     public func shieldedShieldToRecipient(
         walletId: Data,
         shieldedAccount: UInt32 = 0,
@@ -1775,6 +1795,7 @@ extension PlatformWalletManager {
         recipientRaw43: Data,
         amount: UInt64,
         memo: String? = nil,
+        maxFeeCredits: UInt64? = nil,
         addressSigner: KeychainSigner
     ) async throws {
         guard isConfigured, handle != NULL_HANDLE else {
@@ -1819,10 +1840,17 @@ extension PlatformWalletManager {
                         // pass the text as a C string — Rust validates the
                         // 32-byte limit and does the 36-byte encoding.
                         let send: (UnsafePointer<CChar>?) throws -> Void = { memoCStr in
-                            try calls.shieldToRecipient(
-                                handle, widPtr, shieldedAccount, paymentAccount,
-                                recipientPtr, amount, memoCStr, signerHandle
-                            ).check()
+                            if let maxFeeCredits {
+                                try calls.shieldToRecipientWithinFeeLimit(
+                                    handle, widPtr, shieldedAccount, paymentAccount,
+                                    recipientPtr, amount, memoCStr, maxFeeCredits, signerHandle
+                                ).check()
+                            } else {
+                                try calls.shieldToRecipient(
+                                    handle, widPtr, shieldedAccount, paymentAccount,
+                                    recipientPtr, amount, memoCStr, signerHandle
+                                ).check()
+                            }
                         }
                         if let memo, !memo.isEmpty {
                             try memo.withCString { try send($0) }
@@ -2948,6 +2976,132 @@ extension PlatformWalletManager {
         }
     }
 
+    /// Destroy tokens held in a token's shielded pool, with the fee paid by
+    /// the identity that burns. A batch carrying
+    /// `TokenTransition::BurnFromPool`: `amount` of the token at
+    /// `tokenContractPosition` of `dataContractId`, in the token's smallest
+    /// unit, leaves `walletId`'s notes on `account` in the token's shielded
+    /// pool and exists no more, and the change goes back to the account. The
+    /// pool and the token's total supply both fall by `amount`; no identity's
+    /// balance changes, and a burn cannot be undone. No note of the credit
+    /// pool is spent: `identityId` signs the batch and pays the fee in
+    /// credits.
+    ///
+    /// Rust checks that the network serves it, that the token has a pool and
+    /// that the token's manual burning rule lets `identityId` burn by itself
+    /// (no group takes part and no public note is sent), bounds the amount,
+    /// selects and reserves the notes, checks the identity's credits for the
+    /// fee, picks the signing key, builds, broadcasts and requests a shielded
+    /// sync. There is no fee quote for this kind: Platform meters the fee.
+    ///
+    /// `resolver` supplies the per-operation Orchard spend authority, as for
+    /// [`shieldedTokenUnshield`]. `identitySigner` signs with the identity's
+    /// AUTHENTICATION key at CRITICAL level, as its other token transitions
+    /// do. Both are borrowed for the duration of the call.
+    ///
+    /// Returning means the nullifiers of the spent notes were proved spent.
+    /// That does not prove this burn spent them. The notes stay reserved, and
+    /// `shieldedTokenPoolBalances(walletId:)` shows them as pending, until a
+    /// shielded sync has seen them spent. No shielded activity entry is
+    /// written.
+    ///
+    /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the burn
+    /// may have reached a node and its result is not proved; a refusal by
+    /// Platform after the broadcast (a paused token, a pool holding fewer
+    /// notes than the token asks for, a root the pool forgot meanwhile) reads
+    /// the same. Its notes stay reserved until a shielded sync has seen them
+    /// spent or has shown that the burn can no longer execute, so don't
+    /// repeat the call before the pending amount has settled. Every other
+    /// error was raised before anything was sent, holds no note and carries
+    /// Rust's reason.
+    ///
+    /// Admitted until it returns, as [`shieldedTokenUnshield`] is.
+    public func shieldedTokenBurnFromPoolFromIdentity(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        identitySigner: KeychainSigner
+    ) async throws {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle(
+                "PlatformWalletManager not configured"
+            )
+        }
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be exactly 32 bytes"
+            )
+        }
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identityId must be exactly 32 bytes"
+            )
+        }
+        guard dataContractId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "dataContractId must be exactly 32 bytes"
+            )
+        }
+        guard resolver.handle != nil else {
+            throw PlatformWalletError.invalidParameter(
+                "MnemonicResolver has no handle"
+            )
+        }
+
+        try await withAdmittedNativeOperation("shieldedTokenBurnFromPoolFromIdentity") {
+            handle -> Void in
+            // Guaranteed keepalive of the resolver and the signer across the
+            // FFI call, whose vtable callbacks fire during it.
+            try withExtendedLifetime((resolver, identitySigner)) {
+                guard let resolverHandle = resolver.handle else {
+                    throw PlatformWalletError.invalidParameter(
+                        "MnemonicResolver has no handle"
+                    )
+                }
+                let signerHandle = identitySigner.handle
+                try walletId.withUnsafeBytes { widRaw in
+                    guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else {
+                        throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
+                    }
+                    try identityId.withUnsafeBytes { idRaw in
+                        guard let idPtr = idRaw.baseAddress?
+                            .assumingMemoryBound(to: UInt8.self)
+                        else {
+                            throw PlatformWalletError.invalidParameter(
+                                "identityId baseAddress is nil"
+                            )
+                        }
+                        try dataContractId.withUnsafeBytes { cidRaw in
+                            guard let cidPtr = cidRaw.baseAddress?
+                                .assumingMemoryBound(to: UInt8.self)
+                            else {
+                                throw PlatformWalletError.invalidParameter(
+                                    "dataContractId baseAddress is nil"
+                                )
+                            }
+                            try platform_wallet_manager_shielded_token_burn_from_pool_from_identity(
+                                handle,
+                                widPtr,
+                                resolverHandle,
+                                account,
+                                idPtr,
+                                cidPtr,
+                                tokenContractPosition,
+                                amount,
+                                signerHandle
+                            ).check()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// A token's shielded pool → an existing identity's token balance. The
     /// Type 27 `TokenUnshieldWithShieldedFee` transition: `amount` of the
     /// token at `tokenContractPosition` of `dataContractId`, in the token's
@@ -3328,7 +3482,8 @@ extension PlatformWalletManager {
     /// Shielded → Core L1 withdraw. Spends notes from `walletId`'s
     /// shielded balance and creates an L1 withdrawal to
     /// `toCoreAddress` (Base58Check string). `coreFeePerByte` is
-    /// the L1 fee rate in duffs/byte (`1` is the dashmate default).
+    /// the L1 fee rate in duffs/byte, a non-zero Fibonacci number; it
+    /// defaults to `WithdrawalFees.defaultCoreFeePerByte`.
     ///
     /// `resolver` supplies the per-operation Orchard spend authority
     /// (see [`shieldedTransfer`]).
@@ -3347,7 +3502,7 @@ extension PlatformWalletManager {
         account: UInt32 = 0,
         toCoreAddress: String,
         amount: UInt64,
-        coreFeePerByte: UInt32 = 1
+        coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte
     ) async throws {
         try await spendShieldedWithdraw(
             walletId: walletId,
@@ -3360,7 +3515,7 @@ extension PlatformWalletManager {
         )
     }
 
-    /// `shieldedWithdraw` against a plan from `shieldedPlanSpend`: the spend runs
+    /// `shieldedWithdraw` against a plan from `shieldedPlanWithdrawal` runs
     /// exactly that plan or throws `PlatformWalletError.shieldedPlanChanged`,
     /// with nothing reserved or sent, when the wallet's notes no longer
     /// select it. `coreFeePerByte` has no default here: pass the rate the
@@ -3559,10 +3714,10 @@ extension PlatformWalletManager {
                     }
                     // Pin the fallback `PlatformAddress` storage bytes for the whole FFI call so
                     // the pointer handed to Rust stays valid; Rust reads them with their length.
-                    return PlatformAddressDestinationMarshalling.withBytes(
+                    return try PlatformAddressDestinationMarshalling.withBytes(
                         PlatformAddressDestination(storageBytes: fallbackAddressBytes)
                     ) { fallbackPtr, fallbackLen -> PlatformWalletFFIResult in
-                        return ManagedPlatformWallet.withPubkeyFFIArray(
+                        return try ManagedPlatformWallet.withPubkeyFFIArray(
                             identityPubkeys,
                             buffers: pubkeyBuffers
                         ) { ffiRowsPtr, ffiRowsCount in
@@ -3669,7 +3824,7 @@ func shieldedSyncCompletedCallback(
     )
 
     // Snapshot the generation now, on the FFI callback thread, BEFORE the
-    // event is enqueued onto the main actor. A subsequent stop/clear bumps
+    // event is enqueued onto the main actor. A subsequent stop bumps
     // the counter, so this trailing event is dropped when it finally runs.
     let generation = handler.manager?.shieldedSyncGeneration.current() ?? 0
 
@@ -3693,7 +3848,7 @@ func shieldedSyncProgressCallback(
         .takeUnretainedValue()
 
     // Snapshot the generation now, on the FFI callback thread, BEFORE the
-    // event is enqueued onto the main actor. A subsequent stop/clear bumps
+    // event is enqueued onto the main actor. A subsequent stop bumps
     // the counter, so this trailing event is dropped when it finally runs.
     let generation = handler.manager?.shieldedSyncGeneration.current() ?? 0
 
@@ -3723,7 +3878,7 @@ func shieldedTreeProgressCallback(
         .takeUnretainedValue()
 
     // Snapshot the generation now, on the FFI callback thread, BEFORE the
-    // event is enqueued onto the main actor. A subsequent stop/clear bumps
+    // event is enqueued onto the main actor. A subsequent stop bumps
     // the counter, so this trailing event is dropped when it finally runs.
     let generation = handler.manager?.shieldedSyncGeneration.current() ?? 0
 

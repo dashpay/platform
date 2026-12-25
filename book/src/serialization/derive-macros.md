@@ -336,12 +336,48 @@ impl Signable for StateTransition {
 }
 ```
 
+### Decoding signable bytes
+
+The derive also reads a signable struct or enum back. Each generated `...Signable` type
+implements `bincode::DecodeUntrusted` (struct fields in the order they are encoded, each
+decoded into an owned `Cow`) and the marker trait `SignableContent`. For an enum, the
+decoder reads the variant index as the varint written by the derived `Encode`. For indices
+below 2^16 this matches the bytes `signable_bytes` writes for the `u16` index.
+`SignableContent` uses the untrusted decoder and rejects trailing bytes. It also requires
+the decoded value to encode back to the same bytes, since the platform bincode configuration
+can read an integer, length or variant index from a longer varint than the one it writes.
+
+```rust
+let content: StateTransitionSignable<'static> =
+    decode_state_transition_content_untrusted_in_version(&bytes, platform_version)?;
+assert_eq!(content.signable_content_bytes()?, bytes);
+```
+
+`decode_state_transition_content_untrusted_in_version` adds the bounds of the protocol
+version. The first byte selects the same limit as for the tagged transition. Contract
+creates and updates (tags 0 and 1) use `max_contract_state_transition_size` and other
+kinds use `max_state_transition_size`. The decoder checks the size before reading the
+content. It bounds nested values by `max_document_value_depth` or the default value
+nesting limit when the protocol specifies none. The decoder accepts any `SignableContent`
+with the same transition tags, including types that omit a different set of fields.
+
+Content embedded in longer bytes with no length in front of it decodes with the `_prefix_`
+variants (`decode_signable_content_prefix_untrusted`,
+`decode_state_transition_content_prefix_untrusted_in_version`), which return the content and
+the number of bytes it took, and hold those bytes to the one encoding. The exact decoders are
+the prefix ones that also refuse bytes left over.
+
 ### `PlatformSignable` attributes
 
 - `exclude_from_sig_hash` -- marks a field to be excluded from the signable struct
 - `into = "TypePath"` -- converts a field to a different type in the signable struct (used for fields that need a different representation for hashing)
 - `derive_into` -- on enums, generates `From` conversions from the original enum to the signable enum
+- `decode_as = "TypePath"` -- decodes a field of the signable struct as another type and converts it with `From`, without changing its encoding (contract transitions read their contract as `TransitionContractFormat`, which refuses the stored format, as their own decoders do)
 - `derive_bincode_with_borrowed_vec` -- manually implements `bincode::Encode` for the signable struct instead of deriving it (needed when fields contain borrowed `Vec` types)
+
+On a field, any other key fails to compile, so a misspelt `exclude_from_sig_hash` or
+`decode_as` is not ignored. `decode_as` cannot be combined with `into = "Vec<..>"`, which
+decodes the field as the vector of its signable items.
 
 ## The relationship between Encode/Decode and PlatformSerialize/PlatformDeserialize
 

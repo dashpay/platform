@@ -40,6 +40,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.persistence.DataContractSaveChange
+import org.dashfoundation.dashsdk.persistence.saveDataContract
 import org.dashfoundation.example.di.AppContainer
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
@@ -91,21 +94,15 @@ fun LocalDataContractsScreen(navController: NavHostController) {
             isLoading = true
             fetchedSummary = null
             try {
-                val result = ContractDownloader.downloadAndPersistContract(
-                    contractIdBase58 = id,
-                    suggestedName = name,
-                    sdk = currentSdk,
-                    database = container.database,
-                    network = network,
-                )
-                if (result.updated) {
-                    fetchedSummary = "Updated ${result.contract.name} to version ${result.contract.version}"
-                } else if (result.alreadyExisted) {
-                    errorMessage = "This contract is already saved locally"
-                } else {
-                    fetchedSummary = "Saved ${result.contract.name}"
+                val saved = currentSdk.saveDataContract(container.database, id.trim(), name)
+                when (saved.change) {
+                    DataContractSaveChange.ADDED -> fetchedSummary = "Saved ${saved.contract.name}"
+                    DataContractSaveChange.UPDATED ->
+                        fetchedSummary = "Updated ${saved.contract.name} to version ${saved.contract.version}"
+                    DataContractSaveChange.UNCHANGED, DataContractSaveChange.KEPT_NEWER ->
+                        errorMessage = "This contract is already saved locally"
                 }
-            } catch (e: ContractDownloader.ContractNotFoundException) {
+            } catch (e: DashSdkError.NotFound) {
                 errorMessage = "Contract not found on ${network.displayName}. This contract " +
                     "may exist on a different network or the ID may be incorrect."
             } catch (e: Exception) {

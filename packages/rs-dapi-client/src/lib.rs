@@ -22,6 +22,7 @@ pub use address_list::AddressListError;
 pub use address_list::AddressStatus;
 pub use connection_pool::ConnectionPool;
 pub use dapi_client::{update_address_ban_status, DapiClient, DapiClientError};
+pub use dapi_grpc::platform::TenderdashErrorCode;
 #[cfg(feature = "dump")]
 pub use dump::DumpData;
 pub use executor::{
@@ -112,6 +113,19 @@ pub trait CanRetry {
     /// A request can ask that a node is not banned for it, see
     /// [RequestSettings::ban_busy_address].
     fn is_node_busy(&self) -> bool {
+        false
+    }
+
+    /// Returns true if the attempt ended without an answer from the node: no connection could
+    /// be made, the connection was lost, or no complete response arrived in time. The node
+    /// may be down, or the client may have lost its own network. Such a failure is held
+    /// against the node only when a node has answered since the last one of its kind; see
+    /// [update_address_ban_status].
+    ///
+    /// False for a failure the node answered with, and for one the client found in an answer.
+    /// An error that wraps the last error of a request that ran out of nodes or of retries
+    /// reads as that error does.
+    fn is_unanswered(&self) -> bool {
         false
     }
 

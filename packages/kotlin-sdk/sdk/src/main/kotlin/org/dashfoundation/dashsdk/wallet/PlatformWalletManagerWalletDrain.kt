@@ -94,8 +94,9 @@ suspend fun PlatformWalletManager.shieldedWalletDrainPreview(
  * operation; never replace it with a new one after an unknown result. Rust
  * picks the inputs and the amount, and associates the asset lock with the id
  * before it is sent. [minimumLockDuffs] is the lowest asset-lock value the
- * caller accepts, normally the preview's [WalletDrainPreview.estimatedLockDuffs];
- * a build below it is refused before it is sent.
+ * caller accepts, normally the preview's [WalletDrainPreview.estimatedLockDuffs].
+ * Pass [WalletDrainPreview.estimatedRecipientCredits] as [minimumRecipientCredits]
+ * to refuse a lower net payout before dispatch.
  *
  * Never throws for a failed drain: the returned outcome carries the state,
  * the asset lock if one exists and the error together, and a failure that
@@ -111,6 +112,7 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
     fundingAccountIndex: Int = 0,
     recipientRaw43: ByteArray,
     minimumLockDuffs: Long? = null,
+    minimumRecipientCredits: Long? = null,
 ): WalletDrainOutcome {
     val entry = WalletDrainActiveCalls.enter(managerHandle, walletId, operationId)
     var handbackOutcome: WalletDrainOutcome? = null
@@ -133,13 +135,14 @@ suspend fun PlatformWalletManager.shieldedFundFromWalletDrain(
                 "recipientRaw43 must be exactly 43 bytes, got ${recipientRaw43.size}"
             }
             val packed = mapNativeErrors {
-                WalletDrainNative.fundFromWalletDrainV3(
+                WalletDrainNative.fundFromWalletDrainV4(
                     managerHandle,
                     walletId,
                     operationId.toWalletDrainOperationIdBytes(),
                     fundingAccountIndex,
                     recipientRaw43,
                     minimumLockDuffs ?: 0L,
+                    minimumRecipientCredits ?: 0L,
                     mnemonicResolverHandle,
                 )
             }

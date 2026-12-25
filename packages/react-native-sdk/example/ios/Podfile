@@ -1,0 +1,71 @@
+# Resolve react_native_pods.rb with node to allow for hoisting
+require Pod::Executable.execute_command('node', ['-p',
+  'require.resolve(
+    "react-native/scripts/react_native_pods.rb",
+    {paths: [process.argv[1]]},
+  )', __dir__]).strip
+
+# The Swift SDK's minimum, which the react-native-sdk pod declares too.
+platform :ios, '18.0'
+prepare_react_native_project!
+
+# @dashevo/react-native-sdk is this app's `file:..` dependency, so autolinking
+# (use_native_modules! below) takes its pod, react-native-sdk, from the folder
+# above. That pod vendors the SwiftDashSDK sources and DashSDKFFI.xcframework
+# from ios/vendor/ of that folder, which git does not track. Fill it from this
+# checkout first: `npm run prepare:ios:local` copies
+# packages/swift-sdk/Sources/SwiftDashSDK and a local build at
+# packages/swift-sdk/DashSDKFFI.xcframework. With DASH_SDK_PREPARE_IOS=local,
+# every `pod install` does that first, so edits to the Swift SDK are picked up.
+dash_sdk_root = File.expand_path('../..', __dir__)
+dash_sdk_vendor = File.join(dash_sdk_root, 'ios', 'vendor')
+if ENV['DASH_SDK_PREPARE_IOS'] == 'local'
+  Pod::UI.puts 'DASH_SDK_PREPARE_IOS=local: refreshing ios/vendor from packages/swift-sdk'.green
+  unless system('node', File.join(dash_sdk_root, 'scripts', 'prepare-ios.mjs'), '--local')
+    raise '[DashSdkExample] scripts/prepare-ios.mjs --local failed (see its message above)'
+  end
+end
+['SwiftDashSDK', 'DashSDKFFI.xcframework'].each do |name|
+  next if File.exist?(File.join(dash_sdk_vendor, name))
+  raise "[DashSdkExample] #{File.join(dash_sdk_vendor, name)} is missing. Build " \
+        'packages/swift-sdk/DashSDKFFI.xcframework (packages/swift-sdk/build_ios.sh --target sim), ' \
+        'then run `npm run prepare:ios:local` in packages/react-native-sdk/example, ' \
+        'or pod install with DASH_SDK_PREPARE_IOS=local (see the README)'
+end
+
+linkage = ENV['USE_FRAMEWORKS']
+if linkage != nil
+  Pod::UI.puts "Configuring Pod with #{linkage}ally linked Frameworks".green
+  use_frameworks! :linkage => linkage.to_sym
+end
+
+target 'DashSdkExample' do
+  config = use_native_modules!
+
+  use_react_native!(
+    :path => config[:reactNativePath],
+    # An absolute path to your application root.
+    :app_path => "#{Pod::Config.instance.installation_root}/.."
+  )
+
+  post_install do |installer|
+    react_native_post_install(
+      installer,
+      config[:reactNativePath],
+      :mac_catalyst_enabled => false,
+      # :ccache_enabled => true
+    )
+
+    # DashSDKFFI.xcframework has an arm64 simulator slice only, so no target
+    # builds the x86_64 simulator architecture (the app's own settings say
+    # the same).
+    installer.pods_project.build_configurations.each do |build_configuration|
+      build_configuration.build_settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64'
+    end
+    installer.pods_project.targets.each do |target|
+      target.build_configurations.each do |build_configuration|
+        build_configuration.build_settings['EXCLUDED_ARCHS[sdk=iphonesimulator*]'] = 'x86_64'
+      end
+    end
+  end
+end

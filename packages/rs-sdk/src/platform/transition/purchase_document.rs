@@ -1,4 +1,5 @@
-use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
+use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::Waitable;
 use crate::platform::transition::put_settings::PutSettings;
@@ -12,6 +13,7 @@ use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 
@@ -36,7 +38,14 @@ pub trait PurchaseDocument<S: Signer<IdentityPublicKey>>: Waitable {
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error>;
 
-    /// Tries to purchase a document on platform and waits for the response
+    /// Tries to purchase a document on platform and waits for the response.
+    ///
+    /// On a document type with permissions the returned document is a verified state: the buyer
+    /// owns it at or after the purchase's revision. At that revision it is unlisted; a later
+    /// revision may be listed again. The owner's transfer to the buyer leaves the same state, so
+    /// it is not a receipt that this purchase executed or paid `price`. So it is when the token
+    /// cost is paid from a shielded pool. On any other type the proof shows the buyer owns the
+    /// document, which a transfer to the buyer leaves too.
     #[allow(clippy::too_many_arguments)]
     async fn purchase_document_and_wait_for_response(
         &self,
@@ -92,6 +101,57 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
+        self.purchase_document_and_wait_for_response_with_wait_result(
+            price,
+            sdk,
+            document_type,
+            purchaser_id,
+            identity_public_key,
+            token_payment_info,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
+
+/// The [`PurchaseDocument`] write that returns the purchased document with what its wait
+/// established.
+#[async_trait::async_trait]
+pub trait PurchaseDocumentWithWaitResult<S: Signer<IdentityPublicKey>>:
+    PurchaseDocument<S>
+{
+    /// [`PurchaseDocument::purchase_document_and_wait_for_response`] that returns the document with
+    /// the guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn purchase_document_and_wait_for_response_with_wait_result(
+        &self,
+        price: Credits,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        purchaser_id: Identifier,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> PurchaseDocumentWithWaitResult<S> for Document {
+    async fn purchase_document_and_wait_for_response_with_wait_result(
+        &self,
+        price: Credits,
+        sdk: &Sdk,
+        document_type: DocumentType,
+        purchaser_id: Identifier,
+        identity_public_key: IdentityPublicKey,
+        token_payment_info: Option<TokenPaymentInfo>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let state_transition = prepare_purchase_state_transition(
             self,
             price,
@@ -105,11 +165,20 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
         )
         .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            Self::wait_for_response(sdk, state_transition, settings).await
-        })
-        .await
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        submission
+            .wait_after_broadcast(
+                sdk,
+                settings,
+                broadcast,
+                submission.wait_for_document_with_wait_result(
+                    sdk,
+                    settings,
+                    StateTransitionProofGuarantee::AffectedState,
+                ),
+            )
+            .await
     }
 }
 

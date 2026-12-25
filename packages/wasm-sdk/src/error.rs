@@ -1,3 +1,4 @@
+use crate::state_transitions::wait_result::BatchErrorWasm;
 use dash_sdk::dpp::ProtocolError;
 use dash_sdk::error::SDK_AHEAD_OF_NETWORK_ADVICE;
 use dash_sdk::platform::encrypted_for::EncryptedForError;
@@ -5,6 +6,7 @@ use dash_sdk::platform::identity_keys::IdentityCreateKeysError;
 use dash_sdk::{error::StateTransitionBroadcastError, Error as SdkError};
 use rs_dapi_client::CanRetry;
 use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_dpp2::consensus_error::DocumentActionNotPermittedWasm;
 use wasm_dpp2::error::{consensus_error_code, WasmDppError};
 
 /// Structured error surfaced to JS consumers
@@ -65,6 +67,10 @@ pub enum WasmSdkErrorKind {
     /// reader of its bytes there would hold another contract. The message names the part.
     /// Use a protocol version that carries it whole, or call the contract's `rebuildAt` first.
     DataContractNotWhole,
+    /// The data contract the SDK read a document with is out of date: the document holds
+    /// properties the SDK's copy of the contract does not know. Fetch the
+    /// contract again (`contracts.fetch`), then repeat the request. No node is at fault.
+    StaleDataContract,
 }
 
 /// Structured error surfaced to JS consumers
@@ -80,11 +86,56 @@ pub struct WasmSdkError {
     code: i32,
     /// Indicates if the operation can be retried safely.
     is_retriable: bool,
+    witnesses_forbidden: bool,
+    batch_error: Option<BatchErrorWasm>,
+    /// What a permissions refusal (code 40156) says, when its consensus error came with it.
+    document_action_not_permitted: Option<Box<DocumentActionNotPermittedWasm>>,
 }
 
 // wasm-bindgen getters defined below in the second impl block
 
 impl WasmSdkError {
+    /// Preserve the typed cause while identifying the phase of a combined call.
+    pub(crate) fn broadcast_and_wait(error: SdkError) -> Self {
+        let witnesses_forbidden = error.is_witnesses_forbidden();
+        // Read before the cause is unwrapped: an unconfirmed result carries no verdict
+        // (`SdkError::consensus_error`), whatever its last node reported
+        let document_action_not_permitted = error
+            .consensus_error()
+            .and_then(DocumentActionNotPermittedWasm::of)
+            .map(Box::new);
+        let cause = match error {
+            SdkError::StateTransitionResultUnconfirmed(cause) => *cause,
+            error @ SdkError::StateTransitionBroadcastError(_) => error,
+            error => return Self::with_context("Failed to broadcast", error),
+        };
+        let mut error = Self::with_context(
+            "Failed to wait for state transition result: broadcast accepted or possibly delivered",
+            cause,
+        );
+        error.is_retriable = false;
+        error.witnesses_forbidden = witnesses_forbidden;
+        error.document_action_not_permitted = document_action_not_permitted;
+        error
+    }
+
+    pub(crate) fn batch(error: BatchErrorWasm) -> Self {
+        let consensus_error = error.refusal().and_then(|r| r.consensus_error());
+        let code = consensus_error.as_ref().map(|e| e.code() as i32);
+        Self {
+            batch_error: Some(error.clone()),
+            document_action_not_permitted: consensus_error
+                .and_then(|e| e.document_action_not_permitted())
+                .map(Box::new),
+            ..Self::new(
+                WasmSdkErrorKind::StateTransitionBroadcastError,
+                error.message(),
+                code,
+                false,
+            )
+        }
+    }
+
     fn new<M: Into<String>>(
         kind: WasmSdkErrorKind,
         message: M,
@@ -96,6 +147,9 @@ impl WasmSdkError {
             message: message.into(),
             code: code.unwrap_or(-1),
             is_retriable,
+            witnesses_forbidden: false,
+            batch_error: None,
+            document_action_not_permitted: None,
         }
     }
 
@@ -115,6 +169,10 @@ impl WasmSdkError {
 
     pub(crate) fn generic(message: impl Into<String>) -> Self {
         Self::new(WasmSdkErrorKind::Generic, message, None, false)
+    }
+
+    pub(crate) fn fallback_persistence(message: String) -> Self {
+        Self::new(WasmSdkErrorKind::Generic, message, None, true)
     }
 
     pub(crate) fn invalid_argument(message: impl Into<String>) -> Self {
@@ -172,7 +230,8 @@ impl From<SdkError> for WasmSdkError {
         // A trusted source outage is transient for the app, independently
         // of the SDK's node-health retryability, even after retry exhaustion.
         let retriable = err.can_retry() || err.is_quorum_source_unavailable();
-        match err {
+        let witnesses_forbidden = err.is_witnesses_forbidden();
+        let mut error = match err {
             AlreadyExists(msg) => Self::new(WasmSdkErrorKind::AlreadyExists, msg, None, retriable),
             Config(msg) => Self::new(
                 WasmSdkErrorKind::Config,
@@ -184,6 +243,13 @@ impl From<SdkError> for WasmSdkError {
             InvalidRequest(msg) => {
                 Self::new(WasmSdkErrorKind::InvalidArgument, msg, None, retriable)
             }
+            // The app fetches the contract again; the same request alone fails the same way.
+            error @ StaleDataContract { .. } => Self::new(
+                WasmSdkErrorKind::StaleDataContract,
+                error.to_string(),
+                None,
+                retriable,
+            ),
             Drive(e) => Self::new(WasmSdkErrorKind::Drive, e.to_string(), None, retriable),
             DriveProofError(e, _proof, _block_info) => Self::new(
                 WasmSdkErrorKind::DriveProofError,
@@ -191,15 +257,13 @@ impl From<SdkError> for WasmSdkError {
                 None,
                 retriable,
             ),
-            Protocol(e) => Self::new(
-                protocol_error_kind(&e),
-                e.to_string(),
-                consensus_error_code(&e),
-                retriable,
-            ),
+            Protocol(e) => Self {
+                is_retriable: retriable,
+                ..e.into()
+            },
             Proof(e) => Self::new(WasmSdkErrorKind::Proof, e.to_string(), None, retriable),
-            // Deterministic for a given transition family: retrying another
-            // node cannot upgrade a snapshot into execution evidence.
+            // The transition may have executed. Never retry a combined
+            // broadcast automatically when the wait lacks evidence.
             ExecutionNotProved(msg) => {
                 Self::new(WasmSdkErrorKind::ExecutionNotProved, msg, None, false)
             }
@@ -326,7 +390,9 @@ impl From<SdkError> for WasmSdkError {
                     retriable,
                 )
             }
-        }
+        };
+        error.witnesses_forbidden = witnesses_forbidden;
+        error
     }
 }
 
@@ -396,18 +462,32 @@ fn protocol_error_kind(error: &ProtocolError) -> WasmSdkErrorKind {
 impl From<ProtocolError> for WasmSdkError {
     fn from(err: ProtocolError) -> Self {
         let code = consensus_error_code(&err);
-        Self::new(protocol_error_kind(&err), err.to_string(), code, false)
+        let document_action_not_permitted = match &err {
+            ProtocolError::ConsensusError(error) => DocumentActionNotPermittedWasm::of(error),
+            _ => None,
+        };
+        Self {
+            document_action_not_permitted: document_action_not_permitted.map(Box::new),
+            ..Self::new(protocol_error_kind(&err), err.to_string(), code, false)
+        }
     }
 }
 
 impl From<StateTransitionBroadcastError> for WasmSdkError {
     fn from(err: StateTransitionBroadcastError) -> Self {
-        Self::new(
-            WasmSdkErrorKind::StateTransitionBroadcastError,
-            err.to_string(),
-            Some(err.code as i32),
-            false,
-        )
+        Self {
+            document_action_not_permitted: err
+                .cause
+                .as_ref()
+                .and_then(DocumentActionNotPermittedWasm::of)
+                .map(Box::new),
+            ..Self::new(
+                WasmSdkErrorKind::StateTransitionBroadcastError,
+                err.to_string(),
+                Some(err.code as i32),
+                false,
+            )
+        }
     }
 }
 
@@ -428,12 +508,21 @@ impl From<WasmDppError> for WasmSdkError {
             message: err.to_string(),
             code: err.code(),
             is_retriable: false,
+            witnesses_forbidden: false,
+            batch_error: None,
+            document_action_not_permitted: None,
         }
     }
 }
 
 #[wasm_bindgen]
 impl WasmSdkError {
+    /// Details when a generic affected-state wait returned a batch refusal.
+    #[wasm_bindgen(getter = batchError)]
+    pub fn batch_error(&self) -> Option<BatchErrorWasm> {
+        self.batch_error.clone()
+    }
+
     /// Error kind (enum)
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> WasmSdkErrorKind {
@@ -479,6 +568,7 @@ impl WasmSdkError {
             K::EncryptionKeyNotFound => "EncryptionKeyNotFound",
             K::ProtocolVersionNotActive => "ProtocolVersionNotActive",
             K::DataContractNotWhole => "DataContractNotWhole",
+            K::StaleDataContract => "StaleDataContract",
         }
         .to_string()
     }
@@ -496,10 +586,28 @@ impl WasmSdkError {
         self.code
     }
 
+    /// What a permissions refusal says (code 40156,
+    /// `DocumentPermissionErrorCode.DocumentActionNotPermitted`): the action, the document, the
+    /// identity that signed and the reason. `undefined` for any other error, for a refusal the
+    /// node reported by its code alone, and while the result is unconfirmed: the transition may
+    /// still have executed, whatever a node reported.
+    #[wasm_bindgen(getter = "documentActionNotPermitted")]
+    pub fn document_action_not_permitted(&self) -> Option<DocumentActionNotPermittedWasm> {
+        self.document_action_not_permitted.as_deref().cloned()
+    }
+
     /// Whether the error is retryable
     #[wasm_bindgen(getter = "isRetriable")]
     pub fn is_retriable(&self) -> bool {
         self.is_retriable
+    }
+
+    /// The Rust SDK classified the send as definitely refused because it carried a witness.
+    /// Use an identity intent to let Rust handle a legacy retry. Supply a zero witness
+    /// limit to `signIdentityTransition` only when the network limit was verified as zero.
+    #[wasm_bindgen(getter = isWitnessesForbidden)]
+    pub fn is_witnesses_forbidden(&self) -> bool {
+        self.witnesses_forbidden
     }
 }
 
@@ -512,6 +620,9 @@ mod tests {
         DocumentPropertyConstraintViolatedError, PropertyConstraintViolation,
     };
     use dash_sdk::dpp::consensus::state::contract_moderation::ContractUserBannedError;
+    use dash_sdk::dpp::consensus::state::document::document_action_not_permitted_error::{
+        DocumentActionNotPermittedError, DocumentActionRefusal,
+    };
     use dash_sdk::dpp::consensus::ConsensusError;
     use dash_sdk::dpp::data_contract::errors::DataContractError;
     use dash_sdk::dpp::platform_value::Identifier;
@@ -520,6 +631,21 @@ mod tests {
     use dash_sdk::platform::ContextProvider;
     use rs_dapi_client::transport::TransportError;
     use rs_dapi_client::DapiClientError;
+    use wasm_dpp2::consensus_error::DocumentActionRefusalWasm;
+
+    #[test]
+    fn should_preserve_only_definite_witness_refusals() {
+        let refusal = || {
+            let mut status = Status::new(Code::FailedPrecondition, "Witnesses forbidden");
+            status
+                .metadata_mut()
+                .insert("code", MetadataValue::from_static("-32008"));
+            SdkError::from(DapiClientError::Transport(TransportError::Grpc(status)))
+        };
+        assert!(WasmSdkError::from(refusal()).is_witnesses_forbidden());
+        let unconfirmed = SdkError::StateTransitionResultUnconfirmed(Box::new(refusal()));
+        assert!(!WasmSdkError::broadcast_and_wait(unconfirmed).is_witnesses_forbidden());
+    }
 
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     #[cfg_attr(not(target_arch = "wasm32"), test)]
@@ -799,6 +925,63 @@ mod tests {
         assert_eq!(error.code(), 10422);
     }
 
+    /// A permissions refusal keeps its fields wherever it keeps its code: refused as it is
+    /// broadcast, by the SDK before that, or while the SDK waits for the result.
+    #[test]
+    fn should_carry_what_a_permissions_refusal_says() {
+        let actor_id = Identifier::new([2; 32]);
+        let refusal = || {
+            ConsensusError::from(DocumentActionNotPermittedError::new(
+                Identifier::new([1; 32]),
+                "page".to_string(),
+                "replace".to_string(),
+                actor_id,
+                DocumentActionRefusal::FieldsNotGranted,
+            ))
+        };
+        let reported = |cause| {
+            SdkError::from(StateTransitionBroadcastError {
+                code: 40156,
+                message: "not permitted".to_string(),
+                cause,
+            })
+        };
+
+        for error in [
+            WasmSdkError::from(refused_by_platform(&refusal())),
+            WasmSdkError::with_context("Failed to replace", refused_by_platform(&refusal())),
+            WasmSdkError::from(ProtocolError::from(refusal())),
+            WasmSdkError::from(reported(Some(refusal()))),
+        ] {
+            assert_eq!(error.code(), 40156);
+            let refused = error
+                .document_action_not_permitted()
+                .expect("the refusal's fields");
+            assert_eq!(
+                refused.reason(),
+                DocumentActionRefusalWasm::FieldsNotGranted
+            );
+            assert_eq!(refused.action(), "replace");
+            assert_eq!(Identifier::from(refused.actor_id()), actor_id);
+        }
+
+        let settled = WasmSdkError::broadcast_and_wait(reported(Some(refusal())));
+        assert!(settled.document_action_not_permitted().is_some());
+
+        // The node gave the code without the error, another refusal, and a refusal of a
+        // transition an earlier node may have taken
+        let unconfirmed =
+            || SdkError::StateTransitionResultUnconfirmed(Box::new(reported(Some(refusal()))));
+        for error in [
+            WasmSdkError::from(reported(None)),
+            WasmSdkError::from(refused_by_platform(&contract_user_banned())),
+            WasmSdkError::from(unconfirmed()),
+            WasmSdkError::broadcast_and_wait(unconfirmed()),
+        ] {
+            assert_eq!(error.document_action_not_permitted(), None);
+        }
+    }
+
     #[test]
     fn should_carry_the_consensus_code_under_the_message_of_the_operation_that_failed() {
         let error = WasmSdkError::with_context(
@@ -969,6 +1152,23 @@ mod tests {
         assert_eq!(error.name(), "InvalidArgument");
         assert!(!error.is_retriable());
         assert_eq!(error.message(), reason);
+    }
+
+    /// A contract that is out of date is the app's to fetch again: JS can tell it from a bad
+    /// proof by its kind, and repeating the request alone does not help.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+    #[cfg_attr(not(target_arch = "wasm32"), test)]
+    fn should_report_an_outdated_contract_with_its_own_kind() {
+        let contract_id = dash_sdk::platform::Identifier::new([5; 32]);
+        let error = WasmSdkError::from(SdkError::StaleDataContract { contract_id });
+        assert_eq!(error.kind(), WasmSdkErrorKind::StaleDataContract);
+        assert_eq!(error.name(), "StaleDataContract");
+        assert!(!error.is_retriable());
+        assert!(
+            error.message().contains(&format!("{contract_id}")),
+            "{}",
+            error.message()
+        );
     }
 
     /// A node behind a protocol upgrade the network has proven answered a query that needs

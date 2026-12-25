@@ -18,10 +18,12 @@
 //! non-null pointers are valid and properly aligned as documented in each function's
 //! `# Safety` section.
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use dash_sdk::dpp::identity::accessors::IdentityGettersV0;
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::{Identifier, Identity};
+use dash_sdk::platform::transition::transfer::TransferToIdentityWithWaitResult;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
@@ -66,6 +68,61 @@ pub unsafe extern "C" fn dash_sdk_identity_transfer_credits(
     public_key_id: u32,
     signer_handle: *const crate::types::SignerHandle,
     put_settings: *const DashSDKPutSettings,
+) -> DashSDKResult {
+    identity_transfer_credits(
+        sdk_handle,
+        from_identity_handle,
+        to_identity_id,
+        amount,
+        public_key_id,
+        signer_handle,
+        put_settings,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_identity_transfer_credits`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_identity_transfer_credits`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_identity_transfer_credits_with_wait_result(
+    sdk_handle: *mut SDKHandle,
+    from_identity_handle: *const IdentityHandle,
+    to_identity_id: *const c_char,
+    amount: u64,
+    public_key_id: u32,
+    signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        identity_transfer_credits(
+            sdk_handle,
+            from_identity_handle,
+            to_identity_id,
+            amount,
+            public_key_id,
+            signer_handle,
+            put_settings,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn identity_transfer_credits(
+    sdk_handle: *mut SDKHandle,
+    from_identity_handle: *const IdentityHandle,
+    to_identity_id: *const c_char,
+    amount: u64,
+    public_key_id: u32,
+    signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null()
@@ -194,7 +251,6 @@ pub unsafe extern "C" fn dash_sdk_identity_transfer_credits(
 
         // Use TransferToIdentity trait to transfer credits
         eprintln!("🔵 dash_sdk_identity_transfer_credits: Importing TransferToIdentity trait");
-        use dash_sdk::platform::transition::transfer::TransferToIdentity;
         eprintln!("🔵 dash_sdk_identity_transfer_credits: Trait imported");
 
         eprintln!("🔵 dash_sdk_identity_transfer_credits: About to call transfer_credits method");
@@ -239,16 +295,17 @@ pub unsafe extern "C" fn dash_sdk_identity_transfer_credits(
         eprintln!("🔵 dash_sdk_identity_transfer_credits: This will internally call IdentityCreditTransferTransition::try_from_identity");
 
         let transfer_result = from_identity
-            .transfer_credits(&wrapper.sdk, to_id, amount, signing_key, signer, settings)
+            .transfer_credits_with_wait_result(&wrapper.sdk, to_id, amount, signing_key, signer, settings)
             .await;
 
         eprintln!("🔵 dash_sdk_identity_transfer_credits: transfer_credits returned: {:?}", transfer_result.is_ok());
 
-        let (sender_balance, receiver_balance) = transfer_result
+        let transfer_result = transfer_result
             .map_err(|e| {
                 eprintln!("❌ dash_sdk_identity_transfer_credits: transfer_credits failed: {}", e);
                 FFIError::sdk_call_failed("Failed to transfer credits", e)
             })?;
+        let (sender_balance, receiver_balance) = evidence.keep(transfer_result);
 
         eprintln!("🔵 dash_sdk_identity_transfer_credits: Transfer successful!");
         eprintln!("  - sender_balance: {}", sender_balance);

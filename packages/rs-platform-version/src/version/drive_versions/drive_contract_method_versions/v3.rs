@@ -43,6 +43,7 @@ pub const DRIVE_CONTRACT_METHOD_VERSIONS_V3: DriveContractMethodVersions =
         },
         costs: DriveContractCostsMethodVersions {
             add_estimation_costs_for_contract_insertion: 1, // <--- v12: count-tree-aware
+            estimated_contract_fetch_cost: None,
         },
         get: DriveContractGetMethodVersions {
             fetch_contract: 0,

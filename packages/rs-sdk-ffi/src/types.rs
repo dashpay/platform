@@ -3,6 +3,10 @@
 use crate::address::queries::public_keys::{
     dash_sdk_address_public_key_map_free, DashSDKAddressPublicKeyMap,
 };
+use crate::subscription::{
+    dash_sdk_subscription_destroy, dash_sdk_subscription_event_free, DashSDKSubscriptionEvent,
+    DashSDKSubscriptionHandle,
+};
 use std::os::raw::{c_char, c_void};
 
 /// Opaque handle to an SDK instance
@@ -178,6 +182,10 @@ pub enum DashSDKResultDataType {
     IdentityCreateFromAddressesResult = 15,
     /// The public keys Platform addresses have stored (`DashSDKAddressPublicKeyMap`)
     AddressPublicKeyMap = 17,
+    /// Event subscription handle (`DashSDKSubscriptionHandle`)
+    ResultSubscriptionHandle = 18,
+    /// One outcome of an event subscription (`DashSDKSubscriptionEvent`)
+    SubscriptionEvent = 19,
 }
 
 /// Binary data container for results
@@ -584,6 +592,15 @@ impl DashSDKResult {
         }
     }
 
+    /// Create a success result with one outcome of an event subscription
+    pub fn success_subscription_event(event: DashSDKSubscriptionEvent) -> Self {
+        DashSDKResult {
+            data_type: DashSDKResultDataType::SubscriptionEvent,
+            data: Box::into_raw(Box::new(event)) as *mut c_void,
+            error: std::ptr::null_mut(),
+        }
+    }
+
     /// Create an error result
     pub fn error(error: super::DashSDKError) -> Self {
         DashSDKResult {
@@ -645,20 +662,29 @@ pub struct DashSDKDocumentInfo {
     pub id: *mut c_char,
     /// Owner ID as hex string (null-terminated)
     pub owner_id: *mut c_char,
-    /// Data contract ID as hex string (null-terminated)
-    pub data_contract_id: *mut c_char,
-    /// Document type (null-terminated)
-    pub document_type: *mut c_char,
+    /// Whether the document has a revision; `revision` means nothing otherwise
+    pub has_revision: bool,
     /// Revision number
     pub revision: u64,
+    /// Whether the document has a creation time; `created_at` means nothing otherwise
+    pub has_created_at: bool,
     /// Created at timestamp (milliseconds since epoch)
     pub created_at: i64,
+    /// Whether the document has an update time; `updated_at` means nothing otherwise
+    pub has_updated_at: bool,
     /// Updated at timestamp (milliseconds since epoch)
     pub updated_at: i64,
     /// Number of data fields
     pub data_fields_count: usize,
     /// Array of data fields
     pub data_fields: *mut DashSDKDocumentField,
+    /// The revision's optional `$editorId` in Base58 (null-terminated), on a document type
+    /// with permissions (protocol version 16): set by a replace, price update or transfer
+    /// whose signer was not the owner before the write, cleared by one the owner then signed
+    /// and by a purchase, and left as it was by a moderator's field change. Null when the
+    /// revision holds none. It is the stored value only: a null editor after a transfer
+    /// means the previous owner signed it, not the owner this info names.
+    pub editor_id: *mut c_char,
 }
 
 /// Put settings for platform operations
@@ -682,6 +708,10 @@ pub struct DashSDKPutSettings {
     pub allow_signing_with_any_purpose: bool,
     /// Wait timeout in milliseconds, 0 means use default
     pub wait_timeout_ms: u64,
+    /// Do not ask the node for the state the transition's keys held at the block before the
+    /// one that executed it. `false`, the default, asks from protocol version 16; `true` does
+    /// not, and a result that reports it says it is not in the response.
+    pub skip_state_before_block: bool,
 }
 
 /// Gas fees payer option
@@ -727,6 +757,16 @@ pub struct DashSDKStateTransitionCreationOptions {
     /// Most a contested document create pays into the contest it joins, in credits (0 means
     /// the fund to join read just before the create is signed). Only document creates read it.
     pub contest_fund: u64,
+    /// The identity (32 bytes) signing a replace, delete, erase, transfer or price update of a
+    /// document it does not own, one the document type's permissions grant the action
+    /// (protocol version 16): the transition is signed with its key and identity contract
+    /// nonce. A transfer makes the recipient the owner; the other writes leave the owner as
+    /// it is. Null signs as the document's owner, as does the owner's own id. Only its owner
+    /// signs a create, so one naming another identity is refused before anything is sent. A
+    /// purchase is signed by its buyer and ignores the identity named, but still reads a
+    /// non-null pointer. Token transitions do not read it. When non-null it must point to 32
+    /// readable bytes for the duration of the call.
+    pub signer_identity_id: *const u8,
 }
 
 /// Free a string allocated by the FFI
@@ -794,8 +834,7 @@ pub unsafe extern "C" fn dash_sdk_document_info_free(info: *mut DashSDKDocumentI
     // Free string fields
     dash_sdk_string_free(info.id);
     dash_sdk_string_free(info.owner_id);
-    dash_sdk_string_free(info.data_contract_id);
-    dash_sdk_string_free(info.document_type);
+    dash_sdk_string_free(info.editor_id);
 
     // Free data fields
     if !info.data_fields.is_null() && info.data_fields_count > 0 {
@@ -1496,6 +1535,14 @@ pub unsafe extern "C" fn dash_sdk_result_free(result: *mut DashSDKResult) {
 
             DashSDKResultDataType::AddressPublicKeyMap => {
                 dash_sdk_address_public_key_map_free(res.data as *mut DashSDKAddressPublicKeyMap);
+            }
+
+            DashSDKResultDataType::ResultSubscriptionHandle => {
+                dash_sdk_subscription_destroy(res.data as *mut DashSDKSubscriptionHandle);
+            }
+
+            DashSDKResultDataType::SubscriptionEvent => {
+                dash_sdk_subscription_event_free(res.data as *mut DashSDKSubscriptionEvent);
             }
         }
 

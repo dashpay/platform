@@ -384,10 +384,7 @@ fun LoadIdentityScreen(navController: NavHostController) {
                                 "was not saved. Load it again."
                             return@launch
                         }
-                        val balance = runCatching {
-                            Json.parseToJsonElement(json).jsonObject["balance"]
-                                ?.jsonPrimitive?.longOrNull ?: 0L
-                        }.getOrDefault(0L)
+                        val balance = fetchedIdentityLong(json, "balance")
 
                         val entries = StoredVotingKeyEntries(keys, container.database)
                         // The voting key was checked against Platform with the load; Rust
@@ -427,6 +424,7 @@ fun LoadIdentityScreen(navController: NavHostController) {
                             identityId = rowId,
                             networkRaw = activeNetwork.ffiValue,
                             balance = balance,
+                            revision = fetchedIdentityLong(json, "revision"),
                             alias = trimmedAlias,
                             pickedType = type,
                             typePicked = typePicked,
@@ -1059,12 +1057,14 @@ internal suspend fun saveLoadedIdentity(
     masternodeRole: MasternodeVotingLoadedIdentity.Role? = null,
     newRowType: LoadIdentityType? = null,
     nowMillis: Long = System.currentTimeMillis(),
+    revision: Long = 0,
 ): LoadSaveResult {
     saveLoadedFields(
         dao, identityId, networkRaw, balance, alias, pickedType, typePicked, masternodeProTxHash,
         masternodeRole, newRowType, nowMillis,
     )
         ?.let { return it }
+    dao.raiseRevision(identityId, networkRaw, revision, nowMillis)
     if (votingKey == null) {
         return savedAfterCleanup(entries, identityId, STALE_VOTING_KEY_NOT_REMOVED_MESSAGE)
     }
@@ -1104,6 +1104,14 @@ internal suspend fun saveLoadedIdentity(
         is VotingKeyAssignment.Changed -> LoadSaveResult.Failed(IDENTITY_CHANGED_MESSAGE)
     }
 }
+
+/**
+ * A `u64` [field] of a fetched identity's JSON, which writes one above 2^53 - 1 as a decimal
+ * string; 0 when it cannot be read.
+ */
+internal fun fetchedIdentityLong(json: String, field: String): Long = runCatching {
+    Json.parseToJsonElement(json).jsonObject[field]?.jsonPrimitive?.longOrNull ?: 0L
+}.getOrDefault(0L)
 
 /** Insert or update the identity's own fields; null on success, else the failure. */
 private suspend fun saveLoadedFields(

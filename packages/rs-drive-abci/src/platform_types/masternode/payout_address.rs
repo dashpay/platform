@@ -1,34 +1,16 @@
-//! The payout addresses of a masternode, as Platform reads them.
+//! Core names a payout by a key hash (P2PKH) or a script hash (P2SH). Neither the
+//! address network nor equality of addresses decides a payout.
 //!
-//! Dash Core's RPC client gives a payout as an address: 20 bytes, whether they are the hash of a
-//! key (P2PKH) or of a script (P2SH), and a network. Platform works on the 20 bytes alone, and
-//! always has: they are the data of the TRANSFER key of the owner or operator identity, they are
-//! what an existing key is matched by, and they are all the stored masternode list keeps
-//! (`MasternodeStateV0`).
-//!
-//! No consensus decision compares `Address` values, or reads the kind or the network of one.
-//! The address Core lists for a payout and the address [`stored_payout_address`] rebuilds from
-//! its stored 20 bytes are the same payout and are not equal as addresses, so a decision made on
-//! the address would differ between a node that kept running since Core listed the masternode
-//! and one that restarted and read it back. Two things keep the address out of every decision:
-//!
-//! - every generation of `update_state_masternode_list` passes Core's answer through
-//!   [`with_stored_payout_addresses`] before anything reads it, so a running node holds what a
-//!   restarted node reads back;
-//! - code that needs a payout takes its bytes through [`payout_hash`] where it reads the
-//!   masternode state or the diff, and passes the bytes on.
-//!
-//! So the payout address and the operator payout address of a masternode in the platform state
-//! (`full_masternode_list`, `hpmn_masternode_list`) do not name where Core pays: they carry the
-//! 20 bytes. Ask Core for an address to pay to.
-//!
-//! A generation that tells a script hash payout from a key hash payout has to read the kind
-//! from Core's answer before that step, and cannot keep it in the platform state without a
-//! stored form that holds it.
+//! From generation 3 of `update_state_masternode_list`, identity updates read the
+//! kind from Core's diff before it is reduced to the stored form. The TRANSFER
+//! key type in GroveDB records the kind. The platform state keeps only the 20
+//! bytes of a scalar payout, so a running node sees what a restarted node reads.
+//! Never infer a destination from an address in the stored masternode list.
 
 use dpp::dashcore::address::{NetworkUnchecked, Payload};
-use dpp::dashcore::{Address, Network, PubkeyHash};
-use dpp::dashcore_rpc::json::{DMNPayout, DMNState, MasternodeListDiff};
+use dpp::dashcore::{Address, Network, PubkeyHash, Script};
+use dpp::dashcore_rpc::json::{DMNPayout, DMNState, DMNStateDiff, MasternodeListDiff};
+use dpp::identity::KeyType;
 
 /// The network of every payout address the platform state holds. The stored masternode list
 /// keeps no network, and nothing reads one.
@@ -44,6 +26,90 @@ pub fn payout_hash(address: Option<&Address<NetworkUnchecked>>) -> Option<[u8; 2
         Payload::ScriptHash(hash) => Some(hash.to_byte_array()),
         _ => None,
     }
+}
+
+/// A masternode payout to one destination, with its kind: the 20 bytes are the hash of a key
+/// (P2PKH) or of a script (P2SH). Read from Dash Core's answer, used to choose the type of
+/// the identity key that holds the payout, and never kept in the platform state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MasternodePayout {
+    /// Pays the key with this hash.
+    P2pkh([u8; 20]),
+    /// Pays the script with this hash.
+    P2sh([u8; 20]),
+}
+
+impl MasternodePayout {
+    /// The 20 bytes, which are the data of the TRANSFER key that holds the payout.
+    pub fn hash(&self) -> [u8; 20] {
+        match self {
+            Self::P2pkh(hash) | Self::P2sh(hash) => *hash,
+        }
+    }
+
+    /// `ECDSA_HASH160` for a key hash, `BIP13_SCRIPT_HASH` for a script hash.
+    pub fn key_type(&self) -> KeyType {
+        match self {
+            Self::P2pkh(_) => KeyType::ECDSA_HASH160,
+            Self::P2sh(_) => KeyType::BIP13_SCRIPT_HASH,
+        }
+    }
+}
+
+/// The payout an address names, from its payload alone: the network is not read.
+/// `None` without an address and for a payload that is neither kind.
+pub fn typed_payout(address: Option<&Address<NetworkUnchecked>>) -> Option<MasternodePayout> {
+    typed_payout_from_payload(address?.payload())
+}
+
+fn typed_payout_from_payload(payload: &Payload) -> Option<MasternodePayout> {
+    match payload {
+        Payload::PubkeyHash(hash) => Some(MasternodePayout::P2pkh(hash.to_byte_array())),
+        Payload::ScriptHash(hash) => Some(MasternodePayout::P2sh(hash.to_byte_array())),
+        _ => None,
+    }
+}
+
+/// The payout a script pays, when the script is exactly the pay-to-public-key-hash or the
+/// pay-to-script-hash template. `None` for every other script.
+pub fn typed_payout_of_script(script: &Script) -> Option<MasternodePayout> {
+    typed_payout_from_payload(&Payload::from_script(script).ok()?)
+}
+
+/// The one destination a masternode's owner reward is paid to: its payout address, or the
+/// only entry of a payout list with one entry. `None` for a list with no entry or several,
+/// for an entry whose script is neither template, and for a masternode with neither field.
+/// Meaningful only for a state as Core reported it: the stored list keeps no payout list.
+pub fn owner_payout(state: &DMNState) -> Option<MasternodePayout> {
+    match (state.payout_address.as_ref(), state.payouts.as_deref()) {
+        (Some(address), _) => typed_payout(Some(address)),
+        (None, Some([payout])) => typed_payout_of_script(&payout.script),
+        _ => None,
+    }
+}
+
+/// The owner payout a diff changes to: `None` when the diff carries neither a payout address
+/// nor a payout list, `Some(None)` when it changes to something no single key can hold.
+pub fn owner_payout_change(state_diff: &DMNStateDiff) -> Option<Option<MasternodePayout>> {
+    match (
+        state_diff.payout_address.as_ref(),
+        state_diff.payouts.as_deref(),
+    ) {
+        (Some(address), _) => Some(typed_payout(Some(address))),
+        (None, Some(payouts)) => Some(match payouts {
+            [payout] => typed_payout_of_script(&payout.script),
+            _ => None,
+        }),
+        (None, None) => None,
+    }
+}
+
+/// The operator payout a diff changes to: `None` unchanged, `Some(None)` cleared.
+pub fn operator_payout_change(state_diff: &DMNStateDiff) -> Option<Option<MasternodePayout>> {
+    state_diff
+        .operator_payout_address
+        .as_ref()
+        .map(|payout| typed_payout(payout.as_ref()))
 }
 
 /// The address a payout has when it is read back from the stored masternode list, which keeps
@@ -86,10 +152,8 @@ fn store_payout_addresses(state: &mut DMNState) {
 }
 
 /// A masternode list diff from Dash Core holding of each payout what the platform state holds.
-/// Every generation of `update_state_masternode_list` passes Core's answer through this before
-/// anything reads it, so the lists in the platform state, and every diff the identity updates
-/// work on, hold the 20 bytes of each payout address and nothing else of it: a masternode a
-/// running node holds is then the one a restarted node reads back.
+/// Every generation applies this form to the platform state. From generation 3
+/// the identity updates receive the original addresses instead.
 pub(crate) fn with_stored_payout_addresses(
     mut list_diff: MasternodeListDiff,
 ) -> MasternodeListDiff {
@@ -108,9 +172,10 @@ pub(crate) fn with_stored_payout_addresses(
 
 #[cfg(test)]
 mod tests {
-    use super::{payout_hash, stored_payout_address, with_stored_payout_addresses};
+    use super::*;
     use dpp::dashcore::address::NetworkUnchecked;
     use dpp::dashcore::Address;
+    use dpp::dashcore::{ScriptBuf, ScriptHash};
     use dpp::dashcore_rpc::json::{DMNPayout, MasternodeListDiff};
     use serde_json::json;
 
@@ -192,5 +257,101 @@ mod tests {
 
         assert_eq!(stored, address("XqRUFUxQcmQsYcSb5P6dMS3Sy9V7WGcQZs"));
         assert_eq!(payout_hash(Some(&stored)), Some(HASH));
+    }
+
+    #[test]
+    fn should_read_the_kind_of_a_payout_from_the_address_payload_on_any_network() {
+        for (printed, kind) in [
+            (
+                "yb45GS2r4K4wtMN8eER2PTToFRyUzsehET",
+                MasternodePayout::P2pkh(HASH),
+            ),
+            (
+                "8uA68Hxz9UzvvuVegU7TiHXc6PoM394jvm",
+                MasternodePayout::P2sh(HASH),
+            ),
+            (
+                "XqRUFUxQcmQsYcSb5P6dMS3Sy9V7WGcQZs",
+                MasternodePayout::P2pkh(HASH),
+            ),
+            (
+                "7h9HAy581wcJUc5PcD7WFuiFCt2Wr6NSPN",
+                MasternodePayout::P2sh(HASH),
+            ),
+        ] {
+            assert_eq!(typed_payout(Some(&address(printed))), Some(kind));
+        }
+        assert_eq!(typed_payout(None), None);
+    }
+
+    fn entry() -> DMNPayout {
+        DMNPayout {
+            address: None,
+            script: ScriptBuf::new_p2sh(&ScriptHash::from_byte_array(HASH)),
+            reward: 10000,
+        }
+    }
+
+    fn change() -> DMNStateDiff {
+        serde_json::from_value(json!({})).unwrap()
+    }
+
+    #[test]
+    fn should_read_the_kind_of_a_list_entry_from_its_script_alone() {
+        let mut payout = entry();
+        for printed in [None, Some(stored_payout_address(HASH))] {
+            payout.address = printed;
+            let diff = DMNStateDiff {
+                payouts: Some(vec![payout.clone()]),
+                ..change()
+            };
+            assert_eq!(
+                owner_payout_change(&diff),
+                Some(Some(MasternodePayout::P2sh(HASH)))
+            );
+        }
+        let script = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(HASH));
+        assert_eq!(
+            typed_payout_of_script(&script),
+            Some(MasternodePayout::P2pkh(HASH))
+        );
+    }
+
+    #[test]
+    fn should_read_no_payout_from_a_script_that_is_neither_template() {
+        let mut short = entry().script.into_bytes();
+        short.pop();
+        let mut changed = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(HASH)).into_bytes();
+        changed[0] = 0;
+        let mut p2pk = vec![33, 2];
+        p2pk.extend([1; 32]);
+        p2pk.push(0xac);
+        for bytes in [vec![], vec![0x6a], p2pk, short, changed] {
+            assert_eq!(typed_payout_of_script(&ScriptBuf::from_bytes(bytes)), None);
+        }
+    }
+
+    #[test]
+    fn should_read_no_single_owner_payout_from_an_empty_or_a_split_list() {
+        for payouts in [vec![], vec![entry(), entry()]] {
+            assert_eq!(
+                owner_payout_change(&DMNStateDiff {
+                    payouts: Some(payouts),
+                    ..change()
+                }),
+                Some(None)
+            );
+        }
+    }
+
+    #[test]
+    fn should_tell_an_unchanged_payout_from_a_cleared_one() {
+        let mut diff = change();
+        assert_eq!(owner_payout_change(&diff), None);
+        assert_eq!(operator_payout_change(&diff), None);
+        diff.payouts = Some(vec![]);
+        diff.operator_payout_address = Some(None);
+        assert_eq!(owner_payout_change(&diff), Some(None));
+        assert_eq!(operator_payout_change(&diff), Some(None));
     }
 }

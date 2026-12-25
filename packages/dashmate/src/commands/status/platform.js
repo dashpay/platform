@@ -112,6 +112,13 @@ export default class PlatformStatusCommand extends ConfigBaseCommand {
         plain['App hash'] = platformLatestAppHash || 'n/a';
       }
 
+      if (tenderdash.witnessBase !== null) {
+        plain['Witness base'] = tenderdash.witnessBase;
+      }
+      if (tenderdash.validatedBase !== null) {
+        plain['Validated base'] = tenderdash.validatedBase;
+      }
+
       Object.assign(plain, emergencySwitchStatusRows(scope.emergencySwitches));
 
       return printObject(plain, flags.format);

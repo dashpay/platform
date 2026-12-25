@@ -356,9 +356,9 @@ extension ManagedPlatformWallet {
     ) async throws -> [Data: UInt64] {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let recipientBytes = recipient.toFFIByteArray()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let recipientBytes = try recipient.toFFIByteArray()
 
         return try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -419,9 +419,9 @@ extension ManagedPlatformWallet {
     ) async throws -> [Data: UInt64] {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
         return try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -481,10 +481,10 @@ extension ManagedPlatformWallet {
     ) async throws -> [Data: UInt64] {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let recipientBytes: [UInt8]? = recipient.map { $0.toFFIByteArray() }
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let recipientBytes: [UInt8]? = try recipient.map { try $0.toFFIByteArray() }
+        let groupTuple = try groupAction.toFFITuple()
 
         return try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -535,8 +535,8 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
         let distRaw = distributionType.rawValue
 
         try await Task.detached(priority: .userInitiated) {
@@ -578,10 +578,10 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let frozenBytes = frozenIdentityId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let frozenBytes = try frozenIdentityId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
         try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -627,10 +627,10 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let frozenBytes = frozenIdentityId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let frozenBytes = try frozenIdentityId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
         try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -677,10 +677,10 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let frozenBytes = frozenIdentityId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let frozenBytes = try frozenIdentityId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
         try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -728,9 +728,9 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
         try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -775,9 +775,9 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
         try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -827,9 +827,9 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
         try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -894,9 +894,9 @@ extension ManagedPlatformWallet {
         )
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
         let rows = TokenPriceTier.ffiRows(tiers)
 
         try await Task.detached(priority: .userInitiated) { [self] in
@@ -956,8 +956,8 @@ extension ManagedPlatformWallet {
     ) async throws {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
 
         try await Task.detached(priority: .userInitiated) {
             _ = signer
@@ -1073,9 +1073,9 @@ extension ManagedPlatformWallet {
     ) async throws -> TokenConfigUpdateOutcome {
         let handle = self.handle
         let signerHandle = signer.handle
-        let identityBytes = identityId.toFFIByteArray()
-        let contractBytes = contractId.toFFIByteArray()
-        let groupTuple = groupAction.toFFITuple()
+        let identityBytes = try identityId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let groupTuple = try groupAction.toFFITuple()
 
         return try await Task.detached(priority: .userInitiated) { [self] in
             var jsonPtr: UnsafeMutablePointer<CChar>? = nil
@@ -1128,10 +1128,10 @@ extension ManagedPlatformWallet {
     // MARK: Helpers
 
     /// Throws for arguments `tokenSetPriceTiers` could not hand to the C
-    /// function as given: an id that is not 32 bytes (lowering it would
-    /// trap) or a note with a NUL in it (the C string would end there and
-    /// Platform would get the prefix). This checks the shape of the call,
-    /// not the schedule.
+    /// function as given: an id that is not 32 bytes (named here, before
+    /// any work) or a note with a NUL in it (the C string would end there
+    /// and Platform would get the prefix). This checks the shape of the
+    /// call, not the schedule.
     static func requireTokenSetPriceTiersArguments(
         identityId: Identifier,
         contractId: Identifier,
@@ -1260,19 +1260,6 @@ extension ManagedPlatformWallet {
     }
 }
 
-// MARK: - Identifier helper
-
-private extension Data {
-    /// Materialise the 32-byte payload as a `[UInt8]` for use with
-    /// `withUnsafeBufferPointer`. Identifiers on Platform are always
-    /// exactly 32 bytes; the precondition surfaces the drift loudly
-    /// rather than letting Rust read garbage on dereference.
-    func toFFIByteArray() -> [UInt8] {
-        precondition(count == 32, "identifier must be 32 bytes, got \(count)")
-        return Array(self)
-    }
-}
-
 // MARK: - GroupActionMode lowering
 
 extension GroupActionMode {
@@ -1280,14 +1267,20 @@ extension GroupActionMode {
     /// tuple expected by the FFI. `kind` matches
     /// `decode_group_info` in
     /// `packages/rs-platform-wallet-ffi/src/tokens/group_info.rs`.
-    func toFFITuple() -> (kind: UInt8, position: UInt16, actionId: Data?, actionIsProposer: Bool) {
+    /// Throws `PlatformWalletError.invalidParameter` for an `actionId`
+    /// that is not 32 bytes, the length Rust reads.
+    func toFFITuple() throws -> (kind: UInt8, position: UInt16, actionId: Data?, actionIsProposer: Bool) {
         switch self {
         case .none:
             return (0, 0, nil, false)
         case .propose(let position):
             return (1, position, nil, false)
         case .signExisting(let position, let actionId, let actionIsProposer):
-            precondition(actionId.count == 32, "actionId must be 32 bytes, got \(actionId.count)")
+            guard actionId.count == 32 else {
+                throw PlatformWalletError.invalidParameter(
+                    "actionId must be 32 bytes, got \(actionId.count)"
+                )
+            }
             return (2, position, actionId, actionIsProposer)
         }
     }

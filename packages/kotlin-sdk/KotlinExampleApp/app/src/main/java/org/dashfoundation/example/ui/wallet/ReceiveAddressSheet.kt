@@ -51,11 +51,11 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.faucet.TestnetFaucet
+import org.dashfoundation.dashsdk.faucet.TestnetFaucetOutcome
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
-import org.dashfoundation.example.services.faucet.TestnetFaucet
-import org.dashfoundation.example.services.faucet.TestnetFaucetOutcome
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.generateQrBitmap

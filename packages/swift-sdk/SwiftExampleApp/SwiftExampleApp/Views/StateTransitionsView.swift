@@ -60,6 +60,32 @@ struct StateTransitionsView: View {
                     .padding(.vertical, 8)
                 }
             }
+
+            // An atomic batch mixes document and token items in one signed
+            // transition, so it sits beside the categories, not inside one.
+            Section {
+                NavigationLink(destination: BatchTransactionsView()) {
+                    HStack(spacing: 16) {
+                        Image(systemName: "square.stack.3d.up.fill")
+                            .font(.title2)
+                            .foregroundColor(.blue)
+                            .frame(width: 30)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Batch Transactions")
+                                .font(.headline)
+                            Text("Sign document and token items once; they execute all or nothing")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                        }
+
+                        Spacer()
+                    }
+                    .padding(.vertical, 8)
+                }
+                .accessibilityIdentifier("transition.batch")
+            }
         }
         .navigationTitle("State Transitions")
         .navigationBarTitleDisplayMode(.large)

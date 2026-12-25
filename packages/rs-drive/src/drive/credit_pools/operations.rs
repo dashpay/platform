@@ -1,5 +1,5 @@
 use crate::drive::credit_pools::epochs::epochs_root_tree_key_constants::{
-    KEY_PENDING_EPOCH_REFUNDS, KEY_STORAGE_FEE_POOL, KEY_UNPAID_EPOCH_INDEX,
+    KEY_ARCHIVE_FEE_POOL, KEY_PENDING_EPOCH_REFUNDS, KEY_STORAGE_FEE_POOL, KEY_UNPAID_EPOCH_INDEX,
 };
 use crate::drive::credit_pools::paths::{
     lifetime_storage_fee_pool_key, lifetime_storage_fee_pools_vec_path,
@@ -18,6 +18,19 @@ use grovedb::Element;
 /// Adds operations to batch to create pending pool updates tree
 pub fn add_create_pending_epoch_refunds_tree_operations(batch: &mut GroveDbOpBatch) {
     batch.add_insert_empty_sum_tree(pools_vec_path(), KEY_PENDING_EPOCH_REFUNDS.to_vec());
+}
+
+#[cfg(feature = "server")]
+/// Sets the archive fee distribution pool to the given balance.
+pub fn add_update_archive_fee_distribution_pool_operation(
+    credits: Credits,
+) -> Result<QualifiedGroveDbOp, Error> {
+    Ok(QualifiedGroveDbOp::insert_or_replace_op(
+        pools_vec_path(),
+        KEY_ARCHIVE_FEE_POOL.to_vec(),
+        Element::new_sum_item(credits.to_signed()?),
+    )
+    .dont_check_for_backwards_references())
 }
 
 #[cfg(feature = "server")]

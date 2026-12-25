@@ -18,6 +18,7 @@ use crate::data_contract::conversion::value::v0::DataContractValueConversionMeth
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
+use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::schema::validation_schema::{
     AnnotationKeyword, AnyKeyword, ArrayKeyword, FormatKeyword, NumberKeyword, ObjectKeyword,
     RelationshipKeyword, ResolutionKeyword, SchemaKeyword, StorageKeyword, StringKeyword,
@@ -32,6 +33,7 @@ use crate::ProtocolError;
 use platform_value::string_encoding::Encoding;
 use platform_value::{platform_value, Identifier, Value};
 use platform_version::version::v14::PROTOCOL_VERSION_14;
+use platform_version::version::v15::PROTOCOL_VERSION_15;
 use platform_version::version::PlatformVersion;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -336,7 +338,6 @@ fn should_refuse_every_keyword_a_private_type_may_not_declare() {
         ("indexOnly", platform_value!(false)),
         ("transferable", platform_value!(0)),
         ("tradeMode", platform_value!(0)),
-        ("creationRestrictionMode", platform_value!(0)),
         ("signatureSecurityLevelRequirement", platform_value!(2)),
         ("keepsTransferHistory", platform_value!(false)),
         ("ttl", platform_value!(3600)),
@@ -347,6 +348,50 @@ fn should_refuse_every_keyword_a_private_type_may_not_declare() {
             assert_refused_naming(
                 parse(private_schema(Value::from(extra)), full_validation),
                 &[&format!("declares `{keyword}`")],
+            );
+        }
+    }
+}
+
+/// From protocol version 16 a private type may say whether it takes new entries: 0, anyone
+/// appends, or 2, nobody does. 1 names the contract owner, and nobody appends an entry as an
+/// identity. Protocol version 15 refuses the keyword on a private type, whatever its value.
+#[test]
+fn should_let_a_private_type_close_itself_to_new_entries_from_protocol_version_16() {
+    for full_validation in [true, false] {
+        for (mode, parsed) in [
+            (0, CreationRestrictionMode::NoRestrictions),
+            (2, CreationRestrictionMode::NoCreationAllowed),
+        ] {
+            let document_type = parse(
+                private_schema(platform_value!({ "creationRestrictionMode": mode })),
+                full_validation,
+            )
+            .expect("a private type may declare whether it takes new entries");
+            assert_eq!(document_type.creation_restriction_mode(), parsed);
+            assert_eq!(document_type.private_document(), Some(private_config(704)));
+        }
+        assert_refused_naming(
+            parse(
+                private_schema(platform_value!({ "creationRestrictionMode": 1 })),
+                full_validation,
+            ),
+            &["declares `creationRestrictionMode` 1"],
+        );
+
+        let protocol_version_15 =
+            PlatformVersion::get(PROTOCOL_VERSION_15).expect("expected protocol version 15");
+        let config = DataContractConfig::default_for_version(protocol_version_15)
+            .expect("expected a default config");
+        for mode in [0, 2] {
+            assert_refused_naming(
+                parse_on(
+                    private_schema(platform_value!({ "creationRestrictionMode": mode })),
+                    &config,
+                    full_validation,
+                    protocol_version_15,
+                ),
+                &["declares `creationRestrictionMode`"],
             );
         }
     }

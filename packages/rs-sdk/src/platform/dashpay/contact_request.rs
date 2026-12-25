@@ -2,9 +2,9 @@
 //!
 //! Implements DIP-15 DashPay contact request functionality
 
-use crate::platform::transition::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use crate::platform::transition::broadcast::{wait_after_broadcast, TypedWaitResult};
+use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::platform::transition::put_document::prepare_document_state_transition;
-use crate::platform::transition::waitable::Waitable;
 use crate::platform::Document;
 use crate::{Error, Sdk};
 use dash_context_provider::ContextProviderError;
@@ -22,6 +22,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
 use dpp::platform_value::{Bytes32, Value};
 use dpp::prelude::Identifier;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::version::feature_initial_protocol_versions::DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION;
 use platform_encryption::{
@@ -761,12 +762,47 @@ impl Sdk {
         H: FnOnce(u32) -> Hut,
         Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
     {
+        self.send_contact_request_with_wait_result(input, ecdh_provider, get_extended_public_key)
+            .await
+            .map(|waited| waited.value)
+    }
+
+    /// [`Self::send_contact_request`] that returns the result with what the wait for the
+    /// contact request established: the guarantee, the sender's balance, the metadata, the
+    /// receipt and the state before the transition's block.
+    pub async fn send_contact_request_with_wait_result<
+        S: Signer<IdentityPublicKey>,
+        F,
+        Fut,
+        G,
+        Gut,
+        H,
+        Hut,
+    >(
+        &self,
+        input: SendContactRequestInput<S>,
+        ecdh_provider: EcdhProvider<F, Fut, G, Gut>,
+        get_extended_public_key: H,
+    ) -> Result<TypedWaitResult<SendContactRequestResult>, Error>
+    where
+        F: FnOnce(&IdentityPublicKey, u32) -> Fut,
+        Fut: std::future::Future<Output = Result<SecretKey, Error>>,
+        G: FnOnce(&PublicKey) -> Gut,
+        Gut: std::future::Future<Output = Result<[u8; 32], Error>>,
+        H: FnOnce(u32) -> Hut,
+        Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
+    {
         check_auto_accept_proof(input.contact_request.auto_accept_proof.as_deref())?;
         let prepared = self
             .prepare_contact_request(input.contact_request.shielded_address)
             .await?;
-        self.submit_contact_request(prepared, input, ecdh_provider, get_extended_public_key)
-            .await
+        self.submit_contact_request_with_wait_result(
+            prepared,
+            input,
+            ecdh_provider,
+            get_extended_public_key,
+        )
+        .await
     }
 
     /// Send a contact request like [`Sdk::send_contact_request`], building and submitting
@@ -783,6 +819,41 @@ impl Sdk {
         ecdh_provider: EcdhProvider<F, Fut, G, Gut>,
         get_extended_public_key: H,
     ) -> Result<SendContactRequestResult, Error>
+    where
+        F: FnOnce(&IdentityPublicKey, u32) -> Fut,
+        Fut: std::future::Future<Output = Result<SecretKey, Error>>,
+        G: FnOnce(&PublicKey) -> Gut,
+        Gut: std::future::Future<Output = Result<[u8; 32], Error>>,
+        H: FnOnce(u32) -> Hut,
+        Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
+    {
+        self.submit_contact_request_with_wait_result(
+            prepared,
+            input,
+            ecdh_provider,
+            get_extended_public_key,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Self::submit_contact_request`] that returns the result with what the wait for the
+    /// contact request established, as [`Self::send_contact_request_with_wait_result`] does.
+    pub async fn submit_contact_request_with_wait_result<
+        S: Signer<IdentityPublicKey>,
+        F,
+        Fut,
+        G,
+        Gut,
+        H,
+        Hut,
+    >(
+        &self,
+        prepared: PreparedContactRequest,
+        input: SendContactRequestInput<S>,
+        ecdh_provider: EcdhProvider<F, Fut, G, Gut>,
+        get_extended_public_key: H,
+    ) -> Result<TypedWaitResult<SendContactRequestResult>, Error>
     where
         F: FnOnce(&IdentityPublicKey, u32) -> Fut,
         Fut: std::future::Future<Output = Result<SecretKey, Error>>,
@@ -819,19 +890,24 @@ impl Sdk {
 
         // Submit the document to the platform, and wait for the proof of the
         // same signed transition.
-        let broadcast = state_transition.broadcast(self, None).await;
-        let platform_document = wait_after_broadcast(
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, self, None).await?;
+        let waited = wait_after_broadcast(
             broadcast,
-            <Document as Waitable>::wait_for_response(self, state_transition, None),
+            submission.wait_for_document_with_wait_result(
+                self,
+                None,
+                StateTransitionProofGuarantee::ExecutionProved,
+            ),
         )
         .await?;
 
         // Return the result with recipient ID and account reference we saved earlier
-        Ok(SendContactRequestResult {
+        Ok(waited.map(|platform_document| SendContactRequestResult {
             document: platform_document,
             recipient_id,
             account_reference,
-        })
+        }))
     }
 
     /// Sign a contact request without broadcasting it: what
@@ -933,6 +1009,7 @@ impl Sdk {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let state_transition = prepare_document_state_transition(

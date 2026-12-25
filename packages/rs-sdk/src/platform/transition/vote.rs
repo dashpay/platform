@@ -1,4 +1,5 @@
-use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use super::broadcast::{wait_after_broadcast, BroadcastStateTransition, TypedWaitResult};
+use super::broadcast_request::TransitionSubmission;
 use crate::platform::query::VoteQuery;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
@@ -14,6 +15,7 @@ use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
 use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::yes_no_vote::accessors::v0::YesNoVoteGettersV0;
 use dpp::voting::votes::Vote;
+use rs_dapi_client::RequestSettings;
 
 use super::waitable::Waitable;
 
@@ -105,6 +107,53 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Vote, Error> {
+        self.put_to_platform_and_wait_for_response_with_wait_result(
+            voter_pro_tx_hash,
+            voting_public_key,
+            sdk,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
+
+/// The [`PutVote`] write that returns the recorded vote with what its wait established.
+#[async_trait::async_trait]
+pub trait PutVoteWithWaitResult<S: Signer<IdentityPublicKey>>: PutVote<S> {
+    /// [`PutVote::put_to_platform_and_wait_for_response`] that returns the vote with the
+    /// guarantee, the metadata, the receipt and the state before the transition's block.
+    ///
+    /// When the broadcast says a resource vote is already known, the vote is read from its poll
+    /// instead of waited for, as the plain method does: the result then carries that read's
+    /// metadata, the
+    /// [`AffectedState`](dpp::state_transition::proof_result::StateTransitionProofGuarantee::AffectedState)
+    /// guarantee, no receipt and
+    /// [`NotInResponse`](super::broadcast::StateBeforeBlockVerification::NotInResponse)
+    /// ([`TypedWaitResult`]'s caveats).
+    ///
+    /// `voter_pro_tx_hash` must be in `ProTxHash` order, see [`PutVote`].
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        voter_pro_tx_hash: Identifier,
+        voting_public_key: &IdentityPublicKey,
+        sdk: &Sdk,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Vote>, Error>;
+}
+
+#[async_trait::async_trait]
+impl<S: Signer<IdentityPublicKey>> PutVoteWithWaitResult<S> for Vote {
+    async fn put_to_platform_and_wait_for_response_with_wait_result(
+        &self,
+        voter_pro_tx_hash: Identifier,
+        voting_public_key: &IdentityPublicKey,
+        sdk: &Sdk,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Vote>, Error> {
         let voting_identity_id = get_voting_identity_id(voter_pro_tx_hash, voting_public_key)?;
 
         let new_masternode_voting_nonce = sdk
@@ -131,9 +180,8 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
         )
         .await?;
         ensure_valid_state_transition_structure(&masternode_vote_transition, sdk.version())?;
-        let broadcast = masternode_vote_transition
-            .broadcast(sdk, Some(settings))
-            .await;
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&masternode_vote_transition, sdk, Some(settings)).await?;
         let duplicate = broadcast
             .as_ref()
             .err()
@@ -143,8 +191,13 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
                 if let (Vote::ResourceVote(resource_vote), Some(vote_poll_id)) =
                     (self, resource_vote_poll_id)
                 {
-                    let vote =
-                        Vote::fetch(sdk, VoteQuery::new(voter_pro_tx_hash, vote_poll_id)).await?;
+                    // Read as `Vote::fetch` reads it, keeping the metadata for the result
+                    let (vote, metadata) = Vote::fetch_with_metadata(
+                        sdk,
+                        VoteQuery::new(voter_pro_tx_hash, vote_poll_id),
+                        Some(RequestSettings::default()),
+                    )
+                    .await?;
                     let vote = vote.ok_or(Error::Generic(
                         "vote was proved to not exist but was said to exist".to_string(),
                     ))?;
@@ -154,7 +207,10 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
                     // when it is the submitted vote: the same equality the regular
                     // confirmation checks.
                     if &vote == self {
-                        return Ok(vote);
+                        // Read from its poll, not waited for: the read's proof shows the vote
+                        // the voter holds at its block, a snapshot, and there is no receipt
+                        // or state before a block
+                        return Ok(TypedWaitResult::from_read(vote, metadata));
                     }
                     let proved_choice = match &vote {
                         Vote::ResourceVote(proved) => proved.resource_vote_choice().to_string(),
@@ -173,7 +229,9 @@ impl<S: Signer<IdentityPublicKey>> PutVote<S> for Vote {
             }
             // VoteQuery only reads resource votes; yes/no votes and votes on emergency
             // switches retain their own proof wait.
-            Self::wait_for_response(sdk, masternode_vote_transition, Some(settings)).await
+            submission
+                .wait_for_execution_with_wait_result(sdk, Some(settings))
+                .await
         })
         .await
     }
@@ -200,10 +258,18 @@ fn get_voting_identity_id(
 #[cfg(all(test, feature = "mocks"))]
 mod submission_tests {
     use super::*;
+    use crate::platform::transition::broadcast::StateBeforeBlockVerification;
     use crate::platform::transition::masternode_vote_keys::voter_identity_voting_key;
-    use crate::sdk::put_test_support::PutFixture;
+    use crate::sdk::put_test_support::{
+        assert_answered_wait, entries_before, expect_executed, verify_receipts_of_test_quorum,
+        PutFixture, StateBefore,
+    };
     use dapi_grpc::tonic::Status;
     use dpp::platform_value::Value;
+    use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
+    use dpp::state_transition::proof_result::{
+        EntryState, StateEntry, StateKey, StateTransitionProofOutcome, StateTransitionProofResult,
+    };
     use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
     use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
     use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
@@ -212,6 +278,7 @@ mod submission_tests {
     use dpp::voting::votes::resource_vote::ResourceVote;
     use dpp::voting::votes::yes_no_vote::v0::YesNoVoteV0;
     use dpp::voting::votes::yes_no_vote::YesNoVote;
+    use drive::drive::RootTree;
     use drive_proof_verifier::types::IdentityNonceFetcher;
 
     #[tokio::test]
@@ -357,6 +424,203 @@ mod submission_tests {
                     .is_err());
             }
         }
+    }
+
+    /// What the proof of the state before the vote's block holds, as the reader reads a
+    /// vote's keys: the voter's entry under the votes tree, which the reader names `Other`,
+    /// absent, as the voter had not voted on the poll; no owner's balance is read beside it.
+    fn no_vote_before() -> StateBefore {
+        StateBefore::of(StateTransitionProofResult::VerifiedStateEntries(vec![
+            StateEntry {
+                key: StateKey::Other {
+                    path: vec![vec![RootTree::Votes as u8]],
+                    key: Identifier::new([0xc1; 32]).to_vec(),
+                },
+                state: EntryState::Absent,
+            },
+        ]))
+    }
+
+    fn yes_vote() -> Vote {
+        Vote::YesNoVote(YesNoVote::V0(YesNoVoteV0 {
+            vote_poll_id: Identifier::new([0xc1; 32]),
+            vote_choice: YesNoAbstainVoteChoice::Yes,
+        }))
+    }
+
+    /// A fixture whose yes vote is answered as a node that executed it answers
+    /// ([`expect_executed`]), carrying the state before the block when `with_state_before`.
+    async fn answered_vote(with_state_before: bool) -> PutFixture {
+        let mut fixture = PutFixture::new().await;
+        let key = voter_identity_voting_key(&[3; 20]);
+        let pro_tx_hash = Identifier::new([4; 32]);
+        let prepared = MasternodeVoteTransition::try_from_vote_with_signer(
+            yes_vote(),
+            &fixture.signer,
+            pro_tx_hash,
+            &key,
+            1,
+            fixture.sdk.version(),
+            None,
+        )
+        .await
+        .expect("the vote is signed");
+        verify_receipts_of_test_quorum(&fixture.sdk);
+        fixture
+            .sdk
+            .mock()
+            .expect_fetch(
+                get_voting_identity_id(pro_tx_hash, &key).expect("a voter identity"),
+                Some(IdentityNonceFetcher(0)),
+            )
+            .await
+            .expect("the nonce is expected");
+        expect_executed(
+            &mut fixture.sdk,
+            &prepared,
+            StateTransitionProofOutcome::execution_proved(
+                StateTransitionProofResult::VerifiedMasternodeVote(yes_vote()),
+            ),
+            with_state_before.then(no_vote_before),
+        )
+        .await;
+        fixture
+    }
+
+    #[tokio::test]
+    async fn should_return_the_recorded_vote_with_the_state_before_its_block() {
+        let key = voter_identity_voting_key(&[3; 20]);
+        let pro_tx_hash = Identifier::new([4; 32]);
+        let fixture = answered_vote(true).await;
+        let waited = yes_vote()
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                pro_tx_hash,
+                &key,
+                &fixture.sdk,
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the vote is recorded");
+        let fixture = answered_vote(true).await;
+        let plain = yes_vote()
+            .put_to_platform_and_wait_for_response(
+                pro_tx_hash,
+                &key,
+                &fixture.sdk,
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the vote is recorded");
+
+        assert_eq!(waited.value, plain);
+        assert_eq!(waited.value, yes_vote());
+        assert_answered_wait(&waited, Some(no_vote_before()));
+        // The voter's entry on the poll, absent before the vote's block, read through the
+        // typed result
+        assert!(
+            matches!(
+                entries_before(&waited),
+                [StateEntry {
+                    state: EntryState::Absent,
+                    ..
+                }]
+            ),
+            "{:?}",
+            entries_before(&waited)
+        );
+    }
+
+    #[tokio::test]
+    async fn should_report_no_state_before_the_block_of_a_vote_when_the_answer_has_none() {
+        let fixture = answered_vote(false).await;
+        let waited = yes_vote()
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                Identifier::new([4; 32]),
+                &voter_identity_voting_key(&[3; 20]),
+                &fixture.sdk,
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the vote is recorded");
+
+        assert_eq!(waited.value, yes_vote());
+        assert_answered_wait(&waited, None);
+    }
+
+    /// A resource vote the broadcast says is already known is read from its poll, not waited
+    /// for: its result says so, with no receipt and no state before a block.
+    #[tokio::test]
+    async fn should_report_a_resource_vote_read_from_its_poll_as_a_snapshot_without_a_receipt() {
+        let mut fixture = PutFixture::new().await;
+        let key = voter_identity_voting_key(&[3; 20]);
+        let pro_tx_hash = Identifier::new([4; 32]);
+        let voting_identity_id = get_voting_identity_id(pro_tx_hash, &key).unwrap();
+        let poll = VotePoll::ContestedDocumentResourceVotePoll(ContestedDocumentResourceVotePoll {
+            contract_id: Identifier::new([5; 32]),
+            document_type_name: "domain".into(),
+            index_name: "parentNameAndLabel".into(),
+            index_values: vec![Value::Text("dash".into()), Value::Text("test".into())],
+        });
+        let vote = Vote::ResourceVote(ResourceVote::V0(ResourceVoteV0 {
+            vote_poll: poll.clone(),
+            resource_vote_choice: ResourceVoteChoice::Abstain,
+        }));
+        let prepared = MasternodeVoteTransition::try_from_vote_with_signer(
+            vote.clone(),
+            &fixture.signer,
+            pro_tx_hash,
+            &key,
+            1,
+            fixture.sdk.version(),
+            None,
+        )
+        .await
+        .unwrap();
+        let requests = fixture
+            .expect_submission(&prepared, Status::already_exists("vote already exists"))
+            .await;
+        fixture
+            .sdk
+            .mock()
+            .expect_fetch(voting_identity_id, Some(IdentityNonceFetcher(0)))
+            .await
+            .unwrap();
+        let poll_id = poll.unique_id(fixture.sdk.version()).unwrap();
+        fixture
+            .sdk
+            .mock()
+            .expect_fetch(VoteQuery::new(pro_tx_hash, poll_id), Some(vote.clone()))
+            .await
+            .unwrap();
+
+        let waited = vote
+            .put_to_platform_and_wait_for_response_with_wait_result(
+                pro_tx_hash,
+                &key,
+                &fixture.sdk,
+                &fixture.signer,
+                PutFixture::settings(),
+            )
+            .await
+            .expect("the vote is read from its poll");
+
+        assert_eq!(waited.value, vote);
+        assert_eq!(
+            waited.guarantee,
+            StateTransitionProofGuarantee::AffectedState
+        );
+        assert_eq!(waited.receipt, None);
+        assert_eq!(
+            waited.state_before_block,
+            StateBeforeBlockVerification::NotInResponse
+        );
+        assert!(!waited.is_execution_proved());
+        let dapi = fixture.sdk.mock_dapi().lock().await;
+        assert_eq!(dapi.request_count(&requests.0), 1);
+        assert_eq!(dapi.request_count(&requests.1), 0, "no wait was polled");
     }
 }
 

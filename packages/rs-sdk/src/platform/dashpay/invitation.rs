@@ -97,11 +97,14 @@ use crate::platform::transition::asset_lock_submission::{
     as_asset_lock_transaction_too_many_inputs, is_asset_lock_already_consumed,
     is_instant_lock_proof_invalid, needs_chain_lock_proof, submit_with_cl_height_retry,
 };
-use crate::platform::transition::put_identity::PutIdentity;
+use crate::platform::transition::broadcast::TypedWaitResult;
+use crate::platform::transition::put_identity::PutIdentityWithWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::types::identity::PublicKeyHash;
 use crate::platform::Fetch;
 use crate::{Error, ProtocolVersionInfo, Sdk};
+use dapi_grpc::platform::v0::ResponseMetadata;
+use rs_dapi_client::RequestSettings;
 
 /// Hard cap on the amount an invitation can lock (0.26 DASH). The voucher is a
 /// bearer credential, so the blast radius of a leaked link is bounded here in
@@ -1076,6 +1079,30 @@ impl Sdk {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
+        self.claim_invitation_with_wait_result(invitation, keys_map, identity_signer, settings)
+            .await
+            .map(|waited| waited.value)
+    }
+
+    /// [`Self::claim_invitation`] that returns the claimed identity with what the wait for its
+    /// create established: the guarantee, the metadata, the receipt and the state before the
+    /// create's block, as the asset-lock create's twin returns them
+    /// ([`PutIdentityWithWaitResult::put_to_platform_and_wait_for_response_with_private_key_with_wait_result`]),
+    /// for the submission that created it (the islock proof, or the ChainLock fallback).
+    ///
+    /// A claim that landed earlier, adopted from a read of the identity at the invitation's
+    /// id, was not waited for: its result carries that read's metadata, the `AffectedState`
+    /// guarantee, no receipt and no state before a block.
+    pub async fn claim_invitation_with_wait_result<S>(
+        &self,
+        invitation: ParsedInvitation,
+        keys_map: BTreeMap<KeyID, IdentityPublicKey>,
+        identity_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Identity>, InvitationError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+    {
         preflight_keys_map(&keys_map)?;
         ensure_invitation_network(&invitation, self.network)?;
 
@@ -1146,7 +1173,7 @@ impl Sdk {
             let submitted =
                 submit_claim_with_chain_lock_fallback(primary, chain_fallback, move |proof| {
                     submit_with_cl_height_retry(settings, move |s| {
-                        placeholder.put_to_platform_and_wait_for_response_with_private_key(
+                        placeholder.put_to_platform_and_wait_for_response_with_private_key_with_wait_result(
                             self,
                             proof.clone(),
                             voucher_priv,
@@ -1163,7 +1190,12 @@ impl Sdk {
             // refused because its outpoint is consumed: adopt the identity
             // when it carries exactly the keys we submitted.
             adopt_already_landed_claim(submitted, &out_point, placeholder.public_keys(), || {
-                Identity::fetch(self, prospective_identity_id)
+                // Read as `Identity::fetch` reads it, keeping the metadata for the result
+                Identity::fetch_with_metadata(
+                    self,
+                    prospective_identity_id,
+                    Some(RequestSettings::default()),
+                )
             })
             .await
         })
@@ -1194,14 +1226,11 @@ fn claim_key_hashes(
 ///
 /// `preflight` and `submit` are the injectable seams (production passes
 /// [`preflight_claim`] and the signed submission with its adopt path).
-async fn claim_unless_refused<P, S, SFut>(
-    preflight: P,
-    submit: S,
-) -> Result<Identity, InvitationError>
+async fn claim_unless_refused<T, P, S, SFut>(preflight: P, submit: S) -> Result<T, InvitationError>
 where
     P: std::future::Future<Output = Result<(), InvitationError>>,
     S: FnOnce() -> SFut,
-    SFut: std::future::Future<Output = Result<Identity, InvitationError>>,
+    SFut: std::future::Future<Output = Result<T, InvitationError>>,
 {
     preflight.await?;
     keys_taken_on_broadcast(submit().await)
@@ -1317,9 +1346,7 @@ fn lookup_failure(error: Error) -> InvitationError {
 /// its consensus code. 10501 is also Platform's answer
 /// to two keys sharing an id inside one transition, which
 /// [`preflight_keys_map`] refuses before anything is sent.
-fn keys_taken_on_broadcast(
-    result: Result<Identity, InvitationError>,
-) -> Result<Identity, InvitationError> {
+fn keys_taken_on_broadcast<T>(result: Result<T, InvitationError>) -> Result<T, InvitationError> {
     match result {
         Err(InvitationError::Sdk(error)) if is_identity_key_already_registered(&error) => {
             Err(InvitationError::KeysAlreadyRegistered {
@@ -1551,32 +1578,33 @@ fn identity_id_for_out_point(out_point: OutPoint) -> Identifier {
 /// usual sign that the primary created the identity. The wrapper stays on the
 /// error reported when the identity is not adopted.
 ///
-/// `fetch` looks up the identity at the prospective id: the injectable seam
-/// (production passes `Identity::fetch`).
+/// `fetch` looks up the identity at the prospective id, with the metadata of its answer: the
+/// injectable seam (production passes `Identity::fetch_with_metadata`). An adopted identity was
+/// read, not waited for, and carries that read's metadata ([`TypedWaitResult::from_read`]).
 async fn adopt_already_landed_claim<F, Fut>(
-    submitted: Result<Identity, InvitationError>,
+    submitted: Result<TypedWaitResult<Identity>, InvitationError>,
     out_point: &OutPoint,
     submitted_keys: &BTreeMap<KeyID, IdentityPublicKey>,
     fetch: F,
-) -> Result<Identity, InvitationError>
+) -> Result<TypedWaitResult<Identity>, InvitationError>
 where
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<Option<Identity>, Error>>,
+    Fut: std::future::Future<Output = Result<(Option<Identity>, ResponseMetadata), Error>>,
 {
     let error = match submitted {
         Err(InvitationError::Sdk(error)) if reports_consumed_out_point(&error, out_point) => error,
         other => return other,
     };
     match fetch().await {
-        Ok(Some(identity)) if identity_carries_keys(&identity, submitted_keys) => {
+        Ok((Some(identity), metadata)) if identity_carries_keys(&identity, submitted_keys) => {
             tracing::info!(
                 identity_id = %identity.id(),
                 "invitation claim was already accepted by Platform; adopting its identity"
             );
-            Ok(identity)
+            Ok(TypedWaitResult::from_read(identity, metadata))
         }
-        Ok(Some(identity)) => Err(already_claimed(&identity, true)),
-        Ok(None) => Err(InvitationError::Sdk(error)),
+        Ok((Some(identity), _)) => Err(already_claimed(&identity, true)),
+        Ok((None, _)) => Err(InvitationError::Sdk(error)),
         Err(lookup) => {
             tracing::warn!(
                 error = %lookup,
@@ -1679,11 +1707,10 @@ fn inspect_funding_tx(
     invitation: &ParsedInvitation,
 ) -> Result<InvitationFunding, InvitationError> {
     // Fail-fast: the fetched tx must actually be the funding tx (either byte
-    // order). DAPI returns whatever tx matches the id we asked for, so this
-    // guards a backend that answers with an unrelated tx.
+    // order).
     let fetched_txid = transaction.txid().to_string();
     let reversed_txid = reverse_txid_hex(&invitation.funding_txid).ok();
-    if fetched_txid != invitation.funding_txid
+    if !fetched_txid.eq_ignore_ascii_case(&invitation.funding_txid)
         && reversed_txid.as_deref() != Some(fetched_txid.as_str())
     {
         return Err(InvitationError::Invalid(
@@ -2290,6 +2317,22 @@ mod tests {
             reconstructed.chain_fallback.is_none(),
             "an un-chain-locked funding tx cannot produce a ChainLock fallback"
         );
+    }
+
+    /// `funding_txid` is public, so a hand-built invitation can carry it in
+    /// uppercase, in either byte order.
+    #[test]
+    fn should_accept_an_uppercase_funding_txid_in_either_byte_order() {
+        let tx = asset_lock_tx_paying_voucher_at(&voucher(), 0);
+        let txid = tx.txid().to_string();
+        let reversed = reverse_txid_hex(&txid).unwrap();
+        assert_ne!(txid, txid.to_uppercase());
+
+        for spelling in [txid.to_uppercase(), reversed.to_uppercase()] {
+            let invitation = parsed(voucher(), spelling, None);
+            let funding = inspect_funding_tx(&tx, true, &invitation).unwrap();
+            assert_eq!(funding.out_point, OutPoint::new(tx.txid(), 0));
+        }
     }
 
     /// The prospective identity id is derived from the *selected* credit
@@ -3083,7 +3126,7 @@ mod tests {
         /// broadcasts), and Platform's refusal of taken keys is typed.
         #[tokio::test]
         async fn should_broadcast_only_after_the_preflight_lets_the_claim_through() {
-            let refused = claim_unless_refused(
+            let refused = claim_unless_refused::<Identity, _, _, _>(
                 async {
                     Err(InvitationError::AlreadyClaimed {
                         identity_id: ours().id(),
@@ -3101,7 +3144,7 @@ mod tests {
                 })
             ));
 
-            let taken = claim_unless_refused(async { Ok(()) }, || async {
+            let taken = claim_unless_refused::<Identity, _, _, _>(async { Ok(()) }, || async {
                 Err(super::taken_keys_refusal())
             })
             .await;
@@ -3194,6 +3237,7 @@ mod tests {
         use dpp::consensus::state::identity::duplicated_identity_public_key_id_state_error::DuplicatedIdentityPublicKeyIdStateError;
         use dpp::consensus::state::state_error::StateError;
         use dpp::consensus::ConsensusError;
+        use dpp::identity::Identity;
         use dpp::prelude::Identifier;
 
         fn refused(error: ConsensusError) -> InvitationError {
@@ -3214,7 +3258,7 @@ mod tests {
             ] {
                 let code = error.code();
                 // The refusal stays with the typed outcome, for its consensus code.
-                match keys_taken_on_broadcast(Err(refused(error))) {
+                match keys_taken_on_broadcast::<Identity>(Err(refused(error))) {
                     Err(InvitationError::KeysAlreadyRegistered {
                         identity_id: None,
                         rejection: Some(rejection),
@@ -3232,7 +3276,7 @@ mod tests {
                 DataContractBoundsNotPresentError::new(Identifier::new([4; 32])),
             ));
             assert!(matches!(
-                keys_taken_on_broadcast(Err(refused(bounds))),
+                keys_taken_on_broadcast::<Identity>(Err(refused(bounds))),
                 Err(InvitationError::Sdk(Error::Protocol(_)))
             ));
             assert!(keys_taken_on_broadcast(Ok(identity_with_keys(our_keys()))).is_ok());
@@ -3245,8 +3289,9 @@ mod tests {
         use std::cell::Cell;
 
         use super::super::adopt_already_landed_claim;
-        use super::super::{Error, InvitationError};
+        use super::super::{Error, InvitationError, ResponseMetadata, TypedWaitResult};
         use super::{all_hash_keys, hash_master_keys, identity_with_keys, our_keys, test_key};
+        use crate::platform::transition::broadcast::StateBeforeBlockVerification;
         use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
         use dpp::consensus::basic::BasicError;
         use dpp::consensus::ConsensusError;
@@ -3291,12 +3336,14 @@ mod tests {
             lookup: Result<Option<Identity>, Error>,
         ) -> (Result<Identity, InvitationError>, u32) {
             let calls = Cell::new(0);
+            let submitted = submitted
+                .map(|identity| TypedWaitResult::from_read(identity, ResponseMetadata::default()));
             let result = adopt_already_landed_claim(submitted, &out_point(), keys, || {
                 calls.set(calls.get() + 1);
-                async { lookup }
+                async { lookup.map(|identity| (identity, ResponseMetadata::default())) }
             })
             .await;
-            (result, calls.get())
+            (result.map(|adopted| adopted.value), calls.get())
         }
 
         /// A hash-only master beside our full key still adopts our landed
@@ -3457,6 +3504,50 @@ mod tests {
                 Err(InvitationError::Sdk(Error::Generic(_)))
             ));
             assert_eq!(lookups, 0);
+        }
+
+        /// An adopted claim was read, not waited for: it carries the read's metadata, no
+        /// receipt and no state before a block. A claim its submission confirmed keeps its
+        /// wait's evidence, and nothing is read.
+        #[tokio::test]
+        async fn should_carry_the_reads_evidence_only_for_an_adopted_claim() {
+            let read_at = ResponseMetadata {
+                height: 7,
+                ..Default::default()
+            };
+            let adopted = adopt_already_landed_claim(
+                Err(consumed(out_point())),
+                &out_point(),
+                &our_keys(),
+                || async { Ok((Some(identity_with_keys(our_keys())), read_at.clone())) },
+            )
+            .await
+            .expect("our landed claim is adopted");
+            assert_eq!(adopted.value, identity_with_keys(our_keys()));
+            assert_eq!(adopted.metadata, read_at);
+            assert_eq!(adopted.receipt, None);
+            assert_eq!(
+                adopted.state_before_block,
+                StateBeforeBlockVerification::NotInResponse
+            );
+            assert!(!adopted.is_execution_proved());
+
+            let waited_at = ResponseMetadata {
+                height: 42,
+                ..Default::default()
+            };
+            let confirmed = adopt_already_landed_claim(
+                Ok(TypedWaitResult::from_read(
+                    identity_with_keys(our_keys()),
+                    waited_at.clone(),
+                )),
+                &out_point(),
+                &our_keys(),
+                || async { panic!("a confirmed claim is not read") },
+            )
+            .await
+            .expect("a confirmed claim passes through");
+            assert_eq!(confirmed.metadata, waited_at);
         }
     }
 

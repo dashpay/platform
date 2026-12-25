@@ -129,7 +129,7 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `ECDSA_SECP256K1` | 0 | 33 bytes | Yes | Standard Bitcoin/Dash curve. Default. |
 | `BLS12_381` | 1 | 48 bytes | Yes | BLS signatures, used by masternodes. |
 | `ECDSA_HASH160` | 2 | 20 bytes | No | RIPEMD160(SHA256) of an ECDSA public key. Core address type. |
-| `BIP13_SCRIPT_HASH` | 3 | 20 bytes | No | Script hash. Core address type. |
+| `BIP13_SCRIPT_HASH` | 3 | 20 bytes | No | Core script hash. From protocol version 16, the TRANSFER key for a [masternode payout to a script](../architecture/masternode-identities.md#payouts-as-transfer-keys). It cannot sign. |
 | `EDDSA_25519_HASH160` | 4 | 20 bytes | No | RIPEMD160(SHA256) of an Ed25519 public key. |
 | `ML_DSA_65` | 5 | 1,952 bytes | Yes | ML-DSA-65 (FIPS 204), secure against a quantum computer. From protocol version 16. |
 | `ML_KEM_768` | 6 | 1,184 bytes | No | ML-KEM-768 (FIPS 203) encapsulation key, to encrypt to. Signs nothing. From protocol version 16. |
@@ -234,8 +234,8 @@ It follows the rules of `ML_DSA_65`: active from protocol version 16, registered
 `AUTHENTICATION` or `TRANSFER` and refused for `ENCRYPTION` and `DECRYPTION` (10540), with
 its own emergency switch, `KeyTypeSlhDsaSha2128s`.
 
-A state transition is at most 65,535 bytes from protocol version 16, the version the key type
-exists from. That holds more signatures of this type than a transition may add keys: an
+From protocol version 16 an identity transition is at most 65,535 bytes. It has room for
+more signatures of this type than it may add keys. An
 identity create registers up to six keys of the type, and an update signed with an
 `SLH_DSA_SHA2_128S` key adds up to six more, about 55,300 bytes with its own signature. A
 transition past the limit is refused without a fee (`StateTransitionMaxSizeExceededError`,
@@ -270,7 +270,8 @@ with `SignatureShouldNotBePresentError`. Adding one therefore checks no signatur
 charged for one, while a signature made with the key is charged 105,000 credits. It is held
 to the purposes of the key it is the hash of, so it is refused for `ENCRYPTION` and
 `DECRYPTION` as well, and it has its own emergency switch, `KeyTypeMlDsa65Hash256`. A transition signed this way is 1,952 bytes larger than one
-signed with the full key, which counts against the 65,535 byte limit of a state transition.
+signed with the full key. Those bytes count toward the transition limit of 112,000 bytes for
+contract creates and updates and 65,535 for other transitions.
 An identity update signed either way still has room for the six `ML_DSA_65` keys one update
 may add.
 
@@ -290,11 +291,14 @@ a proof of possession with `BasicECDSAP384Error` (20021).
 
 By itself an `ECDSA_P384` key is allowed in two places, both for `AUTHENTICATION`:
 
-- at the `MEDIUM` security level, with or without limits;
+- at the `MEDIUM` security level, with or without limits. The key that signs an identity's
+  [key exchanges](../dashpay/contacts.md) is one, bound to the key exchange contract's
+  `keyExchange` type;
 - as a temporary key above `MEDIUM`: a key with an expiry (`expires_at`), at `HIGH` or
   `CRITICAL`. A `MASTER` key may not have an expiry, so a P-384 master key is never allowed.
   A budget alone does not make a key temporary, as it does not bound how long the key can be
-  attacked.
+  attacked. A temporary key lasts at most 14 days and carries a budget of at most 10 Dash
+  ([Temporary classical keys](../data-model/key-limits.md#temporary-classical-keys)).
 
 A key at `HIGH` or `CRITICAL` without an expiry, or at `MASTER`, is refused with
 `ClassicalIdentityPublicKeyNotAllowedError` (10541); one registered for any purpose but
@@ -384,8 +388,13 @@ every key structure failure there is.
 Three kinds of classical key may still be added:
 
 - a temporary key: an `ECDSA_SECP256K1` or `ECDSA_P384` key with an expiry, which only an
-  `AUTHENTICATION` key below `MASTER` may carry. An identity created from the shielded pool
-  cannot register a key with limits at all, so it cannot register a temporary key either;
+  `AUTHENTICATION` key below `MASTER` may carry. It expires at most 14 days after the block
+  that adds it and carries a total budget of at most 10 Dash
+  ([Temporary classical keys](../data-model/key-limits.md#temporary-classical-keys)): without
+  a budget, or with a larger one, it is refused with `TemporaryIdentityPublicKeyBudgetError`
+  (10542), and with a later expiry with `TemporaryIdentityPublicKeyLimitExceededError` (40223).
+  An identity created from the shielded pool cannot register a key with limits at all, so it
+  cannot register a temporary key either;
 - an `ECDSA_P384` key at the `MEDIUM` security level;
 - an `ECDSA_SECP256K1` key for `ENCRYPTION` or `DECRYPTION`, which DashPay contact requests use
   for their key exchange until a post-quantum one replaces it.
@@ -393,8 +402,10 @@ Three kinds of classical key may still be added:
 A new identity's master key is therefore an `ML_DSA_65`, `SLH_DSA_SHA2_128S`,
 `ML_DSA_65_HASH256`, `ML_DSA_65_ECDSA_P384` or `ML_DSA_44` key. Its transfer keys are post-quantum too, so a withdrawal names its output
 script: one without takes its address from an `ECDSA_HASH160` or `BIP13_SCRIPT_HASH` transfer
-key, which a new identity cannot have. Keys the system writes are not in a transition and are
-not held to the rule: the keys of masternode identities follow Core's masternode list.
+key, which a new identity cannot have. The system writes
+[masternode identity keys](../architecture/masternode-identities.md) from Core's masternode
+list, outside identity creation transitions. From protocol version 16 it writes a masternode
+payout to a script as a `BIP13_SCRIPT_HASH` TRANSFER key.
 
 ### Unique vs Non-Unique Keys
 
@@ -658,10 +669,11 @@ Keys can be re-enabled by clearing the `disabled_at` field:
 
 ### Masternode Keys
 
-Masternode identities have a special rule: all their keys are registered as non-unique,
-regardless of key type. This allows the same BLS key to be used across multiple
-masternode identities (e.g., during key rotation or when the same operator runs
-multiple masternodes).
+[Masternode identity](../architecture/masternode-identities.md) keys are registered as
+non-unique regardless of key type. This allows the same BLS key to be used across multiple
+masternode identities, for example when the same operator runs multiple masternodes.
+From protocol version 16 a masternode payout to a script uses a `BIP13_SCRIPT_HASH`
+TRANSFER key.
 
 ## Signing and Verification
 
@@ -795,7 +807,7 @@ with the identity's balance and revision and those keys.
 | `getIdentity` | V1 | V0: every key |
 | `getIdentityByPublicKeyHash` | V1 | V0: every key |
 | `getIdentityByNonUniquePublicKeyHash` | V2, one proof as V1 | V0 and V1: every key |
-| `getIdentityKeys` | V1: a request for all keys names the key its page starts after | V0: offset, without a proof only |
+| `getIdentityKeys` | V1: a request for all keys names the key its page starts after, and a search by purpose and security level finds keys | V0: offset, without a proof only. A search is refused |
 
 The earlier requests are still accepted at protocol version 16 and still answered
 with every key, because a client sends them until a verified answer shows it a
@@ -829,6 +841,28 @@ is the order of the ids below 128. Past it, 128 is followed by 256, 384 and
 - A page of all keys is continued after the *last key of the page*, which the
   answer names (`next_start_after_key_id`), not after its largest id.
 
+**Searching by purpose and security level.** A `SearchKey` request of
+`getIdentityKeys` V1 names kinds of keys and, for each, whether to return its last
+key (`CURRENT_KEY_OF_KIND_REQUEST`) or every key (`ALL_KEYS_OF_KIND_REQUEST`). It is
+answered from the `IdentityTreeKeyReferences` tree, so it reaches the kinds that tree
+holds, and "last" means what it means above. TRANSFER keys are searched for at
+CRITICAL and VOTING keys at HIGH, the only levels they have; another level is
+refused, as is a purpose outside the tree.
+
+A search for the last key of a kind returns at most one key, and says nothing about
+how many the kind has. For a search for every key, `limit`, from 1 to 100 and 100 when
+not set, applies to each kind on its own. A kind answered with fewer keys than the
+limit is answered with all of them, which the proof shows. A kind answered with as many
+may have more: read those in pages of all keys.
+
+A V0 search was answered with no key, whatever keys the identity had, and the proof
+of that verified. The query cannot change, since the clients that sent it verify the
+proof against it, so from protocol version 16 a node refuses a V0 search.
+
+In the Rust SDK `fetch_filtered_identity_keys` with `IdentityKeysFilter::Kinds`
+returns the keys of the named kinds on every network. It has the node search when
+that gives exactly those keys, and otherwise reads every key and chooses from them.
+
 **A disabled key keeps its place.** Disabling a key marks it and leaves it where
 it is, in the key index and as the current bound key of its contract. The last
 key of a kind can therefore be a disabled key: check `disabled_at` before using
@@ -859,8 +893,10 @@ answering at the block it has reached, so a key can change between two pages.
 Only pages of one block are known to be one set of keys, and the height in each
 answer's signed metadata tells which block a page is of. The identity's revision
 does not tell: an identity update raises it, but a change of a key's limits does
-not, and neither do the keys the network gives a masternode identity. A caller
-that pages itself compares the heights and starts over when they differ.
+not. Updates to [masternode identity keys](../architecture/masternode-identities.md),
+including the `BIP13_SCRIPT_HASH` TRANSFER key for a script payout from protocol
+version 16, also leave the revision unchanged. A caller that pages itself compares
+the heights and starts over when they differ.
 
 **In the Rust SDK:**
 

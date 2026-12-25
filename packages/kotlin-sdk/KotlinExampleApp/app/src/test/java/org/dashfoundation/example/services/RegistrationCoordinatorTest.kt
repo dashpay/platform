@@ -143,6 +143,55 @@ class RegistrationCoordinatorTest {
         assertTrue(controller.phase.value is Phase.Completed)
     }
 
+    /**
+     * A resume on a slot whose registration may have left runs nothing, so
+     * the form must be able to say why before it submits: the hold names the
+     * slot and the release, and is gone after it (← Swift
+     * `testRegistrationHoldSaysWhyAResumeDoesNotStart`).
+     */
+    @Test
+    fun `a slot that may have paid tells why a resume does not start until it is released`() = runTest {
+        val coordinator = coordinator()
+        val lock = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
+        assertNull("a free slot holds nothing", coordinator.holdAgainst(walletA, 8, lock))
+        coordinator.startRegistration(
+            walletA, 8,
+            body = { throw walletError(delivery = 2, retryable = false) },
+        )
+        advanceUntilIdle()
+
+        val hold = checkNotNull(coordinator.holdAgainst(walletA, 8, lock))
+        assertTrue(hold.message, hold.message.contains("slot #8"))
+        assertTrue(hold.message, hold.message.contains("release the earlier registration"))
+        assertTrue(hold.message, hold.message.contains("boom"))
+        assertNull("another slot is free", coordinator.holdAgainst(walletA, 9, lock))
+
+        assertTrue(coordinator.release(walletA, 8))
+        assertNull(coordinator.holdAgainst(walletA, 8, lock))
+        val id = ByteArray(32) { 6 }
+        val resumed = coordinator.startRegistration(walletA, 8, resuming = lock, body = { id })
+        advanceUntilIdle()
+        assertEquals(Phase.Completed(id), resumed.phase.value)
+    }
+
+    @Test
+    fun `a slot holding a lock names it to any other resume and lets its own through`() = runTest {
+        val coordinator = coordinator()
+        val held = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
+        val other = PaymentFailure.outPoint(ByteArray(32) { 8 }, 1)
+        coordinator.startRegistration(
+            walletA, 8,
+            body = { throw walletError(delivery = 3, retryable = false, held = heldRaw) },
+        )
+        advanceUntilIdle()
+
+        val hold = checkNotNull(coordinator.holdAgainst(walletA, 8, other))
+        assertTrue(hold.message, hold.message.contains("Resume that lock"))
+        assertTrue(hold.message, hold.message.contains(held.outPointHex))
+        assertFalse(hold.message, hold.message.contains("release"))
+        assertNull(coordinator.holdAgainst(walletA, 8, held))
+    }
+
     @Test
     fun `unconfirmed classifier yields active unconfirmed phase`() = runTest {
         val coordinator = coordinator()

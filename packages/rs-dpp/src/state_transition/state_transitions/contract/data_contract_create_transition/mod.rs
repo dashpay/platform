@@ -425,7 +425,7 @@ pub(crate) mod json_convertible_tests {
         DataContractCreateTransition::V0(v0)
     }
 
-    fn fixture_v1() -> DataContractCreateTransition {
+    pub(crate) fn fixture_v1() -> DataContractCreateTransition {
         let pv = PlatformVersion::latest();
         let created = get_data_contract_fixture(None, 0, pv.protocol_version);
         let data_contract = created.data_contract().clone();

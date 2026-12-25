@@ -8,8 +8,8 @@ use crate::platform::documents::document_query::DocumentQuery;
 use crate::platform::documents::transitions::{
     DocumentCreateTransitionBuilder, DocumentReplaceTransitionBuilder,
 };
-use crate::platform::transition::broadcast::BroadcastStateTransition;
-use crate::platform::transition::waitable::wait_for_document_and_owner_balance_with_metadata;
+use crate::platform::transition::broadcast::TypedWaitResult;
+use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::platform::FetchMany;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::ResponseMetadata;
@@ -30,6 +30,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::platform_value::{platform_value, Value};
 use dpp::prelude::Identifier;
+use dpp::state_transition::proof_result::StateTransitionProofGuarantee;
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
@@ -161,6 +162,39 @@ impl Sdk {
         Ok(profiles)
     }
 
+    /// [`Self::get_profiles`] with an answer for every owner in `owner_ids`:
+    /// the owner's `profile` document, or `None` when the proof shows it has
+    /// none, together with the block height of the proof that answered for
+    /// it. A caller that refreshes a cache can refuse a proof older than the
+    /// one it holds, since successive requests may reach nodes at different
+    /// heights.
+    pub async fn get_profiles_with_heights(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_ids: &[Identifier],
+    ) -> Result<BTreeMap<Identifier, (Option<Document>, u64)>, Error> {
+        self.ensure_dashpay_contract(dashpay_contract)?;
+        ensure_unique_owners(owner_ids)?;
+        let mut profiles = BTreeMap::new();
+        for chunk in owner_ids.chunks(MAX_PROFILE_OWNERS_PER_QUERY) {
+            let (documents, metadata) = Document::fetch_many_with_metadata(
+                self,
+                profiles_query(dashpay_contract, chunk)?,
+                None,
+            )
+            .await?;
+            let mut found: BTreeMap<Identifier, Document> = documents
+                .into_values()
+                .flatten()
+                .map(|document| (document.owner_id(), document))
+                .collect();
+            for owner_id in chunk {
+                profiles.insert(*owner_id, (found.remove(owner_id), metadata.height));
+            }
+        }
+        Ok(profiles)
+    }
+
     /// Create the profile document of `owner_id` from `fields`.
     ///
     /// `signing_key` must be a HIGH or CRITICAL authentication key of the
@@ -178,7 +212,7 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<Document, Error> {
-        self.create_profile_with_owner_balance_and_metadata(
+        self.create_profile_with_wait_result(
             dashpay_contract,
             owner_id,
             fields,
@@ -186,7 +220,7 @@ impl Sdk {
             signer,
         )
         .await
-        .map(|(document, _owner_balance, _metadata)| document)
+        .map(|waited| waited.value)
     }
 
     /// [`Self::create_profile`] that also returns the owner's credit balance
@@ -201,6 +235,28 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+        self.create_profile_with_wait_result(
+            dashpay_contract,
+            owner_id,
+            fields,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// [`Self::create_profile`] that returns the confirmed document with what its wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block. The `_with_owner_balance_and_metadata` form shares it.
+    pub async fn create_profile_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_id: Identifier,
+        fields: ProfileFields,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         self.ensure_dashpay_contract(dashpay_contract)?;
         let properties = sanitized_properties(dashpay_contract, fields.overlay(BTreeMap::new()))?;
         let verdict = contract_verdict(
@@ -257,7 +313,7 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<Document, Error> {
-        self.update_profile_with_owner_balance_and_metadata(
+        self.update_profile_with_wait_result(
             dashpay_contract,
             owner_id,
             fields,
@@ -265,7 +321,7 @@ impl Sdk {
             signer,
         )
         .await
-        .map(|(document, _owner_balance, _metadata)| document)
+        .map(|waited| waited.value)
     }
 
     /// [`Self::update_profile`] that also returns the owner's credit balance
@@ -280,6 +336,28 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+        self.update_profile_with_wait_result(
+            dashpay_contract,
+            owner_id,
+            fields,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| (waited.value, waited.owner_balance, waited.metadata))
+    }
+
+    /// [`Self::update_profile`] that returns the confirmed document with what its wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block. The `_with_owner_balance_and_metadata` form shares it.
+    pub async fn update_profile_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_id: Identifier,
+        fields: ProfileFields,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<Document>, Error> {
         let existing = self
             .get_profiles(dashpay_contract, &[owner_id])
             .await?
@@ -299,16 +377,24 @@ impl Sdk {
         self.put_profile_write(state_transition).await
     }
 
-    /// Broadcast a signed profile write and wait for its proof: the profile
-    /// document it wrote, the owner's balance the proof carries and the
-    /// proof's verified metadata. The DashPay `profile` type keeps a row (it
-    /// is not indexOnly), so the proof must show that this write executed.
+    /// Broadcast a signed profile write and wait for its proof: the profile document it wrote, with
+    /// the owner's balance the proof carries, the proof's verified metadata and the rest of what
+    /// the wait established. The DashPay `profile` type keeps a row (it is not indexOnly), so the
+    /// proof must show that this write executed.
     async fn put_profile_write(
         &self,
         state_transition: StateTransition,
-    ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
-        state_transition.broadcast(self, None).await?;
-        wait_for_document_and_owner_balance_with_metadata(self, state_transition, None, true).await
+    ) -> Result<TypedWaitResult<Document>, Error> {
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, self, None).await?;
+        broadcast?;
+        submission
+            .wait_for_document_with_wait_result(
+                self,
+                None,
+                StateTransitionProofGuarantee::ExecutionProved,
+            )
+            .await
     }
 
     async fn fetch_profile_documents(
@@ -1197,6 +1283,50 @@ mod tests {
                 profiles.keys().copied().collect::<Vec<_>>(),
                 vec![owner(0), owner(100), owner(200)]
             );
+        }
+
+        /// Every requested owner gets an answer with the height of the proof of
+        /// its chunk: a found profile, or `None` for an owner without one.
+        #[tokio::test]
+        async fn should_answer_every_owner_with_the_height_of_its_chunk() {
+            let contract = Arc::new(dashpay_contract());
+            let owners: Vec<Identifier> = (0..150).map(owner).collect();
+            let mut sdk = Sdk::new_mock();
+
+            for (chunk, height) in owners.chunks(MAX_PROFILE_OWNERS_PER_QUERY).zip([7u64, 9]) {
+                let first = chunk[0];
+                let document = profile_document(
+                    Identifier::new([first.to_buffer()[7]; 32]),
+                    first,
+                    existing_full(),
+                    Some(1),
+                );
+                let answer = Documents::from([(document.id(), Some(document))]);
+                let query = profiles_query(&contract, chunk).unwrap();
+                sdk.mock()
+                    .expect_fetch_many::<Identifier, Document, _, Documents>(
+                        query.clone(),
+                        Some(answer),
+                    )
+                    .await
+                    .expect("chunk expectation")
+                    .set_response_height_for_many::<Identifier, Document, _, Documents>(
+                        query, height,
+                    );
+            }
+
+            let profiles = sdk
+                .get_profiles_with_heights(&contract, &owners)
+                .await
+                .unwrap();
+
+            assert_eq!(profiles.len(), 150);
+            assert!(profiles[&owner(0)].0.is_some());
+            assert_eq!(profiles[&owner(0)].1, 7);
+            assert_eq!(profiles[&owner(1)], (None, 7));
+            assert!(profiles[&owner(100)].0.is_some());
+            assert_eq!(profiles[&owner(100)].1, 9);
+            assert_eq!(profiles[&owner(149)], (None, 9));
         }
 
         /// A contract that is not the DashPay system contract is refused before

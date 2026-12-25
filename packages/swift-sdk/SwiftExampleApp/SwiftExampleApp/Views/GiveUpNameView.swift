@@ -281,7 +281,7 @@ struct GiveUpNameView: View {
         }
         submitting = method
         submitError = nil
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
         let label = name
 
@@ -394,11 +394,16 @@ enum GiveUpNameUI {
             + "and nobody can undo a tombstone."
     }
 
-    /// Whether `name` is the identity's main-name pick. Compares the
-    /// normalized forms, as the persistence layer does for the pick.
+    /// Whether `name` is the identity's main-name pick, by the SDK's rule
+    /// (`ManagedPlatformWallet.giveUpClearsMainName`, which Rust owns): the
+    /// same DPNS name by normalized label. The SDK refuses only a string
+    /// holding a NUL, which no DPNS name can hold, so a refusal is read as
+    /// "not the main name": no notice is shown and the pick is not cleared.
     static func isMainName(_ name: String, mainDpnsName: String?) -> Bool {
-        guard let mainDpnsName, !mainDpnsName.isEmpty else { return false }
-        return PersistentDPNSName.normalize(mainDpnsName) == PersistentDPNSName.normalize(name)
+        (try? ManagedPlatformWallet.giveUpClearsMainName(
+            mainName: mainDpnsName,
+            givenUpName: name
+        )) ?? false
     }
 
     static func loadFailure(_ error: Error) -> LoadFailure {

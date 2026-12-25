@@ -146,7 +146,7 @@ struct ContractTeamActionDetailView: View {
             return
         }
         // Fresh `KeychainSigner` per approval, as `CreateDocumentView` does.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: appState.currentNetwork)
         approvingAs = approver.id
         approvalError = nil
         approval = nil

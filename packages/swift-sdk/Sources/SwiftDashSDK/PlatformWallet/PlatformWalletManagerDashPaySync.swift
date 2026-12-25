@@ -184,4 +184,50 @@ extension PlatformWalletManager {
         )
         return payments
     }
+
+    // MARK: - DashPay profile read
+
+    /// The DashPay profile `identityId` publishes on Platform now, fetched
+    /// with proof through the manager's SDK. Needs no wallet and no key, so
+    /// any identity can be read, not only one a loaded wallet holds.
+    ///
+    /// Returns the same `DashPayProfile` the cached reads return
+    /// (`ManagedPlatformWallet.getDashPayProfile(identityId:)` and
+    /// `getContactProfile(ownerIdentityId:contactIdentityId:)`), sanitized
+    /// the same way by the Rust wallet. Returns `nil` when the identity has
+    /// no profile, which is also the answer for an identity the network
+    /// does not hold. Reads nothing from and writes nothing to the wallets'
+    /// profile caches.
+    ///
+    /// Throws the `PlatformWalletError` Rust reports when the network read
+    /// or its proof fails, `.invalidHandle` when the manager is not
+    /// configured, and `.invalidParameter` for an `identityId` that is not
+    /// 32 bytes.
+    public func fetchDashPayProfile(identityId: Identifier) async throws -> DashPayProfile? {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle("PlatformWalletManager not configured")
+        }
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be exactly 32 bytes")
+        }
+        try admitNativeOp("fetchDashPayProfile")
+        defer { finishNativeOp() }
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { () -> DashPayProfile? in
+            var ffiProfile = DashPayProfileFFI()
+            var hasProfile: Bool = false
+            let result = try identityId.withFFIBytes { idPtr in
+                platform_wallet_manager_fetch_dashpay_profile(
+                    handle,
+                    idPtr,
+                    &ffiProfile,
+                    &hasProfile
+                )
+            }
+            defer { dashpay_profile_ffi_free(&ffiProfile) }
+            try result.check()
+            guard hasProfile else { return nil }
+            return DashPayProfile(ffi: ffiProfile)
+        }.value
+    }
 }

@@ -52,8 +52,9 @@ tracing-subscriber = { version = "0.3.22", default-features = false, features = 
   "registry",
   "tracing-log",
 ], optional = false }
-tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", tag = "v2.0.0-dev.2", features = [
+tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", tag = "v3.0.0-dev.1", features = [
   "grpc",
+  "crypto",
 ] }
 time = { version = "0.3", optional = true, features = [
   "macros",
@@ -126,6 +127,9 @@ drive = { path = "../rs-drive", features = [
 drive-proof-verifier = { path = "../rs-drive-proof-verifier" }
 strategy-tests = { path = "../strategy-tests" }
 grovedb-commitment-tree = { workspace = true, features = ["client"] }
+# The one-action benchmark needs the circuit API below the builder's two-action minimum.
+orchard = { git = "https://github.com/dashpay/orchard.git", tag = "dashified-0.14.1", default-features = false, features = ["circuit"] }
+rayon = "1"
 assert_matches = "1.5.0"
 drive-abci = { path = ".", features = ["testing-config", "mocks", "shielded_test_data"] }
 mockall = { version = "0.15" }
@@ -135,6 +139,9 @@ libc = "0.2"
 # For tests of grovedb verify
 rocksdb = "0.25.0"
 integer-encoding = { version = "4.0.0" }
+
+[target.'cfg(unix)'.dev-dependencies]
+nix = { version = "0.32", features = ["resource"] }
 
 [features]
 default = []

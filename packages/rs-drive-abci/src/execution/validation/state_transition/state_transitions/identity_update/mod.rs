@@ -24,6 +24,12 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
+use crate::execution::validation::state_transition::authorization::{
+    ProofOfPossessionMessage, StateTransitionAuthorization,
+};
+use crate::execution::validation::state_transition::identity_update::advanced_structure::v0::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV0;
+use crate::execution::validation::state_transition::identity_update::advanced_structure::v1::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV1;
+use crate::execution::validation::state_transition::identity_update::advanced_structure::v2::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2;
 use crate::execution::validation::state_transition::identity_update::basic_structure::v0::IdentityUpdateStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_update::state::v0::IdentityUpdateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_update::state::v1::IdentityUpdateStateTransitionStateValidationV1;
@@ -33,6 +39,7 @@ use crate::execution::validation::state_transition::processor::state::StateTrans
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
+use dpp::identity::PartialIdentity;
 
 impl StateTransitionActionTransformer for IdentityUpdateTransition {
     fn transform_into_action<C: CoreRPCLike>(
@@ -60,6 +67,77 @@ impl StateTransitionActionTransformer for IdentityUpdateTransition {
                 method: "identity update transition: transform_into_action".to_string(),
                 known_versions: vec![0],
                 received: version,
+            })),
+        }
+    }
+}
+
+/// A trait for the advanced structure validation of an identity update, which reads the
+/// identity the update was signed for
+pub(in crate::execution::validation::state_transition) trait StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
+{
+    /// The revision the update moves the identity to, and the proofs of possession of the keys
+    /// it adds, over the message for the transition form. From generation 2
+    /// `authorization` verifies the proofs; the earlier generations read them from `self`.
+    fn validate_advanced_structure_for_identity_update_transition<'a>(
+        &self,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
+        identity: &PartialIdentity,
+        authorization: &dyn StateTransitionAuthorization,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error>;
+}
+
+impl StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
+    for IdentityUpdateTransition
+{
+    fn validate_advanced_structure_for_identity_update_transition<'a>(
+        &self,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
+        identity: &PartialIdentity,
+        authorization: &dyn StateTransitionAuthorization,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+        let ProofOfPossessionMessage {
+            form,
+            bytes: signable_bytes,
+        } = message.into();
+        match platform_version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .identity_update_state_transition
+            .advanced_structure
+        {
+            Some(0) => self.validate_identity_update_state_transition_signatures_v0(
+                signable_bytes.into_owned(),
+                identity,
+                execution_context,
+            ),
+            Some(1) => self.validate_identity_update_state_transition_signatures_v1(
+                signable_bytes.into_owned(),
+                identity,
+                execution_context,
+                platform_version,
+            ),
+            Some(2) => self.validate_identity_update_state_transition_signatures_v2(
+                &signable_bytes,
+                identity,
+                form,
+                authorization,
+                execution_context,
+                platform_version,
+            ),
+            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                method: "identity update transition: validate_advanced_structure".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+            None => Err(Error::Execution(ExecutionError::VersionNotActive {
+                method: "identity update transition: validate_advanced_structure".to_string(),
+                known_versions: vec![0, 1, 2],
             })),
         }
     }
@@ -2846,7 +2924,7 @@ mod tests {
 
         let platform_state = platform.state.load();
 
-        // Try to disable more than MAX_KEYS_TO_DISABLE (10) keys
+        // Try to disable more than max_keys_disabled_per_identity_update (10) keys
         let disable_keys: Vec<u32> = (1..=11).collect();
 
         let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
@@ -3325,10 +3403,27 @@ mod tests {
 
         const IDENTITY_PUBLIC_KEY_LIMITS_NOT_ALLOWED: u32 = 10536;
         const INVALID_IDENTITY_PUBLIC_KEY_BUDGET: u32 = 10537;
+        const TEMPORARY_IDENTITY_PUBLIC_KEY_BUDGET: u32 = 10542;
         const IDENTITY_PUBLIC_KEY_ALREADY_EXPIRED: u32 = 40219;
+        const TEMPORARY_IDENTITY_PUBLIC_KEY_LIMIT_EXCEEDED: u32 = 40223;
 
         const BLOCK_TIME_MS: TimestampMillis = 1_000_000;
         const NEW_KEY_ID: u32 = 2;
+
+        /// The longest a temporary classical key may last and the most it may spend, at the
+        /// latest protocol version. The key [`add_key`] adds is an ECDSA_SECP256K1 key, so
+        /// with an expiry it is such a key.
+        fn temporary_classical_key_bounds() -> (TimestampMillis, u64) {
+            let limits = &PlatformVersion::latest().system_limits;
+            (
+                limits
+                    .max_temporary_classical_key_lifetime_ms
+                    .expect("expected a longest lifetime at the latest version"),
+                limits
+                    .max_temporary_classical_key_budget
+                    .expect("expected a largest budget at the latest version"),
+            )
+        }
 
         struct AddedKey {
             purpose: Purpose,
@@ -3485,12 +3580,75 @@ mod tests {
             let (platform, identity_id, execution) = add_key(AddedKey {
                 purpose: Purpose::AUTHENTICATION,
                 security_level: SecurityLevel::HIGH,
-                total_budget: None,
+                total_budget: Some(5_000_000),
                 expires_at: Some(BLOCK_TIME_MS),
             })
             .await;
             assert!(
                 matches!(&execution, StateTransitionExecutionResult::PaidConsensusError { error, .. } if error.code() == IDENTITY_PUBLIC_KEY_ALREADY_EXPIRED),
+                "{execution:?}"
+            );
+            assert_eq!(stored_key(&platform, identity_id), None);
+        }
+
+        /// A temporary classical key is added with the largest budget and the longest lifetime
+        /// such a key may have.
+        #[tokio::test]
+        async fn should_register_a_temporary_classical_key_at_its_bounds() {
+            let (max_lifetime_ms, max_total_budget) = temporary_classical_key_bounds();
+
+            let (platform, identity_id, execution) = add_key(AddedKey {
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                total_budget: Some(max_total_budget),
+                expires_at: Some(BLOCK_TIME_MS + max_lifetime_ms),
+            })
+            .await;
+            assert_matches!(
+                execution,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+            let key = stored_key(&platform, identity_id).expect("expected the new key");
+            assert_eq!(key.total_budget(), Some(max_total_budget));
+            assert_eq!(key.expires_at(), Some(BLOCK_TIME_MS + max_lifetime_ms));
+        }
+
+        /// Without a budget, or with one above the largest, what a broken key could take is
+        /// not bounded: the key fails structure validation, unpaid, and is not stored.
+        #[tokio::test]
+        async fn should_reject_unpaid_a_temporary_classical_key_without_a_budget_within_the_bound()
+        {
+            let (_, max_total_budget) = temporary_classical_key_bounds();
+            for total_budget in [None, Some(max_total_budget + 1)] {
+                let (platform, identity_id, execution) = add_key(AddedKey {
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::HIGH,
+                    total_budget,
+                    expires_at: Some(BLOCK_TIME_MS + 1),
+                })
+                .await;
+                assert!(
+                    matches!(&execution, StateTransitionExecutionResult::UnpaidConsensusError(error) if error.code() == TEMPORARY_IDENTITY_PUBLIC_KEY_BUDGET),
+                    "{total_budget:?}: {execution:?}"
+                );
+                assert_eq!(stored_key(&platform, identity_id), None);
+            }
+        }
+
+        /// One millisecond past the longest lifetime needs the block time to see, so it is a
+        /// paid failure of state validation, like a key that is already expired.
+        #[tokio::test]
+        async fn should_reject_paid_a_temporary_classical_key_that_lasts_too_long() {
+            let (max_lifetime_ms, _) = temporary_classical_key_bounds();
+            let (platform, identity_id, execution) = add_key(AddedKey {
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                total_budget: Some(5_000_000),
+                expires_at: Some(BLOCK_TIME_MS + max_lifetime_ms + 1),
+            })
+            .await;
+            assert!(
+                matches!(&execution, StateTransitionExecutionResult::PaidConsensusError { error, .. } if error.code() == TEMPORARY_IDENTITY_PUBLIC_KEY_LIMIT_EXCEEDED),
                 "{execution:?}"
             );
             assert_eq!(stored_key(&platform, identity_id), None);
@@ -5030,6 +5188,7 @@ mod tests {
         use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
         use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyID};
         use dpp::serialization::PlatformDeserializableUntrusted;
+        use dpp::system_data_contracts::SystemDataContract;
         use dpp::util::{ml_kem, ml_kem_768_ecdh_p384};
         use simple_signer::signer::SimpleSigner;
         use std::collections::BTreeMap;
@@ -5544,6 +5703,68 @@ mod tests {
                     assert_eq!(key.contract_bounds(), Some(&bounds));
                 }
             }
+        }
+
+        /// The key an exchange of the key exchange contract is for: an identity adds an
+        /// ML_KEM_768_ECDH_P384 DECRYPTION key bound to that contract's `keyExchange` type,
+        /// which lets a decryption key be bound to it and no encryption key.
+        #[tokio::test]
+        async fn should_add_a_decryption_key_bound_to_the_key_exchange_type() {
+            let platform_version = PlatformVersion::latest();
+            let key_type = KeyType::ML_KEM_768_ECDH_P384;
+            let bounds = ContractBounds::SingleContractDocumentType {
+                id: SystemDataContract::KeyExchange.id(),
+                document_type_name: "keyExchange".to_string(),
+            };
+            let bound_key = |id: KeyID, purpose: Purpose| IdentityPublicKeyInCreationV0 {
+                contract_bounds: Some(bounds.clone()),
+                data: encapsulation_key_of(key_type, id as u8).into(),
+                ..key_to_add(id, key_type, purpose, vec![])
+            };
+
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, 15, vec![], platform_version);
+            // Two keys, one after the other: the type takes any number of them
+            for (id, revision) in [(1, 1), (2, 2)] {
+                let transition = update(
+                    &owner,
+                    revision,
+                    vec![bound_key(id, Purpose::DECRYPTION)],
+                    None,
+                )
+                .await;
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "key {id}: {errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "key {id}"
+                );
+            }
+            let identity = stored_identity(&platform, &owner, platform_version);
+            for id in [1, 2] {
+                let key = identity
+                    .public_keys()
+                    .get(&id)
+                    .expect("expected the bound key to be stored");
+                assert_eq!(key.key_type(), key_type);
+                assert_eq!(key.purpose(), Purpose::DECRYPTION);
+                assert_eq!(key.contract_bounds(), Some(&bounds));
+            }
+
+            // The sender of an exchange needs no key of its own, so the type binds none
+            let platform = new_platform(platform_version);
+            let owner = self::owner(&platform, 16, vec![], platform_version);
+            let transition = update(&owner, 1, vec![bound_key(1, Purpose::ENCRYPTION)], None).await;
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::PaidConsensusError {
+                    error: ConsensusError::BasicError(
+                        BasicError::DataContractBoundsNotPresentError(_)
+                    ),
+                    ..
+                }
+            );
         }
 
         /// The data of an ML-KEM key must pass the encapsulation key check of FIPS 203 section
@@ -6687,7 +6908,8 @@ mod tests {
         }
 
         /// An identity update adding an ECDSA_P384 authentication key at `security_level` as a
-        /// version 1 key that expires at `expires_at`, with its proof of possession, signed by
+        /// version 1 key that expires at `expires_at` and has a budget, with its proof of
+        /// possession, signed by
         /// the owner's master key.
         async fn update_adding_a_temporary_ecdsa_p384_key(
             owner: &Owner,
@@ -6716,7 +6938,8 @@ mod tests {
                 contract_bounds: None,
                 read_only: false,
                 data: added_key_data().into(),
-                total_budget: None,
+                // A temporary classical key carries a budget.
+                total_budget: Some(5_000_000),
                 expires_at: Some(expires_at),
                 signature: Default::default(),
             };
@@ -8653,6 +8876,7 @@ mod tests {
                 let event = state_transition_to_execution_event_for_check_tx(
                     &platform_ref,
                     &update(&owner, None, 1, 1).await,
+                    Default::default(),
                     CheckTxLevel::FirstTimeCheck,
                     &platform.check_tx_proof_verifier,
                     platform_version,

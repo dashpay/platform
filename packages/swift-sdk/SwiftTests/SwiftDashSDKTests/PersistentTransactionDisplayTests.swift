@@ -12,17 +12,29 @@ final class PersistentTransactionDisplayTests: XCTestCase {
     /// Direction 2 = internal — the raw classification every special
     /// tx gets (asset locks, provider txs), which the display helpers
     /// exist to override.
-    private func makeTransaction(kind: UInt8, direction: UInt32 = 2) -> PersistentTransaction {
+    private func makeTransaction(
+        kind: UInt8,
+        direction: UInt32 = CoreDirectionCode.internalTransfer
+    ) throws -> WalletTransaction {
         let tx = PersistentTransaction(
             txid: Data(repeating: 0xAB, count: 32),
             transactionData: Data(),
             direction: direction
         )
         tx.transactionTypeKind = kind
-        return tx
+        let walletId = Data(repeating: 1, count: 32)
+        let wallet = PersistentWallet(walletId: walletId, network: .testnet)
+        tx.involvedAccounts = [
+            PersistentAccount(wallet: wallet, accountType: 0, accountIndex: 0, accountTypeName: "Standard")
+        ]
+        tx.walletAccounting = [
+            PersistentTransactionAccounting(walletId: walletId, txid: tx.txid, netAmount: 0,
+                                            direction: direction, fee: nil, transaction: nil)
+        ]
+        return try XCTUnwrap(WalletTransaction(record: tx, walletId: walletId))
     }
 
-    func testProviderSpecialNameForProviderKinds() {
+    func testProviderSpecialNameForProviderKinds() throws {
         let expected: [UInt8: String] = [
             2: "Provider Registration",
             3: "Provider Update Registrar",
@@ -30,30 +42,30 @@ final class PersistentTransactionDisplayTests: XCTestCase {
             5: "Provider Update Revocation",
         ]
         for (kind, name) in expected {
-            let tx = makeTransaction(kind: kind)
-            XCTAssertEqual(tx.providerSpecialName, name, "kind \(kind)")
-            XCTAssertTrue(tx.isProviderSpecial, "kind \(kind)")
+            let tx = try makeTransaction(kind: kind)
+            XCTAssertEqual(tx.record.providerSpecialName, name, "kind \(kind)")
+            XCTAssertTrue(tx.record.isProviderSpecial, "kind \(kind)")
             XCTAssertEqual(tx.displayDirection, name, "kind \(kind)")
         }
     }
 
-    func testNonProviderKindsAreNotProviderSpecial() {
+    func testNonProviderKindsAreNotProviderSpecial() throws {
         // Every other discriminant, plus the 0xFF "not populated"
         // sentinel and an out-of-range future byte.
         for kind: UInt8 in [0, 1, 6, 7, 8, 9, 0xFF, 42] {
-            let tx = makeTransaction(kind: kind)
-            XCTAssertNil(tx.providerSpecialName, "kind \(kind)")
-            XCTAssertFalse(tx.isProviderSpecial, "kind \(kind)")
+            let tx = try makeTransaction(kind: kind)
+            XCTAssertNil(tx.record.providerSpecialName, "kind \(kind)")
+            XCTAssertFalse(tx.record.isProviderSpecial, "kind \(kind)")
         }
     }
 
-    func testDisplayDirectionPrecedenceUnchangedForOtherKinds() {
+    func testDisplayDirectionPrecedenceUnchangedForOtherKinds() throws {
         // Asset lock/unlock keep their existing overrides…
-        XCTAssertEqual(makeTransaction(kind: 6).displayDirection, "Asset Lock")
-        XCTAssertEqual(makeTransaction(kind: 7).displayDirection, "Asset Unlock")
+        XCTAssertEqual(try makeTransaction(kind: 6).displayDirection, "Asset Lock")
+        XCTAssertEqual(try makeTransaction(kind: 7).displayDirection, "Asset Unlock")
         // …and non-special kinds fall through to the raw direction.
-        XCTAssertEqual(makeTransaction(kind: 0).displayDirection, "Internal")
-        XCTAssertEqual(makeTransaction(kind: 0, direction: 0).displayDirection, "Incoming")
-        XCTAssertEqual(makeTransaction(kind: 0xFF).displayDirection, "Internal")
+        XCTAssertEqual(try makeTransaction(kind: 0).displayDirection, "Internal")
+        XCTAssertEqual(try makeTransaction(kind: 0, direction: CoreDirectionCode.incoming).displayDirection, "Incoming")
+        XCTAssertEqual(try makeTransaction(kind: 0xFF).displayDirection, "Internal")
     }
 }

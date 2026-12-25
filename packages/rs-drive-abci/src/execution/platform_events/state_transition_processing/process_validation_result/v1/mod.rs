@@ -121,6 +121,7 @@ where
                     }
 
                     StateTransitionExecutionResult::PaidConsensusError {
+                        item_index: None,
                         error: first_consensus_error,
                         actual_fees,
                         // v1 carries the tracked map: applied paid-invalid credits reach the recent
@@ -149,10 +150,10 @@ where
                         // the first error must be present for an invalid result
                         .remove(0);
 
-                    if tracing::enabled!(tracing::Level::ERROR) {
+                    if tracing::enabled!(tracing::Level::WARN) {
                         let st_hash = hex::encode(hash_single(raw_state_transition));
 
-                        tracing::error!(
+                        tracing::warn!(
                             main_error = ?first_consensus_error,
                             payment_error = ?payment_consensus_error,
                             st_hash,
@@ -247,6 +248,7 @@ where
                 // success arm's `SuccessfulExecution` recording is the pre-existing behavior gated by
                 // `store_address_balances_to_recent_block_storage`, so it is left untouched.
                 StateTransitionExecutionResult::PaidConsensusError {
+                    item_index: None,
                     error: payment_consensus_error,
                     actual_fees,
                     address_balance_changes: address_balances,

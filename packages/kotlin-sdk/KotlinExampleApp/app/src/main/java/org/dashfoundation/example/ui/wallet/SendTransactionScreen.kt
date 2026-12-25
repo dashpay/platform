@@ -56,6 +56,7 @@ import org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoord
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.QrScanner
@@ -66,6 +67,7 @@ import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.shielded.IdentityShieldMessages
 import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
+import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.ui.tokens.displayLabel
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.DashAddress
@@ -155,7 +157,8 @@ private const val SHIELDED_SEND_ACCOUNT = 0
  * - **Shielded → Platform** (Type 17, SH-06) —
  *   `PlatformWalletManager.shieldedUnshield` (bech32m string parsed Rust-side).
  * - **Shielded → Core** (Type 19, SH-08) —
- *   `PlatformWalletManager.shieldedWithdraw` (`coreFeePerByte = 1`).
+ *   `PlatformWalletManager.shieldedWithdraw` at the SDK's default Core fee
+ *   rate (`WithdrawalFees.defaultCoreFeePerByte`).
  * - **Identity → Shielded** (Type 21, SH-21):
  *   `PlatformWalletManager.shieldedShieldFromIdentity`, signed with the
  *   identity's TRANSFER key, into this wallet's own shielded address. Rust
@@ -398,15 +401,7 @@ fun SendTransactionScreen(
     // same estimator in SendViewModel.estimateFee(for:)). Warms the prover
     // on first entry to a shielded flow so the spend doesn't pay the ~30s
     // key build inline.
-    val proverReady by produceState(initialValue = false, isShieldedFlow) {
-        if (isShieldedFlow) {
-            runCatching { ShieldedProver.warmUp() }
-            while (value.not()) {
-                value = runCatching { ShieldedProver.isReady() }.getOrDefault(false)
-                if (!value) delay(2_000)
-            }
-        }
-    }
+    val proverReady by rememberProverReady(active = isShieldedFlow)
     // Re-key on the published protocol version too: the SDK learns the
     // network's version on a background refresh after the manager exists,
     // so an estimate produced before the ratchet completed was computed at
@@ -783,6 +778,20 @@ fun SendTransactionScreen(
                         "Halo 2 prover",
                         if (proverReady) "Ready" else "Preparing…",
                     )
+                    if (flow == SendFlow.SHIELDED_TO_CORE) {
+                        // ← SendTransactionView's shielded→Core "Core fee rate"
+                        // row: the SDK default Rust owns; from protocol
+                        // version 14 that Core fee comes out of the amount.
+                        LabeledContent(
+                            "Core fee rate",
+                            "${WithdrawalFees.defaultCoreFeePerByte} duffs/byte",
+                        )
+                        Text(
+                            "From protocol version 14 the Core fee comes out of the amount.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
                     // Static Core fee estimate (← SendFlow.coreToCore.estimatedFee).
                     LabeledContent("Estimated fee", formatDuffs(500_000))
@@ -951,7 +960,6 @@ fun SendTransactionScreen(
                                     walletId = walletId,
                                     toCoreAddress = trimmedRecipient,
                                     amount = credits,
-                                    coreFeePerByte = 1,
                                     account = SHIELDED_SEND_ACCOUNT,
                                 )
                                 successMessage = "Withdrawal submitted"

@@ -192,6 +192,37 @@ fn should_close_a_staff_chain_through_at_most_four_roles() {
     refused_on_issues(&chain(4), "deepTriage", "lead4");
 }
 
+/// A role closed relative to a scope through one leaf and globally through another is closed
+/// through the longer of the two chains, so what its members appoint is one link further.
+#[test]
+fn should_count_the_chain_of_a_globally_closed_leaf_of_a_scope_role() {
+    let chain = |levels: usize| {
+        let mut contract = forge();
+        for level in 1..=levels {
+            let name = format!("level{level}");
+            let creator = if level == 1 {
+                "$contractOwner".to_string()
+            } else {
+                format!("@level{}", level - 1)
+            };
+            contract["config"]["roles"][&name] = versioned_role(find_by_identity(&name));
+            contract["documentSchemas"][&name] = membership_type(
+                json!({}),
+                json!({ "enrol": { "roles": creator, "actions": ["create"], "fields": ["*"] } }),
+            );
+        }
+        contract["config"]["roles"]["either"] = versioned_role(json!({
+            "anyOf": [find_by_identity(&format!("level{levels}")), staff_leaf("maintainer")]
+        }));
+        contract["config"]["roles"]["lead"] = versioned_role(staff_leaf("lead"));
+        contract["documentSchemas"]["lead"] = staff_type(json!("@either"));
+        with_issue_triage(contract, "deepTriage", "lead")
+    };
+    // level1, level2, level3, lead: four links, where the maintainer leaf alone gives three
+    accepted(&chain(3));
+    refused_on_issues(&chain(4), "deepTriage", "lead");
+}
+
 /// A type naming a scope role must hold the scope it is judged against required and frozen:
 /// otherwise the role cannot be evaluated there, and the contract is refused outright.
 #[test]
@@ -250,6 +281,53 @@ fn should_root_a_scope_only_through_its_owner() {
     let repository = &mut by_curator["documentSchemas"]["repository"];
     repository["properties"]["curatorId"] = json!({ "type": "identifier", "position": 2 });
     refused_in_staff_triage(&by_curator, "repoOwner");
+}
+
+/// The scope-owner leaf roots a scope only in its exact form: a further `where` entry leaves the
+/// role open, whether the scope's documents may change what it reads or not, and so does it a
+/// staff role whose members that owner appoints.
+#[test]
+fn should_root_a_scope_only_through_a_where_naming_its_owner_alone() {
+    let with_where = |where_entries: Value| {
+        let mut contract = forge();
+        contract["config"]["roles"]["repoOwner"]["where"] = where_entries;
+        let repository = &mut contract["documentSchemas"]["repository"];
+        repository["immutable"] = json!(["kind"]);
+        repository["properties"]["active"] = json!({ "type": "boolean", "position": 2 });
+        repository["properties"]["kind"] =
+            json!({ "type": "string", "maxLength": 8, "position": 3 });
+        repository["required"] = json!(["name", "active", "kind"]);
+        repository["permissions"]["anyoneToggles"] =
+            json!({ "roles": "$authenticated", "actions": ["replace"], "fields": ["active"] });
+        for type_name in ["maintainer", "issue"] {
+            let document_type = &mut contract["documentSchemas"][type_name];
+            let position = document_type["properties"]
+                .as_object()
+                .map_or(0, |properties| properties.len());
+            document_type["properties"]["kind"] =
+                json!({ "type": "string", "maxLength": 8, "position": position });
+            if let Some(required) = document_type["required"].as_array_mut() {
+                required.push(json!("kind"));
+            }
+        }
+        contract["documentSchemas"]["issue"]["immutable"] = json!(["repositoryId", "kind"]);
+        contract
+    };
+    accepted(&with_where(json!({ "$ownerId": "$actorId" })));
+    for further in [
+        json!({ "$ownerId": "$actorId", "active": { "const": true } }),
+        json!({ "$ownerId": "$actorId", "kind": { "const": "core" } }),
+        json!({ "$ownerId": "$actorId", "kind": "kind" }),
+    ] {
+        let mut contract = with_where(further);
+        refused_in_staff_triage(&contract, "repoOwner");
+        // The maintainers alone: appointed by an open role, they are open too
+        for rule in ["staffTriage", "staffRemoves"] {
+            contract["documentSchemas"]["issue"]["permissions"][rule]["roles"] =
+                json!("@maintainer");
+        }
+        refused_in_staff_triage(&contract, "maintainer");
+    }
 }
 
 /// A scope-closed role is not globally closed: a global role whose source it appoints is open.

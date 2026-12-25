@@ -5,12 +5,14 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use super::proxy::is_proxy_failure;
 use super::{create_channel, new_core_client, new_platform_client};
-use super::{CanRetry, TransportClient, TransportError, TransportRequest};
+use super::{AttemptDeadlineExceeded, CanRetry, TransportClient, TransportError, TransportRequest};
 use super::{CoreGrpcClient, PlatformGrpcClient};
 use crate::connection_pool::{ConnectionPool, PoolPrefix};
 use crate::{request_settings::AppliedRequestSettings, RequestSettings, Uri};
 use dapi_grpc::core::v0::{self as core_proto};
 use dapi_grpc::platform::v0::{self as platform_proto};
+#[cfg(not(target_arch = "wasm32"))]
+use dapi_grpc::tonic::{ConnectError, TimeoutExpired};
 use dapi_grpc::tonic::{IntoRequest, Streaming};
 use dapi_grpc::MAX_DAPI_RESPONSE_BYTES;
 use futures::{future::BoxFuture, FutureExt, TryFutureExt};
@@ -315,6 +317,68 @@ impl CanRetry for dapi_grpc::tonic::Status {
             _ => false,
         }
     }
+
+    /// A status a node sent is read from its response and has no source. A status the client
+    /// built from a failure of its own keeps that failure as its source, and only the
+    /// failures [shows_no_answer] names count. A source of any other kind leaves the status
+    /// an answer, and so does a response that arrived and could not be read
+    /// ([is_unreadable_response]).
+    fn is_unanswered(&self) -> bool {
+        let mut no_answer = false;
+        let mut source = std::error::Error::source(self);
+        while let Some(error) = source {
+            if is_unreadable_response(error) {
+                return false;
+            }
+            no_answer |= shows_no_answer(error);
+            source = error.source();
+        }
+        no_answer
+    }
+}
+
+/// Whether `error`, in the source chain of a status, shows that the attempt got no answer
+/// from the node: this crate's attempt deadline, tonic's own timeout, a connection tonic
+/// could not make or a request it could not send, an I/O error, or a connection hyper lost
+/// or gave up on while the response arrived.
+#[cfg(not(target_arch = "wasm32"))]
+fn shows_no_answer(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.is::<AttemptDeadlineExceeded>()
+        || error.is::<TimeoutExpired>()
+        || error.is::<ConnectError>()
+        || error.is::<dapi_grpc::tonic::transport::Error>()
+        || error.is::<std::io::Error>()
+        || error.is::<hyper::Error>()
+}
+
+/// Whether `error`, in the source chain of a status, is a response that arrived and that
+/// hyper could not parse: the node, or its gateway, answered.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_unreadable_response(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<hyper::Error>()
+        .is_some_and(hyper::Error::is_parse)
+}
+
+/// Whether `error`, in the source chain of a status, shows that the attempt got no answer
+/// from the node: the request's timeout, or a failure of the browser's fetch, before the
+/// response or while its body arrived.
+#[cfg(target_arch = "wasm32")]
+fn shows_no_answer(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.is::<AttemptDeadlineExceeded>()
+        || matches!(
+            error.downcast_ref::<tonic_web_wasm_client::Error>(),
+            Some(tonic_web_wasm_client::Error::JsError(_))
+        )
+}
+
+/// Whether `error`, in the source chain of a status, is a response that arrived and cannot
+/// be read as gRPC-Web: the node, or its gateway, answered.
+#[cfg(target_arch = "wasm32")]
+fn is_unreadable_response(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<tonic_web_wasm_client::Error>()
+        .is_some_and(|error| !matches!(error, tonic_web_wasm_client::Error::JsError(_)))
 }
 
 /// Macro to implement the `TransportRequest` trait for a given request type, response type, client type, and settings.
@@ -520,6 +584,17 @@ impl_transport_request_grpc!(
     get_data_contracts_latest_versions
 );
 
+impl_transport_request_grpc!(
+    // Protocol 15 nodes do not uniformly implement this RPC; require the first protocol
+    // version guaranteed to carry it.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetAssetLockOutpointInfoRequest,
+    platform_proto::GetAssetLockOutpointInfoResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_asset_lock_outpoint_info
+);
+
 // rpc getContractGroupInfo(GetContractGroupInfoRequest) returns (GetContractGroupInfoResponse);
 impl_transport_request_grpc!(
     // A 4.x node does not know the method.
@@ -666,6 +741,11 @@ impl TransportRequest for platform_proto::BroadcastStateTransitionRequest {
     fn method_name(&self) -> &'static str {
         "broadcast_state_transition"
     }
+    fn needs_protocol_version(&self) -> Option<u32> {
+        // This is when every gateway understands field 2. Tenderdash separately
+        // decides whether witnesses are active on the network.
+        (!self.witness.is_empty()).then_some(PROTOCOL_VERSION_OF_5_2)
+    }
     fn classify_error(&self, error: &TransportError) -> super::RequestErrorClassification {
         broadcast::classify_error(error)
     }
@@ -689,6 +769,15 @@ impl TransportRequest for platform_proto::BroadcastStateTransitionRequest {
 mod broadcast;
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned.
+        Some(platform_proto::wait_for_state_transition_result_request::Version::V1(_)) => {
+            Some(PROTOCOL_VERSION_OF_5_2)
+        }
+        Some(platform_proto::wait_for_state_transition_result_request::Version::V0(_)) | None => {
+            None
+        }
+    };
     platform_proto::WaitForStateTransitionResultRequest,
     platform_proto::WaitForStateTransitionResultResponse,
     PlatformGrpcClient,
@@ -698,7 +787,9 @@ impl_transport_request_grpc!(
         ban_failed_address: None,
         ban_busy_address: None,
         connect_timeout: None,
-        max_decoding_message_size: None,
+        // Merged multi-item batch proofs can exceed tonic's 4 MiB default up to DAPI's response budget.
+        max_decoding_message_size: Some(MAX_DAPI_RESPONSE_BYTES),
+        outside_active_set: None,
     },
     wait_for_state_transition_result
 );
@@ -1150,12 +1241,12 @@ impl_transport_request_grpc!(
     get_shielded_nullifiers
 );
 
-// rpc subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse);
+// rpc subscribeToEvents(SubscribeToEventsRequest) returns (stream SubscribeToEventsResponse);
 impl_transport_request_grpc!(
     // A 5.1 node does not know the method.
     needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
-    platform_proto::SubscribeToStateTransitionsRequest,
-    Streaming<platform_proto::SubscribeToStateTransitionsResponse>,
+    platform_proto::SubscribeToEventsRequest,
+    Streaming<platform_proto::SubscribeToEventsResponse>,
     PlatformGrpcClient,
     RequestSettings {
         timeout: Some(STREAMING_TIMEOUT),
@@ -1165,7 +1256,7 @@ impl_transport_request_grpc!(
         ban_busy_address: Some(false),
         ..RequestSettings::default()
     },
-    subscribe_to_state_transitions
+    subscribe_to_events
 );
 
 // Link to each core gRPC request what client and method to use:
@@ -1223,6 +1314,7 @@ impl_transport_request_grpc!(
         connect_timeout: None,
         retries: None,
         max_decoding_message_size: None,
+        outside_active_set: None,
     },
     subscribe_to_transactions_with_proofs
 );
@@ -1506,3 +1598,17 @@ impl_transport_request_grpc!(
     },
     get_recent_compacted_address_balance_changes
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_allow_dapi_response_budget_for_wait_for_state_transition_result() {
+        assert_eq!(
+            platform_proto::WaitForStateTransitionResultRequest::SETTINGS_OVERRIDES
+                .max_decoding_message_size,
+            Some(MAX_DAPI_RESPONSE_BYTES),
+        );
+    }
+}

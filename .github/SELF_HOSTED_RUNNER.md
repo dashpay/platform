@@ -180,7 +180,12 @@ not a substitute for these release checks. Release attachment and Maven
 publication stay on separate GitHub-hosted jobs, keeping publishing credentials
 off the persistent build runner.
 
-Docker publication and Kotlin nightly jobs remain on ephemeral GitHub-hosted
-runners; the nightly job explicitly installs cargo-ndk 4.1.2. Any future self-hosted
-job that genuinely needs Docker must use separately isolated capacity; the
-persistent Rust/Kotlin runner must not regain the host Docker socket.
+The release's `linux/amd64` Docker images build on `dash-x64-build`, the
+organization's pool of single-use VMs with their own Docker
+([dash-ci-pool](https://github.com/dashpay/dash-ci-pool)). The repository variable
+`RELEASE_AMD64_RUNNER` overrides that label, for example with `ubuntu-24.04` while
+the pool is down. The `linux/arm64` images, the job that publishes the image tags
+and the Kotlin nightly jobs remain on ephemeral GitHub-hosted runners; the nightly
+job explicitly installs cargo-ndk 4.1.2. Any other self-hosted job that genuinely
+needs Docker must use separately isolated capacity too; the persistent Rust/Kotlin
+runner must not regain the host Docker socket.

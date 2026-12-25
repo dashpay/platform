@@ -26,6 +26,7 @@ use crate::rpc::core::CoreRPCLike;
 
 use crate::execution::validation::state_transition::identity_key_limits_update::basic_structure::v0::IdentityKeyLimitsUpdateStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_key_limits_update::state::v0::IdentityKeyLimitsUpdateStateTransitionStateValidationV0;
+use crate::execution::validation::state_transition::identity_key_limits_update::state::v1::IdentityKeyLimitsUpdateStateTransitionStateValidationV1;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::processor::state::StateTransitionStateValidation;
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
@@ -60,9 +61,16 @@ impl StateTransitionActionTransformer for IdentityKeyLimitsUpdateTransition {
                 tx,
                 platform_version,
             ),
+            1 => self.transform_into_action_v1(
+                platform,
+                block_info,
+                execution_context,
+                tx,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity key limits update transition: transform_into_action".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -125,9 +133,18 @@ impl StateTransitionStateValidation for IdentityKeyLimitsUpdateTransition {
                 tx,
                 platform_version,
             ),
+            // The same for generation 1, which also holds a temporary classical key to its
+            // bounds.
+            1 => self.transform_into_action_v1(
+                platform,
+                block_info,
+                execution_context,
+                tx,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity key limits update transition: validate_state".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

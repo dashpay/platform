@@ -106,10 +106,10 @@
 //!   definitions must say the version it is available from, and below that version a node must
 //!   refuse it as a node built before the keyword existed does: as bytes that do not decode, and
 //!   as a keyword the grammar does not have. Nodes of both builds run side by side until the
-//!   version is in force and must give the same bytes the same answer. Every keyword here but
-//!   `permissions` is available from that first version. `permissions` is available from the
-//!   tables that select `try_from_definition` 1: generation 0, which protocol version 16
-//!   selects, refuses a definition declaring it on every read, as a keyword it does not read.
+//!   version is in force and must give the same bytes the same answer. Every keyword here,
+//!   `permissions` included, is available from that first version, protocol version 16, whose
+//!   tables select `try_from_definition` 1; generation 0, which no protocol version selects,
+//!   refuses a definition declaring `permissions` on every read, as a keyword it does not read.
 //!   Decoding takes no version today: a node decodes `permissions` whichever version is in
 //!   force, and the generation building the definition decides whether it is admitted.
 //! * **A group holds at most 64 optional keywords**, the bits of its mask.

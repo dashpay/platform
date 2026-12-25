@@ -32,6 +32,8 @@ impl Drive {
         Ok(StorageAndProcessingPoolCredits {
             storage_pool_credits,
             processing_pool_credits,
+            // Shipped generations never read archive fees or include them in the total.
+            archive_pool_credits: 0,
             total_credits: storage_pool_credits
                 .checked_add(processing_pool_credits)
                 .ok_or_else(|| {
@@ -54,9 +56,9 @@ mod tests {
 
     #[test]
     fn test_get_epoch_total_credits_for_distribution_v0() {
-        let drive = setup_drive_with_initial_state_structure(None);
+        let platform_version = PlatformVersion::get(15).unwrap();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let transaction = drive.grove.start_transaction();
-        let platform_version = PlatformVersion::latest();
 
         let processing_fee: Credits = 42;
         let storage_fee: Credits = 1000;

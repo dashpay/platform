@@ -66,6 +66,7 @@ pub fn private_document_store_key(bucket: u16) -> Result<u8, Error> {
 
 /// Refuses `bucket` unless the private type `document_type_name` declaring `private_document`
 /// has it: from 0 to one below its `buckets`.
+#[cfg(feature = "server")]
 pub(crate) fn ensure_private_document_bucket(
     private_document: PrivateDocumentConfig,
     document_type_name: &str,

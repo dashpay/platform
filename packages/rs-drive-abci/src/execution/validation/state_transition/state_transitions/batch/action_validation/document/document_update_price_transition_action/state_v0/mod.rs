@@ -9,14 +9,21 @@ use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use crate::error::Error;
+use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::uniqueness::validate_uniqueness_with_fee;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_base_transaction_action::DocumentBaseTransitionActionValidation;
 use crate::platform_types::platform::PlatformStateRef;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch::action_validation) trait DocumentUpdatePriceTransitionActionStateValidationV0 {
+    /// Validates the price update `signer_id` signs of a document `owner_id` owns: the signer's
+    /// nonce and token payment, and the type's unique indexes, where `$ownerId` reads the
+    /// owner. Every protocol version that selects this generation alone has the transformer
+    /// hold the signer to the owner, so its dispatcher passes the signer as both.
+    #[allow(clippy::too_many_arguments)]
     fn validate_state_v0(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -28,6 +35,7 @@ impl DocumentUpdatePriceTransitionActionStateValidationV0 for DocumentUpdatePric
     fn validate_state_v0(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -36,7 +44,7 @@ impl DocumentUpdatePriceTransitionActionStateValidationV0 for DocumentUpdatePric
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let validation_result = self.base().validate_state(
             platform,
-            owner_id,
+            signer_id,
             block_info,
             "update price",
             execution_context,
@@ -63,17 +71,25 @@ impl DocumentUpdatePriceTransitionActionStateValidationV0 for DocumentUpdatePric
         // transforming into an action
 
         if document_type.indexes().values().any(|index| index.unique) {
-            platform
-                .drive
-                .validate_document_update_price_transition_action_uniqueness(
-                    contract,
-                    document_type,
-                    self,
-                    owner_id,
-                    transaction,
-                    platform_version,
-                )
-                .map_err(Error::Drive)
+            validate_uniqueness_with_fee(
+                platform.drive,
+                block_info,
+                execution_context,
+                |operations| {
+                    platform
+                        .drive
+                        .validate_document_update_price_transition_action_uniqueness(
+                            contract,
+                            document_type,
+                            self,
+                            owner_id,
+                            transaction,
+                            operations,
+                            platform_version,
+                        )
+                },
+                platform_version,
+            )
         } else {
             Ok(SimpleConsensusValidationResult::new())
         }

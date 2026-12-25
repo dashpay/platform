@@ -1,5 +1,6 @@
 //! Definitions of errors
 use crate::platform::encrypted_for::EncryptedForError;
+use crate::platform::transition::batch::VerifiedTransactionReceipt;
 use dapi_grpc::platform::v0::StateTransitionBroadcastError as StateTransitionBroadcastErrorProto;
 use dapi_grpc::tonic::Code;
 pub use dash_context_provider::ContextProviderError;
@@ -11,12 +12,13 @@ use dpp::consensus::basic::state_transition::{
 };
 use dpp::consensus::state::address_funds::{AddressDoesNotExistError, AddressNotEnoughFundsError};
 use dpp::consensus::ConsensusError;
+use dpp::prelude::Identifier;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersionError;
 use dpp::{dashcore_rpc, ProtocolError};
 use rs_dapi_client::transport::TransportError;
-use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError};
+use rs_dapi_client::{CanRetry, DapiClientError, ExecutionError, TenderdashErrorCode};
 use std::fmt::Debug;
 use std::time::Duration;
 
@@ -48,6 +50,22 @@ pub enum Error {
     /// request (an `INVALID_ARGUMENT` status) stays an [`Error::DapiClientError`].
     #[error("invalid request: {0}")]
     InvalidRequest(String),
+    /// The data contract this client verified a document with is out of date: a verified, fresh
+    /// answer holds a document with properties the client's version of the contract does not
+    /// know.
+    ///
+    /// Every honest node proves the same document, so the SDK neither retries the request on
+    /// another node nor bans the node that answered. Fetch the contract again
+    /// ([`Fetch::fetch`](crate::platform::Fetch::fetch)), then repeat the request with it.
+    #[error(
+        "data contract {contract_id} is out of date: a document holds properties that the \
+         version of the contract this client holds does not know; fetch the contract again and \
+         repeat the request"
+    )]
+    StaleDataContract {
+        /// The contract to fetch again.
+        contract_id: Identifier,
+    },
     /// Drive error
     #[error("Drive error: {0}")]
     Drive(#[from] drive::error::Error),
@@ -63,11 +81,9 @@ pub enum Error {
     /// Invalid Proved Response error
     #[error("Invalid Proved Response error: {0}")]
     InvalidProvedResponse(String),
-    /// The proof authenticated only the state the transition affects (a
-    /// height-pinned snapshot), while the caller required evidence that this
-    /// specific transition executed. Use the `*_affected_state` wait APIs to
-    /// accept snapshot outcomes explicitly.
-    #[error("proof authenticates the transition's affected state only, not its execution: {0}")]
+    /// A snapshot alone or an unverified batch refusal leaves execution
+    /// unresolved. Check the original transition before resubmitting.
+    #[error("state transition execution was not proved: {0}")]
     ExecutionNotProved(String),
     /// A state transition may have been submitted but its outcome is unresolved.
     /// The cause is diagnostic, not permission to create a replacement operation.
@@ -226,6 +242,79 @@ fn describe_proven_protocol_version(
 }
 
 impl Error {
+    pub(crate) fn transport_error(&self) -> Option<&TransportError> {
+        let transport = match self {
+            Self::DapiClientError(DapiClientError::Transport(error)) => error,
+            Self::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(error)) => {
+                error.as_ref()
+            }
+            Self::NoAvailableAddressesToRetry(error)
+            | Self::StateTransitionResultUnconfirmed(error) => return error.transport_error(),
+            Self::DapiClientError(..)
+            | Self::Config(..)
+            | Self::InvalidRequest(..)
+            | Self::StaleDataContract { .. }
+            | Self::Drive(..)
+            | Self::DriveProofError(..)
+            | Self::Protocol(..)
+            | Self::Proof(..)
+            | Self::InvalidProvedResponse(..)
+            | Self::ExecutionNotProved(..)
+            | Self::DapiMocksError(..)
+            | Self::CoreError(..)
+            | Self::MerkleBlockError(..)
+            | Self::CoreClientError(..)
+            | Self::MissingDependency(..)
+            | Self::TotalCreditsNotFound
+            | Self::EpochNotFound
+            | Self::TimeoutReached(..)
+            | Self::AlreadyExists(..)
+            | Self::InvalidCreditTransfer(..)
+            | Self::NonceOverflow(..)
+            | Self::IdentityNonceNotFound(..)
+            | Self::DriveInternalError(..)
+            | Self::Generic(..)
+            | Self::ContextProviderError(..)
+            | Self::Cancelled(..)
+            | Self::StaleNode(..)
+            | Self::StateTransitionBroadcastError(..)
+            | Self::EncryptedFor(..)
+            | Self::ProtocolVersionNotActive { .. } => return None,
+        };
+        Some(transport)
+    }
+
+    fn has_consensus_metadata(&self) -> bool {
+        self.transport_error()
+            .is_some_and(|TransportError::Grpc(status)| {
+                status
+                    .metadata()
+                    .contains_key("dash-serialized-consensus-error-bin")
+            })
+    }
+
+    /// Stop relaying on a definite CheckTx refusal, even when the original
+    /// status is retained for its batch item index. This does not prove failure.
+    pub fn is_definite_consensus_refusal(&self) -> bool {
+        !self.is_state_transition_result_unconfirmed()
+            && (self.consensus_error().is_some() || self.has_consensus_metadata())
+    }
+
+    /// The typed node hint, including a hint inside a retry or uncertainty envelope.
+    pub fn tenderdash_code(&self) -> Option<TenderdashErrorCode> {
+        if self.has_consensus_metadata() {
+            return None;
+        }
+        self.transport_error()?.tenderdash_code()
+    }
+
+    /// Only a definite refusal permits a new signature. A previous dispatch
+    /// may have reached a node even if the last one rejected witnesses.
+    pub fn is_witnesses_forbidden(&self) -> bool {
+        !self.is_state_transition_result_unconfirmed()
+            && self.tenderdash_code() == Some(TenderdashErrorCode::WitnessesForbidden)
+    }
+
     /// Whether an unresolved submission must be reconciled before replacement.
     pub fn is_state_transition_result_unconfirmed(&self) -> bool {
         match self {
@@ -385,8 +474,9 @@ impl Error {
 /// it is a configuration error that is not retried and bans no node. A data contract the
 /// client's context cannot give as the request needs it fails every node's answer alike,
 /// and is not retried either. A verified result no node can return as the requested type
-/// is the request's to change ([`Error::InvalidRequest`]); every other verifier failure
-/// stays `Proof`.
+/// is the request's to change ([`Error::InvalidRequest`]), and a verified document with
+/// properties the client's contract does not know means the contract has to be fetched again
+/// ([`Error::StaleDataContract`]); every other verifier failure stays `Proof`.
 impl From<drive_proof_verifier::Error> for Error {
     fn from(value: drive_proof_verifier::Error) -> Self {
         match value {
@@ -420,6 +510,10 @@ impl From<drive_proof_verifier::Error> for Error {
             drive_proof_verifier::Error::UnusableVerifiedResult { reason } => {
                 Self::InvalidRequest(reason)
             }
+            // Raised only for a document a quorum signed, so no node is at fault.
+            drive_proof_verifier::Error::StaleDataContract { contract_id } => {
+                Self::StaleDataContract { contract_id }
+            }
             error => Self::Proof(error),
         }
     }
@@ -435,8 +529,23 @@ impl From<dash_platform_queries::Error> for Error {
     }
 }
 
+/// A refusal from a versioned wait. Only the receipt is authenticated.
+/// Keep the hints alongside it until the caller selects its error type.
+#[derive(Debug)]
+pub(crate) struct WaitRefusal {
+    pub error: StateTransitionBroadcastError,
+    pub item_index: Option<u32>,
+    pub receipt: Option<VerifiedTransactionReceipt>,
+}
+
+impl From<WaitRefusal> for Error {
+    fn from(refusal: WaitRefusal) -> Self {
+        refusal.error.into()
+    }
+}
+
 /// State transition broadcast error
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, thiserror::Error)]
 #[error("state transition broadcast error: {message}")]
 pub struct StateTransitionBroadcastError {
     /// Error code
@@ -668,6 +777,19 @@ impl CanRetry for Error {
                 | Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(_))
         )
     }
+
+    /// The SDK's own timeout passed while it waited for a node, or the transport got no
+    /// answer from one. An error that wraps the last error of a request that ran out of
+    /// nodes or of retries reads as that error does.
+    fn is_unanswered(&self) -> bool {
+        match self {
+            Error::TimeoutReached(_, _) => true,
+            Error::DapiClientError(error) => error.is_unanswered(),
+            Error::NoAvailableAddressesToRetry(last_error)
+            | Error::StateTransitionResultUnconfirmed(last_error) => last_error.is_unanswered(),
+            _ => false,
+        }
+    }
 }
 
 /// Server returned stale metadata
@@ -794,6 +916,60 @@ mod tests {
             assert!(!unrelated.is_quorum_source_unavailable());
             let wrapped = Error::NoAvailableAddressesToRetry(Box::new(unrelated));
             assert!(!wrapped.is_quorum_source_unavailable());
+        }
+    }
+
+    /// The SDK's own timeout and a transport failure without an answer cannot tell a node
+    /// that is down from a client that has lost its network. A status a node sent, and a
+    /// failure found in an answer, came from a node the network reached.
+    #[test]
+    fn should_tell_a_request_no_node_answered_from_a_failed_answer() {
+        let lost_connection = dapi_grpc::tonic::Status::from_error(Box::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "Software caused connection abort",
+        )));
+        let lost = || {
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                lost_connection.clone(),
+            )))
+        };
+        let unanswered = [
+            Error::TimeoutReached(Duration::from_secs(1), "wait".to_string()),
+            lost(),
+            // The wrappers of a request that ran out of nodes or retries read as their cause.
+            Error::NoAvailableAddressesToRetry(Box::new(lost())),
+            Error::StateTransitionResultUnconfirmed(Box::new(Error::NoAvailableAddressesToRetry(
+                Box::new(lost()),
+            ))),
+            Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(Box::new(
+                TransportError::Grpc(lost_connection.clone()),
+            ))),
+        ];
+        for error in unanswered {
+            assert!(error.is_unanswered(), "{error}");
+        }
+
+        let answered = [
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                dapi_grpc::tonic::Status::unavailable("no healthy upstream"),
+            ))),
+            Error::from(drive_proof_verifier::Error::RequestError {
+                error: "does not verify".to_string(),
+            }),
+            Error::StaleNode(StaleNodeError::Height {
+                expected_height: 10,
+                received_height: 3,
+                tolerance_blocks: 1,
+            }),
+            Error::NoAvailableAddressesToRetry(Box::new(Error::from(
+                drive_proof_verifier::Error::RequestError {
+                    error: "does not verify".to_string(),
+                },
+            ))),
+            Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+        ];
+        for error in answered {
+            assert!(!error.is_unanswered(), "{error}");
         }
     }
 

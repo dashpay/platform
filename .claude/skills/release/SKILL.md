@@ -34,7 +34,7 @@ The `vX.Y-dev` branches require the `PR Hygiene` check and no approvals. The hea
 
 ### 3. Publish the GitHub release
 
-Publishing a GitHub **release** creates its tag, unless the tag exists already, and starts `.github/workflows/release.yml` (`on: release: published`). It builds and attaches the dashmate packages and `SHA256SUMS`, the Docker images, the Kotlin SDK AAR (`dash-sdk-android-<version>.aar`, also published to Maven Central as `org.dashj:dash-sdk-android:<version>` via the `maven-central` environment) and the Swift `DashSDKFFI-<version>.xcframework.zip` with its checksum.
+Publishing a GitHub **release** creates its tag, unless the tag exists already, and starts `.github/workflows/release.yml` (`on: release: published`). It builds and attaches the dashmate packages and `SHA256SUMS`, the Docker images, the Kotlin SDK AAR (`dash-sdk-android-<version>.aar`, also published to Maven Central as `org.dashj:dash-sdk-android:<version>` via the `maven-central` environment) and the Swift `DashSDKFFI-<version>.xcframework.zip` with its checksum. After both SDK jobs, it packs `@dashevo/react-native-sdk` from that xcframework and publishes it to npm (`release-react-native-sdk.yml`; see [its trusted publisher](#dashevoreact-native-sdk-on-npm) below).
 
 1. Confirm the release PR is merged and the dev-branch tip carries the version bump.
 2. Write concise, **non-technical** release notes: a short highlights list (main features), a bug-fixes/hardening summary, and a link to the changelog. Summarize from the version's `CHANGELOG.md` section (its `### Features` / `### Bug Fixes` blocks); don't paste the raw commit list. Changelog link: `https://github.com/dashpay/platform/blob/v<version>/CHANGELOG.md` (or the compare URL `.../compare/v<prev>...v<version>`).
@@ -166,7 +166,7 @@ Follow the rest of the run, the SDK builds, in the background too:
 gh run watch <run-id> --repo dashpay/platform --exit-status --interval 60
 ```
 
-The Kotlin and Swift SDK jobs fill the release page in as they finish. The Maven Central deploy runs automatically after the Kotlin build (no approval gate); note that PR CI does **not** exercise the release-profile arm64 SDK builds, so an SDK build break surfaces here first — for a stable release, confirm the SDK jobs were green on the preceding rc. To re-run just one SDK release: `gh workflow run release-kotlin-sdk.yml --ref v<version> -f tag=v<version>` (same for `release-swift-sdk.yml`) — must be dispatched **at the tag ref**, with the **plain tag name** as input (no `refs/tags/` prefix). **Confirm with the release owner immediately before dispatching**: the re-run attaches public release assets and the Kotlin one can publish an irrevocable Maven Central version (no approval gate). Works only for tags that already contain these workflow files (post-consolidation); for older tags, dispatch at the dev branch — assets attach, Maven deploy skips — and use the manual runbook in `packages/kotlin-sdk/PUBLISHING.md` for Maven.
+The Kotlin and Swift SDK jobs fill the release page in as they finish. The Maven Central deploy runs automatically after the Kotlin build (no approval gate); note that PR CI does **not** exercise the release-profile arm64 SDK builds, so an SDK build break surfaces here first — for a stable release, confirm the SDK jobs were green on the preceding rc. To re-run just one SDK release: `gh workflow run release-kotlin-sdk.yml --ref v<version> -f tag=v<version>` (same for `release-swift-sdk.yml`, and for `release-react-native-sdk.yml`, which publishes to npm unless given `-f dry_run=true`) — must be dispatched **at the tag ref**, with the **plain tag name** as input (no `refs/tags/` prefix). **Confirm with the release owner immediately before dispatching**: the re-run attaches public release assets and the Kotlin one can publish an irrevocable Maven Central version (no approval gate). Works only for tags that already contain these workflow files (post-consolidation); for older tags, dispatch at the dev branch — assets attach, Maven deploy skips — and use the manual runbook in `packages/kotlin-sdk/PUBLISHING.md` for Maven.
 
 ### 5. Sign `SHA256SUMS`
 
@@ -175,19 +175,17 @@ The Kotlin and Swift SDK jobs fill the release page in as they finish. The Maven
 - **Stable:** signing is required.
 - **Prerelease:** ask the maintainer whether to sign it.
 
-One signature per release is enough. The keys that may sign are listed, by primary key fingerprint, in `ALLOWED_SIGNERS` at the top of `scripts/release/sign_dashmate_checksums.sh`, and the script refuses any other: today Ivan Shumkov's and QuantumExplorer's. That is the script's own check: the apt publisher keeps a separate list of trusted keys, run by the infrastructure team, and rejects a signature from a key not enrolled there even when the script accepted it. The two lists must match, so before relying on a key for a stable release, confirm with the infrastructure team that it is enrolled with the publisher.
+At least one maintainer enrolled in `packages/dashmate/src/update/release/policy.js` must approve the manifest with both their OpenPGP and SLH-DSA keys. The approving signer must have a primary accepted by the apt publisher (`legacyPublisher: true`).
 
-Before signing, run the tag check from step 3 once more: `v<version>` must still name the merge commit; if not, stop and ask the user. `scripts/release/sign_dashmate_checksums.sh` runs where the maintainer's key is, and gpg asks the maintainer for the passphrase. Run it there, or hand the maintainer the command. It can start once the dashmate packages and `SHA256SUMS` are attached and the `Release Dashmate checksums` job is green; the SDK builds may still be running. It refuses unless that job succeeded in the newest attempt of the newest `release.yml` run of the tag, while any dashmate build, release or checksums job of the tag's runs is queued, running or waiting, including one being re-run, and unless the tag and the newest run both name the commit given as `--commit`, the merge commit from step 2. Don't re-run any job of the tag's `release.yml` runs until the signature is attached, except `Publish Dashmate debs to apt`, which changes no asset (but not while the script runs, see [step 4](#4-wait-for-releaseyml-and-check-the-assets)): a re-run is the only way the packages can change, and a release job checks for a signature before it uploads, so one that is already running can still replace them. It checks that `SHA256SUMS` is the asset the run's `Release Dashmate checksums` job attached, by the record that job writes into its own log (so sign while GitHub keeps the run's logs; a job can be re-run only within 30 days of its run). It downloads the file into a new empty directory, checks that it lists exactly the dashmate packages the release serves, downloads those, checks every line, signs the downloaded file and verifies the signature. Without `--upload` it stops there and prints the upload command:
-
-```sh
-scripts/release/sign_dashmate_checksums.sh --tag=v<version> --key=<full fingerprint, quoted if it has spaces> --commit=<merge commit>
-```
-
-Ask the user, then attach the signature. With `--upload` the script checks the release again right before the upload and reads the signature back. If a check fails after the upload, the signature is still attached: the script names it and the command that deletes it, which has to run before any retry. If the upload itself fails, the script goes on only when the release serves the signature it made; otherwise it says what is attached, which the maintainer inspects before deleting anything.
+Check that the tag still points to the merge commit from step 2. Wait for the `Release Dashmate checksums` job and native KAT records for both Debian architectures. Keep the release assets and their build run fixed while signing. Each maintainer runs the following command on the machine holding their own keys. The script checks the build receipt, the published package hashes and any existing approvals before signing.
 
 ```sh
-scripts/release/sign_dashmate_checksums.sh --tag=v<version> --key=<full fingerprint> --commit=<merge commit> --upload
+scripts/release/sign_dashmate_checksums.sh --tag=v<version> --key=<primary-fingerprint> --slh-key=<encrypted-pkcs8-file> --image-key=<encrypted-p384-pkcs8-file> --commit=<merge-commit>
 ```
+
+The same run signs the three first-party image payloads with the signer's enrolled ECDSA P-384 image key over SHA-384, with no Rekor entry: an encrypted key on disk with `--image-key`, or a YubiKey holding it in PIV slot 9C with `--image-piv` instead (needs `yubikey-manager`).
+
+With the user's approval, the signer repeats the command with `--upload`. It attaches `SHA256SUMS.<signer>.asc` and `SHA256SUMS.<signer>.slhdsa`, verifies the uploaded bytes and dispatches `release-finalize.yml`. Check the finalizer run after the upload. It verifies the hybrid approval against the bound release and attaches the accepted publisher's existing signature as `SHA256SUMS.asc`. If a conflicting asset is reported, inspect the named asset and build before proceeding.
 
 **Stable:** a final that is already in `testing` (run the apt check from [step 4](#4-wait-for-releaseyml-and-check-the-assets) with `--suite=testing`) moves to `stable` once its `SHA256SUMS.asc` is attached and verifies against an accepted key. That happens on the publisher's next run, normally its daily run at 05:17 UTC, with nothing to trigger. A final that never reached `testing` does not move: re-run its apt job first, or, while the apt publish is off, ask infra to publish it as in step 4. Check `stable` the next day with the apt check from [step 4](#4-wait-for-releaseyml-and-check-the-assets), with `--suite=stable`.
 
@@ -347,7 +345,7 @@ curl -s https://registry.npmjs.org/@dashevo/<pkg>/<version> | python3 -c "import
 
 Then, for **both** cases (never-published-now-bootstrapped, and exists-without-a-publisher):
 
-1. npmjs.com → the package → **Access** → **Trusted Publisher** → **GitHub Actions**: organization/user `dashpay`, repository `platform`, workflow filename `release.yml`, environment **blank** (the `release-npm` job uses no environment). Save.
+1. npmjs.com → the package → **Access** → **Trusted Publisher** → **GitHub Actions**: organization/user `dashpay`, repository `platform`, workflow filename `release.yml`, environment **blank** (the `release-npm` job uses no environment). A configuration created after 2026-09-03 allows only `npm stage publish` unless `npm publish` is also chosen under its allowed actions: choose it. Save. A new configuration expires unless it publishes within 2 days, so add it just before the re-run (or the release) that uses it.
 2. Re-run the failed job — OIDC now publishes the missing version and `--tolerate-republish` skips the rest → green:
 
 ```sh
@@ -356,7 +354,16 @@ gh run rerun <release-run-id> --repo dashpay/platform --failed
 
 **Stopgap only (does not stop the recurrence):** publish the exact release version once with a token, then re-run the failed job (`--tolerate-republish` skips it). The dist-tag matches CI's — prerelease `<major>.<minor>-<suffix>` (e.g. `4.1-rc`), stable `latest` (`npm view @dashevo/dpns-contract dist-tags`). This unblocks the current release but the next one fails the same way until the trusted publisher is configured.
 
-**Prevention:** whenever you add a new publishable npm package, bootstrap it **before** cutting the release that ships it — publish one version with a token so the package exists, then configure its npm trusted publisher (org `dashpay`, repo `platform`, workflow `release.yml`) on the freshly created package. The publisher cannot be configured until the package exists, so the token publish is the required first step, not an optional stopgap. `release.sh` prints this reminder after opening the release PR.
+**Prevention:** whenever you add a new publishable npm package, bootstrap it **before** cutting the release that ships it — publish one version with a token so the package exists, then configure its npm trusted publisher (org `dashpay`, repo `platform`, workflow `release.yml`) on the freshly created package, no more than 2 days before that release (an unused configuration expires after 2 days). The publisher cannot be configured until the package exists, so the token publish is the required first step, not an optional stopgap. `release.sh` prints this reminder after opening the release PR.
+
+### `@dashevo/react-native-sdk` on npm
+
+It is not a workspace and has its own publish job, in `release-react-native-sdk.yml`, so the steps above differ for it:
+
+- **Bootstrap from the release itself.** The package can only be packed from a published release (its prepack downloads that release's xcframework), so it cannot be published ahead of one. On its first release the pack job succeeds and the publish job fails, and the job summary gives the two commands: download the run's `react-native-sdk-npm-package` artifact and `npm publish` that tarball by hand with the dist-tag CI computed. The artifact is kept for 7 days. Re-running the failed job afterwards skips the version, which then exists.
+- **Its trusted publishers** (package → Settings → Trusted publishing → GitHub Actions): organization `dashpay`, repository `platform`, environment `npm-publish`, `npm publish` allowed, and workflow filename **`release.yml`**, because npm matches the *calling* workflow, not `release-react-native-sdk.yml`. A direct dispatch of `release-react-native-sdk.yml` is a different caller and needs its own configuration with that filename; add it only when a re-run needs it, since each configuration expires 2 days after creation unless it has published by then.
+- The `npm-publish` environment should carry a `v*` deployment tag policy, as `maven-central` does (repository Settings → Environments). GitHub creates the environment with no rules on the first run that names it.
+- A version older than the one its dist-tag already names (an older release recovered after a newer one went out, or a patch on an older line) is published under `<dist-tag>-backfill`, so the dist-tag is never moved back. The platform's other packages do move `latest` back in that case.
 
 ## Rebuilding the dashmate deb of a published release
 

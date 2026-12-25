@@ -7,17 +7,17 @@ import org.dashfoundation.dashsdk.queries.NodeTransitionStatus
 import org.dashfoundation.dashsdk.queries.OwnerTransactionsInBlock
 import org.dashfoundation.dashsdk.queries.PlatformBlockList
 import org.dashfoundation.dashsdk.queries.TransitionStatusByHash
+import org.dashfoundation.dashsdk.queries.finalizedEpochInfos
+import org.dashfoundation.dashsdk.queries.platformStatus
 import org.dashfoundation.example.ui.identity.decode32ByteHex
 
 /**
  * The runnable platform-query registry — the Kotlin counterpart of the
  * `QueryDefinition` lists in `PlatformQueriesView.swift` and the
  * `queriesToTest` catalog in `DiagnosticsView.swift`. Every query the
- * Kotlin SDK's read surface bridges today (Wave-1A/1B/2C) has one entry
- * here; the handful of iOS rows still awaiting their JNI exports
- * (data-contract history/multiple, current/finalized epoch, identity token
- * infos, platform status) stay tracked in `PARITY.md` rather than as dead
- * rows.
+ * app offers has one entry here. A few iOS rows are not ported although the
+ * Kotlin SDK has their read, such as several contracts by id and the identity
+ * token infos.
  *
  * Address queries (`getAddressInfo` / `getAddressesInfos`) live on their
  * own [AddressQueriesScreen] as in iOS, so they are not registry rows.
@@ -93,8 +93,12 @@ internal object QueryTestData {
     const val GROUP_STATUS_ACTIVE = "0"
     const val KEY_PURPOSES_CSV = "0,1,2,3"
 
-    // GroveDB diagnostic path — the identities subtree root.
-    const val PATH_ELEMENTS_JSON = "[\"identities\"]"
+    // GroveDB diagnostic read, `GroveDBPathElementsView.swift`'s preset: the DPNS contract
+    // (its id in hex) under the `DataContractDocuments` root, byte 0x40. A read at the root
+    // itself (an empty path) fails proof verification.
+    const val PATH_ELEMENTS_PATH_JSON = "[\"40\"]"
+    const val PATH_ELEMENTS_KEYS_JSON =
+        "[\"e668c659af66aee1e72c186dde7b5b7e0a1d712a09c40d5721f622bf53c53155\"]"
 }
 
 internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
@@ -236,6 +240,29 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         inputs = listOf(QueryInput("contractId", "Contract ID", required = true)),
         diagnosticInputs = mapOf("contractId" to QueryTestData.DPNS_CONTRACT_ID),
     ) { sdk, inputs -> sdk.contracts.fetchJson(inputs.getValue("contractId")) },
+    // `QueryDetailView.swift`'s getDataContractHistory, with its input names. Its Offset input
+    // is left out: Platform refuses an offset on a proved read, which this is.
+    QueryDefinition(
+        name = "getDataContractHistory",
+        label = "Get Data Contract History",
+        description = "Get the version history of a data contract: its newest stored versions, " +
+            "oldest first. Empty for a contract that does not keep history.",
+        inputs = listOf(
+            QueryInput("id", "Data Contract ID", required = true),
+            QueryInput("limit", "Limit", required = false, placeholder = "1 to 10"),
+            QueryInput(
+                "startAtMs", "Start At (milliseconds)", required = false,
+                placeholder = "Start from specific timestamp",
+            ),
+        ),
+        diagnosticInputs = mapOf("id" to QueryTestData.CONTRACT_WITH_HISTORY, "limit" to "10"),
+    ) { sdk, inputs ->
+        sdk.contracts.fetchHistory(
+            contractId = inputs.getValue("id"),
+            limit = optionalWholeNumber(inputs, "limit", "Limit")?.toIntOrThrow("Limit")?.toUInt(),
+            startAtMs = optionalWholeNumber(inputs, "startAtMs", "Start At")?.toULong(),
+        )
+    },
     QueryDefinition(
         name = "getDataContractWithSerialization",
         label = "Get Data Contract with Serialization",
@@ -401,11 +428,20 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
     QueryDefinition(
         name = "getContestedResources",
         label = "Get Contested Resources",
-        description = "List contested resources for a contract/document-type/index.",
+        description = "List the contested values of one index property: the one after the start " +
+            "index values. Without them that is the first property, for DPNS the parent domain.",
         inputs = listOf(
             QueryInput("contractId", "Contract ID", required = true),
             QueryInput("documentType", "Document Type", required = true, placeholder = "domain"),
             QueryInput("indexName", "Index Name", required = true, placeholder = "parentNameAndLabel"),
+            QueryInput(
+                "startIndexValues", "Start Index Values (JSON)", required = false,
+                placeholder = "[\"dash\"] lists the contested names",
+            ),
+            QueryInput(
+                "endIndexValues", "End Index Values (JSON)", required = false,
+                placeholder = "Values after the listed property",
+            ),
             QueryInput("count", "Count", required = false, placeholder = "5"),
         ),
         diagnosticInputs = mapOf(
@@ -419,6 +455,8 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
             contractId = inputs.getValue("contractId"),
             documentTypeName = inputs.getValue("documentType"),
             indexName = inputs.getValue("indexName"),
+            startIndexValuesJson = inputs["startIndexValues"]?.ifBlank { null },
+            endIndexValuesJson = inputs["endIndexValues"]?.ifBlank { null },
             count = inputs["count"]?.trim()?.toIntOrNull() ?: 0,
         )
     },
@@ -746,6 +784,15 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
     },
 
     // ── Epoch & Block ─────────────────────────────────────────────────────
+    // `QueryDetailView.swift`'s getCurrentEpoch, also in `DiagnosticsView.swift`'s Run All.
+    QueryDefinition(
+        name = "getCurrentEpoch",
+        label = "Get Current Epoch",
+        description = "Get information about the current epoch",
+        inputs = emptyList(),
+    ) { sdk, _ ->
+        sdk.system.currentEpoch()
+    },
     QueryDefinition(
         name = "getEpochsInfo",
         label = "Get Epochs Info",
@@ -759,6 +806,27 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         sdk.system.epochsInfo(
             startEpoch = inputs["startEpoch"]?.takeIf { it.isNotBlank() },
             count = inputs["count"]?.trim()?.toIntOrNull() ?: 0,
+        )
+    },
+    // `QueryDetailView.swift`'s getFinalizedEpochInfos, with its input names. Ascending unless told
+    // otherwise, where Swift descends: a descending read without a start epoch is refused.
+    QueryDefinition(
+        name = "getFinalizedEpochInfos",
+        label = "Get Finalized Epoch Info",
+        description = "Epochs that ended, with the blocks, fees and rewards each closed with. " +
+            "Never lists the running one.",
+        inputs = listOf(
+            QueryInput("startEpoch", "Start Epoch", required = false),
+            QueryInput("count", "Count", required = false),
+            QueryInput("ascending", "Ascending Order", required = false, placeholder = "true, or false for newest first"),
+        ),
+        // As `DiagnosticsView.swift` runs it: the first epoch
+        diagnosticInputs = mapOf("count" to "1"),
+    ) { sdk, inputs ->
+        sdk.finalizedEpochInfos(
+            startEpoch = optionalWholeNumber(inputs, "startEpoch", "Start Epoch"),
+            count = optionalWholeNumber(inputs, "count", "Count")?.toIntOrThrow("Count") ?: 0,
+            ascending = optionalBoolean(inputs, "ascending", "Ascending Order") ?: true,
         )
     },
     QueryDefinition(
@@ -775,7 +843,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         ),
     ) { sdk, inputs ->
         sdk.evonodes.proposedEpochBlocksByIds(
-            epoch = inputs.getValue("epoch").trim().toIntOrNull() ?: 0,
+            epoch = requiredWholeNumber(inputs, "epoch", "Epoch").toIntOrThrow("Epoch"),
             idsJson = inputs.getValue("ids"),
         )
     },
@@ -795,7 +863,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         ),
     ) { sdk, inputs ->
         sdk.evonodes.proposedEpochBlocksByRange(
-            epoch = inputs.getValue("epoch").trim().toIntOrNull() ?: 0,
+            epoch = requiredWholeNumber(inputs, "epoch", "Epoch").toIntOrThrow("Epoch"),
             limit = inputs["limit"]?.trim()?.toIntOrNull() ?: 0,
             startAfter = inputs["startAfter"]?.takeIf { it.isNotBlank() },
         )
@@ -1044,6 +1112,12 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
 
     // ── System & Utility ──────────────────────────────────────────────────
     QueryDefinition(
+        name = "getStatus",
+        label = "Get Status",
+        description = "The network, its protocol version and the current Platform and Core heights.",
+        inputs = emptyList(),
+    ) { sdk, _ -> sdk.platformStatus() },
+    QueryDefinition(
         name = "getTotalCreditsInPlatform",
         label = "Get Total Credits in Platform",
         description = "Total credits currently in Platform.",
@@ -1069,14 +1143,17 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         label = "Get GroveDB Path Elements",
         description = "Fetch raw GroveDB elements by path (diagnostic).",
         inputs = listOf(
-            QueryInput("path", "Path (JSON array)", required = true),
-            QueryInput("keys", "Keys (JSON array)", required = false),
+            QueryInput("path", "Path (JSON array)", required = true, placeholder = "[\"40\"]"),
+            QueryInput("keys", "Keys (JSON array)", required = true, placeholder = "Hex bytes or plain text"),
         ),
-        diagnosticInputs = mapOf("path" to QueryTestData.PATH_ELEMENTS_JSON),
+        diagnosticInputs = mapOf(
+            "path" to QueryTestData.PATH_ELEMENTS_PATH_JSON,
+            "keys" to QueryTestData.PATH_ELEMENTS_KEYS_JSON,
+        ),
     ) { sdk, inputs ->
         sdk.system.groveDbPathElements(
             pathJson = inputs.getValue("path"),
-            keysJson = inputs["keys"]?.takeIf { it.isNotBlank() },
+            keysJson = inputs.getValue("keys"),
         )
     },
     // Transition status (protocol version 15): the Transition Status Checker is the full flow
@@ -1121,6 +1198,19 @@ private val CatalogJson = Json
 private fun requiredWholeNumber(inputs: Map<String, String>, key: String, label: String): Long =
     inputs[key]?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
         ?: throw IllegalArgumentException("$label must be a whole number")
+
+/** The form input [key] as [requiredWholeNumber] reads it, or null when it is left empty. */
+internal fun optionalWholeNumber(inputs: Map<String, String>, key: String, label: String): Long? =
+    if (inputs[key].isNullOrBlank()) null else requiredWholeNumber(inputs, key, label)
+
+/** The form input [key] read as true or false, null when it is left empty, refused with its [label] otherwise. */
+internal fun optionalBoolean(inputs: Map<String, String>, key: String, label: String): Boolean? =
+    when (inputs[key]?.trim()?.lowercase()) {
+        null, "" -> null
+        "true" -> true
+        "false" -> false
+        else -> throw IllegalArgumentException("$label must be true or false")
+    }
 
 /** This whole number as an Int, refused with its [label] when it does not fit. */
 private fun Long.toIntOrThrow(label: String): Int =

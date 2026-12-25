@@ -17,6 +17,9 @@ pub struct BlockFeesV0 {
     /// fee pools instead of the storage fee distribution pool.
     #[serde(default)]
     pub lifetime_storage_fees: LifetimeStorageFees,
+    /// Fees collected for archiving this block.
+    #[serde(default)]
+    pub archive_fee: u64,
 }
 
 #[allow(dead_code)]
@@ -43,6 +46,9 @@ pub trait BlockFeesV0Getters {
 
     /// Returns the storage fee.
     fn storage_fee(&self) -> u64;
+
+    /// Returns the block's archive fee.
+    fn archive_fee(&self) -> u64;
 
     /// Returns the fee refunds per epoch.
     fn refunds_per_epoch(&self) -> &CreditsPerEpoch;
@@ -80,6 +86,10 @@ impl BlockFeesV0Getters for BlockFeesV0 {
         self.storage_fee
     }
 
+    fn archive_fee(&self) -> u64 {
+        self.archive_fee
+    }
+
     fn refunds_per_epoch(&self) -> &CreditsPerEpoch {
         &self.refunds_per_epoch
     }
@@ -114,6 +124,7 @@ impl BlockFeesV0Setters for BlockFeesV0 {
 impl From<FeeResult> for BlockFeesV0 {
     fn from(value: FeeResult) -> Self {
         Self {
+            archive_fee: value.archive_fee,
             storage_fee: value.storage_fee,
             processing_fee: value.processing_fee,
             refunds_per_epoch: value.fee_refunds.sum_per_epoch(),
@@ -188,6 +199,24 @@ mod tests {
         assert_eq!(fees.processing_fee(), 0);
         assert_eq!(fees.storage_fee(), 0);
         assert!(fees.refunds_per_epoch().is_empty());
+    }
+
+    #[test]
+    fn should_carry_archive_fees_from_fee_result() {
+        let fees = BlockFeesV0::from(FeeResult {
+            archive_fee: 123,
+            ..Default::default()
+        });
+        assert_eq!(fees.archive_fee(), 123);
+        let mut json = serde_json::to_value(fees).unwrap();
+        assert_eq!(json["archiveFee"], 123);
+        json.as_object_mut().unwrap().remove("archiveFee");
+        assert_eq!(
+            serde_json::from_value::<BlockFeesV0>(json)
+                .unwrap()
+                .archive_fee(),
+            0
+        );
     }
 
     #[test]

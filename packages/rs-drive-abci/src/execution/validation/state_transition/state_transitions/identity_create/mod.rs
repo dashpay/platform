@@ -2,6 +2,7 @@ mod advanced_structure;
 mod basic_structure;
 pub(crate) mod identity_and_signatures;
 mod state;
+mod transform_into_action;
 
 use crate::error::Error;
 use dpp::dashcore::Network;
@@ -12,6 +13,7 @@ use crate::execution::validation::state_transition::identity_create::basic_struc
 use crate::execution::validation::state_transition::identity_create::basic_structure::v1::IdentityCreateStateTransitionBasicStructureValidationV1;
 use crate::execution::validation::state_transition::identity_create::state::v0::IdentityCreateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_create::state::v1::IdentityCreateStateTransitionStateValidationV1;
+use crate::execution::validation::state_transition::identity_create::transform_into_action::v1::IdentityCreateStateTransitionTransformIntoActionV1;
 use crate::platform_types::platform::PlatformRef;
 
 use crate::rpc::core::CoreRPCLike;
@@ -23,9 +25,14 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::authorization::{
+    AssetLockSignatureAuthorization, AssetLockSigningMessage, ProofOfPossessionMessage,
+    StateTransitionAuthorization,
+};
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v0::IdentityCreateStateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v1::IdentityCreateStateTransitionAdvancedStructureValidationV1;
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v2::IdentityCreateStateTransitionAdvancedStructureValidationV2;
+use crate::execution::validation::state_transition::identity_create::advanced_structure::v3::IdentityCreateStateTransitionAdvancedStructureValidationV3;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -35,11 +42,13 @@ use drive::state_transition_action::StateTransitionAction;
 
 /// A trait for transforming into an action for the identity create transition
 pub trait StateTransitionActionTransformerForIdentityCreateTransitionV0 {
-    /// Transforming into the action
+    /// Transforming into the action. `authorization` verifies the asset lock signature from
+    /// generation 1; generation 0 verifies the signature the transition carries.
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -50,7 +59,8 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -63,9 +73,20 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
             .identity_create_state_transition
             .transform_into_action
         {
+            // Generation 0 receives only legacy messages. Into wraps the original
+            // Vec and legacy_bytes returns it unchanged, without re-encoding.
             0 => self.transform_into_action_v0(
                 platform,
-                signable_bytes,
+                signable_bytes.into().legacy_bytes()?,
+                validation_mode,
+                execution_context,
+                tx,
+                platform_version,
+            ),
+            1 => self.transform_into_action_v1(
+                platform,
+                signable_bytes.into(),
+                authorization,
                 validation_mode,
                 execution_context,
                 tx,
@@ -73,7 +94,7 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity create transition: transform_into_action".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -113,11 +134,13 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreateTransition {
 
 /// A trait for advanced structure validation after transforming into an action
 pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0 {
-    /// Validation of the advanced structure
-    fn validate_advanced_structure_from_state_for_identity_create_transition(
+    /// Validation of the advanced structure. From generation 3 `authorization` verifies the
+    /// proofs of possession of the keys; the earlier generations read them from `self`.
+    fn validate_advanced_structure_from_state_for_identity_create_transition<'a>(
         &self,
         action: &IdentityCreateTransitionAction,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
+        authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error>;
@@ -126,13 +149,18 @@ pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateTransit
 impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
     for IdentityCreateTransition
 {
-    fn validate_advanced_structure_from_state_for_identity_create_transition(
+    fn validate_advanced_structure_from_state_for_identity_create_transition<'a>(
         &self,
         action: &IdentityCreateTransitionAction,
-        signable_bytes: Vec<u8>,
+        message: impl Into<ProofOfPossessionMessage<'a>>,
+        authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+        let ProofOfPossessionMessage {
+            form,
+            bytes: signable_bytes,
+        } = message.into();
         match platform_version
             .drive_abci
             .validation_and_processing
@@ -142,32 +170,40 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
         {
             Some(0) => self.validate_advanced_structure_from_state_v0(
                 action,
-                signable_bytes,
+                signable_bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),
             Some(1) => self.validate_advanced_structure_from_state_v1(
                 action,
-                signable_bytes,
+                signable_bytes.into_owned(),
                 execution_context,
                 platform_version,
             ),
             Some(2) => self.validate_advanced_structure_from_state_v2(
                 action,
-                signable_bytes,
+                signable_bytes.into_owned(),
+                execution_context,
+                platform_version,
+            ),
+            Some(3) => self.validate_advanced_structure_from_state_v3(
+                action,
+                &signable_bytes,
+                form,
+                authorization,
                 execution_context,
                 platform_version,
             ),
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity create transition: validate_advanced_structure_from_state"
                     .to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "identity create transition: validate_advanced_structure_from_state"
                     .to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
             })),
         }
     }
@@ -376,7 +412,7 @@ mod tests {
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
             // Each of the two also pays for the hash it is found by, 161,000 credits.
             4298780,
-            99807592220,
+            99733274720,
         )
         .await;
     }
@@ -925,7 +961,7 @@ mod tests {
     /// asset-lock payload length prefix, and every node has always read the payload whatever
     /// length the prefix announces. Anyone relaying a pending IdentityCreate can change the
     /// prefix, so the changed transition must execute on every node exactly as the original:
-    /// the same identity, at the same fee, with the same balance.
+    /// the same identity and processing fee. Archive storage bills the actual prefix width.
     #[tokio::test]
     async fn should_create_the_same_identity_from_a_proof_with_another_payload_length_prefix() {
         let original =
@@ -939,7 +975,10 @@ mod tests {
         for (case, prefix) in prefixes {
             assert_eq!(
                 create_identity_with_proof_payload_length_prefix(prefix).await,
-                original,
+                (
+                    original.0,
+                    original.1 - (prefix(1).len() as u64 - 1) * 6_750
+                ),
                 "prefix {case}"
             );
         }
@@ -1712,7 +1751,7 @@ mod tests {
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
             // Each of the two also pays for the hash it is found by, 161,000 credits.
             4504800,
-            99802581500,
+            99653946500,
         )
         .await;
     }
@@ -2292,7 +2331,7 @@ mod tests {
 
         let asset_lock_proof = instant_asset_lock_proof_fixture(
             Some(PrivateKey::from_byte_array(&pk, Network::Testnet).unwrap()),
-            Some(220000 + keys_extra_cost),
+            Some(220000 + keys_extra_cost + 74_318),
         );
 
         let identifier = asset_lock_proof
@@ -2699,7 +2738,7 @@ mod tests {
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
             // Each of the two also pays for the hash it is found by, 161,000 credits.
             4504800,
-            99802581500,
+            99653946500,
         )
         .await;
     }
@@ -3990,7 +4029,7 @@ mod tests {
             else {
                 panic!("expected a charged key structure failure: {charged:?}");
             };
-            let charged_credits = actual_fees.processing_fee;
+            let charged_credits = actual_fees.total_base_fee();
             assert!(
                 charged_credits
                     > platform_version
@@ -4047,7 +4086,7 @@ mod tests {
                 else {
                     panic!("{size} bytes: expected a charged key structure failure: {charged:?}");
                 };
-                let charged_credits = actual_fees.processing_fee;
+                let charged_credits = actual_fees.total_base_fee();
                 assert!(
                     charged_credits
                         > platform_version
@@ -4858,7 +4897,7 @@ mod tests {
                         fault.is_reported_by(error),
                         "{fault:?} at protocol version {protocol_version}: {error:?}"
                     );
-                    let charged_credits = actual_fees.processing_fee;
+                    let charged_credits = actual_fees.total_base_fee();
                     assert!(
                         charged_credits > fault.penalty(platform_version),
                         "{fault:?} at protocol version {protocol_version}: charged {charged_credits}"
@@ -4901,7 +4940,7 @@ mod tests {
             else {
                 panic!("expected a charged failure: {charged:?}");
             };
-            let charged_credits = actual_fees.processing_fee;
+            let charged_credits = actual_fees.total_base_fee();
 
             platform
                 .drive

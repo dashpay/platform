@@ -7,6 +7,7 @@
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.QueriesNative`.
 
 use crate::destinations::{decode_rows, parse_address_rows};
+use crate::narrow::{jint_u16, jint_u32, jint_u8};
 use crate::results::{
     throw_sdk_error, unwrap_address_info, unwrap_address_info_map, unwrap_handle,
     unwrap_identity_balance_map, unwrap_string,
@@ -39,9 +40,9 @@ use rs_sdk_ffi::{
     dash_sdk_identity_fetch_keys_remaining_budgets, dash_sdk_identity_fetch_nonce,
     dash_sdk_identity_fetch_public_keys, dash_sdk_identity_fetch_token_balances,
     dash_sdk_protocol_version_get_upgrade_state, dash_sdk_protocol_version_get_upgrade_vote_status,
-    dash_sdk_refresh_protocol_version, dash_sdk_system_get_current_quorums_info,
-    dash_sdk_system_get_epochs_info, dash_sdk_system_get_path_elements,
-    dash_sdk_system_get_prefunded_specialized_balance,
+    dash_sdk_refresh_protocol_version, dash_sdk_system_get_current_epoch,
+    dash_sdk_system_get_current_quorums_info, dash_sdk_system_get_epochs_info,
+    dash_sdk_system_get_path_elements, dash_sdk_system_get_prefunded_specialized_balance,
     dash_sdk_system_get_total_credits_in_platform, dash_sdk_token_get_contract_info,
     dash_sdk_token_get_direct_purchase_prices,
     dash_sdk_token_get_perpetual_distribution_last_claim,
@@ -57,7 +58,11 @@ use std::ptr;
 /// null. An unreadable or malformed string, or one with an interior NUL,
 /// throws and returns `Err(())`, so a filter or cursor is never dropped or
 /// rewritten silently.
-fn opt_c_string(env: &mut JNIEnv, value: &JString, field: &str) -> Result<Option<CString>, ()> {
+pub(crate) fn opt_c_string(
+    env: &mut JNIEnv,
+    value: &JString,
+    field: &str,
+) -> Result<Option<CString>, ()> {
     if value.is_null() {
         return Ok(None);
     }
@@ -144,7 +149,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
     })
 }
 
-/// Fetch an identity's balance in credits, as a decimal string.
+/// Fetch an identity's balance in credits, as a decimal string. Null if the
+/// identity does not exist.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identityFetchBalance(
     mut env: JNIEnv,
@@ -305,7 +311,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dpnsSea
     })
 }
 
-/// Fetch a data contract as JSON.
+/// Fetch a data contract as JSON. Null if the contract does not exist.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataContractFetchJson(
     mut env: JNIEnv,
@@ -643,7 +649,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_calcula
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let contract = require_cstr!(env, contract_id, "contractId");
-        let pos = position.clamp(0, u16::MAX as jint) as u16;
+        let Some(pos) = jint_u16(env, position, "position") else {
+            return ptr::null_mut();
+        };
         let result = unsafe { dash_sdk_calculate_token_id(contract.as_ptr(), pos) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
@@ -722,7 +730,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
 
 // ── Identity: keys, revision, nonce, by-pubkey-hash, batch balances ──────
 
-/// Fetch an identity's public keys as a JSON array. Null if absent.
+/// Fetch an identity's public keys as a JSON object keyed by key id; `{}` for
+/// an identity Platform does not hold.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identityFetchPublicKeys(
     mut env: JNIEnv,
@@ -1133,10 +1142,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_evonode
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let ids = require_cstr!(env, ids_json, "idsJson");
+        let Some(epoch) = jint_u32(env, epoch, "epoch") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_evonode_get_proposed_epoch_blocks_by_ids(
                 sdk as *const SDKHandle,
-                epoch.max(0) as u32,
+                epoch,
                 ids.as_ptr(),
             )
         };
@@ -1165,11 +1177,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_evonode
         let Ok(at) = opt_c_string(env, &start_at, "startAt") else {
             return ptr::null_mut();
         };
+        let Some(epoch) = jint_u32(env, epoch, "epoch") else {
+            return ptr::null_mut();
+        };
+        let Some(limit) = jint_u32(env, limit, "limit") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_evonode_get_proposed_epoch_blocks_by_range(
                 sdk as *const SDKHandle,
-                epoch.max(0) as u32,
-                limit.max(0) as u32,
+                epoch,
+                limit,
                 c_ptr(&after),
                 c_ptr(&at),
             )
@@ -1247,8 +1265,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_protoco
 // ── System ───────────────────────────────────────────────────────────────
 
 /// GroveDB path-elements query. `pathJson` is a JSON array of the path
-/// segments; `keysJson` (JSON array of keys) may be null. Returns a JSON
-/// array of elements, or null after throwing. Backs `GroveDBPathElementsView`.
+/// segments and `keysJson` a JSON array of keys, which the native call
+/// refuses to go without. Returns a JSON array of elements, or null after
+/// throwing. Backs `GroveDBPathElementsView`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetPathElements(
     mut env: JNIEnv,
@@ -1321,8 +1340,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
     })
 }
 
-/// Epochs info as a JSON array. `startEpoch` (decimal string) may be null to
-/// start from the current epoch. Returns JSON, or null.
+/// Epochs info as a JSON array. `startEpoch` (decimal string) may be null,
+/// which starts from epoch 0 when ascending (not from the current epoch: use
+/// `systemGetCurrentEpoch`). Returns JSON, or null.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetEpochsInfo(
     mut env: JNIEnv,
@@ -1350,6 +1370,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
     })
 }
 
+/// The current (newest started) epoch as one JSON object with the keys
+/// `systemGetEpochsInfo` writes per epoch (`index`, `first_block_time`,
+/// `first_block_height`, `first_core_block_height`, `fee_multiplier_permille`,
+/// `protocol_version`), read with proofs through
+/// `dash_sdk_system_get_current_epoch`. Null without an exception when
+/// Platform has no epoch yet; a failed read throws.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetCurrentEpoch(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk: jlong,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let result = unsafe { dash_sdk_system_get_current_epoch(sdk as *const SDKHandle) };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
 // ── Group ────────────────────────────────────────────────────────────────
 
 /// Group info (required power + members) at a contract position, as JSON.
@@ -1363,12 +1403,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGe
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let contract = require_cstr!(env, contract_id, "contractId");
+        let Some(position) = jint_u16(env, group_contract_position, "groupContractPosition") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
-            dash_sdk_group_get_info(
-                sdk as *const SDKHandle,
-                contract.as_ptr(),
-                group_contract_position.clamp(0, u16::MAX as jint) as u16,
-            )
+            dash_sdk_group_get_info(sdk as *const SDKHandle, contract.as_ptr(), position)
         };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
@@ -1398,7 +1437,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contrac
 }
 
 /// Group actions at a contract position, filtered by `status` (u8 enum
-/// discriminant). `startAtActionId` may be null. Returns JSON, or null.
+/// discriminant). `startAtActionId` may be null; `startActionIdIncluded`
+/// says whether that action belongs to the page. A position, status or limit
+/// that does not fit the FFI's width is refused (code 1), never clamped.
+/// Returns JSON, or null.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGetActions(
@@ -1409,6 +1451,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGe
     group_contract_position: jint,
     status: jint,
     start_at_action_id: JString,
+    start_action_id_included: jboolean,
     limit: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -1416,14 +1459,24 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGe
         let Ok(start) = opt_c_string(env, &start_at_action_id, "startAtActionId") else {
             return ptr::null_mut();
         };
+        let Some(position) = jint_u16(env, group_contract_position, "groupContractPosition") else {
+            return ptr::null_mut();
+        };
+        let Some(status) = jint_u8(env, status, "status") else {
+            return ptr::null_mut();
+        };
+        let Some(limit) = jint_u16(env, limit, "limit") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_group_get_actions(
                 sdk as *const SDKHandle,
                 contract.as_ptr(),
-                group_contract_position.clamp(0, u16::MAX as jint) as u16,
-                status.clamp(0, u8::MAX as jint) as u8,
+                position,
+                status,
                 c_ptr(&start),
-                limit.clamp(0, u16::MAX as jint) as u16,
+                start_action_id_included != 0,
+                limit,
             )
         };
         unsafe { unwrap_string(env, result) }
@@ -1447,12 +1500,18 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGe
     guard(&mut env, ptr::null_mut(), |env| {
         let contract = require_cstr!(env, contract_id, "contractId");
         let action = require_cstr!(env, action_id, "actionId");
+        let Some(position) = jint_u16(env, group_contract_position, "groupContractPosition") else {
+            return ptr::null_mut();
+        };
+        let Some(status) = jint_u8(env, status, "status") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_group_get_action_signers(
                 sdk as *const SDKHandle,
                 contract.as_ptr(),
-                group_contract_position.clamp(0, u16::MAX as jint) as u16,
-                status.clamp(0, u8::MAX as jint) as u8,
+                position,
+                status,
                 action.as_ptr(),
             )
         };
@@ -1528,8 +1587,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
     })
 }
 
-/// Pre-programmed distributions for a token, paginated. `startRecipient`
-/// (base58) may be null. Returns JSON, or null.
+/// Pre-programmed distributions for a token, paginated. `startTimeMs` is the
+/// raw bits of a `u64` (Kotlin passes a `ULong`), so every start time up to
+/// 2^64 - 1 reaches the FFI. `startRecipient` (base58) may be null. A
+/// negative `limit` is refused (code 1). Returns JSON, or null.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGetPreProgrammedDistributions(
     mut env: JNIEnv,
@@ -1546,14 +1607,17 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_tokenGe
         let Ok(recipient) = opt_c_string(env, &start_recipient, "startRecipient") else {
             return ptr::null_mut();
         };
+        let Some(limit) = jint_u32(env, limit, "limit") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_token_get_pre_programmed_distributions(
                 sdk as *const SDKHandle,
                 token.as_ptr(),
-                start_time_ms.max(0) as u64,
+                start_time_ms as u64,
                 c_ptr(&recipient),
                 start_recipient_included != 0,
-                limit.max(0) as u32,
+                limit,
             )
         };
         unsafe { unwrap_string(env, result) }

@@ -102,7 +102,6 @@ mod tests {
     use super::*;
     use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
     use crate::data_contract::config::role::ContractRole;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     use serde_json::json;
 
     /// A role finding a member document by the actor.
@@ -126,12 +125,7 @@ mod tests {
         use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
         use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
         use platform_version::version::PLATFORM_VERSIONS;
-        let mocks = [
-            TEST_PLATFORM_V2,
-            TEST_PLATFORM_V3,
-            TEST_PLATFORM_V4,
-            TEST_PLATFORM_V5,
-        ];
+        let mocks = [TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4];
         let mut selecting = 0;
         for platform_version in PLATFORM_VERSIONS.iter().chain(mocks.iter()) {
             let schema = &platform_version
@@ -164,11 +158,11 @@ mod tests {
     #[test]
     fn should_compile_a_role_only_where_the_table_selects_a_role_compiler() {
         let role = member_role();
-        compile_role(role.declaration(), &TEST_PLATFORM_V5)
-            .expect("the mock selects a role compiler")
+        compile_role(role.declaration(), PlatformVersion::latest())
+            .expect("the latest protocol version selects a role compiler")
             .expect("the role compiles");
 
-        let mut no_compiler = TEST_PLATFORM_V5.clone();
+        let mut no_compiler = PlatformVersion::latest().clone();
         no_compiler
             .dpp
             .contract_versions
@@ -190,7 +184,7 @@ mod tests {
             Err(ProtocolError::UnknownVersionError(_))
         ));
 
-        let mut unknown = TEST_PLATFORM_V5.clone();
+        let mut unknown = PlatformVersion::latest().clone();
         unknown
             .dpp
             .contract_versions

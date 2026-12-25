@@ -445,6 +445,17 @@ The `waitForStateTransitionResult` endpoint follows this flow:
 3. **Proof Generation** (if requested)
    - Fetch proof from Drive for the state transition
    - Include metadata and proof data in response
+   - When the request also asks for the state before the block
+     (`prove_state_before_block`), fetch the pair of proofs Drive made around
+     the transition's block, and build the transaction receipt from Tenderdash:
+     the block's header and block id with the Merkle paths of the transaction
+     and of its result (about 1 kB; the block itself stays with `getBlocks`).
+     A version 1 answer carries a receipt whenever one can be built; a
+     version 0 answer only for such a request.
+   - Return the state before the block only beside a receipt whose block is
+     the one the two proofs are signed under. Without a receipt, or with one
+     of another block, the answer keeps the proof of the transition's block
+     and leaves the state before it out.
 
 4. **Error Handling**
    - Convert Drive errors to gRPC status codes

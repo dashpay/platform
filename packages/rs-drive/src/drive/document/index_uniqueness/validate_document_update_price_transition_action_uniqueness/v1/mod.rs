@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use crate::drive::Drive;
+use crate::fees::op::LowLevelDriveOperation;
 
 use crate::drive::document::index_uniqueness::internal::validate_uniqueness_of_data::{
     UniquenessOfDataRequestUpdateType, UniquenessOfDataRequestV1,
@@ -25,6 +26,7 @@ use dpp::version::PlatformVersion;
 impl Drive {
     /// Validate that a document update_price transition action would be unique in the state
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn validate_document_update_price_transition_action_uniqueness_v1(
         &self,
         contract: &DataContract,
@@ -32,6 +34,7 @@ impl Drive {
         document_update_price_transition: &DocumentUpdatePriceTransitionAction,
         owner_id: Identifier,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let request = UniquenessOfDataRequestV1 {
@@ -73,6 +76,11 @@ impl Drive {
                 changed_data_values: Cow::Owned(BTreeSet::from(["price".to_string()])),
             },
         };
-        self.validate_uniqueness_of_data(request.into(), transaction, platform_version)
+        self.validate_uniqueness_of_data_add_to_operations(
+            request.into(),
+            transaction,
+            drive_operations,
+            platform_version,
+        )
     }
 }

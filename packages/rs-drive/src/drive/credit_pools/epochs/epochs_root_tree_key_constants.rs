@@ -1,3 +1,11 @@
+/// Archive fee distribution pool. New root sum items must sort below 0x0100,
+/// the smallest two-byte epoch key. GroveDB returns non-tree items directly
+/// even with a subquery, so an interleaved key would shift positional storage
+/// fee reads. Reserve the 0x00 prefix for these items.
+pub const KEY_ARCHIVE_FEE_POOL: &[u8; 1] = &[0x00];
+/// Archive fee distribution pool key as a byte.
+pub const KEY_ARCHIVE_FEE_POOL_U8: u8 = 0x00;
+
 /// Storage fee pool key
 pub const KEY_STORAGE_FEE_POOL: &[u8; 1] = b"s";
 

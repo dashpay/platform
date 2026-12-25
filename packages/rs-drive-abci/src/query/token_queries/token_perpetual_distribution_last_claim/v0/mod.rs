@@ -63,11 +63,20 @@ impl<C> Platform<C> {
             GetTokenPerpetualDistributionLastClaimResponseV0 {
                 result: Some(
                     get_token_perpetual_distribution_last_claim_response_v0::Result::Proof(
-                        self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                            .map(|(_, proof)| proof)?,
+                        self.response_proof(
+                            platform_state,
+                            proof,
+                            GroveDBToUse::Current,
+                            platform_version,
+                        )
+                        .map(|(_, proof)| proof)?,
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else if let Some(ContractTokenInfo {
             contract_id,
@@ -146,7 +155,11 @@ impl<C> Platform<C> {
                         LastClaimInfo { paid_at },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let paid_at = self
@@ -165,7 +178,11 @@ impl<C> Platform<C> {
                         LastClaimInfo { paid_at },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

@@ -10,6 +10,13 @@ struct AccountDetailView: View {
     @Environment(\.scenePhase) private var scenePhase
     let wallet: PersistentWallet
     let account: PersistentAccount
+    @Query private var assetLocks: [PersistentAssetLock]
+
+    init(wallet: PersistentWallet, account: PersistentAccount) {
+        self.wallet = wallet
+        self.account = account
+        _assetLocks = Query(filter: PersistentAssetLock.predicate(walletId: wallet.walletId))
+    }
 
     /// Masternodes for the provider-key-address usage subtitle. Matched
     /// by base58 address (Rust-encoded owner/voting address ↔ the
@@ -43,43 +50,17 @@ struct AccountDetailView: View {
 
     /// The transaction sheet currently presented from the Transactions
     /// card (`nil` = none). Mirrors `TransactionListView`'s pattern.
-    @State private var selectedTransaction: PersistentTransaction?
+    @State private var selectedTransaction: WalletTransaction?
 
-    /// Distinct transactions this account participates in, as display
-    /// rows: the **union** of the TXO-derived set (every TXO's creating
-    /// tx + spending tx) and the payload-only `involvedTransactions`
-    /// join. Lives here rather than on the model because
-    /// `PersistentTransaction` is not account-scoped (a single tx can
-    /// produce outputs into multiple accounts), so the per-account set
-    /// is derived on demand.
-    ///
-    /// The TXO walk covers funded involvement (canonical path:
-    /// `coreAddresses.flatMap(\.txos)`); `involvedTransactions` adds the
-    /// payload-only special txs that produced no TXO here and are
-    /// therefore invisible to that walk. De-dup is by `txid` so a tx
-    /// that is both funded and payload-linked appears once.
-    ///
-    /// Sorted to match `TransactionListView`: unconfirmed (context 0)
-    /// first, then by `firstSeen` descending.
-    private var distinctTransactions: [PersistentTransaction] {
-        var seen: Set<Data> = []
-        var result: [PersistentTransaction] = []
-        func add(_ tx: PersistentTransaction) {
-            if seen.insert(tx.txid).inserted { result.append(tx) }
-        }
+    private var distinctTransactions: [WalletTransaction] {
+        var records = account.involvedTransactions
         for address in account.coreAddresses {
             for txo in address.txos {
-                if let tx = txo.transaction { add(tx) }
-                if let spending = txo.spendingTransaction { add(spending) }
+                if let tx = txo.transaction { records.append(tx) }
+                if let spending = txo.spendingTransaction { records.append(spending) }
             }
         }
-        for tx in account.involvedTransactions { add(tx) }
-        return result.sorted { lhs, rhs in
-            if (lhs.context == 0) != (rhs.context == 0) {
-                return lhs.context == 0
-            }
-            return lhs.firstSeen > rhs.firstSeen
-        }
+        return WalletTransaction.history(for: wallet.walletId, from: records)
     }
 
     private var distinctTransactionCount: Int {
@@ -154,7 +135,10 @@ struct AccountDetailView: View {
         .navigationTitle(account.accountTypeName)
         .navigationBarTitleDisplayMode(.large)
         .sheet(item: $selectedTransaction) { transaction in
-            TransactionDetailView(transaction: transaction)
+            TransactionDetailView(
+                transaction: transaction,
+                assetLockAmountDuffs: TransactionListView.lockAmounts(assetLocks)[transaction.record.txidHex]
+            )
         }
         .onAppear { appUIState.showWalletsSyncDetails = false }
         .onDisappear { clearRevealedKeys() }
@@ -447,6 +431,7 @@ struct AccountDetailView: View {
     @ViewBuilder
     private func transactionsCard() -> some View {
         let txs = distinctTransactions
+        let amounts = TransactionListView.lockAmounts(assetLocks)
         if account.accountType != 14, !txs.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 Label("Transactions (\(txs.count))", systemImage: "list.bullet.rectangle")
@@ -459,7 +444,7 @@ struct AccountDetailView: View {
                     Button {
                         selectedTransaction = tx
                     } label: {
-                        TransactionRowView(transaction: tx)
+                        TransactionRowView(transaction: tx, assetLockAmountDuffs: amounts[tx.record.txidHex])
                     }
                     .buttonStyle(.plain)
                     if idx < txs.count - 1 {

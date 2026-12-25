@@ -1,11 +1,13 @@
 //! Document put-to-platform operations
 
-use dash_sdk::dpp::document::{Document, DocumentV0Getters};
+use crate::wait_result::{with_wait_result, WaitEvidence};
+use dash_sdk::dpp::document::Document;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::{Identifier, UserFeeIncrease};
 use dash_sdk::platform::documents::transitions::{
     DocumentCreateTransitionBuilder, DocumentReplaceTransitionBuilder,
 };
+use dash_sdk::platform::transition::put_document::is_replacement;
 use dash_sdk::platform::IdentityPublicKey;
 use std::ffi::CStr;
 use std::os::raw::c_char;
@@ -95,7 +97,7 @@ pub unsafe extern "C" fn dash_sdk_document_put_to_platform(
         };
 
         // Use the new DocumentCreateTransitionBuilder or DocumentReplaceTransitionBuilder
-        let state_transition = if document.revision().unwrap_or(0) == 1 {
+        let state_transition = if !is_replacement(document) {
             // Create transition for new documents
             let mut builder = DocumentCreateTransitionBuilder::new(
                 data_contract.clone(),
@@ -195,6 +197,73 @@ pub unsafe extern "C" fn dash_sdk_document_put_to_platform_and_wait(
     put_settings: *const DashSDKPutSettings,
     state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
 ) -> DashSDKResult {
+    document_put_to_platform_and_wait(
+        sdk_handle,
+        document_handle,
+        data_contract_id,
+        document_type_name,
+        entropy,
+        identity_public_key_handle,
+        signer_handle,
+        token_payment_info,
+        put_settings,
+        state_transition_creation_options,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_document_put_to_platform_and_wait`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// # Safety
+/// - As for [`dash_sdk_document_put_to_platform_and_wait`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_document_put_to_platform_and_wait_with_wait_result(
+    sdk_handle: *mut SDKHandle,
+    document_handle: *const DocumentHandle,
+    data_contract_id: *const c_char,
+    document_type_name: *const c_char,
+    entropy: *const [u8; 32],
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    token_payment_info: *const DashSDKTokenPaymentInfo,
+    put_settings: *const DashSDKPutSettings,
+    state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        document_put_to_platform_and_wait(
+            sdk_handle,
+            document_handle,
+            data_contract_id,
+            document_type_name,
+            entropy,
+            identity_public_key_handle,
+            signer_handle,
+            token_payment_info,
+            put_settings,
+            state_transition_creation_options,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn document_put_to_platform_and_wait(
+    sdk_handle: *mut SDKHandle,
+    document_handle: *const DocumentHandle,
+    data_contract_id: *const c_char,
+    document_type_name: *const c_char,
+    entropy: *const [u8; 32],
+    identity_public_key_handle: *const crate::types::IdentityPublicKeyHandle,
+    signer_handle: *const SignerHandle,
+    token_payment_info: *const DashSDKTokenPaymentInfo,
+    put_settings: *const DashSDKPutSettings,
+    state_transition_creation_options: *const DashSDKStateTransitionCreationOptions,
+    evidence: &mut WaitEvidence,
+) -> DashSDKResult {
     // Validate required parameters
     if sdk_handle.is_null()
         || document_handle.is_null()
@@ -248,7 +317,7 @@ pub unsafe extern "C" fn dash_sdk_document_put_to_platform_and_wait(
         };
 
         // Use the new builder pattern and SDK methods
-        let confirmed_document = if document.revision().unwrap_or(1) == 1 {
+        let confirmed_document = if !is_replacement(document) {
             // Create transition for new documents
             let mut builder = DocumentCreateTransitionBuilder::new(
                 data_contract.clone(),
@@ -275,9 +344,10 @@ pub unsafe extern "C" fn dash_sdk_document_put_to_platform_and_wait(
 
             let result = wrapper
                 .sdk
-                .document_create(builder, identity_public_key, signer)
+                .document_create_with_wait_result(builder, identity_public_key, signer)
                 .await
                 .map_err(|e| FFIError::sdk_call_failed("Failed to create document and wait", e))?;
+            let result = evidence.keep(result);
 
             match result {
                 dash_sdk::platform::documents::transitions::DocumentCreateResult::Document(doc) => {
@@ -310,9 +380,10 @@ pub unsafe extern "C" fn dash_sdk_document_put_to_platform_and_wait(
 
             let result = wrapper
                 .sdk
-                .document_replace(builder, identity_public_key, signer)
+                .document_replace_with_wait_result(builder, identity_public_key, signer)
                 .await
                 .map_err(|e| FFIError::sdk_call_failed("Failed to replace document and wait", e))?;
+            let result = evidence.keep(result);
 
             match result {
                 dash_sdk::platform::documents::transitions::DocumentReplaceResult::Document(
@@ -342,7 +413,8 @@ mod tests {
     use crate::test_utils::test_utils::*;
     use crate::DashSDKErrorCode;
 
-    use dash_sdk::dpp::document::{Document, DocumentV0};
+    use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dash_sdk::dpp::document::{Document, DocumentV0, DocumentV0Getters, DocumentV0Setters};
     use dash_sdk::dpp::platform_value::Value;
     use dash_sdk::dpp::prelude::{Identifier, Revision};
 
@@ -376,6 +448,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         Box::new(document)
@@ -695,5 +768,68 @@ mod tests {
             let _ = Box::from_raw(signer_handle as *mut crate::signer::VTableSigner);
         }
         destroy_mock_sdk_handle(sdk_handle);
+    }
+
+    /// A document put at its first revision, or with none, is a create, which only its owner
+    /// signs. The mock SDK holds no nonce, so a put reading one first would fail with the mock's
+    /// error instead.
+    #[test]
+    fn should_refuse_to_put_a_first_revision_signed_by_another_identity() {
+        let contract = create_mock_data_contract();
+        let contract_id = CString::new(contract.id().to_string(Encoding::Base58)).unwrap();
+        let sdk_handle = create_mock_sdk_handle_with_current_contracts(vec![*contract]);
+        let first_revision = create_mock_document_with_revision(1);
+        let mut no_revision = first_revision.clone();
+        no_revision.set_revision(None);
+        let document_type_name = CString::new("testDoc").unwrap();
+        let entropy = create_valid_entropy();
+        let public_key = create_mock_identity_public_key();
+        let signer = create_mock_signer();
+        let other_identity = [9u8; 32];
+        assert_ne!(first_revision.owner_id(), Identifier::new(other_identity));
+        let creation_options = DashSDKStateTransitionCreationOptions {
+            allow_signing_with_any_security_level: false,
+            allow_signing_with_any_purpose: false,
+            batch_feature_version: 0,
+            method_feature_version: 0,
+            base_feature_version: 0,
+            contest_fund: 0,
+            signer_identity_id: other_identity.as_ptr(),
+        };
+
+        let mut messages = Vec::new();
+        for document in [&first_revision, &no_revision] {
+            for put in [
+                dash_sdk_document_put_to_platform,
+                dash_sdk_document_put_to_platform_and_wait,
+            ] {
+                unsafe {
+                    let result = put(
+                        sdk_handle,
+                        ptr::from_ref(document.as_ref()).cast(),
+                        contract_id.as_ptr(),
+                        document_type_name.as_ptr(),
+                        &entropy,
+                        ptr::from_ref(public_key.as_ref()).cast(),
+                        ptr::from_ref(signer.as_ref()).cast(),
+                        ptr::null(),
+                        ptr::null(),
+                        &creation_options,
+                    );
+                    assert!(!result.error.is_null());
+                    let message = CStr::from_ptr((*result.error).message);
+                    messages.push((document.revision(), message.to_string_lossy().into_owned()));
+                    crate::dash_sdk_error_free(result.error);
+                }
+            }
+        }
+        destroy_mock_sdk_handle(sdk_handle);
+
+        for (revision, message) in messages {
+            assert!(
+                message.contains("a create is signed by the document's owner"),
+                "revision {revision:?}: {message}"
+            );
+        }
     }
 }

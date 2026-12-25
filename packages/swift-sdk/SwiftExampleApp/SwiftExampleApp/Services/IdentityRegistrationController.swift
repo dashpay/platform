@@ -37,7 +37,8 @@ final class IdentityRegistrationController: ObservableObject {
         /// (the view only opens after a submit).
         case idle
         /// Step 1: pre-deriving + Keychain-persisting the identity
-        /// keys via `prePersistIdentityKeysForRegistration`. The
+        /// keys via `provisionNewIdentity` (a resume:
+        /// `prePersistIdentityKeysForRegistration`). The
         /// caller drives this transition before invoking `submit`.
         case preparingKeys
         /// Steps 2–4 inclusive: the FFI registration call is in
@@ -114,6 +115,14 @@ final class IdentityRegistrationController: ObservableObject {
             case .inFlight, .completed, .unconfirmed:
                 return false
             }
+        }
+
+        /// The failure that keeps an operation resuming `resuming` (`nil`
+        /// for a fresh registration) from starting on this slot, `nil` when
+        /// no failure does.
+        func holdAgainst(resuming: AssetLockBuiltOutPoint?) -> PaymentFailure? {
+            guard case .failed(let failure) = self, !permitsSubmit(resuming: resuming) else { return nil }
+            return failure
         }
     }
 
@@ -200,7 +209,8 @@ final class IdentityRegistrationController: ObservableObject {
 
     /// Transition to `.preparingKeys`. Called by the caller before
     /// `submit` while it pre-derives the identity public keys via
-    /// `prePersistIdentityKeysForRegistration`.
+    /// `provisionNewIdentity` (a resume:
+    /// `prePersistIdentityKeysForRegistration`).
     func enterPreparingKeys() {
         phase = .preparingKeys
     }

@@ -71,7 +71,7 @@ use dpp::state_transition::proof_result::StateTransitionProofResult;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 use crate::{Error, Sdk};
@@ -537,6 +537,255 @@ impl ModerateContractUser for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<ModeratedUserStatus, Error> {
+        self.moderate_contract_user_with_wait_result(
+            sdk,
+            contract_id,
+            action,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn delete_contract_document<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        document_type_name: String,
+        document_id: Identifier,
+        reason: ContractModerationReason,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<Option<ContractDocumentRemoval>, Error> {
+        self.delete_contract_document_with_wait_result(
+            sdk,
+            contract_id,
+            document_type_name,
+            document_id,
+            reason,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn delete_settled_contract_document<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        document_type_name: String,
+        document_id: Identifier,
+        reason: ContractModerationReason,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<(Identifier, GroupActionStatus), Error> {
+        self.delete_settled_contract_document_with_wait_result(
+            sdk,
+            contract_id,
+            document_type_name,
+            document_id,
+            reason,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    async fn approve_contract_team_action<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        action_id: Identifier,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<GroupActionStatus, Error> {
+        self.approve_contract_team_action_with_wait_result(
+            sdk,
+            contract_id,
+            action_id,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn restore_contract_document<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract: &DataContract,
+        document_type_name: String,
+        document: &Document,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<ContractDocumentRemoval, Error> {
+        self.restore_contract_document_with_wait_result(
+            sdk,
+            contract,
+            document_type_name,
+            document,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn change_contract_document_fields<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        document_type_name: String,
+        document_id: Identifier,
+        fields: BTreeMap<String, Value>,
+        reason: ContractModerationReason,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<Document, Error> {
+        self.change_contract_document_fields_with_wait_result(
+            sdk,
+            contract_id,
+            document_type_name,
+            document_id,
+            fields,
+            reason,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
+
+/// The [`ModerateContractUser`] writes that return what they return with what their wait
+/// established. The ban, unban, suspend, unsuspend, warn and clear forms build one
+/// [`ContractUserModerationAction`] for
+/// [`ModerateContractUser::moderate_contract_user`]: their twin is
+/// [`Self::moderate_contract_user_with_wait_result`] with that action.
+#[async_trait::async_trait]
+pub trait ModerateContractUserWithWaitResult: ModerateContractUser {
+    /// [`ModerateContractUser::moderate_contract_user`] that returns what it returns with the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    async fn moderate_contract_user_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        action: ContractUserModerationAction,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<ModeratedUserStatus>, Error>;
+
+    /// [`ModerateContractUser::delete_contract_document`] that returns what it returns with the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn delete_contract_document_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        document_type_name: String,
+        document_id: Identifier,
+        reason: ContractModerationReason,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Option<ContractDocumentRemoval>>, Error>;
+
+    /// [`ModerateContractUser::delete_settled_contract_document`] that returns what it returns with
+    /// the guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn delete_settled_contract_document_with_wait_result<
+        S: Signer<IdentityPublicKey> + Send,
+    >(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        document_type_name: String,
+        document_id: Identifier,
+        reason: ContractModerationReason,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(Identifier, GroupActionStatus)>, Error>;
+
+    /// [`ModerateContractUser::approve_contract_team_action`] that returns what it returns with the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    async fn approve_contract_team_action_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        action_id: Identifier,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<GroupActionStatus>, Error>;
+
+    /// [`ModerateContractUser::restore_contract_document`] that returns what it returns with the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn restore_contract_document_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract: &DataContract,
+        document_type_name: String,
+        document: &Document,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<ContractDocumentRemoval>, Error>;
+
+    /// [`ModerateContractUser::change_contract_document_fields`] that returns what it returns with
+    /// the guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    #[allow(clippy::too_many_arguments)]
+    async fn change_contract_document_fields_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        document_type_name: String,
+        document_id: Identifier,
+        fields: BTreeMap<String, Value>,
+        reason: ContractModerationReason,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<Document>, Error>;
+}
+
+#[async_trait::async_trait]
+impl ModerateContractUserWithWaitResult for Identity {
+    async fn moderate_contract_user_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        action: ContractUserModerationAction,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<ModeratedUserStatus>, Error> {
         // A document deletion or restore is proved by its removal record, not by a status,
         // and a team action's proposal or approval by the signer's approval of the action.
         // Refused before the nonce is taken: sent from here it would execute, be paid for, and
@@ -570,7 +819,8 @@ impl ModerateContractUser for Identity {
         .await
     }
 
-    async fn delete_contract_document<S: Signer<IdentityPublicKey> + Send>(
+    #[allow(clippy::too_many_arguments)]
+    async fn delete_contract_document_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
         &self,
         sdk: &Sdk,
         contract_id: Identifier,
@@ -580,8 +830,8 @@ impl ModerateContractUser for Identity {
         signing_key_to_use: Option<&IdentityPublicKey>,
         signer: S,
         settings: Option<PutSettings>,
-    ) -> Result<Option<ContractDocumentRemoval>, Error> {
-        let VerifiedDocumentDeletion(removal) = broadcast_moderation(
+    ) -> Result<TypedWaitResult<Option<ContractDocumentRemoval>>, Error> {
+        let waited = broadcast_moderation(
             self,
             sdk,
             contract_id,
@@ -595,10 +845,13 @@ impl ModerateContractUser for Identity {
             settings,
         )
         .await?;
-        Ok(removal)
+        Ok(waited.map(|VerifiedDocumentDeletion(removal)| removal))
     }
 
-    async fn delete_settled_contract_document<S: Signer<IdentityPublicKey> + Send>(
+    #[allow(clippy::too_many_arguments)]
+    async fn delete_settled_contract_document_with_wait_result<
+        S: Signer<IdentityPublicKey> + Send,
+    >(
         &self,
         sdk: &Sdk,
         contract_id: Identifier,
@@ -608,8 +861,8 @@ impl ModerateContractUser for Identity {
         signing_key_to_use: Option<&IdentityPublicKey>,
         signer: S,
         settings: Option<PutSettings>,
-    ) -> Result<(Identifier, GroupActionStatus), Error> {
-        let VerifiedTeamActionSignature(action_id, status) = broadcast_moderation(
+    ) -> Result<TypedWaitResult<(Identifier, GroupActionStatus)>, Error> {
+        let waited = broadcast_moderation(
             self,
             sdk,
             contract_id,
@@ -623,10 +876,10 @@ impl ModerateContractUser for Identity {
             settings,
         )
         .await?;
-        Ok((action_id, status))
+        Ok(waited.map(|VerifiedTeamActionSignature(action_id, status)| (action_id, status)))
     }
 
-    async fn approve_contract_team_action<S: Signer<IdentityPublicKey> + Send>(
+    async fn approve_contract_team_action_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
         &self,
         sdk: &Sdk,
         contract_id: Identifier,
@@ -634,8 +887,8 @@ impl ModerateContractUser for Identity {
         signing_key_to_use: Option<&IdentityPublicKey>,
         signer: S,
         settings: Option<PutSettings>,
-    ) -> Result<GroupActionStatus, Error> {
-        let VerifiedTeamActionSignature(approved_action_id, status) = broadcast_moderation(
+    ) -> Result<TypedWaitResult<GroupActionStatus>, Error> {
+        let waited = broadcast_moderation(
             self,
             sdk,
             contract_id,
@@ -645,19 +898,22 @@ impl ModerateContractUser for Identity {
             settings,
         )
         .await?;
-        // The verifier reads the action id out of the transition, so this holds whenever the
-        // proof verified; checked so a verifier that answered for another action is not
-        // taken for this one.
-        if approved_action_id != action_id {
-            return Err(Error::Generic(format!(
-                "the proof of the approval of team action {action_id} shows team action \
-                 {approved_action_id}"
-            )));
-        }
-        Ok(status)
+        waited.try_map(|VerifiedTeamActionSignature(approved_action_id, status)| {
+            // The verifier reads the action id out of the transition, so this holds whenever
+            // the proof verified; checked so a verifier that answered for another action is
+            // not taken for this one.
+            if approved_action_id != action_id {
+                return Err(Error::Generic(format!(
+                    "the proof of the approval of team action {action_id} shows team action \
+                     {approved_action_id}"
+                )));
+            }
+            Ok(status)
+        })
     }
 
-    async fn restore_contract_document<S: Signer<IdentityPublicKey> + Send>(
+    #[allow(clippy::too_many_arguments)]
+    async fn restore_contract_document_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
         &self,
         sdk: &Sdk,
         contract: &DataContract,
@@ -666,7 +922,7 @@ impl ModerateContractUser for Identity {
         signing_key_to_use: Option<&IdentityPublicKey>,
         signer: S,
         settings: Option<PutSettings>,
-    ) -> Result<ContractDocumentRemoval, Error> {
+    ) -> Result<TypedWaitResult<ContractDocumentRemoval>, Error> {
         let document_type = contract
             .document_type_for_name(&document_type_name)
             .map_err(dpp::ProtocolError::from)?;
@@ -682,7 +938,7 @@ impl ModerateContractUser for Identity {
         if let Some(provider) = sdk.context_provider() {
             provider.register_data_contract(Arc::new(contract.clone()));
         }
-        let VerifiedDocumentRemoval(removal) = broadcast_moderation(
+        let waited = broadcast_moderation(
             self,
             sdk,
             contract.id(),
@@ -695,10 +951,13 @@ impl ModerateContractUser for Identity {
             settings,
         )
         .await?;
-        Ok(removal)
+        Ok(waited.map(|VerifiedDocumentRemoval(removal)| removal))
     }
 
-    async fn change_contract_document_fields<S: Signer<IdentityPublicKey> + Send>(
+    #[allow(clippy::too_many_arguments)]
+    async fn change_contract_document_fields_with_wait_result<
+        S: Signer<IdentityPublicKey> + Send,
+    >(
         &self,
         sdk: &Sdk,
         contract_id: Identifier,
@@ -709,8 +968,8 @@ impl ModerateContractUser for Identity {
         signing_key_to_use: Option<&IdentityPublicKey>,
         signer: S,
         settings: Option<PutSettings>,
-    ) -> Result<Document, Error> {
-        let VerifiedChangedDocument(document) = broadcast_moderation(
+    ) -> Result<TypedWaitResult<Document>, Error> {
+        let waited = broadcast_moderation(
             self,
             sdk,
             contract_id,
@@ -734,7 +993,7 @@ impl ModerateContractUser for Identity {
             settings,
         )
         .await?;
-        Ok(document)
+        Ok(waited.map(|VerifiedChangedDocument(document)| document))
     }
 }
 
@@ -770,7 +1029,7 @@ pub(super) async fn ensure_provider_resolves_contract(
 
 /// Signs `action` for `contract_id` with an identity's CRITICAL authentication key, broadcasts
 /// it and waits for the state it affected: what every moderation of the trait does, whatever
-/// its proof shows.
+/// its proof shows. The value comes back with what the wait established.
 async fn broadcast_moderation<S: Signer<IdentityPublicKey> + Send, R>(
     identity: &Identity,
     sdk: &Sdk,
@@ -779,7 +1038,7 @@ async fn broadcast_moderation<S: Signer<IdentityPublicKey> + Send, R>(
     signing_key_to_use: Option<&IdentityPublicKey>,
     signer: S,
     settings: Option<PutSettings>,
-) -> Result<R, Error>
+) -> Result<TypedWaitResult<R>, Error>
 where
     R: TryFrom<StateTransitionProofResult> + Send,
 {
@@ -837,7 +1096,7 @@ where
         .await?;
 
     state_transition
-        .broadcast_and_wait_for_affected_state(sdk, settings)
+        .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
         .await
 }
 

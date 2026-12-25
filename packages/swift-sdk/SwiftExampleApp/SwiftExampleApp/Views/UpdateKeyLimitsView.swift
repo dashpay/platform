@@ -325,7 +325,7 @@ struct UpdateKeyLimitsView: View {
         case .refused(let message): return .refused(message)
         }
         do {
-            let signer = KeychainSigner(modelContainer: modelContext.container)
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
             let preview = try await wallet.previewIdentityKeyLimitsUpdate(
                 identityId: identity.identityId,
                 keyId: publicKey.id,
@@ -427,7 +427,7 @@ struct UpdateKeyLimitsView: View {
         submitConsensusCode = nil
 
         do {
-            let signer = KeychainSigner(modelContainer: modelContext.container)
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
             try await wallet.updateIdentityKeyLimits(asReviewed: reviewed, signer: signer)
             _ = signer  // keepalive: see KeychainSigner lifetime contract.
         } catch {
