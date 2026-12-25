@@ -11,7 +11,6 @@
 //! Both generations of the loop count so. It is inert before protocol version 17: the limit is
 //! `None` there, and nothing is counted or collected.
 
-use crate::abci::block_seed::seeds_reach_blocks;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
@@ -40,10 +39,9 @@ pub(in crate::execution) struct RandomDraws {
 /// before protocol version 17, where no document type draws a value.
 ///
 /// It is none at all when the next block could not carry the seed the values are drawn from:
-/// this build does not pass seeds on ([`seeds_reach_blocks`]), the block runs under the
-/// Tenderdash consensus parameters of a version without seeds, as the block switching to
-/// protocol version 17 does, or it hands the chain over to another quorum, and the one that
-/// would have to make its seed is no longer there to.
+/// the block runs under the Tenderdash consensus parameters of a version without seeds, as the
+/// block switching to protocol version 17 does, or it hands the chain over to another quorum,
+/// and the one that would have to make its seed is no longer there to.
 pub(super) fn random_draw_work_limit(
     block_platform_state: &PlatformState,
     platform_version: &PlatformVersion,
@@ -64,7 +62,7 @@ pub(super) fn random_draw_work_limit(
     let hands_over = block_platform_state
         .next_validator_set_quorum_hash()
         .is_some_and(|next| next != block_platform_state.current_validator_set_quorum_hash());
-    let can_be_drawn = seeds_reach_blocks() && carries_seeds && !hands_over;
+    let can_be_drawn = carries_seeds && !hands_over;
     Ok(Some(if can_be_drawn { limit } else { 0 }))
 }
 

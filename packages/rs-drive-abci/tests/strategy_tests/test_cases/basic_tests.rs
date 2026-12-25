@@ -225,6 +225,7 @@ mod tests {
             .expect("expected to recreate state");
 
         let ResponseInfo {
+            last_block_seed_required: _,
             data: _,
             version: _,
             app_version: _,
@@ -373,6 +374,7 @@ mod tests {
             .expect("expected to recreate state");
 
         let ResponseInfo {
+            last_block_seed_required: _,
             data: _,
             version: _,
             app_version: _,
@@ -530,6 +532,7 @@ mod tests {
             .expect("expected to recreate state");
 
         let ResponseInfo {
+            last_block_seed_required: _,
             data: _,
             version: _,
             app_version: _,

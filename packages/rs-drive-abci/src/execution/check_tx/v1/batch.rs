@@ -47,7 +47,7 @@ impl<C: CoreRPCLike> Platform<C> {
         let (mut result, decoded) = self.decode_for_check_tx(raw_tx, level, platform_version)?;
         let errors = match decoded {
             Ok(transition) if eligible(&transition, platform_version) => {
-                let mut errors = self.check_legacy_batch(
+                let errors = self.check_legacy_batch(
                     &transition,
                     raw_tx,
                     &mut result,
@@ -55,12 +55,7 @@ impl<C: CoreRPCLike> Platform<C> {
                     platform_version,
                 )?;
                 if errors.is_empty() {
-                    let reduction = self.priority_reduction_of(&transition, platform_version)?;
-                    if reduction.is_valid() {
-                        result.priority -= reduction.into_data()?;
-                    } else {
-                        errors = reduction.errors;
-                    }
+                    result.priority -= self.priority_reduction_of(&transition, platform_version)?;
                 }
                 errors
             }

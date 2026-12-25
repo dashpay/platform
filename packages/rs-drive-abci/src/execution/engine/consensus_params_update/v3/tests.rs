@@ -516,3 +516,34 @@ fn should_install_the_consensus_version_of_every_protocol_version_from_16() {
         }
     }
 }
+
+/// From consensus version 3 the chain keeps every value of its own: block seeds need the new
+/// version alone.
+#[test]
+fn should_send_only_the_version_when_block_seeds_activate() {
+    let platform = platform();
+    let version = PlatformVersion::get(16).unwrap();
+    let next = PlatformVersion::get(17).unwrap();
+    let tx = platform.drive.grove.start_transaction();
+    let mut record = complete_consensus_params(5);
+    platform
+        .store_consensus_params(&record, &tx, version)
+        .unwrap();
+    let mut context = block_execution_context(platform.state.load().as_ref().clone());
+    let update = platform
+        .consensus_params_update(version, &mut context, &tx, next)
+        .unwrap()
+        .expect("an update");
+    let new_version = VersionParams {
+        consensus_version: 4,
+    };
+    assert_eq!(
+        update,
+        ConsensusParams {
+            version: Some(new_version),
+            ..Default::default()
+        }
+    );
+    record.version = Some(new_version);
+    assert_eq!(context.consensus_params_record(), Some(&record));
+}

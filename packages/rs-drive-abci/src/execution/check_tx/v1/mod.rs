@@ -206,10 +206,11 @@ impl<C: CoreRPCLike> Platform<C> {
         let admitted = verifier.admitted_keys(id, version);
         let auth = CheckTxAuthorization::new(split, admitted, level, platform_version);
         let increase = st.user_fee_increase();
-        let accepted = |mut result: CheckTxResult, priority_reduction: i64| {
+        let accepted = |mut result: CheckTxResult| {
             result.unique_identifiers = st.unique_identifiers();
-            result.priority = priority_of(increase, split.transaction_len()) - priority_reduction;
-            ConsensusValidationResult::new_with_data(result)
+            result.priority = priority_of(increase, split.transaction_len())
+                - self.priority_reduction_of(st, platform_version)?;
+            Ok(ConsensusValidationResult::new_with_data(result))
         };
         // Both admission paths finish with the same signed bundles, proof permits
         // and nonce lifetime. Only ordinary transitions have a single event to bill.
@@ -253,7 +254,7 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             let Some(event) = event.into_data()? else {
                 // Asset lock rechecks have no execution event or new fee estimate.
-                return Ok(accepted(result, 0));
+                return accepted(result);
             };
             let fees = self.validate_fees_of_event(
                 &event.event,
@@ -298,15 +299,6 @@ impl<C: CoreRPCLike> Platform<C> {
             }
             Some((event, estimate))
         };
-        // A refusal here must not cost a proof check
-        let priority_reduction = self.priority_reduction_of(st, platform_version)?;
-        if !priority_reduction.is_valid() {
-            return Ok(ConsensusValidationResult::new_with_data_and_errors(
-                result,
-                priority_reduction.errors,
-            ));
-        }
-        let priority_reduction = priority_reduction.into_data()?;
         let (keys, pending) = auth.into_parts();
         if split
             .slots
@@ -368,7 +360,7 @@ impl<C: CoreRPCLike> Platform<C> {
         if matches!(level, CheckTxLevel::FirstTimeCheck) {
             verifier.admit_split(id, keys, version);
         }
-        Ok(accepted(result, priority_reduction))
+        accepted(result)
     }
 
     /// First-time checks reach this point after all signatures and unpaid checks.

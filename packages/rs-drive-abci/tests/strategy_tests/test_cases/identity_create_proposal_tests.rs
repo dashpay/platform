@@ -160,6 +160,7 @@ mod tests {
         let platform_state = outcome.abci_app.platform.state.load();
         let protocol_version = PlatformVersion::latest().protocol_version as u64;
         RequestProcessProposal {
+            last_block_seed: vec![],
             witnesses: vec![],
             witnesses_omitted: false,
             witness_part_set_header: None,

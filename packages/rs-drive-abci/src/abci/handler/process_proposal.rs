@@ -1,7 +1,4 @@
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
-use crate::abci::block_seed::{
-    last_block_seed_of_process_proposal, set_seed_required_of_process_proposal,
-};
 use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -66,7 +63,12 @@ fn prepared_proposal_difference(
         return Some("validator set quorum hash");
     }
 
-    if last_block_seed_of_process_proposal(request) != proposer_results.last_block_seed {
+    if request.last_block_seed.as_slice()
+        != proposer_results
+            .last_block_seed
+            .as_ref()
+            .map_or(&[][..], |seed| &seed[..])
+    {
         return Some("last block seed");
     }
 
@@ -205,7 +207,7 @@ where
                     if let Some(difference) = prepared_proposal_difference(info, cached, &request) {
                         tracing::debug!(difference, "discarding mismatched cached proposal");
                     } else {
-                        let mut response = proto::ResponseProcessProposal {
+                        let response = proto::ResponseProcessProposal {
                             status: proto::response_process_proposal::ProposalStatus::Accept.into(),
                             app_hash: cached.response.app_hash.clone(),
                             tx_results: cached.response.tx_results.clone(),
@@ -215,8 +217,8 @@ where
                                 .clone(),
                             validator_set_update: cached.response.validator_set_update.clone(),
                             events: Vec::new(),
+                            seed_required: cached.response.seed_required,
                         };
-                        set_seed_required_of_process_proposal(&mut response, cached.seed_required);
                         if hash.is_none() {
                             context.block_state_info_mut().set_block_hash(Some(
                                 request.hash.as_slice().try_into().map_err(|_| {
@@ -443,15 +445,15 @@ where
         })
         .collect::<Result<_, _>>()?;
 
-    let mut response = proto::ResponseProcessProposal {
+    let response = proto::ResponseProcessProposal {
         app_hash: app_hash.to_vec(),
         tx_results,
         status: proto::response_process_proposal::ProposalStatus::Accept.into(),
         validator_set_update,
         consensus_param_updates,
         events: Vec::new(),
+        seed_required,
     };
-    set_seed_required_of_process_proposal(&mut response, seed_required);
 
     // Cache accepted sidecar verdicts. A validator re-executes a block
     // without a sidecar on a repeat request unless it prepared the block.
@@ -459,7 +461,7 @@ where
         && platform_state
             .split_form_active_at_height(block_execution_context.block_state_info().height())?
     {
-        let last_block_seed = last_block_seed_of_process_proposal(&request);
+        let last_block_seed = request.last_block_seed.as_slice().try_into().ok();
         let mut witnesses = request.witnesses.into_iter();
         block_execution_context.set_proposer_results(Some(ProposerResults {
             #[cfg(any(test, feature = "mocks"))]
@@ -486,9 +488,9 @@ where
                 consensus_param_updates: response.consensus_param_updates.clone(),
                 core_chain_lock_update: request.core_chain_lock_update,
                 validator_set_update: response.validator_set_update.clone(),
+                seed_required,
             },
             last_block_seed,
-            seed_required,
         }));
     }
     app.block_execution_context()

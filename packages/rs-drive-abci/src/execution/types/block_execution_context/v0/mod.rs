@@ -37,8 +37,6 @@ pub struct ProposerResults {
     pub witness_part_set_header: Option<PartSetHeader>,
     /// The seed of the last block the prepared block carries.
     pub last_block_seed: Option<[u8; 96]>,
-    /// Whether the block after the prepared one has to carry its seed.
-    pub seed_required: bool,
 }
 
 /// V0 of the Block execution context

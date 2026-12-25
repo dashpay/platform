@@ -1,5 +1,4 @@
 use crate::abci::app::PlatformApplication;
-use crate::abci::block_seed::set_last_block_seed_required_of_info;
 use crate::abci::AbciError;
 use crate::error::Error;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -69,19 +68,19 @@ where
 
     let desired_protocol_version = DESIRED_PLATFORM_VERSION.protocol_version;
 
-    let mut response = proto::ResponseInfo {
-        data: "".to_string(),
-        app_version: desired_protocol_version as u64,
-        last_block_height,
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        last_block_app_hash: platform_state_app_hash.to_vec(),
-    };
     // Before the first block there is no state to read
     let last_block_seed_required = platform_state.last_committed_block_info().is_some()
         && app
             .platform()
             .has_pending_random_requests(None, platform_state.current_platform_version()?)?;
-    set_last_block_seed_required_of_info(&mut response, last_block_seed_required);
+    let response = proto::ResponseInfo {
+        data: "".to_string(),
+        app_version: desired_protocol_version as u64,
+        last_block_height,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        last_block_app_hash: platform_state_app_hash.to_vec(),
+        last_block_seed_required,
+    };
 
     tracing::debug!(
         desired_protocol_version,

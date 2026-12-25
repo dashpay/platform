@@ -123,14 +123,25 @@ fn should_keep_the_legacy_init_chain_response_without_a_record() {
 
 #[test]
 fn should_store_the_effective_init_chain_snapshot_in_the_genesis_transaction() {
-    for cv in [None, Some(0), Some(1), Some(2), Some(3)] {
+    // Each protocol version keeps a complete genesis of the consensus version it selects
+    for (protocol_version, cv) in [
+        (16, None),
+        (16, Some(2)),
+        (16, Some(3)),
+        (17, None),
+        (17, Some(0)),
+        (17, Some(1)),
+        (17, Some(2)),
+        (17, Some(4)),
+    ] {
         let platform = platform();
-        let version = PlatformVersion::latest();
+        let version = PlatformVersion::get(protocol_version).unwrap();
+        let complete = cv == Some(i32::from(version.consensus.tenderdash_consensus_version));
         let mut request = static_init_chain_request(&platform.config, version.protocol_version);
         request.initial_core_height = 1;
         let mut params = complete_consensus_params(100);
         params.version = cv.map(|consensus_version| VersionParams { consensus_version });
-        let expected = if cv == Some(3) {
+        let expected = if complete {
             params.clone()
         } else {
             params.block.as_mut().unwrap().max_witness_bytes = 0;
@@ -142,7 +153,7 @@ fn should_store_the_effective_init_chain_snapshot_in_the_genesis_transaction() {
         let response = platform.init_chain(request, &tx).unwrap();
         assert_eq!(
             response.consensus_params,
-            (cv != Some(3)).then_some(expected.clone())
+            (!complete).then_some(expected.clone())
         );
         assert_eq!(
             platform.fetch_consensus_params(Some(&tx), version).unwrap(),
@@ -221,16 +232,16 @@ fn should_refuse_incomplete_active_genesis_without_substituting_compiled_paramet
 }
 
 #[test]
-fn should_refuse_cv4_activation_with_a_legacy_genesis() {
+fn should_refuse_an_unknown_consensus_version_with_a_legacy_genesis() {
     let platform = platform();
     let tx = platform.drive.grove.start_transaction();
     let mut version = TEST_PLATFORM_V8;
-    version.consensus.tenderdash_consensus_version = 4;
+    version.consensus.tenderdash_consensus_version = 5;
     let request = static_init_chain_request(&platform.config, version.protocol_version);
     assert!(matches!(
         platform.init_chain_v1(request, &tx, &version),
         Err(Error::Execution(ExecutionError::InvalidConsensusActivationParams(reason)))
-            if reason.contains("consensus version 4")
+            if reason.contains("consensus version 5")
     ));
     assert_eq!(
         platform

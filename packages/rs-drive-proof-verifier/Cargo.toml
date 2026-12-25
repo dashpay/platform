@@ -34,7 +34,9 @@ dash-context-provider = { path = "../rs-context-provider", features = [
 bincode = { workspace = true, features = ["serde"] }
 platform-serialization-derive = { path = "../rs-platform-serialization-derive", optional = true }
 platform-serialization = { path = "../rs-platform-serialization" }
-tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", tag = "v3.0.0-dev.1", features = [
+# Not to be merged like this: the branch of dashpay/rs-tenderdash-abci#255, which has the block
+# seed fields. It has to become a release tag first, as do the other two uses of the repository.
+tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", branch = "feat/block-seed", features = [
   "crypto",
 ], default-features = false }
 tracing = { version = "0.1.41" }

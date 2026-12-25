@@ -8036,7 +8036,7 @@ dependencies = [
 [[package]]
 name = "tenderdash-abci"
 version = "3.0.0-dev.1"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v3.0.0-dev.1#314fd64f594d54e84c7908696acea301c313d252"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed#c3e09e065b460d5ec1a861f41d8d629bbc69e5c9"
 dependencies = [
  "bytes",
  "futures",
@@ -8057,7 +8057,7 @@ dependencies = [
 [[package]]
 name = "tenderdash-proto"
 version = "3.0.0-dev.1"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v3.0.0-dev.1#314fd64f594d54e84c7908696acea301c313d252"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed#c3e09e065b460d5ec1a861f41d8d629bbc69e5c9"
 dependencies = [
  "bytes",
  "chrono",
@@ -8077,7 +8077,7 @@ dependencies = [
 [[package]]
 name = "tenderdash-proto-compiler"
 version = "3.0.0-dev.1"
-source = "git+https://github.com/dashpay/rs-tenderdash-abci?tag=v3.0.0-dev.1#314fd64f594d54e84c7908696acea301c313d252"
+source = "git+https://github.com/dashpay/rs-tenderdash-abci?branch=feat%2Fblock-seed#c3e09e065b460d5ec1a861f41d8d629bbc69e5c9"
 dependencies = [
  "fs_extra",
  "prost-build",

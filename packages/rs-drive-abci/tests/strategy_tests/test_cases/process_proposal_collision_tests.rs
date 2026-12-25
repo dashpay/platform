@@ -105,6 +105,7 @@ mod tests {
         let proposer = outcome.proposers[proposer_index].pro_tx_hash();
 
         RequestProcessProposal {
+            last_block_seed: vec![],
             witnesses: vec![],
             witnesses_omitted: false,
             witness_part_set_header: None,
@@ -147,6 +148,7 @@ mod tests {
         let proposer = outcome.proposers[proposer_index].pro_tx_hash();
 
         RequestPrepareProposal {
+            last_block_seed: vec![],
             witnesses: vec![],
             max_witness_bytes: 0,
             max_tx_bytes: MAX_TX_BYTES_PER_BLOCK,
@@ -191,6 +193,7 @@ mod tests {
             .collect();
 
         RequestProcessProposal {
+            last_block_seed: vec![],
             witnesses: vec![],
             witnesses_omitted: false,
             witness_part_set_header: None,

@@ -65,6 +65,7 @@ mod tests {
         let proposer = outcome.proposers[round as usize].pro_tx_hash();
 
         RequestProcessProposal {
+            last_block_seed: vec![],
             witnesses: vec![],
             witnesses_omitted: false,
             witness_part_set_header: None,
@@ -111,6 +112,7 @@ mod tests {
             height: proposal.height,
             round: proposal.round,
             block: Some(Block {
+                last_block_seed: None,
                 witness_part_set_header: None,
                 header: Some(Header {
                     version: proposal.version,

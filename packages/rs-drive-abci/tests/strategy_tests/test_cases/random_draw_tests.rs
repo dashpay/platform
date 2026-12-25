@@ -9,6 +9,7 @@ mod tests {
     use crate::strategy::{
         ChainExecutionOutcome, CoreHeightIncrease, NetworkStrategy, UpgradingInfo,
     };
+    use crate::test_cases::vote_extension_round_tests::tests::finalize_request;
     use dpp::block::block_info::BlockInfo;
     use dpp::block::epoch::Epoch;
     use dpp::dashcore::hashes::Hash;
@@ -44,9 +45,6 @@ mod tests {
     use dpp::version::PlatformVersion;
     use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
     use drive::query::DriveDocumentQuery;
-    use drive_abci::abci::block_seed::stand_in::{
-        set_last_block_seed, set_seeds_reach_blocks, take_seed_required,
-    };
     use drive_abci::config::{ExecutionConfig, PlatformConfig, PlatformTestConfig};
     use drive_abci::mimic::{stand_in_seed, MimicExecuteBlockOptions, MimicExecuteBlockOutcome};
     use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
@@ -59,11 +57,10 @@ mod tests {
     use strategy_tests::{IdentityInsertInfo, StartAddresses, StartIdentities, Strategy};
     use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
     use tenderdash_abci::proto::abci::{
-        RequestCheckTx, RequestInfo, RequestPrepareProposal, RequestProcessProposal,
-        ResponseProcessProposal,
+        RequestInfo, RequestPrepareProposal, RequestProcessProposal, ResponseProcessProposal,
     };
     use tenderdash_abci::proto::google::protobuf::Timestamp;
-    use tenderdash_abci::proto::types::PartSetHeader;
+    use tenderdash_abci::proto::types::{BlockSeed, PartSetHeader};
     use tenderdash_abci::proto::version::Consensus;
     use tenderdash_abci::Application;
 
@@ -379,8 +376,12 @@ mod tests {
     }
 
     /// The block after `outcome` as another validator proposes it at `round`, without
-    /// transactions.
-    fn next_block(outcome: &ChainExecutionOutcome, round: i32) -> RequestProcessProposal {
+    /// transactions, carrying `seed`.
+    fn next_block(
+        outcome: &ChainExecutionOutcome,
+        round: i32,
+        seed: Option<[u8; 96]>,
+    ) -> RequestProcessProposal {
         let state = outcome.abci_app.platform.state.load();
         let time_ms = outcome.end_time_ms + BLOCK_SPACING_MS;
         let version = PlatformVersion::latest().protocol_version as u64;
@@ -412,6 +413,7 @@ mod tests {
             witnesses: vec![],
             witnesses_omitted: false,
             witness_part_set_header: None,
+            last_block_seed: seed.map(|seed| seed.to_vec()).unwrap_or_default(),
         }
     }
 
@@ -432,6 +434,7 @@ mod tests {
             quorum_hash: block.quorum_hash.clone(),
             witnesses: vec![],
             max_witness_bytes: 0,
+            last_block_seed: block.last_block_seed.clone(),
         }
     }
 
@@ -469,14 +472,12 @@ mod tests {
             "the last block asks for random values: pick another chain seed"
         );
 
-        take_seed_required();
-        app.info(info()).expect("the handshake reports");
-        assert_eq!(take_seed_required(), Some(true));
+        let handshake = app.info(info()).expect("the handshake reports");
+        assert!(handshake.last_block_seed_required);
 
         let seed = stand_in_seed(height);
         let process = |round: i32, seed: Option<[u8; 96]>| -> ResponseProcessProposal {
-            set_last_block_seed(height + 1, seed);
-            app.process_proposal(next_block(&outcome, round))
+            app.process_proposal(next_block(&outcome, round, seed))
                 .expect("a proposal is judged")
         };
         let accepted =
@@ -485,7 +486,7 @@ mod tests {
         assert!(!accepted(&process(0, None)), "the seed is missing");
         let first = process(1, Some(seed));
         assert!(accepted(&first));
-        assert_eq!(take_seed_required(), Some(false));
+        assert!(!first.seed_required);
         // A round that failed leaves nothing behind for the next one
         assert!(!accepted(&process(2, None)));
         let second = process(3, Some(seed));
@@ -498,23 +499,80 @@ mod tests {
 
         // The proposer reaches the validator's state, and answers its own block from its result
         // only when that block carries the seed it prepared with
-        set_last_block_seed(height + 1, None);
-        app.prepare_proposal(preparing(&next_block(&outcome, 5)))
+        app.prepare_proposal(preparing(&next_block(&outcome, 5, None)))
             .expect_err("a block cannot be prepared without the seed");
-        set_last_block_seed(height + 1, Some(seed));
         let prepared = app
-            .prepare_proposal(preparing(&next_block(&outcome, 6)))
+            .prepare_proposal(preparing(&next_block(&outcome, 6, Some(seed))))
             .expect("the block is prepared");
         assert_eq!(prepared.app_hash, first.app_hash);
         let own = process(6, Some(seed));
         assert!(accepted(&own));
         assert_eq!(own.app_hash, first.app_hash);
-        app.prepare_proposal(preparing(&next_block(&outcome, 7)))
+        app.prepare_proposal(preparing(&next_block(&outcome, 7, Some(seed))))
             .expect("the block is prepared");
         let with_another_seed = process(7, Some([9; 96]));
         assert!(accepted(&with_another_seed));
         assert_eq!(with_another_seed.app_hash, other.app_hash);
-        set_last_block_seed(height + 1, None);
+    }
+
+    /// The drawing block is finalized after a later round's proposal was refused, which drops its
+    /// execution: it is executed again, with the seed the block carries.
+    #[tokio::test]
+    async fn should_draw_again_when_finalizing_a_block_whose_execution_was_lost() {
+        let config = config();
+        let mut platform = platform(&config);
+        let outcome = run_chain_for_strategy(
+            &mut platform,
+            11,
+            strategy(false),
+            config,
+            17,
+            &mut None,
+            &mut None,
+        )
+        .await;
+        let app = &outcome.abci_app;
+        let height = app.platform.state.load().last_committed_block_height();
+        assert_eq!(
+            heights_creating_cards(&outcome).last(),
+            Some(&height),
+            "the last block asks for random values: pick another chain seed"
+        );
+
+        let drawing = next_block(&outcome, 0, Some(stand_in_seed(height)));
+        let accepted = app
+            .process_proposal(drawing.clone())
+            .expect("a proposal is judged");
+        assert_eq!(accepted.status, ProposalStatus::Accept as i32);
+        let refused = app
+            .process_proposal(next_block(&outcome, 1, None))
+            .expect("a proposal is judged");
+        assert_eq!(refused.status, ProposalStatus::Reject as i32);
+        assert!(app.block_execution_context.read().unwrap().is_none());
+
+        let finalize = |signature: [u8; 96]| {
+            let mut request = finalize_request(&drawing, accepted.app_hash.clone());
+            request
+                .block
+                .as_mut()
+                .expect("the request has a block")
+                .last_block_seed = Some(BlockSeed {
+                height: height as i64,
+                signature: signature.to_vec(),
+            });
+            app.finalize_block(request)
+        };
+        finalize([9; 96]).expect_err("another seed draws other values");
+        assert!(app.info(info()).unwrap().last_block_seed_required);
+        finalize(stand_in_seed(height)).expect("the block is finalized");
+
+        let state = app.platform.state.load();
+        assert_eq!(state.last_committed_block_height(), height + 1);
+        assert_eq!(
+            state.last_committed_block_app_hash().map(Vec::from),
+            Some(accepted.app_hash)
+        );
+        assert!(!app.info(info()).unwrap().last_block_seed_required);
     }
 
     /// A round of the drawing block that updated the contract of the drawn documents, and
@@ -603,11 +661,10 @@ mod tests {
         .serialize_to_bytes()
         .expect("expected to serialize the transition");
 
-        set_last_block_seed(height + 1, Some(stand_in_seed(height)));
         let process = |round: i32, txs: Vec<Vec<u8>>| {
             let block = RequestProcessProposal {
                 txs,
-                ..next_block(&outcome, round)
+                ..next_block(&outcome, round, Some(stand_in_seed(height)))
             };
             let response = app.process_proposal(block).expect("a proposal is judged");
             assert_eq!(response.status, ProposalStatus::Accept as i32);
@@ -619,7 +676,6 @@ mod tests {
         assert_ne!(with_the_update, without);
         assert_eq!(process(2, vec![]), without);
         assert_eq!(process(3, vec![update]), with_the_update);
-        set_last_block_seed(height + 1, None);
     }
 
     /// A block carrying a seed nothing waits for is refused.
@@ -634,17 +690,15 @@ mod tests {
         let app = &outcome.abci_app;
         let height = app.platform.state.load().last_committed_block_height();
 
-        take_seed_required();
-        app.info(info()).expect("the handshake reports");
-        assert_eq!(take_seed_required(), Some(false));
+        let handshake = app.info(info()).expect("the handshake reports");
+        assert!(!handshake.last_block_seed_required);
 
         for (round, seed, status) in [
             (0, Some(stand_in_seed(height)), ProposalStatus::Reject),
             (1, None, ProposalStatus::Accept),
         ] {
-            set_last_block_seed(height + 1, seed);
             let response = app
-                .process_proposal(next_block(&outcome, round))
+                .process_proposal(next_block(&outcome, round, seed))
                 .expect("a proposal is judged");
             assert_eq!(response.status, status as i32, "round {round}");
         }
@@ -744,18 +798,16 @@ mod tests {
             "the last block asks for random values: pick another chain seed"
         );
 
-        set_last_block_seed(height + 1, None);
         let without_the_seed = app
-            .process_proposal(next_block(&outcome, 0))
+            .process_proposal(next_block(&outcome, 0, None))
             .expect("the draw refuses the block before its events run");
         assert_eq!(
             without_the_seed.status,
             ProposalStatus::Reject as i32,
             "the seed is missing"
         );
-        set_last_block_seed(height + 1, Some(stand_in_seed(height)));
         let failure = app
-            .process_proposal(next_block(&outcome, 1))
+            .process_proposal(next_block(&outcome, 1, Some(stand_in_seed(height))))
             .expect_err("the events of the version fail");
         assert!(
             failure
@@ -764,7 +816,6 @@ mod tests {
             "{}",
             failure.error
         );
-        set_last_block_seed(height + 1, None);
     }
 
     /// With blocks three seconds apart, the genesis block at the start of epoch 0, and epochs
@@ -973,9 +1024,10 @@ mod tests {
 
         let activation = run_block(&outcome, 1, 2, vec![register, create.clone()]);
         assert_eq!(activation.app_version, 17);
-        // Selecting the consensus version whose blocks carry seeds is left to the change that
-        // connects their fields (`abci::block_seed`)
-        assert_eq!(activation.consensus_param_updates, None);
+        let update = activation
+            .consensus_param_updates
+            .expect("the activation changes the parameters");
+        assert_eq!(update.version.map(|v| v.consensus_version), Some(4));
         assert_eq!(
             activation.state_transaction_results.len(),
             1,
@@ -1007,8 +1059,9 @@ mod tests {
         run_block(&outcome, 1, 2, vec![register]);
 
         let app = &outcome.abci_app;
-        let height = app.platform.state.load().last_committed_block_height();
-        let split_proposal = async |blocks_after_end: u64, mut create: StateTransition| {
+        let split_proposal = async |blocks_after_end: u64,
+                                    mut create: StateTransition,
+                                    seed: Option<[u8; 96]>| {
             create
                 .sign_external_split(
                     key,
@@ -1034,127 +1087,34 @@ mod tests {
                     seconds: (time_ms / 1000) as i64,
                     nanos: ((time_ms % 1000) * 1_000_000) as i32,
                 }),
-                ..next_block(&outcome, 0)
+                ..next_block(&outcome, 0, seed)
             }
         };
         let process = |proposal: &RequestProcessProposal| {
-            take_seed_required();
             let response = app
                 .process_proposal(proposal.clone())
                 .expect("a proposal is judged");
             assert_eq!(response.status, ProposalStatus::Accept as i32);
             assert_eq!(response.tx_results[0].code, 0);
-            assert_eq!(
-                take_seed_required(),
-                Some(true),
+            assert!(
+                response.seed_required,
                 "the block asks for a seed, the first time and when asked again"
             );
             response
         };
 
-        let first_request = split_proposal(2, create.clone()).await;
+        let first_request = split_proposal(2, create.clone(), None).await;
         assert_eq!(process(&first_request), process(&first_request));
         // The mimic takes an open transaction for the one of the genesis block
         app.block_execution_context.write().unwrap().take();
         app.transaction.write().unwrap().take();
         run_block(&outcome, 2, 2, vec![create]);
 
-        let drawing = split_proposal(3, card_creation(&outcome, &contract, 3).await).await;
-        set_last_block_seed(height + 2, Some([7; 96]));
+        let create = card_creation(&outcome, &contract, 3).await;
+        let drawing = split_proposal(3, create.clone(), Some([7; 96])).await;
         let drawn = process(&drawing);
         assert_eq!(process(&drawing), drawn);
-        set_last_block_seed(height + 2, Some([9; 96]));
-        assert_ne!(process(&drawing).app_hash, drawn.app_hash);
-        set_last_block_seed(height + 2, None);
-    }
-
-    /// Has this thread behave as a build without the seed fields until it is dropped.
-    struct WithoutSeeds;
-
-    impl WithoutSeeds {
-        fn new() -> Self {
-            set_seeds_reach_blocks(false);
-            WithoutSeeds
-        }
-    }
-
-    impl Drop for WithoutSeeds {
-        fn drop(&mut self) {
-            set_seeds_reach_blocks(true);
-        }
-    }
-
-    /// A build whose blocks get no seeds takes the contract with a random property and none of
-    /// its documents: check tx refuses the create, a proposer leaves it out, a validator refuses
-    /// a block with it, and the chain goes on.
-    async fn assert_takes_no_random_create(outcome: &ChainExecutionOutcome<'_>, epoch: u16) {
-        let (_, register, create) = card_transitions(outcome).await;
-        let app = &outcome.abci_app;
-        let mut time_of_block = 0;
-        let mut block = |transitions| {
-            time_of_block += 1;
-            run_block(outcome, time_of_block, epoch, transitions)
-        };
-        let registration = block(vec![register, create.clone()]);
-        assert_eq!(registration.app_version, 17);
-        assert_eq!(registration.state_transaction_results.len(), 1);
-        for _ in 0..2 {
-            let proposal = block(vec![create.clone()]);
-            assert_eq!(proposal.state_transaction_results.len(), 0);
-            assert!(!proposal.seed_required);
-        }
-
-        let transaction = create.serialize_to_bytes().expect("expected bytes");
-        let checked = app
-            .check_tx(RequestCheckTx {
-                tx: transaction.clone(),
-                r#type: 0,
-                ..Default::default()
-            })
-            .expect("check tx answers");
-        assert_ne!(checked.code, 0, "check tx refuses the create");
-
-        // The block passes without the create alone
-        let time_ms = outcome.end_time_ms + 4 * BLOCK_SPACING_MS;
-        for (round, txs, status) in [
-            (0, vec![], ProposalStatus::Accept),
-            (1, vec![transaction], ProposalStatus::Reject),
-        ] {
-            let proposal = RequestProcessProposal {
-                txs,
-                time: Some(Timestamp {
-                    seconds: (time_ms / 1000) as i64,
-                    nanos: ((time_ms % 1000) * 1_000_000) as i32,
-                }),
-                ..next_block(outcome, round)
-            };
-            let response = app
-                .process_proposal(proposal)
-                .expect("a proposal is judged");
-            assert_eq!(response.status, status as i32, "round {round}");
-        }
-        block(vec![]);
-    }
-
-    #[tokio::test]
-    async fn should_take_no_random_create_after_the_activation_without_seeds() {
-        let _without_seeds = WithoutSeeds::new();
-        let mut platform = platform_at_16();
-        let outcome = chain_before_activation(&mut platform).await;
-        assert_takes_no_random_create(&outcome, 2).await;
-    }
-
-    #[tokio::test]
-    async fn should_take_no_random_create_on_a_chain_born_at_17_without_seeds() {
-        let _without_seeds = WithoutSeeds::new();
-        let mut platform = platform(&config());
-        let mut quiet = strategy(false);
-        quiet.strategy.operations.clear();
-        quiet.strategy.start_contracts.clear();
-        quiet.validator_quorum_count = 1;
-        let config = platform.config.clone();
-        let outcome =
-            run_chain_for_strategy(&mut platform, 5, quiet, config, 21, &mut None, &mut None).await;
-        assert_takes_no_random_create(&outcome, 0).await;
+        let other = split_proposal(3, create, Some([9; 96])).await;
+        assert_ne!(process(&other).app_hash, drawn.app_hash);
     }
 }

@@ -1,3 +1,4 @@
+use crate::version::consensus_versions::ConsensusVersions;
 use crate::version::dpp_versions::dpp_contract_versions::v9::CONTRACT_VERSIONS_V9;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v13::DRIVE_ABCI_METHOD_VERSIONS_V13;
@@ -72,15 +73,12 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    one. It may ask for none when the next block could not carry its seed: under the Tenderdash
 ///    consensus parameters of an earlier version, as the block that switches to this one runs,
 ///    and when it hands the chain over to another quorum. For the latter the next quorum is
-///    decided before
-///    the state transitions (`block_start.decide_validator_set_rotation` 0) and announced as
-///    decided at the end of the block (`block_end.validator_set_update` 3), the decision being
-///    that of `validator_set_update` 2.
+///    decided before the state transitions (`block_start.decide_validator_set_rotation` 0) and
+///    announced as decided at the end of the block (`block_end.validator_set_update` 3), the
+///    decision being that of `validator_set_update` 2.
 ///
-///    Blocks carry seeds from Tenderdash consensus version 4. This version must select it
-///    together with the ABCI fields that pass them on, which `tenderdash-abci` does not have
-///    yet: until then no build takes a create with a random value (`abci/block_seed.rs`), and
-///    the consensus parameters stay protocol version 16's.
+///    Blocks carry seeds from Tenderdash consensus version 4, which this version selects. The
+///    other consensus parameters stay protocol version 16's, or the chain's own.
 pub const PLATFORM_V17: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_17,
     dpp: DPPVersion {
@@ -93,6 +91,10 @@ pub const PLATFORM_V17: PlatformVersion = PlatformVersion {
         ..PLATFORM_V16.drive_abci
     },
     fee_version: FEE_VERSION6, // changed: a create of a document drawing a value at random prepays the draw and the seed (note 1)
+    consensus: ConsensusVersions {
+        tenderdash_consensus_version: 4, // changed: a block carries the seed of the block before it (note 2)
+        ..PLATFORM_V16.consensus
+    },
     system_limits: SYSTEM_LIMITS_V7, // changed: max_random_draw_work_per_block and max_random_draw_work_per_document bound the random draws a document and a block ask for (notes 1 and 2)
     ..PLATFORM_V16
 };

@@ -1,5 +1,4 @@
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
-use crate::abci::block_seed::set_seed_required_of_prepare_proposal;
 use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -359,7 +358,7 @@ where
             }),
     );
 
-    let mut response = proto::ResponsePrepareProposal {
+    let response = proto::ResponsePrepareProposal {
         tx_results,
         app_hash: app_hash.to_vec(),
         tx_records,
@@ -376,8 +375,8 @@ where
             platform_version,
         )?,
         app_version: platform_version.protocol_version as u64,
+        seed_required,
     };
-    set_seed_required_of_prepare_proposal(&mut response, seed_required);
 
     block_execution_context.set_proposer_results(Some(ProposerResults {
         #[cfg(any(test, feature = "mocks"))]
@@ -388,7 +387,6 @@ where
         proposed_app_version,
         validator_set_quorum_hash,
         last_block_seed,
-        seed_required,
     }));
 
     app.block_execution_context()

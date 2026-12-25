@@ -241,14 +241,8 @@ where
 
         // If we are here then state transition pre-validation succeeded
 
-        let reduction = self.priority_reduction_of(&state_transition, platform_version)?;
-        if !reduction.is_valid() {
-            return Ok(ValidationResult::new_with_data_and_errors(
-                check_tx_result,
-                reduction.errors,
-            ));
-        }
-        check_tx_result.priority -= reduction.into_data()?;
+        check_tx_result.priority -=
+            self.priority_reduction_of(&state_transition, platform_version)?;
 
         // We should run the execution event in dry run (estimated fees)
         // to see if we would have enough fees for the transition

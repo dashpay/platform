@@ -26,10 +26,12 @@ impl<C> Platform<C> {
         let current = &original.consensus;
         let next = &platform_version.consensus;
         let version = i32::from(next.tenderdash_consensus_version);
+        // From version 3 the block header commits to every parameter
         let full = ConsensusVersion::ConsensusVersion3 as i32;
+        let latest = ConsensusVersion::ConsensusVersion4 as i32;
         if (!next.segregated_witness_active
             && (current.segregated_witness_active || version >= full))
-            || (next.segregated_witness_active && version != full)
+            || (next.segregated_witness_active && !(full..=latest).contains(&version))
         {
             return Err(ExecutionError::CorruptedCodeExecution(
                 "inconsistent consensus version and segregated witness activation",

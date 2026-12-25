@@ -9,7 +9,7 @@
 //! round's proposal, without Tenderdash processing it again, and it must be finalized as that
 //! block.
 #[cfg(test)]
-mod tests {
+pub(in crate::test_cases) mod tests {
     use crate::execution::run_chain_for_strategy;
     use crate::strategy::{ChainExecutionOutcome, NetworkStrategy};
     use dpp::block::block_info::BlockInfo;
@@ -148,6 +148,7 @@ mod tests {
         let proposer = outcome.proposers[round as usize].pro_tx_hash();
 
         RequestProcessProposal {
+            last_block_seed: vec![],
             witnesses: vec![],
             witnesses_omitted: false,
             witness_part_set_header: None,
@@ -194,7 +195,7 @@ mod tests {
     /// The request Tenderdash finalizes `proposal` with once it is committed in its own round,
     /// with `app_hash` in the block header. The commit carries no withdrawal signatures, so the
     /// block must not have any withdrawal transactions to sign.
-    fn finalize_request(
+    pub(in crate::test_cases) fn finalize_request(
         proposal: &RequestProcessProposal,
         app_hash: Vec<u8>,
     ) -> RequestFinalizeBlock {
@@ -210,6 +211,7 @@ mod tests {
             height: proposal.height,
             round: proposal.round,
             block: Some(Block {
+                last_block_seed: None,
                 witness_part_set_header: None,
                 header: Some(Header {
                     version: proposal.version,
@@ -661,7 +663,10 @@ mod tests {
             .unwrap();
         assert_eq!(prepared.app_version, u64::from(version.protocol_version));
         let expected = prepared.consensus_param_updates.unwrap();
-        assert_eq!(expected.version.unwrap().consensus_version, 3);
+        assert_eq!(
+            expected.version.unwrap().consensus_version,
+            i32::from(version.consensus.tenderdash_consensus_version)
+        );
         assert_eq!(
             app.block_execution_context
                 .read()

@@ -1,6 +1,5 @@
 use super::process_proposal::execute_proposal;
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
-use crate::abci::block_seed::copy_last_block_seed_of_finalized_block;
 use crate::abci::AbciError;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -100,7 +99,7 @@ fn process_proposal_request(
         .as_ref()
         .ok_or_else(|| AbciError::BadRequest("finalize block is missing commit".to_string()))?;
 
-    let mut process_proposal = proto::RequestProcessProposal {
+    Ok(proto::RequestProcessProposal {
         witnesses: vec![],
         // A finalized block never comes with a sidecar. Legacy signatures are
         // in the transaction itself and still go through the legacy processor.
@@ -124,9 +123,12 @@ fn process_proposal_request(
         proposed_app_version: header.proposed_app_version,
         version: header.version,
         quorum_hash: commit.quorum_hash.clone(),
-    };
-    copy_last_block_seed_of_finalized_block(request, &mut process_proposal);
-    Ok(process_proposal)
+        last_block_seed: block
+            .last_block_seed
+            .as_ref()
+            .map(|seed| seed.signature.clone())
+            .unwrap_or_default(),
+    })
 }
 
 pub fn finalize_block<'a, A, C>(
@@ -429,7 +431,7 @@ mod tests {
     use tenderdash_abci::proto::abci::CommitInfo;
     use tenderdash_abci::proto::google::protobuf::Timestamp;
     use tenderdash_abci::proto::types::{
-        Block, BlockId, Data, EvidenceList, Header, PartSetHeader,
+        Block, BlockId, BlockSeed, Data, EvidenceList, Header, PartSetHeader,
     };
     use tenderdash_abci::proto::version::Consensus;
     use tracing_subscriber::layer::SubscriberExt;
@@ -539,6 +541,7 @@ mod tests {
             height: height as i64,
             round: 0,
             block: Some(Block {
+                last_block_seed: None,
                 witness_part_set_header: None,
                 header: Some(Header {
                     version: Some(Consensus { block: 0, app: 1 }),
@@ -636,17 +639,23 @@ mod tests {
     }
 
     #[test]
-    fn should_forward_the_sidecar_header_but_omit_witnesses_on_reexecution() {
+    fn should_forward_the_sidecar_header_and_the_seed_but_omit_witnesses_on_reexecution() {
         let mut request = finalize_block_request("chain".into(), [1; 32], 2, 1000);
         let header = PartSetHeader {
             total: 1,
             hash: vec![42; 32],
         };
-        request.block.as_mut().unwrap().witness_part_set_header = Some(header.clone());
+        let block = request.block.as_mut().unwrap();
+        block.witness_part_set_header = Some(header.clone());
+        block.last_block_seed = Some(BlockSeed {
+            height: 1,
+            signature: vec![7; 96],
+        });
         let replay = process_proposal_request(&request).unwrap();
         assert!(replay.witnesses_omitted);
         assert!(replay.witnesses.is_empty());
         assert_eq!(replay.witness_part_set_header, Some(header));
+        assert_eq!(replay.last_block_seed, vec![7; 96]);
     }
 
     /// Runs a block through `finalize_block` on `app`, committing it into `platform` for real.

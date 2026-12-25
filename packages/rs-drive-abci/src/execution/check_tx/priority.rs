@@ -1,12 +1,9 @@
 //! The mempool priority check tx gives a transaction, in either of its forms.
 
-use crate::abci::block_seed::seeds_reach_blocks;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
-use dpp::consensus::basic::UnsupportedFeatureError;
 use dpp::prelude::UserFeeIncrease;
 use dpp::state_transition::StateTransition;
-use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
 
 /// Scale factor applied to `user_fee_increase / transaction length` when computing mempool
@@ -35,34 +32,24 @@ pub(super) fn priority_of(user_fee_increase: UserFeeIncrease, length: usize) -> 
 
 impl<C> Platform<C> {
     /// What to take from the priority of `state_transition` for the random values it asks for:
-    /// nothing if it asks for none, as every one before protocol version 17. A build whose blocks
-    /// get no seeds refuses one that asks: no block of it ever takes the transition
-    /// ([`seeds_reach_blocks`]), which would wait in the mempool for good.
+    /// nothing if it asks for none, as every one before protocol version 17.
     pub(super) fn priority_reduction_of(
         &self,
         state_transition: &StateTransition,
         platform_version: &PlatformVersion,
-    ) -> Result<ConsensusValidationResult<i64>, Error> {
+    ) -> Result<i64, Error> {
         if platform_version
             .system_limits
             .max_random_draw_work_per_block
             .is_none()
         {
-            return Ok(ConsensusValidationResult::new_with_data(0));
+            return Ok(0);
         }
         let draws = self.random_draws_of(state_transition, None, platform_version)?;
         Ok(if draws.work == 0 {
-            ConsensusValidationResult::new_with_data(0)
-        } else if seeds_reach_blocks() {
-            ConsensusValidationResult::new_with_data(PRIORITY_REDUCTION_OF_RANDOM_DRAWS)
+            0
         } else {
-            ConsensusValidationResult::new_with_error(
-                UnsupportedFeatureError::new(
-                    "documents with values drawn at random".to_owned(),
-                    platform_version.protocol_version,
-                )
-                .into(),
-            )
+            PRIORITY_REDUCTION_OF_RANDOM_DRAWS
         })
     }
 }
