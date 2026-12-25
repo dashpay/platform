@@ -1136,16 +1136,7 @@ struct AccountDetailView: View {
 
     private func copyDerived(_ value: String, copyKey: String, sensitive: Bool) {
         if sensitive {
-            // Private key material: keep it local-only (no Universal
-            // Clipboard sync to other devices) and expire it from the
-            // pasteboard after 60 s, as `CoreAddressDetailView` does.
-            UIPasteboard.general.setItems(
-                [["public.utf8-plain-text": value]],
-                options: [
-                    .localOnly: true,
-                    .expirationDate: Date().addingTimeInterval(60),
-                ]
-            )
+            UIPasteboard.general.setSecret(value)
         } else {
             UIPasteboard.general.string = value
         }
