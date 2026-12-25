@@ -12,7 +12,8 @@ use crate::{
         Funding::{AssetLock, UnbroadcastAssetLock},
         Requirement,
     },
-    submit::{submit_expecting_refusal, RefusalStage},
+    submit::{submit_expecting_refusal, Refusal, RefusalStage},
+    wait,
 };
 use anyhow::{bail, ensure, Context, Result};
 use dash_sdk::platform::{
@@ -63,9 +64,13 @@ use dpp::{
 use rand::{rngs::StdRng, SeedableRng};
 use std::{
     collections::BTreeMap,
+    future::Future,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+const LATER_BALANCE_TIMEOUT: Duration = Duration::from_secs(240);
+const THREE_LOCK_TIMEOUT: Duration = Duration::from_secs(420);
 
 pub fn cases() -> Vec<Case> {
     vec![
@@ -168,6 +173,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             requires: &[Requirement::Faucet, Requirement::MinProtocol(15)],
             core_blocks: 3,
+            timeout: THREE_LOCK_TIMEOUT + LATER_BALANCE_TIMEOUT,
             funding: &[AssetLock(595_000), AssetLock(228_000), AssetLock(1_000_000)],
             fixtures: &[Fixture::SharedDocumentsContract],
             steps: &["refuse while drained", "accept after top-up"],
@@ -192,6 +198,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             requires: &[Requirement::Faucet],
             core_blocks: 3,
+            timeout: THREE_LOCK_TIMEOUT,
             funding: &[
                 AssetLock(1_000_000),
                 AssetLock(1_000_000),
@@ -386,6 +393,17 @@ async fn underfunded(ctx: Arc<CaseContext>) -> Result<()> {
     refuse_create(&ctx, lock, 10530).await
 }
 
+// The compressed BLS12-381 G2 generator decodes as a signature, so Drive
+// must check it against the quorum key for the lock.
+const WRONG_LOCK_SIGNATURE: [u8; 96] = [
+    0x93, 0xe0, 0x2b, 0x60, 0x52, 0x71, 0x9f, 0x60, 0x7d, 0xac, 0xd3, 0xa0, 0x88, 0x27, 0x4f, 0x65,
+    0x59, 0x6b, 0xd0, 0xd0, 0x99, 0x20, 0xb6, 0x1a, 0xb5, 0xda, 0x61, 0xbb, 0xdc, 0x7f, 0x50, 0x49,
+    0x33, 0x4c, 0xf1, 0x12, 0x13, 0x94, 0x5d, 0x57, 0xe5, 0xac, 0x7d, 0x05, 0x5d, 0x04, 0x2b, 0x7e,
+    0x02, 0x4a, 0xa2, 0xb2, 0xf0, 0x8f, 0x0a, 0x91, 0x26, 0x08, 0x05, 0x27, 0x2d, 0xc5, 0x10, 0x51,
+    0xc6, 0xe4, 0x7a, 0xd4, 0xfa, 0x40, 0x3b, 0x02, 0xb4, 0x51, 0x0b, 0x64, 0x7a, 0xe3, 0xd1, 0x77,
+    0x0b, 0xac, 0x03, 0x26, 0xa8, 0x05, 0xbb, 0xef, 0xd4, 0x80, 0x56, 0xc8, 0xc1, 0x21, 0xbd, 0xb8,
+];
+
 async fn invalid_lock(ctx: &CaseContext) -> Result<Lock> {
     let (transaction, one_time_key) = ctx.unbroadcast_asset_lock(1_000_000).await?;
     let instant_lock = InstantLock {
@@ -395,7 +413,7 @@ async fn invalid_lock(ctx: &CaseContext) -> Result<Lock> {
             .iter()
             .map(|input| input.previous_output)
             .collect(),
-        signature: [1; 96].into(),
+        signature: WRONG_LOCK_SIGNATURE.into(),
         ..Default::default()
     };
     Ok(Lock {
@@ -483,10 +501,11 @@ async fn overdraw(ctx: Arc<CaseContext>) -> Result<()> {
     let sender = ctx.new_identity(1_000_000).await?;
     let recipient = ctx.new_identity(1_000_000).await?;
     let id = sender.identity.id();
+    let balance = sender.identity.balance();
     let transition = IdentityCreditTransferTransition::try_from_identity(
         &sender.identity,
         recipient.identity.id(),
-        sender.identity.balance() + 1,
+        balance + 1,
         0,
         sender.signer,
         Some(&sender.keys[3].0),
@@ -495,20 +514,52 @@ async fn overdraw(ctx: Arc<CaseContext>) -> Result<()> {
         None,
     )
     .await?;
-    let refused = submit_expecting_refusal(&ctx, &transition, RefusalStage::PaidExecution).await?;
+    let refused = submit_expecting_refusal(&ctx, &transition, RefusalStage::Admission).await?;
+    check_overdraw(&refused, id, balance)
+}
+
+fn check_overdraw(refused: &Refusal, id: Identifier, balance: u64) -> Result<()> {
     refused.expect_code(40210)?;
     ensure!(
-        matches!(&refused.cause, ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e)) if e.identity_id() == &id),
-        "Unexpected node-reported sender for {id}: {:?}",
+        matches!(
+            &refused.cause,
+            ConsensusError::StateError(StateError::IdentityInsufficientBalanceError(e))
+                if e.identity_id() == &id && e.balance() == balance
+        ),
+        "Expected node-reported sender {id} with {balance} credits, got {:?}",
         refused.cause
     );
     Ok(())
 }
 
+async fn later_balance<F, Fut>(height: u64, mut read: F) -> Result<u64>
+where
+    F: FnMut() -> Fut + Send,
+    Fut: Future<Output = Result<Option<(u64, u64)>>> + Send,
+{
+    // An admission refusal produces no block. A quiet network can take three
+    // minutes to commit its next empty block.
+    wait::until(
+        "balance above the pre-broadcast height",
+        LATER_BALANCE_TIMEOUT,
+        Duration::from_secs(2),
+        || {
+            let response = read();
+            async move {
+                Ok(response
+                    .await?
+                    .filter(|(_, h)| *h > height)
+                    .map(|(balance, _)| balance))
+            }
+        },
+    )
+    .await
+}
+
 async fn drained(ctx: Arc<CaseContext>) -> Result<()> {
     let contract = ctx.shared_documents_contract().await?;
     let sdk = &ctx.e2e().sdk;
-    // Registration leaves about 112,000–114,000 duffs, too little for the large document.
+    // Registration leaves too little for CheckTx's fee estimate of the large document.
     let owner = ctx
         .new_identity_with(IdentityOptions {
             funding_duffs: if ctx.e2e().facts.protocol_version >= 16 {
@@ -531,22 +582,14 @@ async fn drained(ctx: Arc<CaseContext>) -> Result<()> {
     let transition =
         documents::create_transition(&ctx, &contract, "niceDocument", &owner, properties(100))
             .await?;
-    let (before, height) = ctx
-        .eventually("starting balance", || async {
-            let (identity, meta) = Identity::fetch_with_metadata(sdk, id, None).await?;
-            Ok(identity.map(|i| (i.balance(), meta.height)))
-        })
-        .await?;
+    let read = || async {
+        let (identity, meta) = Identity::fetch_with_metadata(sdk, id, None).await?;
+        Ok(identity.map(|i| (i.balance(), meta.height)))
+    };
+    let (before, height) = ctx.eventually("starting balance", read).await?;
     let refused = submit_expecting_refusal(&ctx, &transition, RefusalStage::Admission).await?;
     refused.expect_code(40210)?;
-    let after = ctx
-        .eventually("balance above the pre-broadcast height", || async {
-            let (identity, meta) = Identity::fetch_with_metadata(sdk, id, None).await?;
-            Ok(identity
-                .filter(|_| meta.height > height)
-                .map(|i| i.balance()))
-        })
-        .await?;
+    let after = later_balance(height, read).await?;
     ensure!(
         before == after,
         "Refused document changed the balance from {before} to {after} credits"
@@ -684,4 +727,55 @@ async fn masternode_identities(ctx: Arc<CaseContext>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::{
+        bls::{BlsError, SecretKey, Signature},
+        consensus::state::identity::IdentityInsufficientBalanceError,
+    };
+    use tokio::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn should_wait_for_a_later_balance_on_a_quiet_network() {
+        let start = Instant::now();
+        let balance = later_balance(42, || async {
+            let observation = if start.elapsed() < Duration::from_secs(180) {
+                (100, 42)
+            } else {
+                (99, 43)
+            };
+            Ok(Some(observation))
+        })
+        .await
+        .unwrap();
+        assert_eq!(balance, 99);
+    }
+
+    #[test]
+    fn should_supply_a_decodable_but_wrong_instant_lock_signature() {
+        let signature = Signature::from_compressed(&WRONG_LOCK_SIGNATURE)
+            .expect("Drive must be able to decode the signature before checking the quorum");
+        let key = SecretKey::random(StdRng::seed_from_u64(42));
+        assert!(matches!(
+            signature.verify(&key.public_key(), [0; 32]),
+            Err(BlsError::InvalidSignature)
+        ));
+    }
+
+    #[test]
+    fn should_match_the_overdrawn_senders_id_and_balance() {
+        let sender = Identifier::from([1; 32]);
+        let refused = Refusal {
+            stage: RefusalStage::Admission,
+            code: 40210,
+            cause: IdentityInsufficientBalanceError::new(sender, 100, 101).into(),
+            proved: false,
+        };
+        check_overdraw(&refused, sender, 100).unwrap();
+        assert!(check_overdraw(&refused, Identifier::from([2; 32]), 100).is_err());
+        assert!(check_overdraw(&refused, sender, 99).is_err());
+    }
 }

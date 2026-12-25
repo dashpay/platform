@@ -595,25 +595,32 @@ fn should_price_shared_fixtures_once_and_charge_no_fee_for_readers() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn should_allow_all_sequential_smoke_lock_waits_before_the_case_timeout() {
+async fn should_allow_all_sequential_lock_waits_before_the_case_timeout() {
     for seconds in [10, 60, 150] {
         let mut ctx = offline(15);
         Arc::get_mut(&mut ctx).unwrap().facts.core_block_seconds = seconds;
         let mut planned = Vec::new();
         for mut case in cases::all()
             .into_iter()
-            .filter(|c| c.tier == Tier::Smoke && c.requires.contains(&Requirement::Faucet))
+            .filter(|c| c.requires.contains(&Requirement::Faucet))
         {
             case.steps = &[];
             case.run = |ctx| {
                 Box::pin(async move {
-                    // Either document case may be first to fund the shared fixture.
+                    // Any case using the shared fixture may have to fund it first.
                     let locks = funding_schedule(&[&ctx.case])
                         .into_iter()
                         .filter(|s| matches!(s.kind, Funding::AssetLock(_)))
                         .count();
                     let limit = LockLimits::new(ctx.e2e().facts.core_block_seconds).overall;
-                    sleep(limit * locks as u32 + SECOND).await;
+                    // The drained identity uses one of two funding alternatives and
+                    // also waits for a new Platform block after the admission refusal.
+                    let budget = if ctx.case.legacy.contains(&"Identity#10") {
+                        limit * (locks as u32 - 1) + SECOND * 240
+                    } else {
+                        limit * locks as u32
+                    };
+                    sleep(budget + SECOND).await;
                     Ok(())
                 })
             };
