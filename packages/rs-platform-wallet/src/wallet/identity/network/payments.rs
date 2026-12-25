@@ -13,6 +13,7 @@ use tokio::sync::RwLock;
 
 use key_wallet_manager::WalletManager;
 
+use super::contact_payment_window::next_watched_contact_address;
 use super::contacts::receiving_scan_checkpoint;
 use super::prepared_payment::{
     contact_key, pool_changeset, release_address_reservation, reserve_address, AddressOutcome,
@@ -1091,7 +1092,7 @@ fn mark_contact_addresses_paid_on_chain(
     }
 }
 
-pub(super) fn record_contact_addresses_paid_on_chain(
+fn record_contact_addresses_paid_on_chain(
     state: &mut WalletWrite<'_>,
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
@@ -1109,12 +1110,16 @@ fn reserve_contact_payment_address(
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
     claim: ContactAddressClaim,
+    watched_through: u32,
 ) -> WalletResult<(dashcore::Address, PlatformWalletChangeSet)> {
     let (contact_xpub, external_account) =
         contact_external_account(state, from_identity_id, to_contact_id)?;
-    let payment_address = external_account
-        .next_address(Some(&contact_xpub))
-        .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?;
+    let payment_address = next_watched_contact_address(
+        external_account,
+        &contact_xpub,
+        to_contact_id,
+        watched_through,
+    )?;
 
     // `next_address`/`next_unused` only *selects* (and, when the
     // gap-window is exhausted, generates) the next available address —
@@ -1154,13 +1159,36 @@ fn reserve_contact_payment_address(
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
+    /// Mark the contact's addresses that a resident record pays but the pool still shows available
+    /// as used, and store that first, on its own: the send that follows can still fail before it
+    /// stores anything, and that evidence must not depend on it. A failed store fails the send
+    /// before anything is reserved, and the host sees the store's error: carried on, a send that
+    /// then failed to build would report only the build failure while the mark sat in memory alone.
+    /// The mark stays in memory and rides the contact's next stored pool snapshot.
+    pub(super) async fn store_contact_addresses_paid_on_chain(
+        &self,
+        ledger: &WalletLedger,
+        from_identity_id: &Identifier,
+        to_contact_id: &Identifier,
+    ) -> WalletResult<()> {
+        let found_paid = {
+            let mut state = ledger
+                .write()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?
+        };
+        found_paid.map_or(Ok(()), |changeset| self.store_durably(changeset))
+    }
+
     /// Reserve a fresh DIP-15 Core payout address without selecting Core funds.
     ///
     /// Use this after the user confirms a Platform or shielded withdrawal to a contact. The address
     /// shares the Core send pool and its used flag is persisted before it is returned. Once
-    /// exposed, it is never released, including when the withdrawal is rejected or its outcome is
-    /// unknown. Do not call this for previews: every successful call consumes an index. This does
-    /// not submit a payment or record payment history.
+    /// exposed, it is not released, including when the withdrawal is rejected or its outcome is
+    /// unknown; it is handed out again only when the contact watches no other free address and no
+    /// record shows a payment at it. Do not call this for previews: every successful call consumes
+    /// an index. This does not submit a payment or record payment history.
     pub async fn reserve_payment_address<C>(
         &self,
         from_identity_id: &Identifier,
@@ -1173,7 +1201,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         self.drain_pending_contact_crypto_verified(provider, None)
             .await?;
         let _payment_guard = self.persister.lock_contact_payments().await;
-        let (address, changeset) = {
+        {
             let mut state = self
                 .core
                 .ledger()
@@ -1181,11 +1209,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await
                 .map_err(PlatformWalletError::before_dispatch)?;
             record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?;
+        }
+        let watched_through = self
+            .ready_watched_contact_address(self.core.ledger(), from_identity_id, to_contact_id)
+            .await?;
+        let (address, changeset) = {
+            let mut state = self
+                .core
+                .ledger()
+                .write()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
             reserve_contact_payment_address(
                 &mut state,
                 from_identity_id,
                 to_contact_id,
                 ContactAddressClaim::Used,
+                watched_through,
             )?
         };
         // Host persistence may re-enter wallet APIs, so never invoke it under
@@ -1287,27 +1327,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         let _payment_guard = self.persister.lock_contact_payments().await;
 
-        // Addresses a resident record pays but the pool still shows
-        // available are marked used and stored first, on their own: the
-        // send below can still fail before it stores anything, and that
-        // evidence must not depend on it. A failed store fails the send
-        // before anything is reserved, and the host sees the store's error:
-        // carried on, a send that then failed to build would report only the
-        // build failure while the mark sat in memory alone. The mark stays in
-        // memory and rides the contact's next stored pool snapshot. (The
-        // prepared path likewise returns this store's failure, on refusal.)
-        let found_paid = {
-            let mut state = self
-                .core
-                .ledger()
-                .write()
-                .await
-                .map_err(PlatformWalletError::before_dispatch)?;
-            record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?
-        };
-        if let Some(changeset) = found_paid {
-            self.store_durably(changeset)?;
-        }
+        self.store_contact_addresses_paid_on_chain(
+            self.core.ledger(),
+            from_identity_id,
+            to_contact_id,
+        )
+        .await?;
+        let watched_through = self
+            .ready_watched_contact_address(self.core.ledger(), from_identity_id, to_contact_id)
+            .await?;
 
         let (payment_address, reservation_changeset, tx, fee, funding_accounts, in_broadcast_pin) = {
             let mut state = self.core.ledger().write().await?;
@@ -1317,6 +1345,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 from_identity_id,
                 to_contact_id,
                 ContactAddressClaim::Reserved,
+                watched_through,
             )?;
             let key = contact_key(from_identity_id, to_contact_id);
             let (wallet, info) = state.wallet_and_info_mut();

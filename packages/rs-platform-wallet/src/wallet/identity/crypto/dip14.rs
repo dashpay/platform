@@ -180,10 +180,9 @@ pub fn derive_contact_payment_addresses(
 
 /// Default gap limit for contact payment addresses as recommended by DIP-15.
 ///
-/// The wallet does not use this value for contact pools. key-wallet builds the
-/// `DashpayReceivingFunds` and `DashpayExternalAccount` address pools with a gap of 20, a
-/// deliberate, more conservative choice. Do not shrink those pools to 10 to match the DIP: that
-/// narrows the scan window for payments past a run of unused addresses.
+/// A payment to a contact never goes further than this past the last address the contact was paid
+/// at. key-wallet gives the `DashpayReceivingFunds` and `DashpayExternalAccount` address pools the
+/// same gap (`DEFAULT_DASHPAY_GAP_LIMIT`).
 pub const DEFAULT_CONTACT_GAP_LIMIT: u32 = 10;
 
 #[cfg(test)]

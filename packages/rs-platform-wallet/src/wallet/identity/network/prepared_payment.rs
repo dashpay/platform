@@ -13,10 +13,10 @@ use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
+use super::contact_payment_window::next_watched_contact_address;
 use super::contact_requests::ContactCryptoProvider;
 use super::payments::{
-    contact_address_paid_on_chain, contact_external_account,
-    record_contact_addresses_paid_on_chain, refuse_contact_without_core_address,
+    contact_address_paid_on_chain, contact_external_account, refuse_contact_without_core_address,
 };
 use super::DashPayView;
 use crate::broadcaster::TransactionBroadcaster;
@@ -147,13 +147,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 )));
             }
             let _contact_gate = self.persister.lock_contact_payments().await;
-            let (payment_address, found_paid) = self
-                .next_contact_payment_address(core.ledger(), from_identity_id, to_contact_id)
-                .await?;
-            if let Some(changeset) = found_paid {
-                self.store_durably(changeset)?;
-            }
-            payment_address
+            self.store_contact_addresses_paid_on_chain(
+                core.ledger(),
+                from_identity_id,
+                to_contact_id,
+            )
+            .await?;
+            self.next_contact_payment_address(core.ledger(), from_identity_id, to_contact_id)
+                .await?
         };
 
         let builder = core_transaction_builder()
@@ -355,19 +356,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         ledger: &WalletLedger,
         from_identity_id: &Identifier,
         to_contact_id: &Identifier,
-    ) -> WalletResult<(Address, Option<PlatformWalletChangeSet>)> {
+    ) -> WalletResult<Address> {
+        let watched_through = self
+            .ready_watched_contact_address(ledger, from_identity_id, to_contact_id)
+            .await?;
         let mut state = ledger
             .write()
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        let found_paid =
-            record_contact_addresses_paid_on_chain(&mut state, from_identity_id, to_contact_id)?;
         let (contact_xpub, external_account) =
             contact_external_account(&mut state, from_identity_id, to_contact_id)?;
-        let payment_address = external_account
-            .next_address(Some(&contact_xpub))
-            .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?;
-        Ok((payment_address, found_paid))
+        next_watched_contact_address(
+            external_account,
+            &contact_xpub,
+            to_contact_id,
+            watched_through,
+        )
     }
 
     async fn reserve_contact_payment_address(
