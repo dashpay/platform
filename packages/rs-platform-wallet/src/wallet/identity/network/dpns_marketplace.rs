@@ -1844,4 +1844,4 @@ fn required_purchase_credits(expected_price: Credits) -> WalletResult<Credits> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

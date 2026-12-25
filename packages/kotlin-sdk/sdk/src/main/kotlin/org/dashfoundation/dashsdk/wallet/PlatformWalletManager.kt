@@ -651,8 +651,10 @@ class PlatformWalletManager(
                 database = database,
                 privateKeyDeriver = deriver,
                 network = network,
-                recordRemovedIdentityKeys = { deletes ->
-                    walletStorage.withPrivateKeyExclusion { recordPendingIdentityKeyDeletes(deletes) }
+                recordRemovedIdentityKeys = { identityId, deletes ->
+                    walletStorage.withPrivateKeyExclusion {
+                        recordRemovedIdentityKeys(database, identityId, network, deletes)
+                    }
                 },
                 settlePendingKeyDeletesAfterRound = { inFlight ->
                     walletStorage.withPrivateKeyExclusion {

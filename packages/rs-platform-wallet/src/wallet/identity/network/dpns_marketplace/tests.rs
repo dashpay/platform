@@ -1079,19 +1079,20 @@ async fn sdk_answering_dpns_domain_query(
     Arc::new(mock_sdk_answering_dpns_domain_query(label, documents).await)
 }
 
-async fn mock_sdk_answering_dpns_domain_query(
+pub(in crate::wallet::identity::network) async fn mock_sdk_answering_dpns_domain_query(
     label: &str,
     documents: dash_sdk::query_types::Documents,
 ) -> dash_sdk::Sdk {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
     let contract = dpp::system_data_contracts::load_system_data_contract(
         dpp::data_contracts::SystemDataContract::DPNS,
         PlatformVersion::latest(),
     )
     .unwrap();
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .with_context_provider(DpnsContractProvider(Arc::new(contract.clone())))
+        .build()
+        .unwrap();
     sdk.mock()
         .expect_fetch(dpns_contract_id(), Some(contract.clone()))
         .await

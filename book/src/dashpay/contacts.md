@@ -210,8 +210,8 @@ integrator should check the state of the SDK it targets. As this page is written
 | The six-key identity set | In the Rust, JavaScript, Swift and Kotlin SDKs |
 | Adding the classical pair to an identity that lacks it, such as one created at version 16, by identity update (`classical_dashpay_key_slot`, `platform_wallet_classical_dashpay_keys`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | Writing a key exchange (`send_key_exchange`) | In the Rust wallet and the Swift SDK. Not yet exposed to Kotlin or JavaScript |
-| Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift and Kotlin SDKs. Not yet exposed to JavaScript |
-| Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift and Kotlin SDKs |
+| Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
+| Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift, Kotlin and React Native SDKs |
 | Sending a `privateContactRequestV2`, which accepting one needs too | Not built yet |
 | Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them. A request's `shieldedAddress` does not wait for it |
 

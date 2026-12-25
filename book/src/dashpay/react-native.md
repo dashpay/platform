@@ -461,7 +461,7 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
 
 | Step | Call |
 |---|---|
-| Fetch incoming requests | `syncContactRequests(manager, walletId)` or the [DashPay sync](#dashpay-sync) for public ones, and `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, which the DashPay sync does not read |
+| Fetch incoming requests | `syncContactRequests(manager, walletId)` or the [DashPay sync](#dashpay-sync) for public ones, and `syncPrivateContactRequests(manager, walletId, maxPages)` for private ones, which the DashPay sync does not read. At protocol version 16 also `syncKeyExchangeContactRequests(manager, walletId)`, for those that came through a key exchange |
 | Read the lists | `contactLists(manager, walletId, identityId)`: the identity ids of `incoming`, `outgoing` and `established` contacts |
 | Send a request | `sendContactRequest(manager, walletId, { senderId, recipientId, accountLabel, autoAcceptProof })` |
 | Send a private request | `sendPrivateContactRequest(manager, walletId, { senderId, recipientId, account, accountLabel, autoAcceptProof })` |
@@ -480,6 +480,12 @@ The flow of [Contacts](contacts.md) at protocol version 15, with private request
   sends nothing.
 - `syncPrivateContactRequests` reads at most `maxPages` pages (omitted: to the end) and
   returns a report. When its `complete` is false, sync again.
+- `syncKeyExchangeContactRequests` finds requests only for an identity that holds the keys
+  for key exchanges. One created before protocol version 16 adds them as it adds the
+  classical pair, with `prepareKeyExchangeKeys(manager, walletId, identityId)` and
+  `updateIdentity`. Add one kind, then prepare the other: until one update has landed both
+  are given the same key ids. On a network below version 16 the sync rejects with `wallet`
+  code 70.
 - **A contact's Core address.** `reserveContactPaymentAddress` returns the next address as
   text and consumes it for good, so call it only once the user has confirmed the payment.
   The wallet then pays it with its own Core transaction.
@@ -679,8 +685,9 @@ The module passes the differences between the two SDKs on rather than hiding the
   reserved one, with its own Core code.
 - **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no DAPI configuration
   at construction yet.
-- **Contact requests through a key exchange**, the post-quantum contact flow of protocol
-  version 16 (see [Protocol version 16](contacts.md#protocol-version-16)). An identity created
+- **Sending a contact request through a key exchange**, the post-quantum contact flow of
+  protocol version 16 (see [Protocol version 16](contacts.md#protocol-version-16)), which no
+  SDK can do yet. The module reads such requests ([Contacts](#contacts)). An identity created
   at version 16 uses the calls above once it has added the classical DashPay keys
   ([Contacts](#contacts)).
 

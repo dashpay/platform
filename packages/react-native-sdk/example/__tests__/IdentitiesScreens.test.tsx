@@ -10,6 +10,7 @@
  */
 
 import {
+  allByTestId,
   inputValue,
   open,
   output,
@@ -646,6 +647,214 @@ test('should show an empty list and leave nothing to add for an identity that ne
   await press('prepareClassicalDashPayKeys-button');
   expect(output('prepareClassicalDashPayKeys')).toStrictEqual({ call: 1, ok: true, value: [] });
   expect(inputValue('updateIdentity-addPublicKeys-input')).toBe('[]');
+});
+
+/** The rows `prepareKeyExchangeKeys` gives the same identity: the same key ids as `CLASSICAL_PAIR`. */
+const KEY_EXCHANGE_KEYS = [
+  { keyId: 6, keyType: 13, purpose: 2, publicKey: '04'.repeat(1233) },
+  { keyId: 7, keyType: 10, purpose: 0, publicKey: '03'.repeat(49) },
+].map(role => ({
+  ...KEY,
+  ...role,
+  securityLevel: 3,
+  contractBounds: {
+    kind: 'singleContractDocumentType',
+    id: 'dd'.repeat(32),
+    documentTypeName: 'keyExchange',
+  },
+}));
+
+const isOff = (testID: string) =>
+  allByTestId(testID).some(node => node.props.accessibilityState?.disabled === true);
+
+test('should fill the update with the prepared keys for key exchanges, in place of the other kind', async () => {
+  nativeModule.prepareClassicalDashPayKeys.mockResolvedValue(CLASSICAL_PAIR);
+  nativeModule.prepareKeyExchangeKeys.mockResolvedValue(KEY_EXCHANGE_KEYS);
+  nativeModule.updateIdentity.mockResolvedValue(undefined);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('prepareClassicalDashPayKeys-button');
+  await press('prepareKeyExchangeKeys-button');
+  await press('updateIdentity-button');
+
+  expect(nativeCalls().prepareKeyExchangeKeys).toStrictEqual([['m', W, I]]);
+  expect(nativeCalls().updateIdentity).toStrictEqual([
+    ['m', W, I, { addPublicKeys: KEY_EXCHANGE_KEYS, disablePublicKeyIds: [] }],
+  ]);
+});
+
+test('should offer only the keys the wallet said the identity lacks', async () => {
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(false);
+  nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValue(true);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  expect(text('missingKeys-list')).toBe('-');
+  expect(shownTestIds().has('keyExchangeKeys-card')).toBe(false);
+
+  await press('missingKeys-check-button');
+
+  expect(text('missingKeys-list')).toBe('keys for key exchanges');
+  expect(shownTestIds().has('keyExchangeKeys-card')).toBe(true);
+  expect(shownTestIds().has('classicalKeys-card')).toBe(false);
+
+  // What was read for one identity is not shown for another.
+  await type('updateIdentity-identityId-input', 'cc'.repeat(32));
+  expect(shownTestIds().has('keyExchangeKeys-card')).toBe(false);
+});
+
+test('should offer the keys it could ask for when the other question failed', async () => {
+  nativeModule.identityNeedsClassicalDashPayKeys.mockRejectedValue(new Error('offline'));
+  nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValue(true);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+
+  expect(text('missingKeys-check-status')).toBe('error');
+  expect(shownTestIds().has('keyExchangeKeys-card')).toBe(true);
+  expect(shownTestIds().has('classicalKeys-card')).toBe(false);
+});
+
+test('should not say that no key is missing while one answer is not known', async () => {
+  nativeModule.identityNeedsClassicalDashPayKeys.mockRejectedValueOnce(new Error('offline')).mockResolvedValue(false);
+  nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValue(false);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+  expect(text('missingKeys-list')).toBe('-');
+
+  await press('missingKeys-check-button');
+  expect(text('missingKeys-list')).toBe('none');
+});
+
+test('should add one kind of missing keys at a time and then ask for both again', async () => {
+  let land: () => void = () => {};
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(true);
+  nativeModule.identityNeedsKeyExchangeKeys
+    .mockResolvedValueOnce(true)
+    .mockResolvedValue(false);
+  nativeModule.prepareKeyExchangeKeys.mockResolvedValue(KEY_EXCHANGE_KEYS);
+  nativeModule.updateIdentity.mockImplementation(
+    () =>
+      new Promise<void>(resolve => {
+        land = resolve;
+      }),
+  );
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+  await press('keyExchangeKeys-add-button');
+
+  // Both kinds would get the same key ids until this update has landed.
+  expect(isOff('classicalKeys-add-button')).toBe(true);
+  expect(isOff('keyExchangeKeys-add-button')).toBe(true);
+  await press('classicalKeys-add-button');
+  expect(text('classicalKeys-add-status')).toBe('error');
+  expect(nativeCalls().prepareClassicalDashPayKeys).toBeUndefined();
+
+  // Also on a screen opened again meanwhile, and for the id in capitals.
+  await press('back-button');
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I.toUpperCase() });
+  await press('missingKeys-check-button');
+  expect(isOff('classicalKeys-add-button')).toBe(true);
+
+  await settle(land);
+  expect(isOff('classicalKeys-add-button')).toBe(false);
+  expect(nativeCalls().updateIdentity).toStrictEqual([
+    ['m', W, I, { addPublicKeys: KEY_EXCHANGE_KEYS, disablePublicKeyIds: [] }],
+  ]);
+});
+
+test('should take the card away once its keys were added and keep the other', async () => {
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(true);
+  nativeModule.identityNeedsKeyExchangeKeys
+    .mockResolvedValueOnce(true)
+    .mockRejectedValue(new Error('offline'));
+  nativeModule.prepareKeyExchangeKeys.mockResolvedValue(KEY_EXCHANGE_KEYS);
+  nativeModule.updateIdentity.mockResolvedValue(undefined);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+  await press('keyExchangeKeys-add-button');
+
+  expect(shownTestIds().has('keyExchangeKeys-card')).toBe(false);
+  expect(shownTestIds().has('classicalKeys-card')).toBe(true);
+  expect(isOff('classicalKeys-add-button')).toBe(false);
+  expect(nativeCalls().identityNeedsClassicalDashPayKeys).toHaveLength(2);
+});
+
+test('should send no update when the wallet prepares no key any more', async () => {
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(false);
+  nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValueOnce(true).mockResolvedValue(false);
+  nativeModule.prepareKeyExchangeKeys.mockResolvedValue([]);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+  await press('keyExchangeKeys-add-button');
+
+  expect(nativeCalls().updateIdentity).toBeUndefined();
+  expect(text('missingKeys-list')).toBe('none');
+});
+
+test('should show why keys were not added and offer them again', async () => {
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(false);
+  nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValue(true);
+  nativeModule.prepareKeyExchangeKeys.mockResolvedValue(KEY_EXCHANGE_KEYS);
+  nativeModule.updateIdentity.mockRejectedValue(new Error('refused'));
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+  await press('keyExchangeKeys-add-button');
+
+  expect(output('keyExchangeKeys-add')).toMatchObject({ ok: false, error: { message: 'refused' } });
+  expect(isOff('keyExchangeKeys-add-button')).toBe(false);
+});
+
+test('should send no update from the form while a card or an earlier press updates the same identity', async () => {
+  const landings: (() => void)[] = [];
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(false);
+  nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValueOnce(true).mockResolvedValue(false);
+  nativeModule.prepareKeyExchangeKeys.mockResolvedValue(KEY_EXCHANGE_KEYS);
+  nativeModule.updateIdentity.mockImplementation(
+    () =>
+      new Promise<void>(resolve => {
+        landings.push(resolve);
+      }),
+  );
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+  await press('keyExchangeKeys-add-button');
+  await type('updateIdentity-disablePublicKeyIds-input', '1');
+  await press('updateIdentity-button');
+
+  expect(output('updateIdentity')).toMatchObject({
+    ok: false,
+    error: { message: 'Another update of this identity is still running. Try again once it has ended.' },
+  });
+  expect(nativeCalls().updateIdentity).toHaveLength(1);
+
+  // Another identity is not held up by it.
+  await type('updateIdentity-identityId-input', 'cc'.repeat(32));
+  await press('updateIdentity-button');
+  expect(nativeCalls().updateIdentity).toHaveLength(2);
+  await press('updateIdentity-button');
+  expect(nativeCalls().updateIdentity).toHaveLength(2);
+
+  await settle(() => landings.forEach(land => land()));
+  await type('updateIdentity-identityId-input', I);
+  await press('updateIdentity-button');
+  expect(nativeCalls().updateIdentity).toHaveLength(3);
+  await settle(() => landings[2]());
+});
+
+test('should offer no key while an update sent from the form runs', async () => {
+  let land: () => void = () => {};
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(true);
+  nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValue(false);
+  nativeModule.updateIdentity.mockImplementation(
+    () =>
+      new Promise<void>(resolve => {
+        land = resolve;
+      }),
+  );
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+  await press('updateIdentity-button');
+  expect(isOff('classicalKeys-add-button')).toBe(true);
+
+  await settle(land);
+  expect(isOff('classicalKeys-add-button')).toBe(false);
 });
 
 test('should drop classical DashPay keys that arrive after the update names another identity', async () => {
