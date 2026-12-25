@@ -454,6 +454,24 @@ impl ManagedIdentity {
         self.store_keys_and_balance(keys_cs, |changeset| persister.store_or_owe(changeset))
     }
 
+    /// The fold of [`Self::store_fetched_identity_keys`] in memory only: the changeset it would
+    /// store, for a caller that has to know whether it reached the disk.
+    pub(crate) fn fold_fetched_identity_keys(
+        &mut self,
+        fetched: &Identity,
+        decisions: Vec<KeyWithBreadcrumb>,
+        block_time: BlockTime,
+    ) -> PlatformWalletChangeSet {
+        let decisions = self.key_decisions_for_fetch(fetched, decisions);
+        self.take_fetched_identity(fetched, block_time);
+        let keys_cs = self.layer_keys(decisions);
+        PlatformWalletChangeSet {
+            identities: Some(self.snapshot_changeset()),
+            identity_keys: Some(keys_cs),
+            ..Default::default()
+        }
+    }
+
     /// The key decisions to store for `decisions` built from `fetched`, each key folded as
     /// [`Self::take_fetched_identity`] folds it, so storing its breadcrumb (a key's derivation
     /// never changes) stores what the fold holds: never a raised limit taken back, nor a disable an

@@ -4,7 +4,7 @@ use crate::WalletResult;
 use std::collections::BTreeMap;
 
 use dash_sdk::platform::identity_keys::look_up_identity_index;
-use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::{Identity, KeyID};
@@ -172,6 +172,13 @@ impl IdentityWallet {
             .await
     }
 
+    /// The keys to store for `identity`, fetched for this wallet's slot `identity_index`, each with
+    /// a breadcrumb when the wallet derives it there.
+    ///
+    /// A node behind an update the wallet already holds answers without that update's keys. They
+    /// are among the keys returned: the wallet may hold them in memory only (an identity it
+    /// observed is stored without its keys, and a store may have failed), and the row stored with
+    /// them carries the newer revision.
     pub(crate) async fn derive_key_breadcrumbs(
         &self,
         identity: &Identity,
@@ -179,6 +186,20 @@ impl IdentityWallet {
         network: key_wallet::Network,
         seed: Option<&[u8; 64]>,
     ) -> WalletResult<Vec<KeyWithBreadcrumb>> {
+        let mut identity = identity.clone();
+        {
+            let state = self.core.ledger().read().await?;
+            if let Some(held) = state
+                .identity_manager
+                .identity(&identity.id())
+                .filter(|held| held.identity.revision() > identity.revision())
+            {
+                let mut keys = held.identity.public_keys().clone();
+                keys.append(&mut identity.public_keys().clone());
+                identity.set_public_keys(keys);
+            }
+        }
+        let identity = &identity;
         let mut candidate_private_keys: BTreeMap<KeyID, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let resident_seed: Option<Zeroizing<[u8; 64]>> = match seed {
             Some(_) => None,
@@ -392,7 +413,11 @@ impl IdentityWallet {
                         tokio::task::yield_now().await;
 
                         let mut info_guard = self.core.ledger().write().await?;
-                        let is_new = info_guard.identity_manager.identity(&identity_id).is_none();
+                        // One the wallet only observed is new to it as its own.
+                        let is_new = info_guard
+                            .identity_manager
+                            .wallet_identity(&wallet_id, &identity_id)
+                            .is_none();
                         let index_taken = info_guard
                             .identity_manager
                             .identity_id_at_index(&wallet_id, identity_index)
@@ -405,8 +430,8 @@ impl IdentityWallet {
                             );
                         } else {
                             if is_new {
-                                info_guard.identity_manager.add_identity_unstored(
-                                    identity.clone(),
+                                info_guard.identity_manager.take_into_wallet(
+                                    &identity,
                                     identity_index,
                                     wallet_id,
                                 )?;
@@ -417,7 +442,6 @@ impl IdentityWallet {
                                 .managed_identity_mut(&identity_id)
                             {
                                 managed.status = IdentityStatus::Active;
-                                managed.wallet_id = Some(wallet_id);
                                 // Breadcrumbs for every re-derivable key (not just the
                                 // MASTER key) so the client (iOS Keychain) can
                                 // re-derive each signing key's private key — without

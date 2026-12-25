@@ -188,18 +188,19 @@ impl IdentityWallet {
                      this one was loaded; this one is not loaded over it"
                 )));
             }
-            if info.identity_manager.identity(&identity_id).is_none() {
-                info.identity_manager.add_identity_unstored(
-                    identity.clone(),
-                    identity_index,
-                    wallet_id,
-                )?;
+            if info
+                .identity_manager
+                .wallet_identity(&wallet_id, &identity_id)
+                .is_none()
+            {
+                info.identity_manager
+                    .take_into_wallet(&identity, identity_index, wallet_id)?;
             }
 
             if let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) {
                 // Fold the freshly fetched on-chain state into an
-                // already-known identity too — the add above only runs for
-                // new ones, and without this a re-load kept serving the
+                // already-known identity too — the call above only takes in
+                // ones the wallet does not own, and without this a re-load kept serving the
                 // stale key set (keys added from another device never
                 // appeared, and contact requests referencing them failed
                 // key-index validation). Same fold `refresh_identity`
@@ -209,7 +210,6 @@ impl IdentityWallet {
                 // block, not the revision. The keys and the folded scalar
                 // snapshot reach the store together.
                 managed.status = IdentityStatus::Active;
-                managed.wallet_id = Some(wallet_id);
                 managed
                     .store_fetched_identity_keys(
                         &identity,

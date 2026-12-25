@@ -498,7 +498,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> WalletResult<Option<AssetLockChangeSet>> {
         self.advance_asset_lock_status_with(
             out_point,
-            |current| expected(current).then_some(new_status),
+            |row| expected(&row.status).then_some(new_status),
             proof,
         )
         .await
@@ -517,7 +517,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let advanced = self
             .advance_asset_lock_status_with(
                 out_point,
-                |current| current.after_proof_in_flow(seen, proof),
+                |row| row.status.after_proof_in_flow(seen, proof),
                 Some(proof.clone()),
             )
             .await?;
@@ -527,13 +527,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(())
     }
 
-    /// Move the row to the status `decide` derives from its current one, attaching `proof` when
-    /// there is one. `decide` runs under the write that applies its answer, so the status it reads
-    /// cannot change before the write. `None` leaves the row as it is and returns `Ok(None)`.
+    /// Move the row to the status `decide` derives from the current row, attaching `proof` when
+    /// there is one; a row that becomes consumed holds no proof any longer. `decide` runs under
+    /// the write that applies its answer, so the row it reads cannot change before the write.
+    /// `None` leaves the row as it is and returns `Ok(None)`.
     pub(crate) async fn advance_asset_lock_status_with(
         &self,
         out_point: &OutPoint,
-        decide: impl FnOnce(&AssetLockStatus) -> Option<AssetLockStatus>,
+        decide: impl FnOnce(&TrackedAssetLock) -> Option<AssetLockStatus>,
         proof: Option<AssetLockProof>,
     ) -> WalletResult<Option<AssetLockChangeSet>> {
         let mut info = self.core.write_info().await?;
@@ -556,12 +557,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if entry.status != AssetLockStatus::Built {
             self.release_resume_dispatch_claims(out_point);
         }
-        let Some(new_status) = decide(&entry.status) else {
+        let Some(new_status) = decide(entry) else {
             tracing::info!(
                 outpoint = %out_point,
                 current = ?entry.status,
-                "advance_asset_lock_status: the row moved on while this \
-                 transition was in flight; leaving it where it is"
+                "advance_asset_lock_status: the row's current status takes no \
+                 change from this transition; leaving it where it is"
             );
             return Ok(None);
         };
@@ -573,7 +574,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ));
         }
         entry.status = new_status;
-        if proof.is_some() {
+        if entry.status.is_consumed() {
+            entry.proof = None;
+        } else if proof.is_some() {
             entry.proof = proof;
         }
 

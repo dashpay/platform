@@ -25,6 +25,7 @@ pub(crate) mod shielded_fee;
 pub(crate) mod sync;
 mod top_up_floor;
 pub mod tracked;
+pub(crate) mod unfinished;
 
 pub(crate) use build::HeldLifecycleGate;
 pub use build::{AssetLockBuildAmount, AssetLockBuiltObserver};

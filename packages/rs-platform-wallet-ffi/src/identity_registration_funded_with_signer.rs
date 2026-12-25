@@ -25,7 +25,7 @@
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
-use platform_wallet::AssetLockFunding;
+use platform_wallet::{AssetLockFunding, RegisteredAtSlot};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 
 use crate::check_ptr;
@@ -240,6 +240,16 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// only for a key that needed it; a registration from wallet balance still
 /// reads it then.)
 ///
+/// When Platform proves that an earlier attempt already registered the lock's
+/// identity, this call returns that identity and relays and signs nothing. The
+/// identity then has the keys of that attempt: the keys given here are not
+/// checked or used. Its handle reports the slot the wallet holds it at, which is
+/// not `identity_index` when the lock was rebuilt from the chain (slot 0 is
+/// recorded then) and the wallet had already found the identity elsewhere. When
+/// the lock is proved used but the identity could not be read, this call fails
+/// with `ErrorIdentityLookupFailed` (80), the lock named as held (`LockHeld`):
+/// resume it again to take the identity in.
+///
 /// Before this call relays a lock that has no finality proof (`Built`, or
 /// `Broadcast` after an attempt whose outcome was unknown), Rust checks the
 /// keys at the network's protocol version and the lock's recorded amount
@@ -364,7 +374,7 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
             let key_seed =
                 move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
             identity_wallet
-                .register_identity_with_funding(
+                .register_identity_with_funding_and_slot(
                     existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
                     identity_index,
                     keys_map,
@@ -377,7 +387,10 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
         })
     });
     let result = unwrap_option_or_return!(option);
-    let identity = unwrap_result_or_return!(result);
+    let RegisteredAtSlot {
+        identity,
+        identity_index,
+    } = unwrap_result_or_return!(result);
     let id_bytes: [u8; 32] = identity.id().to_buffer();
     *out_identity_id = id_bytes;
     let managed = platform_wallet::ManagedIdentity::new(identity, identity_index);
