@@ -25,6 +25,7 @@ use dpp::{
     version::PlatformVersion,
 };
 use rand::{rngs::StdRng, SeedableRng};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[tokio::test]
 async fn should_only_take_the_cap_branch_for_a_node_answer() {
@@ -34,14 +35,19 @@ async fn should_only_take_the_cap_branch_for_a_node_answer() {
     let contract = batch_notes(owner, pv).unwrap();
     let keys = key_set(&mut StdRng::seed_from_u64(42), pv).unwrap();
     let mut builder = BatchBuilder::new(owner, 1_000_000_000);
-    for (i, tag) in TAGS.into_iter().enumerate() {
+    let cap = context
+        .sdk
+        .version()
+        .system_limits
+        .max_transitions_in_documents_batch;
+    for i in 0..=cap {
+        let mut entropy = [0; 32];
+        entropy[..2].copy_from_slice(&i.to_le_bytes());
         builder = builder.with_item(BatchItem::Document {
-            action: DocumentAction::Create {
-                entropy: [i as u8; 32],
-            },
+            action: DocumentAction::Create { entropy },
             document: Box::new(Document::V0(DocumentV0 {
                 owner_id: owner,
-                properties: properties(tag),
+                properties: properties(&i.to_string()),
                 ..Default::default()
             })),
             document_type: contract.document_type_for_name("note").unwrap(),
@@ -110,6 +116,7 @@ fn should_require_matching_paid_receipt_item_and_fresh_absence() {
 struct Fake {
     cap: u16,
     index: Option<u32>,
+    receipt_reads: AtomicUsize,
 }
 
 fn raw() -> RawStateTransition {
@@ -140,7 +147,8 @@ impl ConflictSource for Fake {
     }
     async fn receipt(&self, submitted: &RawStateTransition) -> Result<Option<Receipt>> {
         assert_eq!(submitted.transaction, raw().transaction);
-        Ok(Some(PAID))
+        let reads = self.receipt_reads.fetch_add(1, Ordering::Relaxed);
+        Ok((reads > 0).then_some(PAID))
     }
     async fn absence_height(&self, minimum: u64) -> Result<u64> {
         assert_eq!(minimum, PAID.block_height);
@@ -192,7 +200,7 @@ fn merged(tags: [&str; 2]) -> StateTransitionWaitResult {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn should_check_both_intent_and_raw_conflicts_when_the_node_admits_pairs() {
     let ctx = CaseContext::new(
         offline(PlatformVersion::latest().protocol_version),
@@ -203,8 +211,13 @@ async fn should_check_both_intent_and_raw_conflicts_when_the_node_admits_pairs()
         let source = Fake {
             cap,
             index: Some(1),
+            receipt_reads: AtomicUsize::new(0),
         };
         verify_pair(&ctx, merged(TAGS), &source, cap).await.unwrap();
+        assert_eq!(
+            source.receipt_reads.load(Ordering::Relaxed),
+            if cap == 1 { 2 } else { 0 }
+        );
         let mut unproved = merged(TAGS);
         unproved.receipt = None;
         assert!(verify_pair(&ctx, unproved, &source, cap).await.is_err());
@@ -216,7 +229,8 @@ async fn should_check_both_intent_and_raw_conflicts_when_the_node_admits_pairs()
             merged(TAGS),
             &Fake {
                 cap,
-                index: Some(0)
+                index: Some(0),
+                receipt_reads: AtomicUsize::new(0),
             },
             cap
         )

@@ -221,12 +221,24 @@ async fn probe(ctx: Arc<CaseContext>) -> Result<()> {
     match admission(transition.broadcast(sdk, None).await.map_err(Into::into))? {
         Cap::One => {
             println!("Atomic batch: cap = 1");
+            tracing::info!("Atomic batch: cap = 1");
+            // An admission refusal has no receipt height. Bound both tag
+            // proofs by a proved read of the owner after the refusal.
+            let minimum = notes
+                .ctx
+                .eventually("batch owner after refusal", || async {
+                    let (owner, meta) =
+                        Identity::fetch_with_metadata(sdk, notes.owner.identity.id(), None).await?;
+                    Ok(owner.map(|_| meta.height).filter(|height| *height > 0))
+                })
+                .await?;
             for tag in TAGS {
-                notes.absent(tag, 0).await?;
+                notes.absent(tag, minimum).await?;
             }
         }
         Cap::Multiple => {
             println!("Atomic batch: cap > 1");
+            tracing::info!("Atomic batch: cap > 1");
             let wait = transition
                 .wait_for_outcome(sdk, ExecutionProved, None)
                 .await?;
@@ -379,7 +391,11 @@ async fn verify_pair(
     } else {
         let raw = source.submit_raw().await?;
         let (code, index) = source.hint(raw.id()).await?;
-        (source.receipt(&raw).await?, code, index)
+        // The wait event can arrive before the status index catches up.
+        let receipt = ctx
+            .eventually("receipt of the conflicting pair", || source.receipt(&raw))
+            .await?;
+        (Some(receipt), code, index)
     };
     let minimum = receipt
         .context("Missing paid refusal receipt")?
