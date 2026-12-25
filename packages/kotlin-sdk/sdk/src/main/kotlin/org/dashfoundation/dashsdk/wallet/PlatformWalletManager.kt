@@ -4364,11 +4364,12 @@ class PlatformWalletManager(
      * The entries are opened with keys derived from the wallet's mnemonic,
      * read through this manager's resolver. Each exchange's secret is kept
      * wrapped under a key this manager's [WalletStorage] keeps, encrypted by
-     * the Android Keystore. A device that locks while the read runs ends
+     * the Android Keystore. A Keystore that refuses that key as locked ends
      * nothing: [Dashpay.KeyExchangeContactSyncResult.wrappingKeyUnavailable]
-     * is set and a later read opens what this one left. On a device locked
-     * from the start the stored mnemonic cannot be read either, and the call
-     * throws.
+     * is set and a later read opens what this one left. That covers this key
+     * only. The mnemonic is read several times during the call, so on a device
+     * that is locked, or locks meanwhile, the call may throw instead: treat
+     * either as a reason to read again after an unlock.
      *
      * Throws [DashSdkError.PlatformWallet.ProtocolVersionNotActive] below
      * protocol version 16. What was tracked before an error stays tracked.

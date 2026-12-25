@@ -494,8 +494,8 @@ class Dashpay internal constructor(private val walletHandle: Long,
         val identitiesReplacedCount: Long,
         /**
          * Whether an entry, or an exchange one may be under, was left for later
-         * because the Keystore was locked. Read again once the device is
-         * unlocked.
+         * because the Keystore refused the wrapping key as locked. Read again
+         * once the device is unlocked. A mnemonic it refuses is thrown instead.
          */
         val wrappingKeyUnavailable: Boolean,
     ) {
