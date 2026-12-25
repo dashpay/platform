@@ -17,7 +17,8 @@ impl StateTransitionBaseStructureValidation for StateTransition {
             .drive_abci
             .validation_and_processing
             .state_transitions;
-        let proof = match self {
+        // The kinds that return here select their generation themselves.
+        let (generation, proof) = match self {
             // The node skips the contract stage before the corresponding slot is active.
             Self::DataContractCreate(_)
                 if slots
@@ -67,25 +68,107 @@ impl StateTransitionBaseStructureValidation for StateTransition {
             }
             Self::Batch(st) => return st.validate_base_structure(platform_version),
             Self::MasternodeVote(_) => return Ok(SimpleConsensusValidationResult::new()),
-            Self::AddressFundingFromAssetLock(st) => Some(st.asset_lock_proof()),
-            Self::ShieldFromAssetLock(st) => Some(st.asset_lock_proof()),
-            Self::IdentityCreditTransferToAddresses(_)
-            | Self::IdentityCreateFromAddresses(_)
-            | Self::IdentityTopUpFromAddresses(_)
-            | Self::AddressFundsTransfer(_)
-            | Self::AddressCreditWithdrawal(_)
-            | Self::Shield(_)
-            | Self::ShieldedTransfer(_)
-            | Self::Unshield(_)
-            | Self::ShieldedWithdrawal(_)
-            | Self::IdentityCreateFromShieldedPool(_)
-            | Self::ShieldFromIdentity(_)
-            | Self::IdentityTopUpFromShieldedPool(_)
-            | Self::TokenShieldedTransferWithShieldedFee(_)
-            | Self::TokenUnshieldWithShieldedFee(_)
-            | Self::TokenPurchaseFromShieldedPool(_)
-            | Self::PrivateDocumentCreateFromShieldedPool(_) => None,
+            Self::IdentityCreditTransferToAddresses(_) => (
+                slots
+                    .identity_credit_transfer_to_addresses_state_transition
+                    .basic_structure,
+                None,
+            ),
+            Self::IdentityCreateFromAddresses(_) => (
+                slots
+                    .identity_create_from_addresses_state_transition
+                    .basic_structure,
+                None,
+            ),
+            Self::IdentityTopUpFromAddresses(_) => (
+                slots
+                    .identity_top_up_from_addresses_state_transition
+                    .basic_structure,
+                None,
+            ),
+            Self::AddressFundsTransfer(_) => (slots.address_funds_transfer.basic_structure, None),
+            Self::AddressFundingFromAssetLock(st) => (
+                slots.address_funds_from_asset_lock.basic_structure,
+                Some(st.asset_lock_proof()),
+            ),
+            Self::AddressCreditWithdrawal(_) => {
+                (slots.address_credit_withdrawal.basic_structure, None)
+            }
+            Self::Shield(_) => (slots.shield_state_transition.basic_structure, None),
+            Self::ShieldFromIdentity(_) => (
+                slots.shield_from_identity_state_transition.basic_structure,
+                None,
+            ),
+            Self::ShieldedTransfer(_) => (
+                slots.shielded_transfer_state_transition.basic_structure,
+                None,
+            ),
+            Self::Unshield(_) => (slots.unshield_state_transition.basic_structure, None),
+            Self::IdentityTopUpFromShieldedPool(_) => (
+                slots
+                    .identity_top_up_from_shielded_pool_state_transition
+                    .basic_structure,
+                None,
+            ),
+            Self::TokenShieldedTransferWithShieldedFee(_) => (
+                slots
+                    .token_shielded_transfer_with_shielded_fee_state_transition
+                    .basic_structure,
+                None,
+            ),
+            Self::TokenUnshieldWithShieldedFee(_) => (
+                slots
+                    .token_unshield_with_shielded_fee_state_transition
+                    .basic_structure,
+                None,
+            ),
+            Self::TokenPurchaseFromShieldedPool(_) => (
+                slots
+                    .token_purchase_from_shielded_pool_state_transition
+                    .basic_structure,
+                None,
+            ),
+            Self::PrivateDocumentCreateFromShieldedPool(_) => (
+                slots
+                    .private_document_create_from_shielded_pool_state_transition
+                    .basic_structure,
+                None,
+            ),
+            Self::ShieldFromAssetLock(st) => (
+                slots
+                    .shield_from_asset_lock_state_transition
+                    .basic_structure,
+                Some(st.asset_lock_proof()),
+            ),
+            Self::ShieldedWithdrawal(_) => (
+                slots.shielded_withdrawal_state_transition.basic_structure,
+                None,
+            ),
+            Self::IdentityCreateFromShieldedPool(_) => (
+                slots
+                    .identity_create_from_shielded_pool_state_transition
+                    .basic_structure,
+                None,
+            ),
         };
+
+        // As for every other kind, the node's version tables say whether the rules exist.
+        match generation {
+            Some(0) => {}
+            Some(received) => {
+                return Err(ProtocolError::UnknownVersionMismatch {
+                    method: format!("{}: validate_base_structure", self.name()),
+                    known_versions: vec![0],
+                    received,
+                })
+            }
+            None => {
+                return Err(ProtocolError::NotSupported(format!(
+                    "{}::validate_base_structure",
+                    self.name()
+                )))
+            }
+        }
 
         // The node checks the lock against the attached transaction before the transition body.
         if let Some(proof) = proof {
@@ -104,6 +187,33 @@ mod tests {
     use crate::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
     use crate::state_transition::contract_user_moderation_transition::ContractUserModerationTransition;
     use crate::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
+    use crate::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
+    use crate::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+
+    #[test]
+    fn should_report_a_shielded_kind_without_a_selected_generation_as_not_supported() {
+        // Shielding from an identity has no structure generation before protocol version 14.
+        let platform_version = PlatformVersion::get(13).unwrap();
+        let transition = StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(
+            ShieldFromIdentityTransitionV0 {
+                identity_id: Default::default(),
+                amount: 0,
+                actions: vec![],
+                anchor: [0; 32],
+                proof: vec![],
+                binding_signature: [0; 64],
+                nonce: 0,
+                user_fee_increase: 0,
+                signature_public_key_id: 0,
+                signature: Default::default(),
+            },
+        ));
+        let verdict = transition.validate_base_structure(Network::Regtest, platform_version);
+        assert!(
+            matches!(verdict, Err(ProtocolError::NotSupported(_))),
+            "{verdict:?}"
+        );
+    }
 
     #[test]
     fn should_report_a_kind_without_a_selected_generation_as_not_supported() {
