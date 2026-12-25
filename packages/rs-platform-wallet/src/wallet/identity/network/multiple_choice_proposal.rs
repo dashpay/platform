@@ -19,7 +19,7 @@ use dpp::prelude::Identifier;
 
 use crate::error::PlatformWalletError;
 
-use super::decision_proposal::ProposalsPut;
+use super::proposals_contract::ProposalsPut;
 use super::signing_key::SigningAttempts;
 use super::*;
 
@@ -100,15 +100,18 @@ impl IdentityWallet {
                 .core
                 .sdk
                 .fetch_multiple_choice_proposal(*proposal_id)
-                .await?;
-            let replaced = read.as_ref().map(StoredVersion::of_document);
-            let replacement =
-                multiple_choice_proposal_replacement(owner_identity_id, proposal_id, read, edit)?;
+                .await?
+                .ok_or(PlatformWalletError::DecisionProposalNotFound {
+                    proposal_id: *proposal_id,
+                })?;
+            let replacement = multiple_choice_proposal_replacement(owner_identity_id, &read, edit)?;
             self.put_proposals_document(
                 &contract,
                 MULTIPLE_CHOICE_PROPOSAL_DOCUMENT_TYPE_NAME,
                 &replacement,
-                ProposalsPut::Edit { replaced },
+                ProposalsPut::Edit {
+                    replaced: StoredVersion::of_document(&read),
+                },
                 attempts,
             )
             .await
@@ -155,24 +158,21 @@ impl IdentityWallet {
 
 fn multiple_choice_proposal_replacement(
     owner_identity_id: &Identifier,
-    proposal_id: &Identifier,
-    read: Option<Document>,
+    read: &Document,
     edit: &MultipleChoiceProposalEdit,
 ) -> WalletResult<Document> {
-    let proposal = read.ok_or(PlatformWalletError::DecisionProposalNotFound {
-        proposal_id: *proposal_id,
-    })?;
-    if proposal.owner_id() != *owner_identity_id {
+    if read.owner_id() != *owner_identity_id {
         return Err(PlatformWalletError::InvalidParameter(format!(
-            "multiple choice proposal {proposal_id} belongs to identity {}, not to \
+            "multiple choice proposal {} belongs to identity {}, not to \
              {owner_identity_id}",
-            proposal.owner_id()
+            read.id(),
+            read.owner_id()
         )));
     }
     build_multiple_choice_proposal_edit(
         &DECISION_PROPOSALS_CONTRACT_ID,
         MULTIPLE_CHOICE_PROPOSAL_DOCUMENT_TYPE_NAME,
-        &proposal,
+        read,
         edit,
     )
     .map_err(|error| match error {

@@ -2,30 +2,20 @@
 //! version 15).
 
 use crate::WalletResult;
-use std::sync::Arc;
-
 use dash_sdk::platform::decision_proposals::{
     build_decision_proposal_edit, DecisionProposalDocument, DecisionProposalEdit,
     DecisionProposalInput,
 };
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::property_constraints::{
-    DocumentSystemValues, StoredVersion,
-};
-use dpp::data_contract::document_type::DocumentType;
-use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
-use dpp::data_contract::DataContract;
+use dpp::data_contract::document_type::property_constraints::StoredVersion;
 use dpp::decision_proposal::{DECISION_PROPOSALS_CONTRACT_ID, PROPOSAL_DOCUMENT_TYPE_NAME};
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
-use dpp::platform_value::{Bytes32, Value};
 use dpp::prelude::Identifier;
-use dpp::version::PlatformVersion;
 
 use crate::error::PlatformWalletError;
 
-use super::document::DocumentPut;
+use super::proposals_contract::ProposalsPut;
 use super::signing_key::SigningAttempts;
 use super::*;
 
@@ -105,15 +95,22 @@ impl IdentityWallet {
         let attempts = &SigningAttempts::new(signer);
         async {
             let contract = self.decision_proposals_contract().await?;
-            let read = self.core.sdk.fetch_decision_proposal(*proposal_id).await?;
-            let replaced = read.as_ref().map(StoredVersion::of_document);
-            let replacement =
-                decision_proposal_replacement(owner_identity_id, proposal_id, read, edit)?;
+            let read = self
+                .core
+                .sdk
+                .fetch_decision_proposal(*proposal_id)
+                .await?
+                .ok_or(PlatformWalletError::DecisionProposalNotFound {
+                    proposal_id: *proposal_id,
+                })?;
+            let replacement = decision_proposal_replacement(owner_identity_id, &read, edit)?;
             self.put_proposals_document(
                 &contract,
                 PROPOSAL_DOCUMENT_TYPE_NAME,
                 &replacement,
-                ProposalsPut::Edit { replaced },
+                ProposalsPut::Edit {
+                    replaced: StoredVersion::of_document(&read),
+                },
                 attempts,
             )
             .await
@@ -121,122 +118,24 @@ impl IdentityWallet {
         .await
         .map_err(|error| attempts.before_dispatch_unless_signed(error))
     }
-
-    /// Put `document`, of the decision proposals contract's type `document_type_name`, once its
-    /// contract does not refuse it ([`refuse_what_the_contract_refuses`]).
-    pub(super) async fn put_proposals_document<S>(
-        &self,
-        contract: &DataContract,
-        document_type_name: &str,
-        document: &Document,
-        put: ProposalsPut,
-        attempts: &SigningAttempts<'_, S>,
-    ) -> WalletResult<Document>
-    where
-        S: Signer<IdentityPublicKey> + Send + Sync,
-    {
-        let document_type = decision_proposals_type_of(contract, document_type_name)?;
-        let (entropy, stored, put) = match put {
-            ProposalsPut::Create { entropy } => (
-                Some(entropy.to_buffer()),
-                Some(StoredVersion::Absent),
-                DocumentPut::Create,
-            ),
-            ProposalsPut::Edit { replaced } => (None, replaced, DocumentPut::Change),
-        };
-        refuse_what_the_contract_refuses(
-            contract,
-            document_type_name,
-            document,
-            stored,
-            self.core.sdk.version(),
-        )?;
-        self.put_document_with_chosen_key(
-            document,
-            &document_type,
-            entropy,
-            put,
-            attempts,
-            None,
-            PlatformWalletError::from,
-        )
-        .await
-    }
-
-    pub(super) async fn decision_proposals_contract(&self) -> WalletResult<Arc<DataContract>> {
-        let contract = self.core.sdk.fetch_decision_proposals_contract().await?;
-        self.register_contract_for_proof_verification(&contract);
-        Ok(contract)
-    }
-}
-
-fn decision_proposals_type_of(
-    contract: &DataContract,
-    document_type_name: &str,
-) -> WalletResult<DocumentType> {
-    contract
-        .document_type_cloned_for_name(document_type_name)
-        .map_err(|e| PlatformWalletError::Sdk(dash_sdk::Error::Protocol(e.into())))
-}
-
-/// How a document of the decision proposals contract is put.
-pub(super) enum ProposalsPut {
-    Create {
-        entropy: Bytes32,
-    },
-    /// A replace of the version read, `replaced`.
-    Edit {
-        replaced: Option<StoredVersion>,
-    },
-}
-
-/// Refuses to put `document` when dpp's check of a document against its contract, the one Platform
-/// runs, refuses it, with that check's consensus error. `stored` is the version the put replaces. A
-/// rule that reads the block or other state is not judged here and is left to Platform.
-fn refuse_what_the_contract_refuses(
-    contract: &DataContract,
-    document_type_name: &str,
-    document: &Document,
-    stored: Option<StoredVersion>,
-    platform_version: &PlatformVersion,
-) -> WalletResult<()> {
-    let verdict = contract
-        .validate_document_properties(
-            document_type_name,
-            Value::from(document.properties().clone()),
-            &DocumentSystemValues {
-                owner_id: Some(document.owner_id()),
-                stored,
-                ..Default::default()
-            },
-            platform_version,
-        )
-        .map_err(dash_sdk::Error::from)?;
-    match verdict.errors.into_iter().next() {
-        Some(refusal) => Err(PlatformWalletError::Sdk(refusal.into())),
-        None => Ok(()),
-    }
 }
 
 fn decision_proposal_replacement(
     owner_identity_id: &Identifier,
-    proposal_id: &Identifier,
-    read: Option<Document>,
+    read: &Document,
     edit: &DecisionProposalEdit,
 ) -> WalletResult<Document> {
-    let proposal = read.ok_or(PlatformWalletError::DecisionProposalNotFound {
-        proposal_id: *proposal_id,
-    })?;
-    if proposal.owner_id() != *owner_identity_id {
+    if read.owner_id() != *owner_identity_id {
         return Err(PlatformWalletError::InvalidParameter(format!(
-            "decision proposal {proposal_id} belongs to identity {}, not to {owner_identity_id}",
-            proposal.owner_id()
+            "decision proposal {} belongs to identity {}, not to {owner_identity_id}",
+            read.id(),
+            read.owner_id()
         )));
     }
     build_decision_proposal_edit(
         &DECISION_PROPOSALS_CONTRACT_ID,
         PROPOSAL_DOCUMENT_TYPE_NAME,
-        &proposal,
+        read,
         edit,
     )
     .map_err(|error| match error {

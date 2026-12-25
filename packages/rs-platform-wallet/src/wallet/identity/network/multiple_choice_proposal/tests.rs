@@ -139,13 +139,7 @@ fn owners_first_key() -> IdentityPublicKey {
 #[test]
 fn should_move_the_proposal_read_to_its_next_revision_with_only_the_edited_fields() {
     let read = stored_proposal(owner());
-    let replacement = multiple_choice_proposal_replacement(
-        &owner(),
-        &read.id(),
-        Some(read.clone()),
-        &readdress(),
-    )
-    .unwrap();
+    let replacement = multiple_choice_proposal_replacement(&owner(), &read, &readdress()).unwrap();
 
     assert_eq!(replacement.id(), read.id());
     assert_eq!(replacement.owner_id(), owner());
@@ -171,8 +165,7 @@ fn should_refuse_an_edit_that_changes_nothing() {
     let read = stored_proposal(owner());
     let error = multiple_choice_proposal_replacement(
         &owner(),
-        &read.id(),
-        Some(read.clone()),
+        &read,
         &MultipleChoiceProposalEdit {
             title: Some(input().title),
             description_document: Some(Some(description_document())),

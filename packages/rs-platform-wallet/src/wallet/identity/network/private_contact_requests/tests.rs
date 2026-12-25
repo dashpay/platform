@@ -4165,21 +4165,21 @@ async fn should_refuse_an_unusable_contact_link_as_not_sent() {
     let (_manager, wallet) = alice_with(&alice, &bob).await;
     let key = encode_auto_accept_key_blob(&EcdsaSecretKey::from_bytes(&[7; 32]).unwrap(), 1);
     let links = [
-        ("not a contact link", "https://dash.org".to_string()),
+        ("https://dash.org".to_string(), "not a dash: URI"),
         (
-            "its key does not decode",
             encode_dashpay_contact_uri("bob", &[1, 2, 3]),
+            "auto-accept key blob must be",
         ),
         (
-            "no such username",
             encode_dashpay_contact_uri(".dash", &key),
+            "did not resolve to an identity",
         ),
         (
-            "the name cannot be read",
             encode_dashpay_contact_uri("bob", &key),
+            "Failed to resolve DPNS name 'bob'",
         ),
     ];
-    for (case, link) in links {
+    for (link, reason) in links {
         let error = wallet
             .test_dashpay()
             .send_contact_request_from_qr(
@@ -4192,10 +4192,14 @@ async fn should_refuse_an_unusable_contact_link_as_not_sent() {
             .unwrap_err();
         assert_matches!(
             error.dispatched_source(),
-            PlatformWalletError::InvalidIdentityData(_),
-            "{case}"
+            PlatformWalletError::InvalidIdentityData(message) if message.contains(reason),
+            "{reason}"
         );
-        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent, "{case}");
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{reason}"
+        );
     }
 }
 

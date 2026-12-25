@@ -24,7 +24,7 @@ use dpp::{
         },
         ConsensusError,
     },
-    data_contract::DataContract,
+    data_contract::{accessors::v0::DataContractV0Getters, DataContract},
     decision_proposal::properties,
     document::{DocumentV0Setters, INITIAL_REVISION},
     platform_value::{Bytes32, Value},
@@ -184,9 +184,7 @@ impl Signer<IdentityPublicKey> for FixedSignatureSigner {
 #[test]
 fn should_move_the_proposal_read_to_its_next_revision_with_only_the_edited_text() {
     let read = stored_proposal(owner());
-    let replacement =
-        decision_proposal_replacement(&owner(), &read.id(), Some(read.clone()), &retitle())
-            .unwrap();
+    let replacement = decision_proposal_replacement(&owner(), &read, &retitle()).unwrap();
 
     assert_eq!(replacement.id(), read.id());
     assert_eq!(replacement.owner_id(), owner());
@@ -203,9 +201,7 @@ fn should_move_the_proposal_read_to_its_next_revision_with_only_the_edited_text(
 #[test]
 fn should_keep_the_revision_read_when_another_edit_lands_before_the_put() {
     let read = stored_proposal(owner());
-    let replacement =
-        decision_proposal_replacement(&owner(), &read.id(), Some(read.clone()), &retitle())
-            .unwrap();
+    let replacement = decision_proposal_replacement(&owner(), &read, &retitle()).unwrap();
 
     let concurrent = build_decision_proposal_edit(
         &DECISION_PROPOSALS_CONTRACT_ID,
@@ -233,8 +229,7 @@ fn should_refuse_an_edit_that_changes_nothing() {
     let read = stored_proposal(owner());
     let error = decision_proposal_replacement(
         &owner(),
-        &read.id(),
-        Some(read.clone()),
+        &read,
         &DecisionProposalEdit {
             title: Some(input().title),
             ..Default::default()
