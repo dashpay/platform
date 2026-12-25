@@ -78,7 +78,9 @@ use crate::wallet::identity::network::DashPayPaymentHandler;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 #[cfg(feature = "shielded")]
-use crate::wallet::shielded::balance_emitter::spawn_balance_emitter;
+use crate::wallet::shielded::balance_emitter::run_balance_emitter;
+#[cfg(feature = "shielded")]
+use crate::wallet::shielded::operations::learn_network_version;
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedBalanceUpdate};
 use crate::wallet::PlatformWallet;
@@ -663,6 +665,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///
     /// Must be called before any wallet's `bind_shielded` — per-wallet bind looks up the
     /// coordinator from the manager and errors out if it hasn't been configured.
+    ///
+    /// It also starts to learn the network's protocol version in the background, without waiting
+    /// for it: a fee estimate makes no request, so the version has to be known before the first.
     #[cfg(feature = "shielded")]
     pub async fn configure_shielded(
         &self,
@@ -718,13 +723,23 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 );
             } else {
                 let event_manager_for_balance = Arc::clone(&self.event_manager);
-                *join = Some(spawn_balance_emitter(
+                let cancel = self.shielded_balance_emitter_cancel.clone();
+                let emitter = run_balance_emitter(
                     Arc::clone(&coordinator),
                     Arc::new(move |update: &ShieldedBalanceUpdate| {
                         event_manager_for_balance.on_shielded_balance_changed(update);
                     }),
-                    self.shielded_balance_emitter_cancel.clone(),
-                ));
+                    cancel.clone(),
+                );
+                let sdk = Arc::clone(&self.sdk);
+                // One task, so that shutdown's join of the emitter also ends the version read,
+                // which may call a host's context provider.
+                *join = Some(tokio::spawn(async move {
+                    tokio::join!(
+                        emitter,
+                        cancel.run_until_cancelled(learn_network_version(&sdk))
+                    );
+                }));
             }
         }
         *slot = Some(Arc::clone(&coordinator));

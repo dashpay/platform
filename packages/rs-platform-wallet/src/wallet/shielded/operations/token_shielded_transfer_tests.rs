@@ -813,3 +813,37 @@ async fn should_preview_archive_spends_at_position_zero_with_exact_fee_notes() {
         assert_nothing_held(&store, 1).await;
     }
 }
+
+#[tokio::test]
+async fn should_quote_a_token_spend_at_the_network_s_version_before_any_other_proved_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with(
+        &dir,
+        &[credit_note(1_000_000_000_000, 0)],
+        &[token_note(10, 0)],
+    )
+    .await;
+    let v14 = PlatformVersion::get(14).unwrap();
+    let latest = PlatformVersion::latest();
+    let kind = TokenPoolSpendKind::Unshield;
+    let quote = |sdk: dash_sdk::Sdk| {
+        let store = &store;
+        async move {
+            token_pool_spend_preview_for(&sdk, store, subwallet(), token_id(), 0, kind, 5)
+                .await
+                .unwrap()
+                .fee
+        }
+    };
+    assert!(quoted_token_fee(kind, 5, v14) < quoted_token_fee(kind, 5, latest));
+
+    let behind = fixtures::sdk_behind_its_network(14, latest.protocol_version).await;
+    assert_eq!(quote(behind).await, quoted_token_fee(kind, 5, latest));
+
+    // No node answers: the preview still does, at the version the SDK starts from.
+    let offline = SdkBuilder::new_mock()
+        .with_initial_version(v14)
+        .build()
+        .unwrap();
+    assert_eq!(quote(offline).await, quoted_token_fee(kind, 5, v14));
+}

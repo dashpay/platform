@@ -527,7 +527,11 @@ export function warmUpShieldedProver(): Promise<void> {
 /**
  * The consensus fee, in credits, of a pool-paid shielded transition with
  * `numActions` Orchard actions (a single-note spend with change is 2), at
- * the protocol version the manager's network runs. No network request.
+ * the protocol version the manager's network runs. No network request:
+ * `configureShielded` learns that version in the background, and an
+ * estimate read before that, or offline, is priced at the version the SDK
+ * starts from and can be lower (`verifiedVersion` of `protocolVersionInfo` is
+ * then `null`).
  * iOS: `estimateShieldedFee(kind:numActions:)`.
  * Android: `estimateShieldedFee(kind, numActions)`.
  */
@@ -861,7 +865,9 @@ export function shieldedTokenPoolUnwatch(managerId: ManagerId, walletId: WalletI
 
 /**
  * The notes a token pool spend of `amount` would use and its fee, as Rust
- * picks them now. Nothing is reserved or sent.
+ * picks them now. Nothing is reserved or sent. The fee is that of the
+ * network's protocol version, which one proved read learns first when it is
+ * not known yet.
  * iOS: `shieldedTokenSpendPreview(walletId:account:dataContractId:tokenContractPosition:kind:amount:)`.
  * Android: `shieldedTokenSpendPreview(walletId, contractId, tokenPosition, kind, amount, account)`.
  */

@@ -232,9 +232,12 @@ fn shielded_fee_formula(
 /// network-tracked platform version selects the schedule. If the public
 /// fields need fewer bytes, the actual fee can be lower.
 ///
-///
 /// No network round-trip and no wallet resolution — just the handle →
-/// version lookup and a pure computation. Writes the fee to `out_fee` and
+/// version lookup and a pure computation. The version is the network's once
+/// a proved answer has shown it, which `platform_wallet_manager_configure_shielded`
+/// asks for in the background; before that, or while no node can be reached,
+/// it is the version the SDK starts from, whose fee can be lower. A host that
+/// must tell the two apart reads the SDK's verified protocol version. Writes the fee to `out_fee` and
 /// returns `ok()`. An unknown `kind` returns `ErrorInvalidParameter` (and
 /// is checked before the handle, so it fails the same way regardless of
 /// handle validity); an unknown `handle` returns `ErrorInvalidHandle`; a
@@ -3029,8 +3032,10 @@ fn token_pool_spend_kind(kind: u8) -> Option<TokenPoolSpendKind> {
 /// `account`'s notes, chosen as the spend chooses them
 /// (`ShieldedTokenPurchaser::preview_spend`): the fee in credits, paid from
 /// the credit pool, to `out_fee`, and the token and credit pool note counts
-/// to `out_token_notes` / `out_fee_notes`. Local state only: no network read,
-/// nothing reserved, no seed. Refuses as the spend would on these notes (a
+/// to `out_token_notes` / `out_fee_notes`. Local notes, priced at the
+/// network's protocol version, which one proved read learns first when no
+/// answer has shown it yet (at most about five seconds, once per session as a
+/// rule). Nothing reserved, no seed. Refuses as the spend would on these notes (a
 /// zero amount, too few tokens, too few credits for the fee, too many notes)
 /// with `ErrorWalletOperation` and Rust's reason, classed `NotSent`, writing
 /// nothing. An unknown
