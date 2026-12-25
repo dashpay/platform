@@ -45,7 +45,7 @@ JUnit treats skips and expected failures according to the same `--require-all` a
 | Tier | Cases | Faucet outputs | Cost (duffs) |
 | --- | ---: | ---: | ---: |
 | Smoke | 15 | 11 | 68819000 |
-| Full | 51 | 46 | 355712000 |
+| Full | 55 | 50 | 361720000 |
 
 Each run splits confirmed faucet coins once and waits for the transaction to be mined. Each asset lock uses a separate output. The basic document cases and the drained-identity case share one contract. Each batch, index-only and keep-history case publishes its own contract. The cost includes a 100,000-duff funding fee and 2,000 duffs per lock. The full tier reserves two locks it never broadcasts and both funding amounts for the drained identity. Only the amount for the network's protocol version is spent. Change below 10,000 duffs goes to the fee. After confirmation the summary counts the actual fee and outputs spent, including when some slots remain unused. If setup stops before confirmation, use the printed funding transaction ID and fee to check the spend in Core.
 
@@ -58,6 +58,8 @@ DPNS cases check each preorder and domain separately, search by prefix, resolve 
 Contract cases check schema compatibility, history and archive fees. Document cases query by timestamp and verify replacement and deletion. On protocol 16 the batch cases check a single receipt and probe the active item limit. A node that admits pairs must prove both the merged success and a paid refusal with no partial write.
 
 The index-only cases verify likes through covering, chained and composite queries. Only the two requests testing server refusals explicitly disable proofs. The note history case checks that deletion hides the note but retains all three revisions until erasure. These cases require protocol 15 or later.
+
+The withdrawal scenarios need Core blocks at most 60 seconds apart. They check the asset unlock at a fresh address, query recent updates and test deletion and replacement on completed documents. The runner prints the distance to the first observed broadcast or completion. Below protocol 16 it measures from the wait snapshot and counts the withdrawal as a weak write. The two admission cases check insufficient balance and signing with an authentication key.
 
 ## Add a case
 
