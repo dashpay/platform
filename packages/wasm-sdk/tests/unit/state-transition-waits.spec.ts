@@ -121,6 +121,14 @@ async function withFixture(
           { headers: { 'content-type': 'application/json' } },
         ));
       }
+      // A two-item batch is over the batch limit, so before sending it the SDK asks which
+      // protocol version the network runs. An answer it cannot use leaves the decision to
+      // the network. The status must not be one that bans the address.
+      if (batch && request.url === `${DAPI_URL}${RPC_PATH}/getEpochsInfo`) {
+        return respond(new Response(frame(0x80, new TextEncoder().encode('grpc-status:3\r\n')), {
+          headers: { 'content-type': 'application/grpc-web+proto' },
+        }));
+      }
       if (request.url === `${DAPI_URL}${RPC_PATH}/broadcastStateTransition`) {
         if (batch) {
           const bytes = batch.toBytes();
