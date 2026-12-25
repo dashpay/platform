@@ -1813,7 +1813,8 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
     /// the payees you saved with the payment, and use
     /// [`resumeFundFromAssetLock`] only for a lock you know is this wallet's
     /// own. On any error read its `payment` class: after `.maybeSent` reconcile
-    /// the payment instead of making another.
+    /// the payment instead of making another. A payment the network can no
+    /// longer make is refused too: see [`externalFundingIsUnpayable`].
     ///
     /// Not admitted as a native operation of the manager, for the same
     /// reason as [`resumeFundFromAssetLock`] (#6003).
@@ -1862,6 +1863,129 @@ public final class ManagedPlatformAddressWallet: @unchecked Sendable {
 
             defer { platform_address_wallet_free_changeset(&changeset) }
             return Self.decodeChangeset(&changeset)
+        }.value
+    }
+
+    /// Whether the interrupted external Platform-address funding at the
+    /// outpoint can no longer be paid: at the protocol version the network is
+    /// proved to run now, Platform no longer credits the type of a recorded
+    /// address. Bridges `platform_address_wallet_external_funding_is_unpayable`.
+    ///
+    /// Only on `true`, show the user the recorded recipients
+    /// (`ManagedPlatformWallet.assetLockPlatformAddressRecipients`), have them
+    /// confirm that these will not be paid, and call
+    /// [`refundUnpayableExternalFunding`]. On `false` the payment can still be
+    /// made, now or once the network has the address type: finish it with
+    /// [`resumeFundFromAssetLockToRecordedRecipients`].
+    ///
+    /// Asks the network for its protocol version and submits nothing. A lock
+    /// that is not tracked, of another funding type, consumed or recording no
+    /// recipients is refused with the errors of that resume. The answer is
+    /// about the payment only: it does not promise that a refund goes through.
+    ///
+    /// - Parameters:
+    ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
+    ///   - outPointVout: Funding output index.
+    public func externalFundingIsUnpayable(
+        outPointTxid: Data,
+        outPointVout: UInt32
+    ) async throws -> Bool {
+        guard outPointTxid.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
+            )
+        }
+        let handle = self.handle
+        return try await runAdmittedDetached("externalFundingIsUnpayable") {
+            var outPoint = OutPointFFI(
+                txid: Self.txidTuple(from: outPointTxid),
+                vout: outPointVout
+            )
+            var unpayable = false
+            try withExtendedLifetime(self) {
+                platform_address_wallet_external_funding_is_unpayable(handle, &outPoint, &unpayable)
+            }.check()
+            return unpayable
+        }
+    }
+
+    /// Take back an interrupted external Platform-address funding that the
+    /// network can no longer pay ([`externalFundingIsUnpayable`]): the whole
+    /// value of its lock, less the fee, is credited to an unused post-quantum
+    /// address of this wallet, which Rust picks. **The recorded recipients are
+    /// not paid**, so ask the user to confirm that first. Bridges
+    /// `platform_address_wallet_refund_unpayable_external_funding_signer`.
+    ///
+    /// Refused before anything is submitted:
+    /// - `assetLockRecipientMismatch` while the payment can still be made, and
+    ///   for other recipients than the lock recorded;
+    /// - `unknown` when the wallet holds no unused post-quantum address in the
+    ///   account of the recorded remainder: call `deriveP2pqkhAddresses`, then
+    ///   this again;
+    /// - `p2pqkhAddressStorageUnsupported` on a manager that does not store
+    ///   those addresses;
+    /// - the refusals of [`resumeFundFromAssetLockToRecordedRecipients`].
+    ///
+    /// `assetLockAlreadyConsumed` says that the lock is already used, as when
+    /// the recipients were paid after all: nothing was credited twice.
+    ///
+    /// The refunded lock keeps its recorded recipients and ends at
+    /// `ManagedAssetLockManager.AssetLockStatus.refunded`, which a paid one
+    /// never has. On an error whose `payment` class is `.maybeSent` the outcome
+    /// is not known and calling again is safe, unlike for a payment: it gives
+    /// the money back, stores the record of a refund that went through, or
+    /// throws `assetLockAlreadyConsumed`.
+    ///
+    /// It returns no balance: read the credited one with `p2pqkhAddresses()`.
+    /// Like the fundings, it is not admitted as a native operation of the
+    /// manager (#6003), as the lock can wait for a ChainLock with no deadline.
+    ///
+    /// - Parameters:
+    ///   - outPointTxid: 32-byte raw txid (little-endian wire order).
+    ///   - outPointVout: Funding output index.
+    ///   - confirmedRecipients: The recipients the user confirmed will not be
+    ///     paid, as `ManagedPlatformWallet.assetLockPlatformAddressRecipients`
+    ///     returned them, the remainder (`credits == nil`) included. Rust
+    ///     checks them against the lock.
+    ///   - signer: `KeychainSigner` for the address-funding transition.
+    public func refundUnpayableExternalFunding(
+        outPointTxid: Data,
+        outPointVout: UInt32,
+        confirmedRecipients: [PlatformAddressDestinationFunding],
+        signer: KeychainSigner
+    ) async throws {
+        guard outPointTxid.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "outPointTxid must be exactly 32 bytes (was \(outPointTxid.count))"
+            )
+        }
+        let handle = self.handle
+        let signerHandle = signer.handle
+        // Constructed on the calling actor so it lives for the entire
+        // detached Task; see `fundFromAssetLock`.
+        let coreSigner = MnemonicResolver()
+
+        try await Task.detached(priority: .userInitiated) {
+            var outPoint = OutPointFFI(
+                txid: Self.txidTuple(from: outPointTxid),
+                vout: outPointVout
+            )
+            var changeset = PlatformAddressChangeSetFFI(updated: nil, updated_count: 0)
+            let result = withExtendedLifetime((self, signer, coreSigner)) {
+                PlatformAddressDestinationMarshalling.withFundingRows(confirmedRecipients) { rows in
+                    platform_address_wallet_refund_unpayable_external_funding_signer(
+                        handle,
+                        &outPoint,
+                        rows.baseAddress,
+                        UInt(rows.count),
+                        signerHandle,
+                        coreSigner.handle,
+                        &changeset
+                    )
+                }
+            }
+            try result.check()
+            platform_address_wallet_free_changeset(&changeset)
         }.value
     }
 

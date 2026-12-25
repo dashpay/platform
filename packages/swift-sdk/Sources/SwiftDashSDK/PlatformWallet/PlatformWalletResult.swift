@@ -1361,6 +1361,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// funding (`TrackedAssetLock.hasPlatformAddressRecipients`) resumed as the
     /// wallet's own or to other addresses than it recorded: finish it with
     /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`.
+    /// Its refund (`refundUnpayableExternalFunding`) is refused with this too
+    /// while the payment can still be made, or for other recipients than it
+    /// recorded.
     ///
     /// `payment` is Rust's class; read `delivery`, not this case: `.lockHeld`
     /// supplies the tracked lock to resume with the recorded recipient;

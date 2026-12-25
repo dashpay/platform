@@ -2987,7 +2987,10 @@ struct AssetLockStorageDetailView: View {
                 // describing.
                 Section("Recipient Platform Address") {
                     if let recorded = record.platformAddressRecipients {
-                        FieldRow(label: "Recipient", value: "Someone else (recorded with the lock)")
+                        FieldRow(
+                            label: "Recipient",
+                            value: PersistentAssetLock.recordedRecipientLabel(statusRaw: record.statusRaw)
+                        )
                         FieldRow(label: "Recorded Recipients", value: "\(recorded.count) bytes")
                     } else if let hash = record.recipientPlatformAddressHash {
                         FieldRow(label: "Hash", value: hexString(hash))
