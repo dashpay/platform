@@ -993,9 +993,10 @@ class ManagedPlatformWallet internal constructor(
      * and of [fundFromAssetLockExternal] (same relaxed recipient rules).
      *
      * A lock that recorded its recipients pays only exactly those: pass the
-     * list [assetLockPlatformAddressRecipients] returns, or use
-     * [resumeFundFromAssetLockToRecordedRecipients], which takes none. Any
-     * other list is refused with
+     * list [assetLockPlatformAddressRecipients] returns to
+     * [resumeFundFromAssetLockExternalToDestinations], which takes its type,
+     * or use [resumeFundFromAssetLockToRecordedRecipients], which takes none.
+     * Any other list is refused with
      * [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch]
      * before anything is submitted.
      *
