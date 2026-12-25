@@ -381,7 +381,14 @@ final class DashPayPaymentAddressEditorModel: ObservableObject {
     }
 
     func update(for kind: DashPayPaymentAddressKind) throws -> DashPayPaymentAddressUpdate {
-        let row = row(kind)
+        try Self.update(row(kind), kind: kind, published: published(kind))
+    }
+
+    static func update(
+        _ row: Row,
+        kind: DashPayPaymentAddressKind,
+        published: Data?
+    ) throws -> DashPayPaymentAddressUpdate {
         switch row.mode {
         case .keep:
             return .keep
@@ -391,7 +398,8 @@ final class DashPayPaymentAddressEditorModel: ObservableObject {
             guard let bytes = row.bytes else {
                 throw DashPayPaymentAddressEditorError.incomplete(kind)
             }
-            return .set(bytes)
+            // Setting the address already published changes nothing.
+            return bytes == published ? .keep : .set(bytes)
         }
     }
 }

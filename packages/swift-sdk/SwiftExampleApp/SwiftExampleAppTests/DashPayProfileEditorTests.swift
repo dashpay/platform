@@ -64,6 +64,22 @@ final class DashPayProfileEditorTests: XCTestCase {
         XCTAssertFalse(changes(Row(), published: address))
     }
 
+    /// A save made for another field must not send the published address again.
+    func testShouldSendAPaymentAddressOnlyWhenItWouldChange() throws {
+        let address = Data([1, 2])
+        func update(_ row: Row, published: Data?) throws -> DashPayPaymentAddressUpdate {
+            try DashPayPaymentAddressEditorModel.update(row, kind: .platform, published: published)
+        }
+        var set = Row(mode: .set)
+        XCTAssertThrowsError(try update(set, published: address), "no accepted address yet")
+        set.bytes = address
+        XCTAssertEqual(try update(set, published: address), .keep)
+        XCTAssertEqual(try update(set, published: Data([3])), .set(address))
+        XCTAssertEqual(try update(set, published: nil), .set(address))
+        XCTAssertEqual(try update(Row(mode: .remove), published: address), .remove)
+        XCTAssertEqual(try update(Row(), published: address), .keep)
+    }
+
     /// Set is refused until the wallet's network is known, so the row stays on
     /// Keep and an otherwise empty form still offers no Create.
     func testShouldNotCountAPaymentAddressThatCannotBeSetYet() {
