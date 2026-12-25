@@ -31,7 +31,7 @@ use crate::sqlite::provider_accounts::{insert_platform_node_pool_entry, Platform
 
 use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::accounts::{self, AccountManifest};
-use crate::sqlite::schema::core_pool::{self, OwningAccount, StaleContactAddresses};
+use crate::sqlite::schema::core_pool::{self, OwningAccount, StaleContact, StaleContactAddresses};
 use crate::WalletStorageError;
 
 /// Build a [`Wallet`] that will be provided to the platform-wallet during rehydration.
@@ -568,10 +568,12 @@ pub(crate) fn apply_persisted_core_state_with_stale_contacts(
         .collect();
     let mut withheld: BTreeMap<AccountType, usize> = BTreeMap::new();
     let mut withhold = |utxo: &key_wallet::Utxo| match stale.get(&utxo.address) {
-        Some(contact) => {
+        Some(StaleContact::AmongLiveRows(contact)) => {
             *withheld.entry(*contact).or_default() += 1;
             false
         }
+        // Expected: the coin is the contact's, as it was before they replaced the key.
+        Some(StaleContact::Retired) => false,
         None => true,
     };
 

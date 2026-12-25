@@ -14,7 +14,7 @@
 use key_wallet::account::{derivation::AccountDerivation, AccountType};
 use rusqlite::{params, Connection, Transaction};
 
-use platform_wallet::changeset::AccountAddressPoolEntry;
+use platform_wallet::changeset::{AccountAddressPoolEntry, AccountRegistrationEntry};
 use platform_wallet::wallet::platform_wallet::WalletId;
 
 use key_wallet::managed_account::address_pool::{
@@ -81,6 +81,148 @@ const TYPED_POOL_CONFLICT_SQL: &str = "SELECT EXISTS( \
           AND key_type IS NOT NULL AND public_key IS NOT NULL \
           AND (?10 IS NULL OR public_key <> ?9 OR key_type <> ?10) \
     )";
+
+// The account a statement below names, bound as ?1..=?6; ?7 is an xpub.
+const POOL_OF_ACCOUNT: &str = "wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
+     AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6";
+
+const POOL_ROW_COLUMNS: &str = "pool_type, address_index, script, used, public_key, key_type";
+
+const ACCOUNT_COLUMNS: &str = "wallet_id, account_type, account_index, key_class, \
+     user_identity_id, friend_identity_id";
+
+/// Move the stored pool of every account in `resets` whose xpub `registrations`
+/// replaces to `core_address_pool_retired`. Runs before the registrations are
+/// written, while the stored one still names the xpub the rows derive from.
+///
+/// The new pool takes the same indices, so a row left behind would refuse it
+/// ([`WalletStorageError::TypedPoolKeyConflict`]). An account registered again
+/// under the xpub it has keeps its rows, and with them the used marks a fresh
+/// snapshot does not carry. One that gets an earlier xpub back gets that
+/// xpub's rows back.
+pub(crate) fn retire_replaced_pools(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    resets: &[AccountType],
+    registrations: &[AccountRegistrationEntry],
+) -> Result<(), WalletStorageError> {
+    for account_type in resets {
+        // The last one is the one that stays stored.
+        let Some(new) = registrations
+            .iter()
+            .rfind(|entry| entry.account_type == *account_type)
+            .map(|entry| &entry.account_xpub)
+        else {
+            continue;
+        };
+        let Some(stored) = accounts::stored_registration(tx, wallet_id, account_type)? else {
+            continue;
+        };
+        let old = &stored.account_xpub;
+        // Derivation reads these two only; the network of a decoded xpub is not exact.
+        if (old.public_key, old.chain_code) == (new.public_key, new.chain_code) {
+            continue;
+        }
+        let (user_identity_id, friend_identity_id) = accounts::account_dashpay_ids(account_type);
+        let run = |sql: String, xpub: Option<&[u8]>| {
+            let label = accounts::account_type_db_label(account_type);
+            let account_index = i64::from(accounts::account_index(account_type));
+            let key_class = i64::from(accounts::account_key_class(account_type));
+            let mut bound: Vec<&dyn rusqlite::ToSql> = vec![
+                wallet_id,
+                &label,
+                &account_index,
+                &key_class,
+                &user_identity_id,
+                &friend_identity_id,
+            ];
+            if let Some(xpub) = &xpub {
+                bound.push(xpub);
+            }
+            tx.prepare_cached(&sql)?.execute(bound.as_slice())
+        };
+        run(
+            format!(
+                "INSERT INTO core_address_pool_retired \
+                     ({ACCOUNT_COLUMNS}, account_xpub, {POOL_ROW_COLUMNS}) \
+                 SELECT {ACCOUNT_COLUMNS}, ?7, {POOL_ROW_COLUMNS} \
+                 FROM core_address_pool WHERE {POOL_OF_ACCOUNT}"
+            ),
+            Some(&old.encode()),
+        )?;
+        run(
+            format!("DELETE FROM core_address_pool WHERE {POOL_OF_ACCOUNT}"),
+            None,
+        )?;
+        run(
+            format!(
+                "INSERT INTO core_address_pool ({ACCOUNT_COLUMNS}, {POOL_ROW_COLUMNS}) \
+                 SELECT {ACCOUNT_COLUMNS}, {POOL_ROW_COLUMNS} \
+                 FROM core_address_pool_retired WHERE {POOL_OF_ACCOUNT} AND account_xpub = ?7"
+            ),
+            Some(&new.encode()),
+        )?;
+        run(
+            format!(
+                "DELETE FROM core_address_pool_retired \
+                 WHERE {POOL_OF_ACCOUNT} AND account_xpub = ?7"
+            ),
+            Some(&new.encode()),
+        )?;
+    }
+    Ok(())
+}
+
+/// Whether `script` is an address a contact had under a payment key they
+/// replaced. `false` while V022 replays history, before V035 adds the table.
+pub(crate) fn is_retired_script(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    script: &[u8],
+) -> Result<bool, WalletStorageError> {
+    let table_exists: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'core_address_pool_retired')",
+        )?
+        .query_row([], |row| row.get(0))?;
+    if !table_exists {
+        return Ok(false);
+    }
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM core_address_pool_retired \
+             WHERE wallet_id = ?1 AND script = ?2)",
+        )?
+        .query_row(params![wallet_id.as_slice(), script], |row| row.get(0))?)
+}
+
+/// Every address of [`is_retired_script`] with whether it was used.
+pub(crate) fn load_retired_addresses(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    network: dashcore::Network,
+    ctx: &LoadCtx,
+) -> Result<Vec<(dashcore::Address, bool)>, WalletStorageError> {
+    blob::check_max_column_len(
+        conn,
+        "SELECT MAX(length(script)) FROM core_address_pool_retired WHERE wallet_id = ?1",
+        wallet_id,
+    )?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT script, MAX(used) FROM core_address_pool_retired \
+         WHERE wallet_id = ?1 GROUP BY script",
+    )?;
+    let mut rows = stmt.query(params![wallet_id.as_slice()])?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next()? {
+        match blob::decode_script_to_address(row.get::<_, Vec<u8>>(0)?, network) {
+            Ok(address) => out.push((address, row.get(1)?)),
+            Err(error) => ctx.tolerate(LoadSite::UndecodableAddressScript, error)?,
+        }
+    }
+    Ok(out)
+}
 
 /// Expand `account_address_pools` snapshots into per-index
 /// `core_address_pool` rows. Idempotent: `script` is derivation-stable and
@@ -766,7 +908,17 @@ fn refuse_pool_row(
     WalletStorageError::blob_decode(reason)
 }
 
-pub(crate) type StaleContactAddresses = std::collections::HashMap<dashcore::Address, AccountType>;
+/// Addresses a contact had under a payment key they replaced.
+pub(crate) type StaleContactAddresses = std::collections::HashMap<dashcore::Address, StaleContact>;
+
+/// Where a stale contact address is stored.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StaleContact {
+    /// Among the live rows of this account, where a load reports it.
+    AmongLiveRows(AccountType),
+    /// In `core_address_pool_retired`, where it belongs.
+    Retired,
+}
 
 /// Restore every persisted Core pool, including handed-out and pre-derived keys.
 ///
@@ -1061,7 +1213,7 @@ pub(crate) fn restore_pools(
                                 ));
                             }
                         }
-                        stale.insert(address, account_type);
+                        stale.insert(address, StaleContact::AmongLiveRows(account_type));
                         stale_rows += 1;
                         excluded_reservations += i64::from(!used && reserved.is_some());
                         continue;
