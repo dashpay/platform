@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    case, cases,
+    case,
+    cases::{self, DRAINED_CASE, LATER_BALANCE_TIMEOUT},
     context::{offline, CaseContext, HarnessError, WriteKind::*},
     core::{funding::schedule as funding_schedule, lock_stream::LockLimits},
 };
@@ -600,10 +601,12 @@ async fn should_allow_all_sequential_lock_waits_before_the_case_timeout() {
         let mut ctx = offline(15);
         Arc::get_mut(&mut ctx).unwrap().facts.core_block_seconds = seconds;
         let mut planned = Vec::new();
+        let mut drained = 0;
         for mut case in cases::all()
             .into_iter()
             .filter(|c| c.requires.contains(&Requirement::Faucet))
         {
+            drained += usize::from(case.name == DRAINED_CASE);
             case.steps = &[];
             case.run = |ctx| {
                 Box::pin(async move {
@@ -615,8 +618,11 @@ async fn should_allow_all_sequential_lock_waits_before_the_case_timeout() {
                     let limit = LockLimits::new(ctx.e2e().facts.core_block_seconds).overall;
                     // The drained identity uses one of two funding alternatives and
                     // also waits for a new Platform block after the admission refusal.
-                    let budget = if ctx.case.legacy.contains(&"Identity#10") {
-                        limit * (locks as u32 - 1) + SECOND * 240
+                    let budget = if ctx.case.name == DRAINED_CASE {
+                        let locks = locks
+                            .checked_sub(1)
+                            .expect("the drained case has two funding locks");
+                        limit * locks as u32 + LATER_BALANCE_TIMEOUT
                     } else {
                         limit * locks as u32
                     };
@@ -626,7 +632,10 @@ async fn should_allow_all_sequential_lock_waits_before_the_case_timeout() {
             };
             planned.push(Run(case));
         }
-        assert!(!planned.is_empty());
+        assert_eq!(
+            drained, 1,
+            "the drained case is no longer registered as {DRAINED_CASE}"
+        );
         let report = run(planned, ctx, &serial()).await;
         for result in report.results {
             assert_eq!(result.outcome, Pass, "{} at {seconds}s", result.case.name);

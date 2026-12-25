@@ -4,7 +4,7 @@ use crate::{
     context::{CaseContext, WriteKind},
     core::{
         asset_lock::{AssetLock as Lock, AssetLockKind},
-        masternodes,
+        masternodes::{self, MasternodeInfo},
     },
     identity::{IdentityOptions, TestIdentity},
     runner::{
@@ -26,7 +26,10 @@ use dash_sdk::platform::{
 };
 use dpp::{
     consensus::{state::state_error::StateError, ConsensusError},
-    dashcore::{transaction::TransactionPayload, InstantLock, ProTxHash},
+    dashcore::{
+        blockdata::transaction::special_transaction::provider_registration::ProviderRegistrationPayload,
+        transaction::TransactionPayload, InstantLock, ProTxHash,
+    },
     identifier::MasternodeIdentifiers,
     identity::{
         accessors::{IdentityGettersV0, IdentitySettersV0},
@@ -64,7 +67,16 @@ use dpp::{
 use rand::{rngs::StdRng, SeedableRng};
 use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
-const LATER_BALANCE_TIMEOUT: Duration = Duration::from_secs(240);
+pub(crate) const LATER_BALANCE_TIMEOUT: Duration = Duration::from_secs(240);
+#[cfg(test)]
+pub(crate) const DRAINED_CASE: &str =
+    "identities::should_let_a_drained_identity_pay_again_after_a_top_up";
+// Enough to register the identity and too little for CheckTx's fee estimate of
+// the large document, so that create is refused at admission. Both amounts are
+// below the pool's usual floor. Protocol 16 registers post-quantum keys, which
+// cost more.
+const DRAINED_DUFFS: u64 = 595_000;
+const DRAINED_DUFFS_BEFORE_PROTOCOL_16: u64 = 228_000;
 const THREE_LOCK_TIMEOUT: Duration = Duration::from_secs(420);
 
 pub fn cases() -> Vec<Case> {
@@ -169,7 +181,11 @@ pub fn cases() -> Vec<Case> {
             requires: &[Requirement::Faucet, Requirement::MinProtocol(15)],
             core_blocks: 3,
             timeout: THREE_LOCK_TIMEOUT + LATER_BALANCE_TIMEOUT,
-            funding: &[AssetLock(595_000), AssetLock(228_000), AssetLock(1_000_000)],
+            funding: &[
+                AssetLock(DRAINED_DUFFS),
+                AssetLock(DRAINED_DUFFS_BEFORE_PROTOCOL_16),
+                AssetLock(1_000_000),
+            ],
             fixtures: &[Fixture::SharedDocumentsContract],
             steps: &["refuse while drained", "accept after top-up"],
             ..case!(
@@ -554,13 +570,12 @@ where
 async fn drained(ctx: Arc<CaseContext>) -> Result<()> {
     let contract = ctx.shared_documents_contract().await?;
     let sdk = &ctx.e2e().sdk;
-    // Registration leaves too little for CheckTx's fee estimate of the large document.
     let owner = ctx
         .new_identity_with(IdentityOptions {
             funding_duffs: if ctx.e2e().facts.protocol_version >= 16 {
-                595_000
+                DRAINED_DUFFS
             } else {
-                228_000
+                DRAINED_DUFFS_BEFORE_PROTOCOL_16
             },
             kind: AssetLockKind::Any,
             allow_tight_funding: true,
@@ -679,6 +694,35 @@ async fn update_keys(ctx: Arc<CaseContext>) -> Result<()> {
     Ok(())
 }
 
+// The identities Drive creates that the registration and the current list entry determine.
+fn masternode_identity_ids(
+    payload: &ProviderRegistrationPayload,
+    entry: &MasternodeInfo,
+) -> Vec<(&'static str, Identifier)> {
+    let hash = entry.pro_tx_hash;
+    let mut ids = Vec::new();
+    // A shared masternode has no owner address, so Platform gives it no owner identity.
+    let shared = payload
+        .shared_collateral
+        .as_ref()
+        .is_some_and(|terms| !terms.shares.is_empty());
+    if !shared {
+        ids.push(("owner", Identifier::from(hash.to_byte_array())));
+    }
+    if payload.operator_reward > 0 {
+        let operator = Identifier::create_operator_identifier(
+            &hash.to_byte_array(),
+            &entry.operator_public_key,
+        );
+        ids.push(("operator", operator));
+    }
+    // The list entry carries the current voting key, which is the one Platform holds.
+    if entry.voting_key_hash != payload.owner_key_hash.to_byte_array() {
+        ids.push(("voter", voter_identity_id(hash, &entry.voting_key_hash)));
+    }
+    ids
+}
+
 // Core can announce a masternode before Platform has created its identities.
 async fn require_masternode_identity(
     ctx: &CaseContext,
@@ -694,14 +738,12 @@ async fn require_masternode_identity(
 
 async fn masternode_identities(ctx: Arc<CaseContext>) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
-    let mut list = masternodes::list(sdk).await?;
+    let list = masternodes::list(sdk).await?;
     let population = list.entries.len();
     let sample = list.identity_sample();
     tracing::info!(population, sample = ?sample.iter().map(|m| m.pro_tx_hash).collect::<Vec<_>>(), "Checking masternode identities");
     for entry in sample {
         let hash = entry.pro_tx_hash;
-        let owner = Identifier::from(hash.to_byte_array());
-        require_masternode_identity(&ctx, hash, "owner", owner).await?;
         let tx = sdk
             .get_transaction(&hash.to_string())
             .await?
@@ -714,16 +756,8 @@ async fn masternode_identities(ctx: Arc<CaseContext>) -> Result<()> {
             }
             _ => bail!("Expected ProRegTx payload for {hash}"),
         };
-        if payload.operator_reward > 0 {
-            let operator = Identifier::create_operator_identifier(
-                &hash.to_byte_array(),
-                &entry.operator_public_key,
-            );
-            require_masternode_identity(&ctx, hash, "operator", operator).await?;
-        }
-        if payload.voting_key_hash != payload.owner_key_hash {
-            let voter = voter_identity_id(hash, &payload.voting_key_hash.to_byte_array());
-            require_masternode_identity(&ctx, hash, "voter", voter).await?;
+        for (role, id) in masternode_identity_ids(&payload, entry) {
+            require_masternode_identity(&ctx, hash, role, id).await?;
         }
     }
     Ok(())
@@ -735,6 +769,13 @@ mod tests {
     use dpp::{
         bls::{BlsError, SecretKey, Signature},
         consensus::state::identity::IdentityInsufficientBalanceError,
+        dashcore::{
+            blockdata::transaction::special_transaction::provider_registration::{
+                CollateralShare, ProviderMasternodeType, SharedCollateral,
+            },
+            hash_types::InputsHash,
+            OutPoint, PubkeyHash, ScriptBuf,
+        },
     };
     use tokio::time::Instant;
 
@@ -777,5 +818,66 @@ mod tests {
         check_overdraw(&refused, sender, 100).unwrap();
         assert!(check_overdraw(&refused, Identifier::from([2; 32]), 100).is_err());
         assert!(check_overdraw(&refused, sender, 99).is_err());
+    }
+
+    fn registration(shares: Vec<CollateralShare>) -> ProviderRegistrationPayload {
+        let mut payload = ProviderRegistrationPayload::new(
+            ProviderMasternodeType::Regular,
+            0,
+            OutPoint::default(),
+            "127.0.0.1:1".parse().unwrap(),
+            PubkeyHash::from_byte_array([1; 20]),
+            [2; 48].into(),
+            PubkeyHash::from_byte_array([3; 20]),
+            100,
+            ScriptBuf::new(),
+            InputsHash::from_byte_array([0; 32]),
+            Vec::new(),
+            None,
+            None,
+            None,
+        );
+        payload.shared_collateral = Some(SharedCollateral {
+            shares,
+            ..Default::default()
+        });
+        payload
+    }
+
+    fn listed(voting: u8) -> MasternodeInfo {
+        MasternodeInfo {
+            pro_tx_hash: ProTxHash::from_byte_array([7; 32]),
+            operator_public_key: [4; 48],
+            voting_key_hash: [voting; 20],
+        }
+    }
+
+    fn roles(ids: &[(&'static str, Identifier)]) -> Vec<&'static str> {
+        ids.iter().map(|(role, _)| *role).collect()
+    }
+
+    #[test]
+    fn should_expect_no_owner_identity_for_a_shared_masternode() {
+        let share = CollateralShare {
+            amount: 1,
+            script_refund: ScriptBuf::new(),
+            script_reward: ScriptBuf::new(),
+            owner_key_hash: PubkeyHash::from_byte_array([5; 20]),
+        };
+        let shared = masternode_identity_ids(&registration(vec![share]), &listed(3));
+        assert_eq!(roles(&shared), ["operator", "voter"]);
+        let single = masternode_identity_ids(&registration(Vec::new()), &listed(3));
+        assert_eq!(roles(&single), ["owner", "operator", "voter"]);
+    }
+
+    #[test]
+    fn should_expect_the_voter_identity_of_the_current_voting_key() {
+        let rotated = masternode_identity_ids(&registration(Vec::new()), &listed(8));
+        let voter = rotated.iter().find(|(role, _)| *role == "voter").unwrap().1;
+        let hash = ProTxHash::from_byte_array([7; 32]);
+        assert_eq!(voter, voter_identity_id(hash, &[8; 20]));
+        // A voting key equal to the owner key has no separate identity to check.
+        let owner_votes = masternode_identity_ids(&registration(Vec::new()), &listed(1));
+        assert_eq!(roles(&owner_votes), ["owner", "operator"]);
     }
 }
