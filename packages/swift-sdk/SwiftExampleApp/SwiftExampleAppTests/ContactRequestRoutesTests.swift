@@ -80,6 +80,38 @@ final class ContactRequestRoutesTests: XCTestCase {
         }
     }
 
+    // MARK: - The request an accept answers
+
+    /// The read before the route can find our own reply. The request is then
+    /// gone because it is answered, not because the wallet lost it.
+    func testShouldTakeARequestThatIsGoneAsAnsweredOnlyForAContact() {
+        for (isContact, expected) in [(true, "answered"), (false, "missing")] {
+            let found = RequestToAccept<String>.find(incoming: { nil }, isContact: { isContact })
+            switch found {
+            case .answered: XCTAssertEqual("answered", expected)
+            case .missing: XCTAssertEqual("missing", expected)
+            case .waiting(let request): XCTFail("there is no request, got \(request)")
+            }
+        }
+    }
+
+    /// One that waits is accepted, also from a contact who sent a new one.
+    func testShouldAcceptARequestThatStillWaits() {
+        var asked = false
+        let found = RequestToAccept<String>.find(
+            incoming: { "theirs" }, isContact: { asked = true; return true })
+        guard case .waiting("theirs") = found else { return XCTFail("\(found)") }
+        XCTAssertFalse(asked)
+    }
+
+    func testShouldNotTakeAFailedReadForAnAnswer() {
+        let error = PlatformWalletError.walletOperation("read failed")
+        XCTAssertThrowsError(try RequestToAccept<String>.find(
+            incoming: { throw error }, isContact: { true }))
+        XCTAssertThrowsError(try RequestToAccept<String>.find(
+            incoming: { nil }, isContact: { throw error }))
+    }
+
     // MARK: - What a route shows
 
     func testShouldSayWhenARequestIsPrivateAndPaid() {

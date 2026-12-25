@@ -149,6 +149,43 @@ func contactRequestRoute(
     )
 }
 
+/// What the wallet has of a request the user accepts, looked up after the read
+/// that comes before every route. That read can find a reply this identity sent
+/// before, for one that was held or before a restart. The two are contacts from
+/// then on, and the request is no longer among the incoming ones.
+enum RequestToAccept<Request> {
+    /// It waits for an answer.
+    case waiting(Request)
+    /// It is answered: the wallet has its sender as a contact. Nothing is left
+    /// to send.
+    case answered
+    /// The wallet has neither.
+    case missing
+
+    /// `isContact` is asked only where there is no `incoming` request.
+    static func find(
+        incoming: () throws -> Request?,
+        isContact: () throws -> Bool
+    ) rethrows -> RequestToAccept {
+        if let request = try incoming() { return .waiting(request) }
+        return try isContact() ? .answered : .missing
+    }
+}
+
+/// The request from `senderId` that `identityId` accepts (`RequestToAccept`).
+/// Ask for the route first, as that is what reads the requests.
+@MainActor
+func requestToAccept(
+    wallet: ManagedPlatformWallet,
+    identityId: Identifier,
+    senderId: Identifier
+) throws -> RequestToAccept<ContactRequest> {
+    let managed = try wallet.managedIdentity(identityId: identityId)
+    return try .find(
+        incoming: { try managed.getIncomingContactRequest(senderId: senderId) },
+        isContact: { try managed.isContactEstablished(contactId: senderId) })
+}
+
 extension PlatformWalletManager {
     /// Sends a contact request through a key exchange with the keys in this
     /// device's Keychain, from the wallet's first shielded account.

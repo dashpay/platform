@@ -383,6 +383,21 @@ struct ContactRequestsView: View {
                 let wallet = try requireWallet()
                 let route = try await contactRequestRoute(
                     wallet: wallet, identityId: identity.identityId, contactId: contactId)
+                // Before the question: one that is answered already is not paid
+                // for
+                let request: ContactRequest
+                switch try requestToAccept(
+                    wallet: wallet, identityId: identity.identityId, senderId: contactId) {
+                case .waiting(let waiting):
+                    request = waiting
+                case .answered:
+                    removedOverlayIds.insert(contactId)
+                    kickDashPaySync(walletManager)
+                    return
+                case .missing:
+                    rowErrors[contactId] = "Request not in local state — pull to refresh"
+                    return
+                }
                 switch route {
                 case .keyExchangeKeysMissing, .classicalKeysMissing:
                     rowErrors[contactId] = route.note
@@ -395,13 +410,6 @@ struct ContactRequestsView: View {
                     return
                 case .keyExchange, .classical:
                     acceptingOn = route
-                }
-                let managed = try wallet.managedIdentity(identityId: identity.identityId)
-                guard let request = try managed.getIncomingContactRequest(
-                    senderId: contactId
-                ) else {
-                    rowErrors[contactId] = "Request not in local state — pull to refresh"
-                    return
                 }
                 if route == .keyExchange {
                     try await walletManager.acceptThroughKeyExchange(wallet: wallet, request: request)

@@ -853,10 +853,15 @@ struct AddContactView: View {
             do {
                 let wallet = try requireWallet()
                 guard try await confirmRoute(route, to: recipient, wallet: wallet) else { return }
-                let managed = try wallet.managedIdentity(identityId: identity.identityId)
-                guard let request = try managed.getIncomingContactRequest(
-                    senderId: recipient
-                ) else {
+                let request: ContactRequest
+                switch try requestToAccept(
+                    wallet: wallet, identityId: identity.identityId, senderId: recipient) {
+                case .waiting(let waiting):
+                    request = waiting
+                case .answered:
+                    closingNotice = .alreadySent
+                    return
+                case .missing:
                     errorMessage = "Their request isn't in local state — pull to refresh and accept it from Requests."
                     return
                 }
