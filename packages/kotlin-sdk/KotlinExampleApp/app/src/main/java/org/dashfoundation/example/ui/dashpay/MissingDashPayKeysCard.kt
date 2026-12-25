@@ -37,7 +37,7 @@ enum class MissingDashPayKeys(val title: String, val text: String, val testTag: 
     /** The keys a `contactRequest` and a `privateContactRequest` are encrypted with and to. */
     CLASSICAL(
         title = "Turn on contact requests",
-        text = "This identity needs two more keys to send and receive contact requests. " +
+        text = "This identity lacks keys it needs to send and receive contact requests. " +
             "Adding them is paid from the identity's credits.",
         testTag = "dashpay.classicalKeys",
     ),
@@ -52,32 +52,29 @@ enum class MissingDashPayKeys(val title: String, val text: String, val testTag: 
 }
 
 /**
- * The one kind of keys to offer, from Rust's two answers (null for a read that
- * failed): the classical keys first, and the key exchange keys only once Rust
- * said the classical ones are not missing. Never both: Rust gives both kinds
- * the same key ids until one update has landed.
+ * The kinds of keys to offer, from Rust's two answers (null for a read that
+ * failed), each on its own card: neither needs the other.
  */
 internal fun missingDashPayKeysToOffer(
     needsClassicalKeys: Boolean?,
     needsKeyExchangeKeys: Boolean?,
-): MissingDashPayKeys? = when {
-    needsClassicalKeys == true -> MissingDashPayKeys.CLASSICAL
-    needsClassicalKeys == false && needsKeyExchangeKeys == true -> MissingDashPayKeys.KEY_EXCHANGE
-    else -> null
-}
+): List<MissingDashPayKeys> = listOfNotNull(
+    MissingDashPayKeys.CLASSICAL.takeIf { needsClassicalKeys == true },
+    MissingDashPayKeys.KEY_EXCHANGE.takeIf { needsKeyExchangeKeys == true },
+)
 
 /**
- * Offers to add the keys [identityId] lacks for contact requests
- * ([missingDashPayKeysToOffer]), one kind at a time, shown only once the
- * wallet said it lacks them
+ * Offers to add each kind of keys [identityId] lacks for contact requests
+ * ([missingDashPayKeysToOffer]), shown only once the wallet said it lacks them
  * (`IdentityRegistration.identityNeedsClassicalDashPayKeys`,
- * `IdentityRegistration.identityNeedsKeyExchangeKeys`). After one kind is
- * added it asks for both again. A failed read shows nothing; the next visit to
- * the tab asks again.
+ * `IdentityRegistration.identityNeedsKeyExchangeKeys`). One update runs at a
+ * time: Rust picks both kinds' key ids after the identity's highest, so two at
+ * once would take the same ones. After one kind is added it asks for both
+ * again. A failed read shows nothing; the next visit to the tab asks again.
  * ← Swift `DashPayKeysCard`.
  */
 @Composable
-fun MissingDashPayKeysCard(
+fun MissingDashPayKeysCards(
     manager: PlatformWalletManager,
     wallet: ManagedPlatformWallet,
     identityId: ByteArray,
@@ -85,10 +82,10 @@ fun MissingDashPayKeysCard(
 ) {
     val scope = rememberCoroutineScope()
     val identityHex = identityId.toHex()
-    var offered by remember(manager, wallet, identityHex) { mutableStateOf<MissingDashPayKeys?>(null) }
+    var offered by remember(manager, wallet, identityHex) { mutableStateOf(emptyList<MissingDashPayKeys>()) }
     var additions by remember(manager, wallet, identityHex) { mutableIntStateOf(0) }
-    var isAdding by remember(manager, wallet, identityHex) { mutableStateOf(false) }
-    var error by remember(manager, wallet, identityHex) { mutableStateOf<String?>(null) }
+    var adding by remember(manager, wallet, identityHex) { mutableStateOf<MissingDashPayKeys?>(null) }
+    var errors by remember(manager, wallet, identityHex) { mutableStateOf(emptyMap<MissingDashPayKeys, String>()) }
 
     LaunchedEffect(manager, wallet, identityHex, additions) {
         val registration = manager.identityRegistration
@@ -101,11 +98,11 @@ fun MissingDashPayKeysCard(
             },
         )
     }
-    val missing = offered ?: return
 
-    fun add() {
-        isAdding = true
-        error = null
+    fun add(missing: MissingDashPayKeys) {
+        if (adding != null) return
+        adding = missing
+        errors = errors - missing
         scope.launch {
             try {
                 val registration = manager.identityRegistration
@@ -135,18 +132,38 @@ fun MissingDashPayKeysCard(
                         )
                     },
                 )
-                offered = null
+                offered = offered - missing
                 additions++
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: "The keys could not be added"
+                errors = errors + (missing to (e.message ?: "The keys could not be added"))
             } finally {
-                isAdding = false
+                adding = null
             }
         }
     }
 
+    offered.forEach { missing ->
+        MissingDashPayKeysCard(
+            missing = missing,
+            error = errors[missing],
+            isAdding = adding == missing,
+            canAdd = adding == null,
+            onAdd = { add(missing) },
+        )
+    }
+}
+
+/** The card of one kind of keys. */
+@Composable
+private fun MissingDashPayKeysCard(
+    missing: MissingDashPayKeys,
+    error: String?,
+    isAdding: Boolean,
+    canAdd: Boolean,
+    onAdd: () -> Unit,
+) {
     FormSection(title = missing.title) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -164,7 +181,11 @@ fun MissingDashPayKeysCard(
             if (isAdding) {
                 CircularProgressIndicator(modifier = Modifier.testTag("${missing.testTag}.busy"))
             } else {
-                Button(onClick = ::add, modifier = Modifier.testTag("${missing.testTag}.add")) {
+                Button(
+                    onClick = onAdd,
+                    enabled = canAdd,
+                    modifier = Modifier.testTag("${missing.testTag}.add"),
+                ) {
                     Text("Add Keys")
                 }
             }

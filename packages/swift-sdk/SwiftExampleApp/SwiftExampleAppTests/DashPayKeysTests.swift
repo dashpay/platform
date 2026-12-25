@@ -3,8 +3,7 @@ import SwiftDashSDK
 @testable import SwiftExampleApp
 
 /// The keys for contact requests the DashPay tab offers to add to an identity.
-/// Rust decides which it lacks; the app offers one kind at a time and passes
-/// the keys on.
+/// Rust decides which it lacks; the app offers each kind and passes the keys on.
 @MainActor
 final class DashPayKeysTests: XCTestCase {
     private struct Refused: Error {}
@@ -16,40 +15,30 @@ final class DashPayKeysTests: XCTestCase {
         return answers
     }
 
-    /// The wallet gives both kinds the same key ids until one update landed.
-    func testShouldOfferTheClassicalKeysFirstWhenBothKindsAreMissing() {
-        XCTAssertEqual(answers(classical: true, keyExchange: true).offered, .classical)
-        XCTAssertEqual(answers(classical: true, keyExchange: false).offered, .classical)
+    /// Neither kind needs the other, so an identity that lacks both can add
+    /// either one.
+    func testShouldOfferEachKindTheWalletSaidIsMissing() {
+        XCTAssertEqual(answers(classical: true, keyExchange: true).missing, [.classical, .keyExchange])
+        XCTAssertEqual(answers(classical: true, keyExchange: false).missing, [.classical])
+        XCTAssertEqual(answers(classical: false, keyExchange: true).missing, [.keyExchange])
+        XCTAssertEqual(answers(classical: false, keyExchange: false).missing, [])
     }
 
-    func testShouldOfferTheKeyExchangeKeysOnceTheClassicalOnesAreNotMissing() {
-        XCTAssertEqual(answers(classical: false, keyExchange: true).offered, .keyExchange)
-
-        var added = answers(classical: true, keyExchange: true)
-        added.record(false, for: .classical)
-        XCTAssertEqual(added.offered, .keyExchange)
-    }
-
-    func testShouldOfferNothingWhenNoKeyIsMissingOrNothingIsKnown() {
-        XCTAssertNil(answers(classical: false, keyExchange: false).offered)
-        XCTAssertNil(answers(classical: false, keyExchange: nil).offered)
-        XCTAssertNil(DashPayKeysAnswers().offered)
-    }
-
-    /// Without the answer on the classical keys it is not known which comes first.
-    func testShouldNotOfferTheKeyExchangeKeysBeforeTheClassicalAnswer() {
-        XCTAssertNil(answers(classical: nil, keyExchange: true).offered)
+    func testShouldOfferOnlyWhatTheWalletAnswered() {
+        XCTAssertEqual(answers(classical: nil, keyExchange: true).missing, [.keyExchange])
+        XCTAssertEqual(answers(classical: true, keyExchange: nil).missing, [.classical])
+        XCTAssertEqual(DashPayKeysAnswers().missing, [])
     }
 
     func testShouldKeepTheLastAnswerWhenAReadFails() {
         var read = answers(classical: true, keyExchange: true)
         read.record(nil, for: .classical)
-        XCTAssertEqual(read.offered, .classical)
+        XCTAssertEqual(read.missing, [.classical, .keyExchange])
 
         read.record(false, for: .classical)
         read.record(nil, for: .classical)
         read.record(nil, for: .keyExchange)
-        XCTAssertEqual(read.offered, .keyExchange)
+        XCTAssertEqual(read.missing, [.keyExchange])
     }
 
     func testShouldWordAndIdentifyEachKindApart() {

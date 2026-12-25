@@ -73,6 +73,8 @@ struct DashPayTabView: View {
     /// What the wallet last said of the keys for contact requests each
     /// identity lacks, by identity id.
     @State private var dashPayKeysAnswers: [Data: DashPayKeysAnswers] = [:]
+    /// The kind of those keys being added now, by identity id.
+    @State private var dashPayKeysAdding: [Data: DashPayKeysKind] = [:]
     /// Surfaces a failed/declined "finish setup" unlock so the banner tap
     /// isn't a silent no-op (wrong seed, or a watch-only wallet with no
     /// Keychain mnemonic).
@@ -472,7 +474,7 @@ struct DashPayTabView: View {
 
                 usernamePromptCard(identity: identity)
 
-                missingKeysCard(identity: identity)
+                missingKeysCards(identity: identity)
 
                 dashPayBalanceRow(identity: identity)
 
@@ -764,15 +766,16 @@ struct DashPayTabView: View {
 
     // MARK: - Keys for contact requests
 
-    /// Offers the keys the identity lacks, one kind at a time
-    /// (`DashPayKeysAnswers.offered`). Once one kind is added the wallet is
-    /// asked for both again: the other kind's key ids have moved.
+    /// Offers each kind of keys the identity lacks (`DashPayKeysAnswers.missing`),
+    /// one update at a time. Once one kind is added the wallet is asked for
+    /// both again.
     @ViewBuilder
-    private func missingKeysCard(identity: PersistentIdentity) -> some View {
-        if let kind = dashPayKeysAnswers[identity.identityId]?.offered {
+    private func missingKeysCards(identity: PersistentIdentity) -> some View {
+        ForEach(dashPayKeysAnswers[identity.identityId]?.missing ?? [], id: \.self) { kind in
             DashPayKeysCard(
                 kind: kind,
                 identity: identity,
+                adding: $dashPayKeysAdding[identity.identityId],
                 onAdded: { [added = identity.identityId] in
                     dashPayKeysAnswers[added]?.record(false, for: kind)
                     let identity = eligibleIdentities.first { $0.identityId == added }

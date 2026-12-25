@@ -10956,14 +10956,14 @@
         "swift": {
           "sdk": "supported",
           "example_app": "partial",
-          "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.identityNeedsClassicalDashPayKeys and prePersistClassicalDashPayKeys marshal only, sharing one helper each with the calls for the key exchange keys: platform-wallet decides which of the two keys the identity lacks, their key ids and their bounds, and Swift hands each private key to the Keychain persister. SwiftExampleApp's DashPay tab offers them on a card and adds them with updateIdentity, before it offers the key exchange keys, which the wallet gives the same key ids until one update has landed. Partial until TEST_PLAN DP-60 is run on a network. Restart does not apply: nothing in progress is kept, the wallet reads the identity from Platform again and derives what is still missing."
+          "restart": "required",
+          "reason": "ManagedPlatformWallet.identityNeedsClassicalDashPayKeys and prePersistClassicalDashPayKeys marshal only, sharing one helper each with the calls for the key exchange keys: platform-wallet decides which of the two keys the identity lacks, their key ids and their bounds, and Swift hands each private key to the Keychain persister. SwiftExampleApp's DashPay tab offers them on a card and adds them with updateIdentity, one update at a time with the key exchange keys, which the wallet gives the same key ids until one update has landed. Partial, and restart required, until TEST_PLAN DP-60 is run on a network with its relaunch. Nothing in progress is kept: after a restart the wallet reads the identity from Platform again and derives what is still missing."
         },
         "kotlin": {
           "sdk": "supported",
           "example_app": "partial",
-          "restart": "not_applicable",
-          "reason": "IdentityRegistration.identityNeedsClassicalDashPayKeys and classicalDashPayKeys marshal only, over platform_wallet_classical_dashpay_keys_with_private_keys and sharing one JNI helper each with the calls for the key exchange keys: platform-wallet decides which keys the identity lacks, their key ids and their bounds, and Kotlin stores each private key in the Keystore. KotlinExampleApp's DashPay tab offers them on a card before the key exchange keys. Partial until TEST_PLAN DP-60 is run on a network. Restart does not apply: nothing in progress is kept, the wallet reads the identity from Platform again and derives what is still missing. The React Native SDK bridges both hosts' calls as identityNeedsClassicalDashPayKeys and prepareClassicalDashPayKeys, and its example app adds the keys on Add or disable keys."
+          "restart": "required",
+          "reason": "IdentityRegistration.identityNeedsClassicalDashPayKeys and classicalDashPayKeys marshal only, over platform_wallet_classical_dashpay_keys_with_private_keys and sharing one JNI helper each with the calls for the key exchange keys: platform-wallet decides which keys the identity lacks, their key ids and their bounds, and Kotlin stores each private key in the Keystore. KotlinExampleApp's DashPay tab offers them on a card, one update at a time with the key exchange keys. Partial, and restart required, until TEST_PLAN DP-60 is run on a network with its relaunch. Nothing in progress is kept: after a restart the wallet reads the identity from Platform again and derives what is still missing. The React Native SDK bridges both hosts' calls as identityNeedsClassicalDashPayKeys and prepareClassicalDashPayKeys, and its example app adds the keys on Add or disable keys."
         }
       },
       "verification": [
@@ -10987,7 +10987,7 @@
           "host": "swift",
           "kind": "unit",
           "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/DashPayKeysTests.swift",
-          "id": "testShouldOfferTheClassicalKeysFirstWhenBothKindsAreMissing",
+          "id": "testShouldOfferEachKindTheWalletSaidIsMissing",
           "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftExampleAppTests/DashPayKeysTests",
           "covers_restart": false
         },
@@ -11003,7 +11003,7 @@
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/dashpay/MissingDashPayKeysTest.kt",
-          "id": "should offer the classical keys first whatever the key exchange answer is",
+          "id": "should offer each kind the wallet said is missing",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*MissingDashPayKeysTest'",
           "covers_restart": false
         }

@@ -1,31 +1,27 @@
 package org.dashfoundation.example.ui.dashpay
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** [missingDashPayKeysToOffer]: which one card the DashPay tab shows, from Rust's two answers. */
+/** [missingDashPayKeysToOffer]: which cards the DashPay tab shows, from Rust's two answers. */
 class MissingDashPayKeysTest {
 
+    /** Neither kind needs the other, so an identity that lacks both can add either one. */
     @Test
-    fun `should offer the classical keys first whatever the key exchange answer is`() {
-        for (needsKeyExchangeKeys in listOf(true, false, null)) {
-            assertEquals(MissingDashPayKeys.CLASSICAL, missingDashPayKeysToOffer(true, needsKeyExchangeKeys))
-        }
+    fun `should offer each kind the wallet said is missing`() {
+        val classical = MissingDashPayKeys.CLASSICAL
+        val keyExchange = MissingDashPayKeys.KEY_EXCHANGE
+        assertEquals(listOf(classical, keyExchange), missingDashPayKeysToOffer(true, true))
+        assertEquals(listOf(classical), missingDashPayKeysToOffer(true, false))
+        assertEquals(listOf(keyExchange), missingDashPayKeysToOffer(false, true))
+        assertEquals(emptyList<MissingDashPayKeys>(), missingDashPayKeysToOffer(false, false))
     }
 
     @Test
-    fun `should offer the key exchange keys once the classical ones are not missing`() {
-        assertEquals(MissingDashPayKeys.KEY_EXCHANGE, missingDashPayKeysToOffer(false, true))
-    }
-
-    @Test
-    fun `should offer nothing when no key is missing or a read failed`() {
-        assertNull(missingDashPayKeysToOffer(false, false))
-        assertNull(missingDashPayKeysToOffer(false, null))
-        assertNull(missingDashPayKeysToOffer(null, true))
-        assertNull(missingDashPayKeysToOffer(null, false))
-        assertNull(missingDashPayKeysToOffer(null, null))
+    fun `should not offer a kind whose read failed`() {
+        assertEquals(listOf(MissingDashPayKeys.KEY_EXCHANGE), missingDashPayKeysToOffer(null, true))
+        assertEquals(listOf(MissingDashPayKeys.CLASSICAL), missingDashPayKeysToOffer(true, null))
+        assertEquals(emptyList<MissingDashPayKeys>(), missingDashPayKeysToOffer(null, null))
     }
 
     /** The tags are the accessibility identifiers of the Swift app. */
