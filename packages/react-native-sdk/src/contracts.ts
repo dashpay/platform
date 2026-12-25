@@ -1119,8 +1119,9 @@ export function queryDocuments(managerId: ManagerId, args: QueryDocumentsArgs): 
 /**
  * One document by base58 ids, as JSON text, or `null` when Android finds
  * none (iOS rejects). The two SDKs give different JSON: iOS a flat object of
- * its fields with `$id`, `$ownerId`, `$revision`, ...; Android the document
- * as a query returns it.
+ * its fields with `$id`, `$ownerId`, `$type`, ..., without `$revision`,
+ * `$createdAt` or `$updatedAt` when the document has none; Android the
+ * document as a query returns it.
  *
  * iOS: `SDK.documentGet(dataContractId:documentType:documentId:)`. Android:
  * `Sdk.contracts.fetch(contractId)`, then

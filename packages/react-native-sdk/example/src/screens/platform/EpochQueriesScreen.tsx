@@ -57,7 +57,7 @@ function EpochsForm({
       call={call}
       note={
         call === 'getFinalizedEpochInfos'
-          ? 'Read as the epochs query reads them; an omitted start epoch starts at epoch 0 when ascending.'
+          ? 'Only epochs that have ended. An omitted start epoch starts at epoch 0 when ascending, and is refused otherwise.'
           : 'An omitted start epoch starts at epoch 0 when ascending.'
       }
       run={() =>

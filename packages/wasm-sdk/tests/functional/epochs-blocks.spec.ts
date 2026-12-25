@@ -53,6 +53,11 @@ describe('Epochs and Evonode Blocks', function describeEpochs() {
       });
       expect(finalized).to.be.instanceOf(Map);
     });
+
+    it('should refuse a count of 0', async () => {
+      await expect(client.getFinalizedEpochInfos({ startEpoch: 0, count: 0 }))
+        .to.be.rejectedWith(/covers at least one/);
+    });
   });
 
   describe('getEvonodesProposedEpochBlocksByIds()', () => {
