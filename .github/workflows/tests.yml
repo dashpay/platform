@@ -1,9 +1,12 @@
 name: Tests
 
 # Three tiers: a pull request, a push to a development branch, and the nightly
-# schedule (or a manual run). .github/scripts/ci-tier.py says what each starts,
-# and book/src/contributing/ci-tiers.md why.
+# schedule (or a manual run). A pull request with a new platform version or the
+# full-ci label runs like the nightly one. .github/scripts/ci-tier.py says what
+# each starts, and book/src/contributing/ci-tiers.md why.
 on:
+  # full-ci.yml, when a pull request gets the full-ci label.
+  workflow_call:
   workflow_dispatch:
     inputs:
       coverage:
@@ -89,6 +92,7 @@ jobs:
       && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     outputs:
       base: ${{ steps.tier.outputs.base }}
+      full: ${{ steps.tier.outputs.full }}
       js-packages: ${{ steps.js-jobs.outputs.packages }}
       js-build-filter: ${{ steps.js-jobs.outputs.build-filter }}
       js-lint: ${{ steps.js-jobs.outputs.lint }}
@@ -139,10 +143,13 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: python3 .github/scripts/ci-tier.py base
 
       # A pull request is compared with its base through the API, which ignores
-      # `base` here. The nightly run needs no filters: it starts everything.
+      # `base` here. The daily tier needs no filters: it starts everything.
       - uses: dorny/paths-filter@v4
         id: filter-tiers
         if: ${{ steps.tier.outputs.tier != 'daily' }}
@@ -193,31 +200,19 @@ jobs:
              github.event.pull_request.head.repo.owner.login == 'thepastaclaw')))
         run: python3 .github/scripts/runner-image.py ordinary --kind rust --arch X64
 
-      - name: Check for platform version change
-        id: filter-version
-        if: ${{ steps.tier.outputs.tier == 'pr' }}
-        run: |
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          # Capture the diff first: inside a pipeline a git failure (such as a
-          # file version the blobless checkout cannot fetch) would read as
-          # "unchanged" and skip the version-gated jobs.
-          if ! DIFF=$(git diff "$BASE_SHA"...HEAD -- Cargo.toml); then
-            echo "version-changed=true" >> "$GITHUB_OUTPUT"
-            echo "Could not diff Cargo.toml against $BASE_SHA; assuming the platform version changed"
-          elif grep -qE '^\+version\s*=' <<< "$DIFF"; then
-            echo "version-changed=true" >> "$GITHUB_OUTPUT"
-            echo "Platform version changed — Docker builds and test suite will run"
-          else
-            echo "version-changed=false" >> "$GITHUB_OUTPUT"
-            echo "Platform version unchanged"
-          fi
-
       - name: Check for doctest changes
         id: filter-doctests
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || steps.tier.outputs.base }}
+          TIER: ${{ steps.tier.outputs.tier }}
         run: |
-          # No base to compare with (nightly, manual) reads as a failed diff.
+          if [ "$TIER" = daily ]; then
+            echo "doctests-changed=true" >> "$GITHUB_OUTPUT"
+            echo "Full run — doctests will run"
+            exit 0
+          fi
+
+          # No base to compare with reads as a failed diff.
           if ! DIFF=$(git diff "${BASE_SHA:-none}"...HEAD -- '*.rs' 2>/dev/null); then
             echo "doctests-changed=true" >> "$GITHUB_OUTPUT"
             echo "Could not diff the Rust sources; running doctests"
@@ -246,12 +241,20 @@ jobs:
 
       - name: Determine Rust test scope (wallet-only fast path)
         id: rs-scope
+        env:
+          TIER: ${{ steps.tier.outputs.tier }}
         run: |
+          if [ "$TIER" = daily ]; then
+            echo "scope=full" >> "$GITHUB_OUTPUT"
+            echo "Full run — using full Rust workspace tests"
+            exit 0
+          fi
+
           # The fast path applies only to same-repo pull requests. Fork PRs
           # must take the full workspace path (both Rust workflows skip fork
           # PRs outright, since neither may run untrusted code on a persistent
-          # runner). The post-merge and nightly runs check the whole
-          # workspace, so they take it too.
+          # runner). The post-merge run checks the whole workspace, so it
+          # takes it too.
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "scope=full" >> "$GITHUB_OUTPUT"
             echo "Not a pull request — using full Rust workspace tests"
@@ -309,7 +312,6 @@ jobs:
           TIER: ${{ steps.tier.outputs.tier }}
           BASE: ${{ steps.tier.outputs.base }}
           CHANGED: ${{ steps.filter-tiers.outputs.changes }}
-          VERSION_CHANGED: ${{ steps.filter-version.outputs.version-changed }}
           RUST_PACKAGES: ${{ steps.filter-rs.outputs.changes }}
         run: python3 .github/scripts/ci-tier.py plan
 
@@ -452,6 +454,7 @@ jobs:
     with:
       doctests-changed: ${{ needs.changes.outputs.doctests-changed == 'true' }}
       base: ${{ needs.changes.outputs.base }}
+      full: ${{ needs.changes.outputs.full == 'true' }}
       # Fails safe: anything but an explicit 'false' keeps runner selection on
       # a GitHub-hosted runner, where it may wait for a candidate.
       runner-image-changed: ${{ needs.changes.outputs.runner-image-changed != 'false' }}
@@ -673,6 +676,57 @@ jobs:
       needs.changes.outputs.functional == 'true'
     uses: ./.github/workflows/tests-packges-functional.yml
 
+  # The evidence release.yml asks for: an artifact named after the tree this run
+  # tested, uploaded only when every job of a full run passed.
+  record-full-ci:
+    name: Record a full Tests pass
+    needs:
+      - check-secrets
+      - changes
+      - ci-script-tests
+      - release-scripts
+      - dashmate-debian-installer
+      - build-js
+      - build-images
+      - rs-workspace-tests
+      - rs-arm64-image-tests
+      - rs-wallet-tests
+      - rs-wasm-tests
+      - swift-sdk-build
+      - swift-sdk-frozen-schema
+      - js-lint
+      - js-packages
+      - js-deps-versions
+      - dashmate-e2e-tests
+      - test-suite
+      - test-functional
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.full == 'true' }}
+    # The same fork policy as `changes`: this runs the pull request's scripts.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw')
+      && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Name the record after the tested tree
+        id: record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/check-release-full-ci.py record --kind tests --needs "$NEEDS"
+
+      - name: Keep the record
+        if: steps.record.outputs.name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.record.outputs.name }}
+          path: ${{ steps.record.outputs.path }}
+          if-no-files-found: error
+          retention-days: 90
+
   # Nobody is waiting for the nightly run, and it is the only one that starts
   # most jobs after a merge.
   report-nightly-failure:
@@ -697,6 +751,7 @@ jobs:
       - dashmate-e2e-tests
       - test-suite
       - test-functional
+      - record-full-ci
     if: ${{ failure() }}
     secrets: inherit
     uses: ./.github/workflows/report-nightly-failure.yml

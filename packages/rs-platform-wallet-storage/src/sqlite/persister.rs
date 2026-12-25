@@ -33,7 +33,7 @@ use crate::sqlite::rehydrate::{
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
 use crate::sqlite::schema;
 use crate::sqlite::schema::asset_locks::IdentityRecipientAssignment;
-use crate::sqlite::schema::core_pool::StaleContactAddresses;
+use crate::sqlite::schema::core_pool::{StaleContact, StaleContactAddresses};
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
 };
@@ -2201,9 +2201,20 @@ fn load_wallet_snapshot(
         restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     }
-    let excluded =
+    let mut excluded =
         schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
-    let used_core_addresses = merge_used(&excluded)?;
+    let retired = schema::core_pool::load_retired_addresses(conn, &wallet_id, network, ctx)
+        .map_err(PersistenceError::from)?;
+    excluded.extend(
+        retired
+            .iter()
+            .map(|(address, _)| (address.clone(), StaleContact::Retired)),
+    );
+    let mut used_core_addresses = merge_used(&excluded)?;
+    // A receiving account of this wallet can derive the same address, and must not hand it out.
+    for (address, _) in retired.into_iter().filter(|(_, used)| *used) {
+        used_core_addresses.entry(address).or_insert(None);
+    }
     // A stale row cannot identify the owner: the bounded funds-account search places
     // these coins, and one it does not reach is withheld instead of falling back.
     for coin in &core_state.new_utxos {
@@ -2569,6 +2580,14 @@ fn apply_changeset_to_tx(
     if let Some(meta) = cs.wallet_metadata.as_ref() {
         schema::wallets::upsert(tx, wallet_id, meta)?;
     }
+    if !cs.account_pool_resets.is_empty() {
+        schema::core_pool::retire_replaced_pools(
+            tx,
+            wallet_id,
+            &cs.account_pool_resets,
+            &cs.account_registrations,
+        )?;
+    }
     if !cs.account_registrations.is_empty() {
         schema::accounts::apply_registrations(tx, wallet_id, &cs.account_registrations)?;
     }
@@ -2744,6 +2763,7 @@ mod tests {
             "asset_locks",
             "contacts",
             "core_address_pool",
+            "core_address_pool_retired",
             "core_instant_locks",
             "core_locked_outpoints",
             "core_sync_state",

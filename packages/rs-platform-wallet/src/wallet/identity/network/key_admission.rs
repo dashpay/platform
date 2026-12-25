@@ -20,6 +20,7 @@ use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose};
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
 
+use super::key_limits::added_key_refusal_text;
 use crate::error::PlatformWalletError;
 
 /// The DashPay document type the classical DashPay pair is bound to, the one the DashPay
@@ -132,9 +133,15 @@ pub(crate) fn identity_create_keys_refusal(error: IdentityCreateKeysError) -> Pl
             latest_supported,
         },
         IdentityCreateKeysError::NetworkVersion(error) => PlatformWalletError::Sdk(*error),
-        refused @ (IdentityCreateKeysError::NotActive { .. }
-        | IdentityCreateKeysError::Refused { .. }) => {
-            PlatformWalletError::NewIdentityKeysRefused(refused.to_string())
+        not_active @ IdentityCreateKeysError::NotActive { .. } => {
+            PlatformWalletError::NewIdentityKeysRefused(not_active.to_string())
+        }
+        // Apps show the text as it is.
+        IdentityCreateKeysError::Refused { network, error } => {
+            PlatformWalletError::NewIdentityKeysRefused(format!(
+                "Platform at protocol version {network} would refuse these identity keys: {}",
+                added_key_refusal_text(&error)
+            ))
         }
         // The check itself failed: no verdict on the keys, so no advice to change them.
         failed @ IdentityCreateKeysError::Check(_) => {
