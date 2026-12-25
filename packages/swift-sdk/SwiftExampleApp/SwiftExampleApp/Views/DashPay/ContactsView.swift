@@ -229,7 +229,9 @@ func kickDashPaySync(_ walletManager: PlatformWalletManager) {
 /// The wallet's two holds on `identityId`'s pairs with `contactIds`, one
 /// read of each per contact: held for a private request, as a send decides
 /// it (`ManagedPlatformWallet.privatePairHeld`: a private request in flight,
-/// paid and not yet read back, or kept by the shielded store's journal), and
+/// paid and not yet read back, or kept by the shielded store's journal), with
+/// whether it is one through a key exchange
+/// (`ManagedIdentity.isKeyExchangeRequestPending`), and
 /// held for a public request whose broadcast may have been delivered
 /// (`ManagedPlatformWallet.publicContactRequestUnconfirmed`), which a DashPay
 /// sync settles. While either holds a pair, Rust refuses another send or
@@ -248,6 +250,11 @@ func contactRequestHolds(
     return contactRequestHolds(
         contactIds: contactIds,
         privatePairHeld: { try wallet.privatePairHeld(senderId: identityId, recipientId: $0) },
+        keyExchangePending: {
+            // A new snapshot of the identity for each read
+            try wallet.managedIdentity(identityId: identityId)
+                .isKeyExchangeRequestPending(contactId: $0)
+        },
         publicUnconfirmed: {
             try wallet.publicContactRequestUnconfirmed(senderId: identityId, recipientId: $0)
         }
@@ -304,6 +311,18 @@ func syncKeyExchangeContactRequests(_ wallet: ManagedPlatformWallet) async -> St
     } catch {
         return KeyExchangeContactRefreshNotice.notice(for: error)
     }
+}
+
+/// Read both private stores, the older one and the one of requests through a
+/// key exchange, as another sync ends a pending request of each. Returns what
+/// the refresh should tell the user, or nil.
+@MainActor
+func syncAllPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> String? {
+    let notices = [
+        await syncPrivateContactRequests(wallet),
+        await syncKeyExchangeContactRequests(wallet),
+    ].compactMap { $0 }
+    return notices.isEmpty ? nil : notices.joined(separator: "\n")
 }
 
 // MARK: - Row model + view

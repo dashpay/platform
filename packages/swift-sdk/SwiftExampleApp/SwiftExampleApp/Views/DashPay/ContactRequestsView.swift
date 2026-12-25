@@ -65,6 +65,10 @@ struct ContactRequestsView: View {
     /// last read restored (`PrivatePaymentsRecovery.recheckDelay`).
     @State private var readinessRechecks = 0
 
+    /// The incoming request whose accept would go through a key exchange, and
+    /// so be paid for, while the user is asked.
+    @State private var keyExchangeAccept: Data?
+
     /// What the last refresh of the requests that come privately has to tell
     /// the user, if anything.
     @State private var privateRefreshNotice: String?
@@ -161,6 +165,7 @@ struct ContactRequestsView: View {
                                         || !walletPending.allowsSubmission(to: row.contactIdentityId),
                                     errorMessage: ContactRequestSubmissionOutcome.rowMessage(
                                         pending: walletPending.isPending(row.contactIdentityId),
+                                        keyExchangePending: walletPending.isKeyExchangePending(row.contactIdentityId),
                                         awaitingOutcome: walletPending.isAwaitingOutcome(row.contactIdentityId),
                                         restoring: walletPending.isRestoringPrivatePayments,
                                         restoreFailure: walletPending.restoreFailure,
@@ -209,13 +214,25 @@ struct ContactRequestsView: View {
             // first, so the reload below reads what it decided.
             await attachOrStartSync(walletManager)
             if let wallet = try? requireWallet() {
-                let notices = [
-                    await syncPrivateContactRequests(wallet),
-                    await syncKeyExchangeContactRequests(wallet),
-                ].compactMap { $0 }
-                privateRefreshNotice = notices.isEmpty ? nil : notices.joined(separator: "\n")
+                privateRefreshNotice = await syncAllPrivateContactRequests(wallet)
             }
             reloadPendingReplies()
+        }
+        .alert(
+            "Accept privately?",
+            isPresented: Binding(
+                get: { keyExchangeAccept != nil },
+                set: { if !$0 { keyExchangeAccept = nil } }
+            ),
+            presenting: keyExchangeAccept
+        ) { contactId in
+            Button("Accept") { accept(contactId: contactId, confirmedKeyExchange: true) }
+                .accessibilityIdentifier("dashpay.request.keyExchange.accept")
+            Button("Cancel", role: .cancel) {}
+                .accessibilityIdentifier("dashpay.request.keyExchange.cancel")
+        } message: { contactId in
+            Text("You answer \(displayName(for: contactId)) with a private request. "
+                + "It is paid from this wallet's shielded balance.")
         }
         .task { reloadPendingReplies() }
         // While the wallet's private payments stay unrestored, refresh again
@@ -322,13 +339,33 @@ struct ContactRequestsView: View {
         return wallet
     }
 
-    private func accept(contactId: Data) {
+    /// Accepts the way Rust says. A reply through a key exchange is paid for,
+    /// so the user is asked first, and this runs again once they agreed
+    /// (`confirmedKeyExchange`), with the route read again.
+    private func accept(contactId: Data, confirmedKeyExchange: Bool = false) {
         rowErrors[contactId] = nil
         inFlightIds.insert(contactId)
         Task { @MainActor in
             defer { inFlightIds.remove(contactId) }
+            // The route the accept takes, once it is one
+            var acceptingOn: ContactRequestRoute?
             do {
                 let wallet = try requireWallet()
+                let route = try await contactRequestRoute(
+                    wallet: wallet, identityId: identity.identityId, contactId: contactId)
+                switch route {
+                case .keyExchangeKeysMissing, .classicalKeysMissing:
+                    rowErrors[contactId] = route.note
+                    return
+                case .keyExchange where !confirmedKeyExchange:
+                    keyExchangeAccept = contactId
+                    return
+                case .classical where confirmedKeyExchange:
+                    rowErrors[contactId] = ContactRequestRoute.changedMessage
+                    return
+                case .keyExchange, .classical:
+                    acceptingOn = route
+                }
                 let managed = try wallet.managedIdentity(identityId: identity.identityId)
                 guard let request = try managed.getIncomingContactRequest(
                     senderId: contactId
@@ -336,31 +373,35 @@ struct ContactRequestsView: View {
                     rowErrors[contactId] = "Request not in local state — pull to refresh"
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-                // The wallet replies the way the request came: privately
-                // (paid from the shielded balance) or with a document.
-                _ = try await walletManager.acceptContactRequestReplyingInKind(
-                    walletId: wallet.walletId,
-                    resolver: MnemonicResolver(),
-                    request: request,
-                    signer: signer
-                )
+                if route == .keyExchange {
+                    try await walletManager.acceptThroughKeyExchange(wallet: wallet, request: request)
+                } else {
+                    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+                    // The wallet replies the way the request came: privately
+                    // (paid from the shielded balance) or with a document.
+                    _ = try await walletManager.acceptContactRequestReplyingInKind(
+                        walletId: wallet.walletId,
+                        resolver: MnemonicResolver(),
+                        request: request,
+                        signer: signer
+                    )
+                }
                 // Optimistic removal — the persister will promote the
                 // pair to established shortly.
                 removedOverlayIds.insert(contactId)
                 kickDashPaySync(walletManager)
             } catch {
-                let outcome = ContactRequestSubmissionOutcome.of(error)
+                let outcome = ContactRequestSubmissionOutcome.of(error, route: acceptingOn)
                 walletPending.recordOutcome(outcome, for: contactId)
                 switch outcome {
-                case .mayHaveGoneThrough, .publicRequestUnconfirmed:
+                case .mayHaveGoneThrough, .paidNotReadBack, .publicRequestUnconfirmed:
                     // As `SendViewModel` treats an unconfirmed spend: not a
                     // failure to retry. The wallet holds the pair (a private
                     // reply pending, or a public one awaiting its outcome, 76
                     // when an earlier one still does), and the row reads that;
                     // the sync settles it.
                     kickDashPaySync(walletManager)
-                case .privateRequestPending:
+                case .privateRequestPending, .keyExchangePending:
                     // Nothing was sent: the wallet holds the pair. The row
                     // stays pending until its per-contact read says free.
                     kickDashPaySync(walletManager)
@@ -375,6 +416,11 @@ struct ContactRequestsView: View {
                 case .failed(let message):
                     rowErrors[contactId] = "Accept failed: \(message)"
                 }
+                reloadPendingReplies()
+                if let notice = walletPending.unheldNotice(of: outcome, for: contactId) {
+                    rowErrors[contactId] = notice
+                }
+                return
             }
             reloadPendingReplies()
         }

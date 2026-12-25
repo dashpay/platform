@@ -91,6 +91,19 @@ struct ContactDetailView: View {
         }
     }
 
+    /// Whether this identity's request to the contact went through a key
+    /// exchange, as the wallet tracks it: only such a one can be followed by
+    /// another. Read again when `pairRows` changes, with the body.
+    private var sentThroughKeyExchange: Bool {
+        guard let walletId = identity.wallet?.walletId,
+              let wallet = walletManager.wallet(for: walletId),
+              let managed = try? wallet.managedIdentity(identityId: identity.identityId),
+              let contact = try? managed.getEstablishedContact(contactId: contactId) else {
+            return false
+        }
+        return (try? contact.getOutgoingRequest().cameThroughKeyExchange()) ?? false
+    }
+
     private var dpnsHint: String? {
         contactMeta.dpnsHint(
             network: identity.network,
@@ -143,6 +156,10 @@ struct ContactDetailView: View {
                 isLastKnown: true
             )
             sendSection
+            if sentThroughKeyExchange {
+                KeyExchangeRotationSection(
+                    identity: identity, contactId: contactId, displayName: displayName)
+            }
             paymentsSection
             localSettingsSection
         }
