@@ -197,7 +197,14 @@ impl SlotPool {
         let i = pool
             .iter()
             .position(|(s, _)| *s == Slot { owner, kind })
-            .ok_or_else(|| HarnessError(format!("No unused slot for {owner:?} {kind:?}")))?;
+            .ok_or_else(|| match owner {
+                SlotOwner::Fixture(fixture) => HarnessError(format!(
+                    "An earlier setup attempt already used the {kind:?} slot for {fixture:?}"
+                )),
+                SlotOwner::Case(_) => {
+                    HarnessError(format!("No unused slot for {owner:?} {kind:?}"))
+                }
+            })?;
         Ok(pool.remove(i).1)
     }
 
@@ -207,6 +214,7 @@ impl SlotPool {
 }
 
 pub(super) enum SendError {
+    Cancelled(anyhow::Error),
     Refused(String),
     Transport(String),
 }
@@ -227,8 +235,7 @@ impl Broadcast for Sdk {
             transaction: serialize(tx),
             ..Default::default()
         };
-        opts.permit_broadcast()
-            .map_err(|e| SendError::Refused(e.to_string()))?;
+        opts.permit_broadcast().map_err(SendError::Cancelled)?;
         let reply = client
             .broadcast_transaction(request)
             .await
@@ -260,10 +267,17 @@ pub(super) async fn broadcast(
     let id = tx.txid();
     match api.send(tx, opts).await {
         Ok(()) => Ok(()),
-        Err(SendError::Refused(e)) => Err(HarnessError(format!(
-            "DAPI refused {id}: {e}. Use only one runner per faucet key."
-        ))
-        .into()),
+        Err(SendError::Cancelled(e)) => Err(e),
+        Err(SendError::Refused(e)) => {
+            let hint = if e.contains("bad-txns-inputs-missingorspent")
+                || e.contains("txn-mempool-conflict")
+            {
+                ". Use only one runner per faucet key."
+            } else {
+                ""
+            };
+            Err(HarnessError(format!("DAPI refused {id}: {e}{hint}")).into())
+        }
         Err(SendError::Transport(e)) => {
             wait::until(
                 &format!("DAPI transaction {id}"),
@@ -324,6 +338,11 @@ impl Faucet {
         let tx = plan.transaction(&key, network)?;
         broadcast(sdk, &tx, opts).await?;
         let id = tx.txid().to_string();
+        // A cancellation can interrupt the confirmation wait before the runner owns the faucet.
+        println!(
+            "Broadcast funding transaction {id} with a fee of {} duffs",
+            plan.fee
+        );
         wait::until(
             &format!("funding transaction {id} to be mined"),
             Duration::from_secs(60 + 3 * u64::from(config.core_block_seconds)),
@@ -373,6 +392,7 @@ impl CaseContext {
     pub async fn asset_lock(&self, amount_duffs: u64, kind: AssetLockKind) -> Result<AssetLock> {
         self.lock_for(SlotOwner::Case(self.case.name), amount_duffs, kind)
             .await
+            .context(HarnessError("Asset lock setup failed".into()))
     }
 
     pub(crate) async fn lock_for(
@@ -407,11 +427,13 @@ impl CaseContext {
         &self,
         amount_duffs: u64,
     ) -> Result<(Transaction, PrivateKey)> {
-        self.faucet()?.build(
-            SlotOwner::Case(self.case.name),
-            amount_duffs,
-            Funding::UnbroadcastAssetLock(amount_duffs),
-        )
+        self.faucet()?
+            .build(
+                SlotOwner::Case(self.case.name),
+                amount_duffs,
+                Funding::UnbroadcastAssetLock(amount_duffs),
+            )
+            .context(HarnessError("Unbroadcast asset lock setup failed".into()))
     }
 
     pub async fn pay(&self, to: &Address, amount_duffs: u64) -> Result<Transaction> {

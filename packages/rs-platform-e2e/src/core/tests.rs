@@ -15,7 +15,10 @@ use dpp::dashcore::{
 };
 use std::{
     collections::HashSet,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        Mutex,
+    },
 };
 
 pub(super) fn key(n: u8) -> PrivateKey {
@@ -168,6 +171,11 @@ fn should_consume_slots_once_by_owner_kind_and_amount() {
         assert_eq!(tx.input[0].previous_output, input.outpoint);
     }
     pool.take(owner, UnbroadcastAssetLock(1000)).unwrap();
+    let fixture = SlotOwner::Fixture(Fixture::SharedDocumentsContract);
+    let kind = AssetLock(SHARED_CONTRACT_DUFFS);
+    pool.take(fixture, kind).unwrap();
+    let error = pool.take(fixture, kind).unwrap_err();
+    assert!(error.to_string().contains("earlier setup attempt"));
     assert_eq!(pool.spent_duffs(), p.fee);
     for kind in [AssetLock(1000), Payment(1001), UnbroadcastAssetLock(1000)] {
         let e = pool.take(owner, kind).unwrap_err();
@@ -198,21 +206,33 @@ async fn should_exclude_pending_spends_and_immature_coinbase_on_rerun() {
 }
 
 struct Fake {
-    refused: bool,
+    error: Mutex<Option<SendError>>,
     found: bool,
     sent: AtomicUsize,
     reads: AtomicUsize,
+}
+
+impl Fake {
+    fn new(error: SendError, found: bool) -> Self {
+        Self {
+            error: Mutex::new(Some(error)),
+            found,
+            sent: 0.into(),
+            reads: 0.into(),
+        }
+    }
 }
 
 #[async_trait]
 impl Broadcast for Fake {
     async fn send(&self, _: &Transaction, _: &RunOptions) -> Result<(), SendError> {
         self.sent.fetch_add(1, Relaxed);
-        Err(if self.refused {
-            SendError::Refused("rejected".into())
-        } else {
-            SendError::Transport("offline".into())
-        })
+        Err(self
+            .error
+            .lock()
+            .unwrap()
+            .take()
+            .expect("broadcast was retried"))
     }
 
     async fn known(&self, _: Txid) -> Result<bool> {
@@ -224,12 +244,12 @@ impl Broadcast for Fake {
 #[tokio::test(start_paused = true)]
 async fn should_check_ambiguous_broadcast_without_resending() {
     for (refused, found) in [(true, true), (false, true), (false, false)] {
-        let api = Fake {
-            refused,
-            found,
-            sent: 0.into(),
-            reads: 0.into(),
+        let error = if refused {
+            SendError::Refused("rejected".into())
+        } else {
+            SendError::Transport("offline".into())
         };
+        let api = Fake::new(error, found);
         let slots = slots();
         let p = plan(&slots, &[coin(0, cost(&slots))]).unwrap();
         let pool = SlotPool::new(&p, &p.transaction(&key(1), Network::Regtest).unwrap());
@@ -245,4 +265,37 @@ async fn should_check_ambiguous_broadcast_without_resending() {
         assert_eq!(api.reads.load(Relaxed) == 0, refused);
         assert!(pool.take(slot.owner, slot.kind).is_err());
     }
+}
+
+#[tokio::test]
+async fn should_only_suggest_a_single_runner_for_conflicting_inputs() {
+    for (message, conflict) in [
+        ("fee too low", false),
+        ("transaction rejected: bad-txns-inputs-missingorspent", true),
+        ("txn-mempool-conflict", true),
+    ] {
+        let api = Fake::new(SendError::Refused(message.into()), false);
+        let error = broadcast(&api, &lock(), &RunOptions::default())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(message));
+        assert_eq!(error.contains("one runner"), conflict);
+        assert_eq!(api.reads.load(Relaxed), 0);
+    }
+}
+
+#[tokio::test]
+async fn should_propagate_cancellation_during_broadcast_preparation() {
+    let cancelled = RunOptions::default();
+    cancelled.cancel.cancel();
+    let cause = cancelled.permit_broadcast().unwrap_err();
+    let message = cause.to_string();
+    let api = Fake::new(SendError::Cancelled(cause), false);
+    let error = broadcast(&api, &lock(), &RunOptions::default())
+        .await
+        .unwrap_err();
+    assert!(error.is::<HarnessError>());
+    assert_eq!(error.to_string(), message);
+    assert_eq!(api.reads.load(Relaxed), 0);
 }

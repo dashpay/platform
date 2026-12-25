@@ -107,13 +107,21 @@ where
     // Only the first transport stream is recoverable. Decode after reconnecting
     // so malformed messages always reach the case as errors.
     let next = stream::once(async move {
+        tracing::debug!("Resubscribing after asset lock stream closed");
         match reopen().await {
             Ok(stream) => stream.left_stream(),
             Err(e) => stream::iter([Err(e)]).right_stream(),
         }
     })
     .flatten();
-    first.take_while(|item| ready(item.is_ok())).chain(next)
+    first
+        .take_while(|item| {
+            if let Err(error) = item {
+                tracing::warn!(%error, "Asset lock stream interrupted");
+            }
+            ready(item.is_ok())
+        })
+        .chain(next)
 }
 
 pub(super) fn decode(message: Result<TransactionsWithProofsResponse>) -> Vec<Result<LockEvent>> {

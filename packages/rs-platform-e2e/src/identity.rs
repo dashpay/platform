@@ -5,7 +5,7 @@ use crate::{
         funding::SlotOwner,
     },
 };
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use dash_sdk::{
     platform::{transition::put_identity::PutIdentityWithWaitResult, Fetch},
     query_types::{IdentityContractNonceFetcher, IdentityNonceFetcher},
@@ -126,6 +126,7 @@ impl CaseContext {
             options.kind,
         )
         .await
+        .context(HarnessError("Identity setup failed".into()))
     }
 
     pub(crate) async fn identity_for(

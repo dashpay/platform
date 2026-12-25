@@ -371,7 +371,7 @@ async fn should_only_xfail_a_matching_assertion_and_report_other_outcomes() {
                 Box::pin(async move {
                     c.step("a")?;
                     c.step("b")?;
-                    Err(HarnessError("known".into()).into())
+                    Err(anyhow::anyhow!("known").context(HarnessError("setup failed".into())))
                 })
             }),
             scenario(|c| {
@@ -406,6 +406,7 @@ async fn should_only_xfail_a_matching_assertion_and_report_other_outcomes() {
     assert!(r.results[1..5]
         .iter()
         .all(|res| matches!(res.outcome, Fail(_))));
+    assert!(matches!(&r.results[3].outcome, Fail(error) if error.contains("setup failed: known")));
     assert_eq!(r.results[5].outcome, Timeout);
     assert!(matches!(&r.results[6].outcome,Fail(s) if s.contains("XPASS")));
     assert!(r.summary().contains("13/14") && r.summary().contains("weak refusals=0"));
