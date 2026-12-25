@@ -191,7 +191,8 @@ pub fn apply_registrations(
     Ok(())
 }
 
-/// The registration stored for `account_type`, if any.
+/// The registration stored for `account_type`, if any. As in the other readers,
+/// one whose blob names another account is an error.
 pub(crate) fn stored_registration(
     conn: &Connection,
     wallet_id: &WalletId,
@@ -222,7 +223,11 @@ pub(crate) fn stored_registration(
     let stored: Vec<u8> = conn
         .prepare_cached(&format!("SELECT account_xpub_bytes {ROW}"))?
         .query_row(key, |row| row.get(0))?;
-    blob::decode(&stored).map(Some)
+    let entry: AccountRegistrationEntry = blob::decode(&stored)?;
+    if entry.account_type != *account_type {
+        return Err(WalletStorageError::AccountRegistrationEntryMismatch);
+    }
+    Ok(Some(entry))
 }
 
 fn is_provider_key_material(account_type: &AccountType) -> bool {

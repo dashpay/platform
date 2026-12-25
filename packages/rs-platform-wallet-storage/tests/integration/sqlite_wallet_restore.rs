@@ -2263,6 +2263,115 @@ fn should_give_a_contact_that_returns_to_an_earlier_key_its_used_marks_back() {
     );
 }
 
+/// The same key in the other form a contact can send it: derivation reads the key and
+/// the chain code only.
+fn in_another_form(mut round: PlatformWalletChangeSet) -> PlatformWalletChangeSet {
+    let xpub = &mut round.account_registrations[0].account_xpub;
+    let before = xpub.encode();
+    xpub.depth = xpub.depth.wrapping_add(1);
+    assert_ne!(xpub.encode(), before);
+    round
+}
+
+#[test]
+fn should_know_a_contact_key_again_in_another_form() {
+    let [first, second] =
+        [1, 2].map(|seed| contact_wallet(seed, WalletAccountCreationOptions::None));
+    let (db, _dir, _path) = common::fresh_persister();
+    let wallet_id = first.wallet_id;
+    db.store(
+        wallet_id,
+        registration(&first, &ManagedWalletInfo::from_wallet(&first, 1)),
+    )
+    .unwrap();
+    db.store(wallet_id, contact_registration(&first, &[1]))
+        .unwrap();
+
+    // Registered again: nothing is retired
+    db.store(
+        wallet_id,
+        in_another_form(contact_registration(&first, &[])),
+    )
+    .unwrap();
+    assert_eq!(
+        contact_rows(&db, "core_address_pool"),
+        expected_rows(&first, &[1])
+    );
+    assert!(contact_rows(&db, "core_address_pool_retired").is_empty());
+
+    // Returned to: retired in one form and found in the other
+    db.store(wallet_id, contact_registration(&second, &[]))
+        .unwrap();
+    db.store(wallet_id, contact_registration(&first, &[]))
+        .unwrap();
+    assert_eq!(
+        contact_rows(&db, "core_address_pool"),
+        expected_rows(&first, &[1])
+    );
+    assert_eq!(
+        contact_rows(&db, "core_address_pool_retired"),
+        expected_rows(&second, &[])
+    );
+}
+
+/// The payment an address was reserved for may still go out after the contact replaced
+/// the key, so a return to that key must not hand the address out again.
+#[test]
+fn should_not_hand_out_again_an_address_reserved_before_the_contact_key_was_replaced() {
+    use key_wallet::managed_account::address_pool::AddressPoolType::Absent;
+
+    let [first, second] =
+        [1, 2].map(|seed| contact_wallet(seed, WalletAccountCreationOptions::None));
+    let mut info = ManagedWalletInfo::from_wallet(&first, 1);
+    with_pool(&mut info, EXTERNAL_CONTACT, Absent, |pool| {
+        reserve_index(pool, 0, 12345)
+    });
+    let (db, _dir, _path) = common::fresh_persister();
+    let wallet_id = first.wallet_id;
+    db.store(wallet_id, registration(&first, &info)).unwrap();
+    db.store(wallet_id, contact_registration(&second, &[]))
+        .unwrap();
+    db.store(wallet_id, contact_registration(&first, &[]))
+        .unwrap();
+    assert_eq!(
+        contact_rows(&db, "core_address_pool"),
+        expected_rows(&first, &[0])
+    );
+}
+
+#[test]
+fn should_refuse_to_replace_a_contact_key_whose_stored_registration_names_another_account() {
+    let [first, second] =
+        [1, 2].map(|seed| contact_wallet(seed, WalletAccountCreationOptions::None));
+    let (db, _dir, _path) = common::fresh_persister();
+    let wallet_id = first.wallet_id;
+    db.store(
+        wallet_id,
+        registration(&first, &ManagedWalletInfo::from_wallet(&first, 1)),
+    )
+    .unwrap();
+    // The row of this contact now holds the blob of another one
+    db.lock_conn_for_test()
+        .execute(
+            "UPDATE account_registrations SET friend_identity_id = ?1 \
+             WHERE account_type = 'dashpay_external'",
+            [[3u8; 32].as_slice()],
+        )
+        .unwrap();
+    let mut round = contact_registration(&second, &[]);
+    let other = AccountType::DashpayExternalAccount {
+        index: ChildIndex::ZERO,
+        user_identity_id: [1; 32],
+        friend_identity_id: [3; 32],
+    };
+    round.account_registrations[0].account_type = other;
+    round.account_address_pools[0].account_type = other;
+    round.account_pool_resets = vec![other];
+    let error = db.store(wallet_id, round).unwrap_err().to_string();
+    assert!(error.contains("account_registration"), "{error}");
+    assert!(contact_rows(&db, "core_address_pool_retired").is_empty());
+}
+
 /// A payment to a contact who then replaced their key is still the contact's
 /// money: it is in no balance, and that is no damage to report.
 #[test]

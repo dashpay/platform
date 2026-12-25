@@ -12,6 +12,7 @@
 //! it back to attribute an outpoint to its owning account.
 
 use key_wallet::account::{derivation::AccountDerivation, AccountType};
+use key_wallet::bip32::ExtendedPubKey;
 use rusqlite::{params, Connection, Transaction};
 
 use platform_wallet::changeset::{AccountAddressPoolEntry, AccountRegistrationEntry};
@@ -99,7 +100,8 @@ const ACCOUNT_COLUMNS: &str = "wallet_id, account_type, account_index, key_class
 /// ([`WalletStorageError::TypedPoolKeyConflict`]). An account registered again
 /// under the xpub it has keeps its rows, and with them the used marks a fresh
 /// snapshot does not carry. One that gets an earlier xpub back gets that
-/// xpub's rows back.
+/// xpub's rows back. A reserved address counts as used from then on: the payment
+/// it was reserved for may still go out.
 pub(crate) fn retire_replaced_pools(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,
@@ -119,8 +121,12 @@ pub(crate) fn retire_replaced_pools(
             continue;
         };
         let old = &stored.account_xpub;
-        // Derivation reads these two only; the network of a decoded xpub is not exact.
-        if (old.public_key, old.chain_code) == (new.public_key, new.chain_code) {
+        // Derivation reads these two only. The rest differs between the forms a contact can
+        // send one key in.
+        let derives_as_new = |xpub: &ExtendedPubKey| {
+            (xpub.public_key, xpub.chain_code) == (new.public_key, new.chain_code)
+        };
+        if derives_as_new(old) {
             continue;
         }
         let (user_identity_id, friend_identity_id) = accounts::account_dashpay_ids(account_type);
@@ -145,7 +151,8 @@ pub(crate) fn retire_replaced_pools(
             format!(
                 "INSERT INTO core_address_pool_retired \
                      ({ACCOUNT_COLUMNS}, account_xpub, {POOL_ROW_COLUMNS}) \
-                 SELECT {ACCOUNT_COLUMNS}, ?7, {POOL_ROW_COLUMNS} \
+                 SELECT {ACCOUNT_COLUMNS}, ?7, pool_type, address_index, script, \
+                        used OR reserved_at IS NOT NULL, public_key, key_type \
                  FROM core_address_pool WHERE {POOL_OF_ACCOUNT}"
             ),
             Some(&old.encode()),
@@ -154,21 +161,43 @@ pub(crate) fn retire_replaced_pools(
             format!("DELETE FROM core_address_pool WHERE {POOL_OF_ACCOUNT}"),
             None,
         )?;
-        run(
-            format!(
-                "INSERT INTO core_address_pool ({ACCOUNT_COLUMNS}, {POOL_ROW_COLUMNS}) \
-                 SELECT {ACCOUNT_COLUMNS}, {POOL_ROW_COLUMNS} \
-                 FROM core_address_pool_retired WHERE {POOL_OF_ACCOUNT} AND account_xpub = ?7"
-            ),
-            Some(&new.encode()),
-        )?;
-        run(
-            format!(
-                "DELETE FROM core_address_pool_retired \
-                 WHERE {POOL_OF_ACCOUNT} AND account_xpub = ?7"
-            ),
-            Some(&new.encode()),
-        )?;
+        let retired_xpubs: Vec<Vec<u8>> = tx
+            .prepare_cached(&format!(
+                "SELECT DISTINCT account_xpub FROM core_address_pool_retired WHERE {POOL_OF_ACCOUNT}"
+            ))?
+            .query_map(
+                params![
+                    wallet_id.as_slice(),
+                    accounts::account_type_db_label(account_type),
+                    i64::from(accounts::account_index(account_type)),
+                    i64::from(accounts::account_key_class(account_type)),
+                    user_identity_id.as_slice(),
+                    friend_identity_id.as_slice(),
+                ],
+                |row| row.get(0),
+            )?
+            .collect::<Result<_, _>>()?;
+        for earlier in retired_xpubs {
+            if !ExtendedPubKey::decode(&earlier).is_ok_and(|xpub| derives_as_new(&xpub)) {
+                continue;
+            }
+            run(
+                format!(
+                    "INSERT INTO core_address_pool ({ACCOUNT_COLUMNS}, {POOL_ROW_COLUMNS}) \
+                     SELECT {ACCOUNT_COLUMNS}, {POOL_ROW_COLUMNS} \
+                     FROM core_address_pool_retired WHERE {POOL_OF_ACCOUNT} AND account_xpub = ?7 \
+                     ON CONFLICT DO UPDATE SET used = MAX(used, excluded.used)"
+                ),
+                Some(&earlier),
+            )?;
+            run(
+                format!(
+                    "DELETE FROM core_address_pool_retired \
+                     WHERE {POOL_OF_ACCOUNT} AND account_xpub = ?7"
+                ),
+                Some(&earlier),
+            )?;
+        }
     }
     Ok(())
 }
