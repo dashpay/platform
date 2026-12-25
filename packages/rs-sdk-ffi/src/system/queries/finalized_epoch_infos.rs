@@ -11,9 +11,7 @@ use dash_sdk::dpp::block::epoch::EpochIndex;
 use dash_sdk::dpp::block::finalized_epoch_info::v0::getters::FinalizedEpochInfoGettersV0;
 use dash_sdk::dpp::block::finalized_epoch_info::v1::getters::FinalizedEpochInfoGettersV1;
 use dash_sdk::dpp::block::finalized_epoch_info::FinalizedEpochInfo;
-use dash_sdk::dpp::fee::epoch::GENESIS_EPOCH_INDEX;
-use dash_sdk::platform::types::finalized_epoch::{FinalizedEpochInfos, FinalizedEpochQuery};
-use dash_sdk::platform::{FetchMany, DEFAULT_EPOCH_QUERY_LIMIT};
+use dash_sdk::platform::types::finalized_epoch::FinalizedEpochsPage;
 use serde_json::{json, Value as JsonValue};
 use std::ffi::{c_char, CStr};
 
@@ -77,11 +75,16 @@ unsafe fn get_finalized_epoch_infos(
     ascending: bool,
 ) -> Result<JsonValue, FFIError> {
     let wrapper = sdk_wrapper(sdk_handle)?;
-    let query = finalized_epochs_query(read_start_epoch(start_epoch)?, count, ascending)?;
-    let epochs = wrapper
-        .runtime
-        .try_block_on(FinalizedEpochInfo::fetch_many(&wrapper.sdk, query))??;
-    Ok(finalized_epochs_json(epochs, ascending))
+    let page = FinalizedEpochsPage {
+        start: read_start_epoch(start_epoch)?,
+        count: (count != 0).then_some(count),
+        ascending,
+    };
+    let epochs = wrapper.runtime.try_block_on(page.fetch(&wrapper.sdk))??;
+    Ok(epochs
+        .iter()
+        .filter_map(|(index, info)| Some(finalized_epoch_json(*index, info.as_ref()?)))
+        .collect())
 }
 
 /// # Safety
@@ -101,44 +104,6 @@ unsafe fn read_start_epoch(start_epoch: *const c_char) -> Result<Option<EpochInd
                 EpochIndex::MAX
             ))
         })
-}
-
-/// The query for `count` epochs from `start`. A `count` of 0 means no count was given.
-fn finalized_epochs_query(
-    start: Option<EpochIndex>,
-    count: u32,
-    ascending: bool,
-) -> Result<FinalizedEpochQuery, FFIError> {
-    let start = match start {
-        Some(start) => start,
-        None if ascending => GENESIS_EPOCH_INDEX,
-        None => {
-            return Err(FFIError::InvalidParameter(
-                "start_epoch is required to read finalized epochs newest first".to_string(),
-            ))
-        }
-    };
-    let count = if count == 0 {
-        DEFAULT_EPOCH_QUERY_LIMIT
-    } else {
-        count
-    };
-    Ok(FinalizedEpochQuery::page(start, count, ascending))
-}
-
-fn finalized_epochs_json(epochs: FinalizedEpochInfos, ascending: bool) -> JsonValue {
-    let mut epochs: Vec<_> = epochs
-        .into_iter()
-        .filter_map(|(index, info)| info.map(|info| (index, info)))
-        .collect();
-    epochs.sort_by_key(|(index, _)| *index);
-    if !ascending {
-        epochs.reverse();
-    }
-    epochs
-        .iter()
-        .map(|(index, info)| finalized_epoch_json(*index, info))
-        .collect()
 }
 
 fn finalized_epoch_json(index: EpochIndex, info: &FinalizedEpochInfo) -> JsonValue {
@@ -176,6 +141,7 @@ mod tests {
     use crate::{dash_sdk_error_free, DashSDKErrorCode};
     use dash_sdk::dpp::block::finalized_epoch_info::v1::FinalizedEpochInfoV1;
     use dash_sdk::dpp::prelude::Identifier;
+    use dash_sdk::platform::types::finalized_epoch::{FinalizedEpochInfos, FinalizedEpochQuery};
     use std::collections::BTreeMap;
     use std::ffi::CString;
 
@@ -198,15 +164,16 @@ mod tests {
         })
     }
 
-    /// What the FFI answers for epochs 0 and 1 finalized and epoch 2 running.
-    fn answered(start: Option<&str>, count: u32, ascending: bool) -> JsonValue {
+    /// What the FFI answers for epochs 0 and 1 finalized and epoch 2 running, when the SDK
+    /// asks for epochs `first` to `last`.
+    fn answered(
+        start: Option<&str>,
+        count: u32,
+        ascending: bool,
+        (first, last): (EpochIndex, EpochIndex),
+    ) -> JsonValue {
         let mut wrapper = Box::new(SDKWrapper::new_mock());
-        let query = finalized_epochs_query(
-            start.map(|start| start.parse().expect("an epoch index")),
-            count,
-            ascending,
-        )
-        .expect("a valid query");
+        let query = FinalizedEpochQuery::from((first, last));
         tokio::runtime::Runtime::new()
             .expect("create setup runtime")
             .block_on(async {
@@ -253,7 +220,7 @@ mod tests {
 
     #[test]
     fn should_write_every_field_of_a_finalized_epoch() {
-        let epochs = answered(None, 0, true);
+        let epochs = answered(None, 0, true, (0, 99));
         assert_eq!(indexes(&epochs), [0, 1]);
         assert_eq!(
             epochs[1],
@@ -279,7 +246,7 @@ mod tests {
 
     #[test]
     fn should_list_the_newest_epoch_first_when_descending() {
-        assert_eq!(indexes(&answered(Some("2"), 3, false)), [1, 0]);
+        assert_eq!(indexes(&answered(Some("2"), 3, false, (0, 2))), [1, 0]);
     }
 
     /// The error code and message of a call that must be refused.

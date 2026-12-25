@@ -1180,11 +1180,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_evonode
         let Some(epoch) = jint_u32(env, epoch, "epoch") else {
             return ptr::null_mut();
         };
+        let Some(limit) = jint_u32(env, limit, "limit") else {
+            return ptr::null_mut();
+        };
         let result = unsafe {
             dash_sdk_evonode_get_proposed_epoch_blocks_by_range(
                 sdk as *const SDKHandle,
                 epoch,
-                limit.max(0) as u32,
+                limit,
                 c_ptr(&after),
                 c_ptr(&at),
             )

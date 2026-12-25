@@ -18,7 +18,7 @@ use std::os::raw::c_void;
 /// `version` is the protocol version of the current epoch. `blockHeight` is the height of the
 /// Platform block the answering node proved the epoch at, its latest one, and `coreHeight` the
 /// chain-locked Core height of that block. Both are signed by the block's quorum with the
-/// proof. When Platform has no epoch yet both heights are 0.
+/// proof. When no current epoch can be proved the call fails: no height is made up.
 ///
 /// # Safety
 /// - `sdk_handle` must be a valid pointer to an initialized SDKHandle.
@@ -86,16 +86,6 @@ fn get_platform_status(sdk_handle: *const SDKHandle) -> Result<String, String> {
                 );
                 Ok(json)
             }
-            Err(dash_sdk::Error::EpochNotFound) => {
-                // No epoch to read a version off, so fall back to the highest
-                // version the SDK has verified so far.
-                let json = format!(
-                    r#"{{"version":{},"network":"{}","blockHeight":0,"coreHeight":0}}"#,
-                    sdk.protocol_version_number(),
-                    network_str
-                );
-                Ok(json)
-            }
             Err(e) => Err(format!("Failed to fetch platform status: {}", e)),
         }
     })
@@ -124,6 +114,11 @@ mod tests {
     /// response metadata (0) — so both have to be registered or the call fails
     /// with an unmatched-expectation error.
     fn create_mock_sdk_handle_with_current_epoch() -> *mut SDKHandle {
+        create_mock_sdk_handle_answering(None)
+    }
+
+    /// The same, with `confirmed` as the answer of the second query when given.
+    fn create_mock_sdk_handle_answering(confirmed: Option<ExtendedEpochInfos>) -> *mut SDKHandle {
         let mut wrapper = Box::new(SDKWrapper::new_mock());
 
         let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
@@ -143,7 +138,17 @@ mod tests {
             wrapper
                 .sdk
                 .mock()
-                .set_response_height(MOCK_CURRENT_BLOCK_HEIGHT)
+                // Only the second query, which proves the current epoch, is answered at the
+                // current height
+                .set_response_height(MOCK_CURRENT_BLOCK_HEIGHT - 1)
+                .set_response_height_for_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
+                    LimitQuery {
+                        query: EpochQuery::ascending_from(0),
+                        limit: Some(2),
+                        start_info: None,
+                    },
+                    MOCK_CURRENT_BLOCK_HEIGHT,
+                )
                 .set_response_core_chain_locked_height(MOCK_CURRENT_CORE_HEIGHT);
             wrapper
                 .sdk
@@ -167,7 +172,10 @@ mod tests {
                         limit: Some(2),
                         start_info: None,
                     },
-                    Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
+                    Some(
+                        confirmed
+                            .unwrap_or_else(|| ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
+                    ),
                 )
                 .await
                 .expect("register epoch confirmation expectation");
@@ -224,11 +232,22 @@ mod tests {
     }
 
     /// Without expectations the mock cannot answer the epoch queries, so the
-    /// call must surface an error rather than silently returning the
-    /// `EpochNotFound` fallback JSON.
+    /// call must surface an error.
     #[test]
     fn test_get_platform_status_without_epoch_expectations_errors() {
         let handle = create_mock_sdk_handle();
+        unsafe {
+            let result = dash_sdk_get_platform_status(handle);
+            assert!(!result.error.is_null());
+            assert_eq!(result.data_type, DashSDKResultDataType::NoData);
+            destroy_mock_sdk_handle(handle);
+        }
+    }
+
+    /// A node whose hinted epoch is not proved as started leaves the current epoch unknown.
+    #[test]
+    fn should_fail_instead_of_reporting_zero_heights_when_no_current_epoch_is_proved() {
+        let handle = create_mock_sdk_handle_answering(Some(ExtendedEpochInfos::from_iter([])));
         unsafe {
             let result = dash_sdk_get_platform_status(handle);
             assert!(!result.error.is_null());
