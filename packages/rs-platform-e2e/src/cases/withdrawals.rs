@@ -368,13 +368,14 @@ impl BroadcastWindow {
     fn observed_after(&self, observations: &[(u64, WithdrawalStatus)]) -> Option<u64> {
         observations
             .iter()
-            .find(|(_, status)| {
+            .filter(|(_, status)| {
                 matches!(
                     status,
                     WithdrawalStatus::BROADCASTED | WithdrawalStatus::COMPLETE
                 )
             })
-            .and_then(|(height, _)| height.checked_sub(self.height))
+            .filter_map(|(height, _)| height.checked_sub(self.height))
+            .min()
             .filter(|distance| *distance <= WINDOW_BLOCKS)
     }
 }
@@ -710,14 +711,24 @@ mod tests {
 
     #[test]
     fn should_gate_the_payout_and_listing_on_protocol_14() {
+        let scenarios = [
+            "withdrawals::should_pay_a_withdrawal_out_on_core",
+            "withdrawals::should_list_a_new_withdrawal_and_guard_its_document",
+        ];
+        let mut found = 0;
         for case in cases() {
-            assert_eq!(
-                case.requires.contains(&Requirement::MinProtocol(14)),
-                case.requires.contains(&Requirement::FastBlocks),
-                "{}",
-                case.name
-            );
+            let scenario = scenarios.contains(&case.name);
+            found += usize::from(scenario);
+            for requirement in [Requirement::MinProtocol(14), Requirement::FastBlocks] {
+                assert_eq!(
+                    case.requires.contains(&requirement),
+                    scenario,
+                    "{} {requirement:?}",
+                    case.name
+                );
+            }
         }
+        assert_eq!(found, scenarios.len());
     }
 
     #[test]
@@ -741,6 +752,16 @@ mod tests {
             Some(20)
         );
         assert_eq!(window.observed_after(&[(121, COMPLETE)]), None);
+        // Nodes answer at different heights, so the order of observations is not
+        // the order of blocks.
+        assert_eq!(
+            window.observed_after(&[(99, COMPLETE), (103, BROADCASTED)]),
+            Some(3)
+        );
+        assert_eq!(
+            window.observed_after(&[(125, COMPLETE), (104, BROADCASTED)]),
+            Some(4)
+        );
     }
 
     #[test]
