@@ -99,7 +99,7 @@ Most Platform actions have hard preconditions. Establish these fixtures before s
 
 | ID | Action | Layer | Tier | Status | Tags | Entry point & test notes |
 |---|---|---|---|---|---|---|
-| CORE-01 | Create wallet (new mnemonic) | Core | Essential | ✅ | | `CreateWalletScreen`. New 12/24-word phrase shown; wallet appears in Wallets tab. |
+| CORE-01 | Create wallet (new mnemonic) | Core | Essential | ✅ | | `CreateWalletScreen`. **Word Count** (`createWallet.wordCount`, options `createWallet.wordCount.<n>`: 12, 15, 18, 21 or 24 as in SwiftExampleApp; 12 is the default). New phrase of that length shown on the backup screen, each word whole on one line, also with 24 words on a small screen at the largest font size; **Verify Backup** takes every word in order; wallet appears in Wallets tab. |
 | CORE-02 | Restore wallet (existing mnemonic) | Core | Essential | ✅ | | `CreateWalletScreen` (Import Existing toggle). While the toggle is on, the screen cannot be captured in a screenshot. After sync, derived addresses + balance populate. For a wallet that topped up Platform addresses or the shielded pool from Core before, on a protocol version 16 network: within about a minute of the sync, the locks Platform used are gone from the pending top-ups of `IdentitiesHomeScreen` and only those that still hold value stay offered; a relaunch does not bring the used ones back. |
 | CORE-03 | Backup / view recovery phrase | Core | Essential | ✅ | | `SeedBackupScreen`. Phrase matches creation; biometric-gated reveal on Android. |
 | CORE-04 | Receive (derive address + QR) | Core | Essential | ✅ | | `ReceiveAddressSheet` → `core_wallet_next_receive_address`. Fresh external address + scannable QR. |
