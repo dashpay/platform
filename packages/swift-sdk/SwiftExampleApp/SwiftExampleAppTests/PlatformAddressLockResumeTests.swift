@@ -31,7 +31,8 @@ final class PlatformAddressLockResumeTests: XCTestCase {
     /// account picked and no unused address the payment can still be finished.
     func testShouldPayTheRecordedPayeesWithoutAnyAddressOfThisWallet() async throws {
         let action = PlatformAddressLockResume(
-            recordsPayees: true, payees: .loaded(payees), confirmedOwn: false, hasOwnRecipient: false)
+            lock: lock.outPointHex, recordsPayees: true, payees: .loaded(payees), payability: .payable,
+            refundConfirmation: nil, confirmedOwn: false, hasOwnRecipient: false)
         XCTAssertEqual(action, .payRecordedPayees)
 
         let coordinator = AddressFundFromAssetLockCoordinator()
@@ -53,7 +54,8 @@ final class PlatformAddressLockResumeTests: XCTestCase {
     func testShouldNeverCreditARecordedPaymentToThisWallet() {
         for load in [RecordedPayeesLoad.loading, .failed("offline"), .loaded(payees)] {
             let action = PlatformAddressLockResume(
-                recordsPayees: true, payees: load, confirmedOwn: true, hasOwnRecipient: true)
+                lock: lock.outPointHex, recordsPayees: true, payees: load, payability: .payable,
+                refundConfirmation: nil, confirmedOwn: true, hasOwnRecipient: true)
             XCTAssertNotEqual(action, .creditOwnAddress)
             if case .loaded = load { continue }
             XCTAssertNil(action, "nothing is paid while the payees are not shown")
@@ -63,7 +65,8 @@ final class PlatformAddressLockResumeTests: XCTestCase {
     func testShouldCreditALockWithoutPayeesOnlyOnTheUsersWord() {
         func action(confirmed: Bool, address: Bool) -> PlatformAddressLockResume? {
             PlatformAddressLockResume(
-                recordsPayees: false, payees: .loading, confirmedOwn: confirmed, hasOwnRecipient: address)
+                lock: lock.outPointHex, recordsPayees: false, payees: .loading, payability: .checking,
+                refundConfirmation: nil, confirmedOwn: confirmed, hasOwnRecipient: address)
         }
         XCTAssertNil(action(confirmed: false, address: true))
         XCTAssertNil(action(confirmed: true, address: false))
@@ -225,11 +228,13 @@ final class PlatformAddressLockResumeTests: XCTestCase {
     // MARK: - The step a lock stands at
 
     /// A lock recovered from the chain (5) is final on Core, so it is at the
-    /// funding step like an InstantSend-locked or ChainLock-locked one.
+    /// funding step like an InstantSend-locked or ChainLock-locked one. So is
+    /// one that Platform used for a funding (4) or a refund (7): it never goes
+    /// back to the first step.
     func testShouldShowALockFinalOnCoreAtTheFundingStep() {
         let expected: [(status: Int, seconds: TimeInterval, step: Int)] = [
             (0, 0, 1), (1, 1, 2), (1, 2, 3), (1, 299, 3), (1, 300, 4),
-            (2, 0, 5), (3, 0, 5), (5, 0, 5), (4, 0, 1), (6, 0, 1),
+            (2, 0, 5), (3, 0, 5), (5, 0, 5), (4, 0, 5), (7, 0, 5), (6, 0, 1),
         ]
         for (status, seconds, step) in expected {
             XCTAssertEqual(

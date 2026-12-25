@@ -343,6 +343,31 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
     }
 }
 
+/// The SDK refuses an empty profile before signing, so the save is known not to
+/// have been sent and the apps keep their form usable.
+#[tokio::test]
+async fn should_report_an_empty_new_profile_as_not_sent() {
+    use crate::test_support::signing::MismatchedStoredKeys;
+
+    let wallet =
+        wallet_with_a_stored_profile_on_a_network_at(PlatformVersion::latest(), Default::default())
+            .await;
+    let signer = MismatchedStoredKeys::new(&[]);
+    let error = wallet
+        .test_dashpay()
+        .create_profile_with_external_signer(
+            &Identifier::default(),
+            ProfileUpdate::default(),
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("too few fields"), "{error}");
+    assert!(signer.asked().is_empty(), "nothing is signed");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+}
+
 #[tokio::test]
 async fn should_change_an_older_platform_address_on_a_network_before_dashpay_v4() {
     use crate::test_support::signing::MismatchedStoredKeys;

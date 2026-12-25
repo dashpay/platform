@@ -269,11 +269,14 @@ extension PersistentToken {
         keepsDirectPurchaseHistory
     }
 
+    /// The supply the contract was created with. `balances` holds only the
+    /// balances stored on this device, so their sum is not the supply; ask
+    /// Platform for the current one.
     public var totalSupply: String {
-        guard let balances = balances, !balances.isEmpty else { return baseSupply }
-        return Self.sumUnsignedBalances(balances.map(\.unsignedBalance))
+        baseSupply
     }
 
+    /// The frozen part of the balances stored on this device.
     public var totalFrozenBalance: String {
         guard let balances = balances else { return "0" }
         return Self.sumUnsignedBalances(
@@ -281,6 +284,7 @@ extension PersistentToken {
         )
     }
 
+    /// How many identities with a balance stored on this device hold the token.
     public var activeHolders: Int {
         balances?.filter { $0.unsignedBalance > 0 }.count ?? 0
     }

@@ -2,8 +2,8 @@ import DashSDKFFI
 import Foundation
 
 // DashPay contact requests through a key exchange (protocol version 16,
-// `privateContactRequestV2`): the only contact requests that can be created
-// from that version. Rust reads them, opens them with the exchanges it keeps
+// `privateContactRequestV2`), which that version adds beside `contactRequest`
+// and `privateContactRequest`. Rust reads them, opens them with the exchanges it keeps
 // and tracks them as contact requests and contacts
 // (`IdentityWallet::sync_private_contact_requests_v2`); this file only
 // bridges. The persister stores them as it stores every other contact

@@ -234,7 +234,7 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
         }) else { return }
         DashSdkCalls.run(resolve, reject) {
             let found = try Self.lookUp(input.ids)
-            let created = try await found.wallet.registerIdentityFromAddresses(
+            let created = try await found.wallet.registerIdentityFromAccountAddresses(
                 accountIndex: input.accountIndex,
                 amountCredits: input.amountCredits,
                 identityIndex: input.identityIndex,
@@ -419,6 +419,33 @@ public final class DashSdkIdentitiesImpl: NSObject, Sendable {
             let found = try Self.lookUp(input.ids)
             let balance = try await found.wallet.topUpIdentityFromAddresses(
                 identityId: input.identity, inputs: input.inputs, addressSigner: Self.signer(found.entry))
+            return DashSdkMarshal.decimal(balance)
+        }
+    }
+
+    /// An omitted `feeReserveCredits` is 0, Rust's own minimum.
+    @objc(topUpIdentityFromAccountAddresses:walletId:identityId:args:resolve:reject:)
+    public func topUpIdentityFromAccountAddresses(
+        _ managerId: Any?, walletId: Any?, identityId: Any?, args: Any?,
+        resolve: @escaping DashSdkResolve, reject: @escaping DashSdkReject
+    ) {
+        guard let input = DashSdkCalls.read(reject, {
+            let given = try Arguments.Object(args, "args")
+            return (
+                ids: try DashSdkCalls.managerAndWallet(managerId, walletId),
+                identity: try DashSdkCalls.id(identityId, "identityId"),
+                accountIndex: try given.read.number("accountIndex"),
+                amountCredits: try given.read.uint64("amountCredits"),
+                feeReserveCredits: try given.optionalUInt64("feeReserveCredits") ?? 0)
+        }) else { return }
+        DashSdkCalls.run(resolve, reject) {
+            let found = try Self.lookUp(input.ids)
+            let balance = try await found.wallet.topUpIdentityFromAccountAddresses(
+                identityId: input.identity,
+                accountIndex: input.accountIndex,
+                amountCredits: input.amountCredits,
+                feeReserveCredits: input.feeReserveCredits,
+                signer: Self.signer(found.entry))
             return DashSdkMarshal.decimal(balance)
         }
     }
