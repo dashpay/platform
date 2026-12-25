@@ -106,6 +106,11 @@ class WiringTest(unittest.TestCase):
             self.assertIn(path, listed)
         self.assertTrue(tier.plan("pr", "", ["rust-inputs"], [])["rust"])
 
+    def test_should_start_rust_for_the_legacy_e2e_manifest_inputs(self):
+        patterns = FILTERS.split("rust-inputs:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("  - packages/platform-test-suite/test/**", patterns.splitlines())
+        self.assertTrue(tier.plan("pr", "", ["rust-inputs"], [])["rust"])
+
     def test_should_start_jobs_for_a_change_to_the_planner(self):
         block = FILTERS.split("planner: &planner\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"- (\S+)", block), PLANNER)
