@@ -31,7 +31,7 @@ A pull request runs everything the nightly run does, coverage aside, when:
 - it carries the `full-ci` label. Add the label to run everything on demand;
   later pushes keep running everything while it stays.
 
-This includes the Kotlin SDK. Adding any other label starts nothing. To run
+This includes the Kotlin SDK. Adding any other label runs no tests. To run
 everything on a branch or tag, start the **Tests** and **Build and test Kotlin
 SDK** workflows by hand from the Actions tab.
 
@@ -60,8 +60,8 @@ gh workflow run tests.yml --ref v<version>
 gh workflow run kotlin-sdk-build.yml --ref v<version>
 ```
 
-A manual dispatch of `release.yml` can set `skip_ci_gate`. A published release
-cannot.
+A manual dispatch of `release.yml` can set `skip_ci_gate`, and it still pushes
+the Docker images under the tag it is given. A published release cannot.
 
 The gate guards against releasing a tree nobody tested in full. It is part of the
 released tree, as are the workflows, so it cannot stop a merged change that
