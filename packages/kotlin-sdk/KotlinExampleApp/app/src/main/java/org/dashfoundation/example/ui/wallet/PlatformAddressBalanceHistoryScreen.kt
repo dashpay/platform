@@ -56,7 +56,8 @@ private val ADDED_COLOR = Color(0xFF2E9D4E)
 private val SET_COLOR = Color(0xFFE08600)
 
 /**
- * Balance change history of a wallet's DIP-17 Platform addresses (ADDR-10) — port of
+ * Balance change history of a wallet's own Platform addresses, the post-quantum ones included
+ * (ADDR-10): port of
  * `PlatformAddressBalanceHistoryView.swift` (SwiftExampleApp/Views), opened from the wallet's
  * Platform Balance menu.
  *
@@ -65,7 +66,7 @@ private val SET_COLOR = Color(0xFFE08600)
  * that one result, so a block compacted in between never shows twice. Every load after the
  * first passes the `provedHeight` Rust returned for the history on screen, so Rust never
  * replaces it with an older read. Paging, the filter to this wallet's addresses (every
- * platform payment account), the height floor and its retries, the reconciliation of the two
+ * platform payment account, and its post-quantum P2PQKH ones), the height floor and its retries, the reconciliation of the two
  * zones, the newest-first order and each address's bech32m form all happen in Rust; this
  * screen renders what it gets and keeps that height. The wallet is resolved from the active
  * manager at each load, never held in composition.
@@ -359,7 +360,8 @@ private fun AddressText(address: String) {
         fontFamily = FontFamily.Monospace,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+        // As Swift's `.truncationMode(.middle)`: a post-quantum address never fits the row.
+        overflow = TextOverflow.MiddleEllipsis,
     )
 }
 

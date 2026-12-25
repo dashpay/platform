@@ -6171,7 +6171,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformAddressBalanceHistoryScreen renders what Rust returns from one platform_address_wallet_balance_history call, which JNI copies into a BLOB that AddressHistoryDecodingTest pins against the Rust encoder; the screen keeps Rust's proved height and passes it into every later load, as Swift's does. Known difference from Swift: that call lists the wallet's P2PKH addresses only, so changes of its post-quantum P2PQKH addresses are not shown until JNI moves to platform_address_wallet_balance_history_typed. The TEST_PLAN gate ADDR-10 is written but not yet run on an emulator."
+          "reason": "PlatformAddressBalanceHistoryScreen renders what Rust returns from one platform_address_wallet_balance_history_typed call (the wallet's P2PKH and post-quantum P2PQKH addresses), which JNI copies into a BLOB that AddressHistoryDecodingTest pins against the Rust encoder; the screen keeps Rust's proved height and passes it into every later load, as Swift's does. The TEST_PLAN gate ADDR-10 is written but not yet run on an emulator."
         }
       },
       "verification": [
