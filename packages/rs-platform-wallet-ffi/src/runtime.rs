@@ -125,8 +125,8 @@ pub(crate) fn run_blocking_to_end(work: impl FnOnce() + Send + 'static) -> bool 
 ///
 /// Escape hatch for call sites that need big-stack polling but whose
 /// future cannot satisfy [`block_on_worker`]'s `Send + 'static` bounds
-/// (e.g. rustc's implied-lifetime-bound limitation, rust-lang/rust
-/// issue #100013). The closure typically wraps
+/// (e.g. a future that borrows the stored manager, which is not
+/// `'static`). The closure typically wraps
 /// `runtime().block_on(...)` — the future is then created *and* polled
 /// entirely on the big-stack thread, so no `Send`/`'static` proof is
 /// needed for the future itself. Prefer [`block_on_worker`] where it
