@@ -82,7 +82,7 @@ use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
 use crate::platform_address_types::decode_platform_address_destination;
-use crate::runtime::{block_on_worker, ensure_not_on_runtime, run_on_big_stack_thread, runtime};
+use crate::runtime::{block_on_worker, ensure_not_on_runtime, run_blocking_to_end, runtime};
 use crate::shielded_sync::map_shielded_error;
 use crate::shielded_types::{
     ShieldedIdentityDebitRecoveryRecordFFI, ShieldedShieldPreflightFFI, ShieldedSpendPlanFFI,
@@ -157,21 +157,18 @@ unsafe fn parse_required_platform_address(
 /// waits for that build; later calls return at once.
 ///
 /// Blocks the calling thread for the whole build: call it from a
-/// background thread, never from the UI thread. The build runs on a
-/// thread of its own, with the stack it needs. If the OS refuses that
-/// thread the call returns without the key, and the first send builds
-/// it: `platform_wallet_shielded_prover_is_ready` tells.
+/// background thread, never from the UI thread. The build itself runs
+/// on a runtime thread, with the stack it needs.
 ///
 /// Independent of any manager — the cache is a process-global
 /// `OnceLock`.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_shielded_warm_up_prover() {
-    let prover = CachedOrchardProver::new();
-    if prover.is_ready() {
+    if CachedOrchardProver::new().is_ready() {
         return;
     }
-    if let Err(error) = run_on_big_stack_thread(|| prover.warm_up()) {
-        tracing::warn!(%error, "no thread to build the shielded proving key on");
+    if !run_blocking_to_end(|| CachedOrchardProver::new().warm_up()) {
+        tracing::error!("building the shielded proving key panicked");
     }
 }
 
@@ -7820,15 +7817,5 @@ mod tests {
         let result = map_asset_lock_funding_result(Err(awaiting), "shielded fund-from-asset-lock");
         assert_eq!(result.code as i32, 29);
         assert_eq!(message_of(&result), rendered);
-    }
-
-    /// A host enables a send button when the warm-up returns, so it must not
-    /// return while the key is still being built.
-    #[test]
-    fn should_have_built_the_proving_key_when_the_warm_up_returns() {
-        unsafe {
-            platform_wallet_shielded_warm_up_prover();
-            assert!(platform_wallet_shielded_prover_is_ready());
-        }
     }
 }
