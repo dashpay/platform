@@ -30,6 +30,29 @@ struct IdentityToAddressTransferInput: Equatable {
 
     var recipientText = ""
     var amountText = ""
+    /// Why the wallet offered no address of its own, once asked.
+    private(set) var ownAddressNotice: String?
+
+    /// Replace the recipient with Rust's answer to which of the wallet's own
+    /// addresses to receive at. The earlier recipient goes as soon as the
+    /// wallet is asked, so none stays ready to send when it offers no address.
+    mutating func useOwnAddress(_ answer: OwnFundingRecipient<String>) {
+        recipientText = ""
+        ownAddressNotice = nil
+        switch answer {
+        case .asking:
+            break
+        case .postQuantum(let address):
+            recipientText = address
+        case .classical:
+            // The wallet picks its classical address, and no SDK call returns
+            // that pick, so this names the screen that shows one.
+            ownAddressNotice = "This network has no post-quantum Platform addresses yet. "
+                + "Copy this wallet's address from Receive → Platform."
+        case .unavailable(let message, _):
+            ownAddressNotice = "The wallet has no address to offer: \(message)"
+        }
+    }
 
     /// The storage bytes of the typed address, `nil` when the text names no
     /// Platform address on `network`.

@@ -17,8 +17,6 @@ struct TransferCreditsToAddressView: View {
 
     @State private var input = IdentityToAddressTransferInput()
     @State private var isLoadingOwnAddress = false
-    /// Why the wallet offered no address of its own.
-    @State private var ownAddressNotice: String?
     /// An error that is not a payment's, such as an invalid identity id.
     @State private var inputError: String?
     @State private var completed: Completed?
@@ -55,7 +53,6 @@ struct TransferCreditsToAddressView: View {
             .onAppear { transfers.clearSettledFailure(of: identity.identityId) }
             .onChange(of: input) { _, _ in
                 inputError = nil
-                ownAddressNotice = nil
                 transfers.clearSettledFailure(of: identity.identityId)
             }
         }
@@ -92,8 +89,8 @@ struct TransferCreditsToAddressView: View {
             }
             .disabled(isSubmitting || isLoadingOwnAddress || managedWallet == nil)
             .accessibilityIdentifier("transferToAddress.useOwnAddress")
-            if let ownAddressNotice {
-                problemText(ownAddressNotice)
+            if let notice = input.ownAddressNotice, input.recipientText.isEmpty {
+                problemText(notice)
                     .accessibilityIdentifier("transferToAddress.ownAddressNotice")
             }
         }
@@ -183,7 +180,7 @@ struct TransferCreditsToAddressView: View {
             Button("Done") { dismiss() }
                 .accessibilityIdentifier("transferToAddress.done")
         } footer: {
-            Text("An address of this wallet shows the credits after the next Platform address sync.")
+            Text("If the address belongs to this wallet, it shows the credits after the next Platform address sync.")
         }
     }
 
@@ -212,40 +209,20 @@ struct TransferCreditsToAddressView: View {
 
     // MARK: - Actions
 
-    /// Fill in the address the wallet's Receive screen shows: Rust's answer
-    /// says which address type the network credits.
+    /// Ask Rust for the wallet's own address to receive at, and fill it in.
     private func useOwnAddress() async {
         guard let wallet = managedWallet, !isLoadingOwnAddress else { return }
         isLoadingOwnAddress = true
-        ownAddressNotice = nil
         defer { isLoadingOwnAddress = false }
+        input.useOwnAddress(.asking)
         let offer: Result<ManagedPlatformAddressWallet.P2pqkhAddress, Error>
         do {
             offer = .success(try await wallet.platformAddressWallet().p2pqkhReceiveAddress())
         } catch {
             offer = .failure(error)
         }
-        let receive = PlatformReceiveAddress.resolved(
-            recipient: OwnFundingRecipient.resolved(offer: offer, addressesToDerive: nil).map(\.bech32m),
-            classicalAddress: nextClassicalAddress()
-        )
-        if let address = receive.address {
-            input.recipientText = address
-        } else {
-            ownAddressNotice = receive.notice
-        }
-    }
-
-    /// The wallet's unused P2PKH Platform address with the lowest index, as
-    /// `ReceiveAddressView` shows where the network credits those.
-    private func nextClassicalAddress() -> String? {
-        guard let walletId = identity.wallet?.walletId else { return nil }
-        var descriptor = FetchDescriptor<PersistentPlatformAddress>(
-            predicate: #Predicate { $0.walletId == walletId && !$0.isUsed },
-            sortBy: [SortDescriptor(\.addressIndex)]
-        )
-        descriptor.fetchLimit = 1
-        return try? modelContext.fetch(descriptor).first?.address
+        input.useOwnAddress(
+            OwnFundingRecipient.resolved(offer: offer, addressesToDerive: nil).map(\.bech32m))
     }
 
     private func submit() {

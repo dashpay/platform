@@ -72,6 +72,30 @@ final class IdentityToAddressTransferTests: XCTestCase {
         XCTAssertTrue(input("tdash1nonsense", "1").hasRecipientProblem(on: .testnet))
     }
 
+    func testShouldFillInTheAddressTheWalletOffers() {
+        var form = input("old recipient", "0.1")
+        form.useOwnAddress(.postQuantum("tdash1own"))
+        XCTAssertEqual(form.recipientText, "tdash1own")
+        XCTAssertNil(form.ownAddressNotice)
+        XCTAssertEqual(form.amountText, "0.1")
+    }
+
+    /// Without an own address nothing stays ready to send to the recipient
+    /// the user meant to replace, whatever is typed as the amount after it.
+    func testShouldDropTheEarlierRecipientWhenTheWalletOffersNoAddress() {
+        let earlier = addresses[1].toHexString()
+        for answer: OwnFundingRecipient<String> in [
+            .asking, .classical, .unavailable(message: "offline", canDerive: false),
+        ] {
+            var form = input(earlier, "0.1")
+            XCTAssertNotNil(form.request(on: .testnet, balance: balance, locale: locale))
+            form.useOwnAddress(answer)
+            form.amountText = "0.2"
+            XCTAssertNil(form.request(on: .testnet, balance: balance, locale: locale), "\(answer)")
+            XCTAssertEqual(form.ownAddressNotice == nil, answer == .asking, "\(answer)")
+        }
+    }
+
     // MARK: - Holds
 
     private let identityId = Data(repeating: 3, count: 32)
