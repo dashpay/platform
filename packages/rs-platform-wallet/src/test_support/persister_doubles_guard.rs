@@ -41,6 +41,11 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "minimal implementations that test the trait's own defaults",
     ),
     (
+        "src/manager/load/funding_pool_load_tests.rs",
+        1,
+        "a load that hands back a prepared wallet",
+    ),
+    (
         "src/manager/load/idempotent_load_tests.rs",
         4,
         "prepared and failing loads, plus history backfill tracking missing bodies and completion across loads",
