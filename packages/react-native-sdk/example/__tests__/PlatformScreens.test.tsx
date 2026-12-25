@@ -7,6 +7,8 @@
  * @format
  */
 
+import fs from 'fs';
+import path from 'path';
 import { Platform, Share } from 'react-native';
 import {
   allByTestId,
@@ -183,6 +185,27 @@ test('should run every query of the area once, with the reference inputs, and co
   expect(text('runAllQueries-result-getCurrentEpoch-title')).toContain(
     'failed: getCurrentEpoch',
   );
+});
+
+/** The SDK refuses to count a type whose contract does not make it countable. */
+test('should count a document type that its contract declares countable', async () => {
+  nativeModule.countDocuments.mockResolvedValue(null);
+  await diagnosticQueries()
+    .find(({ name }) => name === 'countDocuments')
+    ?.run('m');
+  const { countableContractId: contractId, countableDocumentType: documentType } = TEST_DATA;
+  expect(nativeCalls().countDocuments).toStrictEqual([['m', { contractId, documentType }]]);
+
+  const schema = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        __dirname,
+        '../../../document-history-contract/schema/v1/document-history-contract-documents.json',
+      ),
+      'utf8',
+    ),
+  );
+  expect(schema[documentType].documentsCountable).toBe(true);
 });
 
 test('should run only the queries the platform SDK has', () => {

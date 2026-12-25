@@ -96,6 +96,13 @@ export const TEST_DATA = {
   nonUniquePublicKeyHash: '518038dc858461bcee90478fd994bba8057b7531',
   documentType: 'domain',
   documentId: '7NYmEKQsYtniQRUmxwdPGeVcirMoPh5ZPyAKz8BWFy3r',
+  /**
+   * The Document History system contract, on every network from protocol
+   * version 13. A count needs a document type that is countable, which
+   * DPNS's `domain` is not: the SDK refuses a count it could not verify.
+   */
+  countableContractId: '6voHRaoiPcfmMhbqCA9dixH98xcgPQ9UEcuaXjpVu3LD',
+  countableDocumentType: 'transfer',
   username: 'therealslimshaddy5',
   tokenId: 'Hqyu8WcRwXCTwbNxdga4CN5gsVEGc67wng4TFzceyLUv',
   tokenIdHex:
@@ -290,7 +297,11 @@ export function diagnosticQueries(): DiagnosticQuery[] {
     {
       name: 'countDocuments',
       category: 'Documents',
-      run: m => countDocuments(m, { contractId: dpnsContractId, documentType }),
+      run: m =>
+        countDocuments(m, {
+          contractId: TEST_DATA.countableContractId,
+          documentType: TEST_DATA.countableDocumentType,
+        }),
     },
 
     {
