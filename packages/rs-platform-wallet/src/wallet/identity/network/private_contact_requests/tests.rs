@@ -1654,7 +1654,7 @@ async fn should_not_pay_for_a_private_request_whose_marker_another_flush_dropped
         .test_dashpay()
         .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
         .await;
-    assert_matches!(&refused, Err(PlatformWalletError::Persistence(message))
+    assert_matches!(source_of(&refused), Err(PlatformWalletError::Persistence(message))
             if message.contains("not stored durably"));
     assert!(persistence.overtaken_by.lock().unwrap().is_none());
     assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
@@ -1678,7 +1678,7 @@ async fn should_make_a_private_payment_s_marker_durable_before_paying() {
         .test_dashpay()
         .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
         .await;
-    assert_matches!(&refused, Err(PlatformWalletError::Persistence(message))
+    assert_matches!(source_of(&refused), Err(PlatformWalletError::Persistence(message))
             if message.contains("not stored durably"));
     assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
 
@@ -6241,7 +6241,7 @@ async fn should_decide_a_public_request_only_with_keys_proved_at_or_above_the_st
 
     let behind = send().await;
     assert_matches!(
-            &behind,
+            source_of(&behind),
             Err(PlatformWalletError::Sdk(dash_sdk::Error::StaleNode(
                 StaleNodeError::Height {
                     expected_height: H,
@@ -6329,7 +6329,7 @@ async fn should_cover_the_highest_read_of_a_completed_store_page_before_a_public
 
     let between = send().await;
     assert_matches!(
-            &between,
+            source_of(&between),
             Err(PlatformWalletError::Sdk(dash_sdk::Error::StaleNode(
                 StaleNodeError::Height {
                     expected_height: H,
@@ -6465,13 +6465,13 @@ async fn should_refuse_a_public_request_when_its_sender_identity_does_not_fetch(
         matches!(error, Some(PlatformWalletError::Sdk(error))
             if format!("{error:?}").contains("GetIdentityRequest"))
     };
-    assert!(fetch_failed(public.as_ref().err()), "{public:?}");
+    assert!(fetch_failed(source_of(&public).err()), "{public:?}");
     let incoming = public_request(&alice, &bob, 3);
     add_incoming(&bob_wallet, BOB, &incoming).await;
     let accepted = view
         .accept_contact_request_with_external_signer(&incoming, &bob_signer, &bob_crypto)
         .await;
-    assert!(fetch_failed(accepted.as_ref().err()), "{accepted:?}");
+    assert!(fetch_failed(source_of(&accepted).err()), "{accepted:?}");
     managed(&bob_wallet, BOB, |managed| {
         assert!(!managed
             .identity
@@ -9646,7 +9646,7 @@ async fn should_refuse_a_private_send_until_the_store_reads_to_its_end() {
             .await;
     }
     let failed = send!(no_payment);
-    assert_matches!(failed, Err(PlatformWalletError::Sdk(_)));
+    assert_matches!(source_of(&failed), Err(PlatformWalletError::Sdk(_)));
 
     publish(&restarted, 0, vec![entry.to_vec()]).await;
     set_identity_known(&restarted, &bob, true).await;
@@ -9726,7 +9726,7 @@ async fn should_read_the_private_store_before_every_private_send() {
     }
     let second = Arc::new(Mutex::new(Vec::new()));
     let sent = send!(carol.id(), &second);
-    assert_matches!(sent, Err(PlatformWalletError::Sdk(_)));
+    assert_matches!(source_of(&sent), Err(PlatformWalletError::Sdk(_)));
     assert!(second.lock().unwrap().is_empty());
     assert!(!pending_to(&alice_wallet, ALICE, &carol).await);
 }
@@ -11025,4 +11025,128 @@ async fn should_report_a_contact_request_whose_signature_was_cancelled_as_not_se
     assert_eq!(signer.times_asked(), 1, "{error:?}");
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+}
+
+#[tokio::test]
+async fn should_report_a_private_request_that_failed_before_its_payment_as_not_sent() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let new_bob = without_classical_dashpay_keys(bob.clone());
+
+    let (_manager, alice_wallet) = alice_with(&alice, &new_bob).await;
+    let missing_key = alice_wallet
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &new_bob,
+            &signer(ALICE_PHRASE, &alice),
+            &alice_crypto,
+            no_payment,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(missing_key.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+        if message.starts_with("Recipient identity has no enabled"));
+    assert_eq!(
+        missing_key.payment_delivery(),
+        crate::PaymentDelivery::NotSent
+    );
+    assert!(!pending_to(&alice_wallet, ALICE, &new_bob).await);
+
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    let cancelled = crate::test_support::signing::CancelledPrompt::default();
+    let error = alice_wallet
+        .test_dashpay()
+        .send_private(&alice, &bob, &cancelled, &alice_crypto, no_payment)
+        .await
+        .unwrap_err();
+    assert_eq!(cancelled.times_asked(), 1, "{error:?}");
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
+}
+
+#[tokio::test]
+async fn should_keep_a_private_request_whose_payment_failed_as_possibly_sent() {
+    let (alice, bob) = participants();
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+
+    let error = alice_wallet
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
+            &signer(ALICE_PHRASE, &alice),
+            &crypto_for(ALICE_PHRASE),
+            |_: BinaryData, _: PaymentStarted| {
+                std::future::ready(Err(PlatformWalletError::InvalidIdentityData(
+                    "the payment failed".to_string(),
+                )))
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+}
+
+/// The store read every contact request starts with runs before the pair is claimed, so its
+/// failure sent nothing; while an earlier request of the pair is unconfirmed, that one may
+/// still execute and the failure stays possibly sent.
+#[tokio::test]
+async fn should_report_a_failed_store_read_as_not_sent_unless_an_earlier_request_is_open() {
+    async fn fail_store_reads(wallet: &PlatformWallet) {
+        let mut sdk = (*wallet.identity().core.sdk).clone();
+        sdk.mock()
+            .remove_fetch_expectation::<PrivateDocumentEntries, _>(
+                PrivateDocumentEntriesQuery::new(
+                    dashpay_contract().unwrap().id(),
+                    PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+                    0,
+                ),
+            )
+            .await;
+    }
+
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let alice_signer = signer(ALICE_PHRASE, &alice);
+
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    fail_store_reads(&alice_wallet).await;
+    let view = alice_wallet.test_dashpay();
+    let public = view
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
+        .await
+        .unwrap_err();
+    let private = view
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
+        .await
+        .unwrap_err();
+    let accepted = view
+        .accept_contact_request_with_external_signer(
+            &public_request(&bob, &alice, 0),
+            &alice_signer,
+            &alice_crypto,
+        )
+        .await
+        .unwrap_err();
+    for error in [public, private, accepted] {
+        assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    }
+
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+    let view = alice_wallet.test_dashpay();
+    view.send_public(&alice, &bob, &alice_signer, &alice_crypto)
+        .await
+        .unwrap_err();
+    assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_some());
+    fail_store_reads(&alice_wallet).await;
+    let again = view
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
+        .await
+        .unwrap_err();
+    assert_matches!(&again, PlatformWalletError::Sdk(_));
+    assert_eq!(again.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 }

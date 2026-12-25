@@ -563,7 +563,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     self.core.wallet_id,
                 )));
             }
-            let store_read = read?;
+            let store_read = match read {
+                Ok(store_read) => store_read,
+                Err(error) => {
+                    return Err(self
+                        .private_store_read_failure(
+                            sender_identity_id,
+                            recipient_identity_id,
+                            error,
+                        )
+                        .await)
+                }
+            };
             self.release_discharged_private_requests().await?;
             match self
                 .claim_public_pair(
@@ -3487,7 +3498,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
     {
-        Box::pin(self.read_private_store_before_deciding(&request.recipient_id, crypto)).await?;
+        if let Err(error) =
+            Box::pin(self.read_private_store_before_deciding(&request.recipient_id, crypto)).await
+        {
+            return Err(self
+                .private_store_read_failure(&request.recipient_id, &request.sender_id, error)
+                .await);
+        }
         if self.needs_private_reply(request).await {
             return Err(PlatformWalletError::PrivateContactRequestNeedsPrivateReply(
                 request.sender_id,
