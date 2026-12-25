@@ -42,7 +42,7 @@ use drive::grovedb::Transaction;
 use drive::query::DriveDocumentQuery;
 use drive::util::batch::grovedb_op_batch::GroveDbOpBatchV0Methods;
 use drive::util::batch::GroveDbOpBatch;
-use drive_abci::abci::app::FullAbciApplication;
+use drive_abci::abci::app::{ConsensusAbciApplication, FullAbciApplication};
 use drive_abci::config::{PlatformConfig, PlatformTestConfig};
 use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
 use drive_abci::rpc::core::MockCoreRPCLike;
@@ -64,17 +64,30 @@ const START_BALANCE: u64 = 100_000_000_000;
 type App<'a> = FullAbciApplication<'a, MockCoreRPCLike>;
 type Platform = TempPlatform<MockCoreRPCLike>;
 
+fn default_config() -> PlatformConfig {
+    PlatformConfig {
+        block_spacing_ms: 3000,
+        testing_configs: PlatformTestConfig::default_minimal_verifications(),
+        ..PlatformConfig::default_local()
+    }
+}
+
 fn setup(
     owner: &Identity,
     contract: &DataContract,
     platform_version: &PlatformVersion,
 ) -> Platform {
+    setup_with(default_config(), owner, contract, platform_version)
+}
+
+fn setup_with(
+    config: PlatformConfig,
+    owner: &Identity,
+    contract: &DataContract,
+    platform_version: &PlatformVersion,
+) -> Platform {
     let mut platform = TestPlatformBuilder::new()
-        .with_config(PlatformConfig {
-            block_spacing_ms: 3000,
-            testing_configs: PlatformTestConfig::default_minimal_verifications(),
-            ..PlatformConfig::default_local()
-        })
+        .with_config(config)
         .with_initial_protocol_version(platform_version.protocol_version)
         .build_with_mock_rpc()
         .set_genesis_state_with_activation_info(GENESIS_MS, 1);
@@ -589,4 +602,95 @@ async fn should_replay_atomic_success_and_late_paid_refusal_with_or_without_witn
             expected
         );
     }
+}
+
+/// What a node makes of an order: its root, and the action and result for each transaction.
+type Completed = (Vec<u8>, Vec<(i32, u32, i64)>);
+
+/// A setting, and how to give it another value.
+type Setting<'a> = (&'a str, &'a dyn Fn(&mut PlatformConfig));
+
+/// The settings of a node that still change what it makes of an order: the first one what is left
+/// out, the second one the fees. No environment variable reaches them. `use_document_triggers` and
+/// the checks of sums would too, for transitions with triggers and for a state that is broken.
+const CHANGE_THE_RESULT: [&str; 2] = ["proposer_batch_rewind_limit", "has_raw_enabled"];
+
+#[tokio::test]
+async fn should_complete_an_order_alike_on_nodes_with_other_settings() {
+    let platform_version = open_cap_version();
+    let (mut owner, signer, _) = witness_blocks::create(13).await;
+    owner.set_balance(START_BALANCE);
+    let contract = contract(&owner, platform_version);
+    let mut order = Vec::new();
+    for (nonce, tags) in [
+        (1, ["first", "second"]),
+        (3, ["conflict", "conflict"]),
+        (4, ["third", "fourth"]),
+    ] {
+        order.push(signed_batch(&owner, &signer, &contract, tags, nonce, platform_version).await);
+    }
+    let request = prepare(&witness_blocks::proposal(3, GENESIS_MS + 6000, order));
+    let complete = |change: &dyn Fn(&mut PlatformConfig)| -> Completed {
+        let mut config = default_config();
+        change(&mut config);
+        let platform = setup_with(config, &owner, &contract, platform_version);
+        let app = ConsensusAbciApplication::new(&platform.platform);
+        let response = app.complete_order(request.clone(), None).unwrap();
+        let mut results = response.tx_results.iter();
+        let records = response.tx_records.iter().map(|record| {
+            let is_kept = record.action() == TxAction::Unmodified;
+            let result = is_kept.then(|| results.next().unwrap());
+            let (code, gas) = result.map_or((0, 0), |result| (result.code, result.gas_used));
+            (record.action, code, gas)
+        });
+        (response.app_hash.clone(), records.collect())
+    };
+
+    let expected = complete(&|_| {});
+    let settings: [Setting; 12] = [
+        ("proposer_tx_processing_time_limit", &|config| {
+            config.abci.proposer_tx_processing_time_limit = Some(0)
+        }),
+        ("proposer_batch_rewind_limit", &|config| {
+            config.abci.proposer_batch_rewind_limit = 1
+        }),
+        ("verify_sum_trees", &|config| {
+            config.execution.verify_sum_trees ^= true
+        }),
+        ("verify_token_sum_trees", &|config| {
+            config.execution.verify_token_sum_trees ^= true
+        }),
+        ("use_document_triggers", &|config| {
+            config.execution.use_document_triggers ^= true
+        }),
+        ("batching_consistency_verification", &|config| {
+            config.drive.batching_consistency_verification ^= true
+        }),
+        ("has_raw_enabled", &|config| {
+            config.drive.has_raw_enabled ^= true
+        }),
+        ("default_query_limit", &|config| {
+            config.drive.default_query_limit = 1
+        }),
+        ("max_query_limit", &|config| {
+            config.drive.max_query_limit = 1
+        }),
+        ("data_contracts_global_cache_size", &|config| {
+            config.drive.data_contracts_global_cache_size = 1
+        }),
+        ("block_spacing_ms", &|config| config.block_spacing_ms = 1),
+        ("rejections_path", &|config| config.rejections_path = None),
+    ];
+    let differ: Vec<_> = settings
+        .iter()
+        .filter(|(name, change)| {
+            let completed = complete(change);
+            if completed != expected {
+                println!("{name}: {completed:?} instead of {expected:?}");
+            }
+            completed != expected
+        })
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(differ, CHANGE_THE_RESULT);
 }

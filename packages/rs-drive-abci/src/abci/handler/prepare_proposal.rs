@@ -179,18 +179,10 @@ where
         ChainLockSource::Core => app.platform().core_rpc.get_best_chain_lock().ok(),
         ChainLockSource::Order(chain_lock) => chain_lock,
     };
-    let core_chain_lock_update = match latest_chain_lock {
-        Some(latest_chain_lock) => {
-            if platform_state.last_committed_block_info().is_none()
-                || latest_chain_lock.block_height > last_committed_core_height
-            {
-                Some(latest_chain_lock)
-            } else {
-                None
-            }
-        }
-        None => None,
-    };
+    let core_chain_lock_update = latest_chain_lock.filter(|latest_chain_lock| {
+        platform_state.last_committed_block_info().is_none()
+            || latest_chain_lock.block_height > last_committed_core_height
+    });
 
     if !request.witnesses.is_empty() && request.witnesses.len() != request.txs.len() {
         return Err(
