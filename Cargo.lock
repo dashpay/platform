@@ -5620,6 +5620,7 @@ dependencies = [
  "clap",
  "dapi-grpc",
  "dash-sdk",
+ "dashcore",
  "dotenvy",
  "dpp",
  "futures",

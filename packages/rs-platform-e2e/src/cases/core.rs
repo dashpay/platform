@@ -270,3 +270,17 @@ async fn unknown_transaction(ctx: Arc<CaseContext>) -> Result<()> {
         .context("Unexpected transaction for unknown ID")?;
     expect_status(err, Code::NotFound, "Transaction not found")
 }
+
+#[cfg(test)]
+mod tests {
+    use dashcore::{constants::genesis_block, network::constants::NetworkExt, Network};
+
+    #[test]
+    fn should_hash_the_regtest_genesis_block_as_core_does() {
+        let network = Network::Regtest;
+        assert_eq!(
+            genesis_block(network).block_hash(),
+            network.known_genesis_block_hash()
+        );
+    }
+}
