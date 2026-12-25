@@ -8,9 +8,13 @@ use super::*;
 mod document_ttl_tests {
     use super::*;
     use crate::platform_types::block_proposal::v0::BlockProposal;
+    use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
     use crate::test::helpers::setup::TempPlatform;
+    use dpp::bls::SecretKey;
+    use dpp::core_types::validator_set::v0::ValidatorSetV0;
+    use dpp::core_types::validator_set::ValidatorSet;
     use dpp::data_contract::document_type::DocumentTypeRef;
     use dpp::data_contract::schema::DataContractSchemaMethodsV0;
     use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
@@ -29,7 +33,9 @@ mod document_ttl_tests {
     use drive::grovedb::Element;
     use drive::util::grove_operations::DirectQueryType;
     use drive::util::storage_flags::StorageFlags;
+    use indexmap::IndexMap;
     use simple_signer::signer::SimpleSigner;
+    use std::collections::BTreeMap;
     use tenderdash_abci::proto::version::Consensus;
 
     const START_MS: u64 = 1_700_000_000_000;
@@ -58,6 +64,22 @@ mod document_ttl_tests {
                 .expect("expected to set the ttl");
         }
         schema
+    }
+
+    /// `state` with its current quorum, without members, among its validator sets: a block decides
+    /// which quorum the next one runs under before its state transitions.
+    fn state_knowing_its_quorum(state: &PlatformState) -> PlatformState {
+        let quorum_hash = state.current_validator_set_quorum_hash();
+        let quorum = ValidatorSet::V0(ValidatorSetV0 {
+            quorum_hash,
+            quorum_index: None,
+            core_height: 0,
+            members: BTreeMap::new(),
+            threshold_public_key: SecretKey::random(&mut StdRng::seed_from_u64(1)).public_key(),
+        });
+        let mut state = state.clone();
+        state.set_validator_sets(IndexMap::from([(quorum_hash, quorum)]));
+        state
     }
 
     struct NotesFixture {
@@ -572,7 +594,7 @@ mod document_ttl_tests {
         // The last committed block came a millisecond before the note's expiry.
         fixture.platform.drive.set_genesis_time(START_MS);
         fast_forward_to_block(&fixture.platform, expires_at - 1, 10, 0, 0, false);
-        let platform_state = fixture.platform.state.load();
+        let platform_state = state_knowing_its_quorum(&fixture.platform.state.load());
         let transaction = fixture.platform.drive.grove.start_transaction();
         let raw_state_transitions = vec![];
         let protocol_version = PlatformVersion::latest().protocol_version as u64;
@@ -593,8 +615,7 @@ mod document_ttl_tests {
             last_block_seed: None,
             raw_state_transitions: &raw_state_transitions,
         };
-        // What the proposal does after the block-end cleanups (its validator set update
-        // against this test's empty quorum hash) is not under test.
+        // What the proposal does after the block-end cleanups is not under test.
         let _ = fixture.platform.run_block_proposal(
             proposal,
             false,
@@ -652,7 +673,7 @@ mod document_ttl_tests {
         // The last committed block opened epoch 0, whose fee pools the next block adds to.
         fixture.platform.drive.set_genesis_time(START_MS);
         fast_forward_to_block(&fixture.platform, START_MS, 10, 0, 0, true);
-        let platform_state = fixture.platform.state.load();
+        let platform_state = state_knowing_its_quorum(&fixture.platform.state.load());
         let transaction = fixture.platform.drive.grove.start_transaction();
         let protocol_version = PlatformVersion::latest().protocol_version as u64;
         let proposal = BlockProposal {
@@ -672,8 +693,7 @@ mod document_ttl_tests {
             last_block_seed: None,
             raw_state_transitions: &raw_state_transitions,
         };
-        // What the proposal does after its fees are processed (its validator set update
-        // against this test's empty quorum hash) is not under test.
+        // What the proposal does after its fees are processed is not under test.
         let _ = fixture.platform.run_block_proposal(
             proposal,
             false,

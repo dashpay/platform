@@ -751,11 +751,11 @@ impl<C: CoreRPCLike> FullAbciApplication<'_, C> {
 /// bytes expanded from SHA-256 of the height, so a chain draws the same values on every run.
 pub fn stand_in_seed(height: u64) -> [u8; 96] {
     let mut seed = [0; 96];
-    for (part, bytes) in (0u8..).zip(seed.chunks_exact_mut(32)) {
+    for (part, bytes) in (0u8..).zip(seed.as_chunks_mut::<32>().0) {
         let mut preimage = b"stand-in block seed".to_vec();
         preimage.extend_from_slice(&height.to_be_bytes());
         preimage.push(part);
-        bytes.copy_from_slice(&hash_single(preimage));
+        *bytes = hash_single(preimage);
     }
     seed
 }
