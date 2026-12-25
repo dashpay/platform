@@ -27,6 +27,7 @@ tokio-util = "0.7"
 # Match Core's block header hashing even when the runner builds on its own.
 dashcore = { workspace = true, features = ["core-block-hash-use-x11"] }
 futures = "0.3"
+ciborium = "0.2"
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 thiserror = "2"

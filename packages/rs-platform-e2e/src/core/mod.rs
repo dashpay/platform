@@ -3,6 +3,7 @@ pub mod funding;
 pub mod grpc;
 pub mod json_rpc;
 pub mod lock_stream;
+pub mod masternodes;
 pub mod rpc;
 #[cfg(test)]
 mod stream_tests;
