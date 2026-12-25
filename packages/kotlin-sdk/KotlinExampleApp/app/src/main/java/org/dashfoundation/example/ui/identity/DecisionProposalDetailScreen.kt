@@ -62,6 +62,7 @@ import org.dashfoundation.example.ui.voting.MasternodeVoteCall
 import org.dashfoundation.example.ui.voting.MasternodeVoter
 import org.dashfoundation.example.ui.voting.MasternodeVoterSection
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.truncateMiddle
@@ -542,7 +543,7 @@ private fun DecisionProposalVoteDialog(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            message = "Vote rejected: ${e.message}"
+                            message = "Vote rejected: ${errorMessageWithCode(e)}"
                             messageIsError = true
                         } finally {
                             isBusy = false
@@ -719,7 +720,7 @@ private fun EditDecisionProposalDialog(
                             )
                             onEdited("Edit accepted by Platform.")
                         } catch (e: Exception) {
-                            error = e.message ?: "Edit failed"
+                            error = errorMessageWithCode(e) ?: "Edit failed"
                         } finally {
                             isSubmitting = false
                         }

@@ -535,7 +535,7 @@ private struct DecisionProposalVoteSheet: View {
             onVoted("Vote \"\(choice.rawValue)\" accepted by Platform.")
             dismiss()
         } catch {
-            show("Vote rejected: \(error.localizedDescription)", isError: true)
+            show("Vote rejected: \(PlatformRefusalText.describe(error))", isError: true)
         }
     }
 
