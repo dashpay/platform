@@ -5623,13 +5623,11 @@ dependencies = [
  "dotenvy",
  "dpp",
  "futures",
- "hex",
  "rand 0.8.8",
  "regex",
  "rs-dapi-client",
  "serde",
  "serde_json",
- "simple-signer",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -5638,7 +5636,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
- "withdrawals-contract",
 ]
 
 [[package]]
