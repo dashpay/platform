@@ -25,6 +25,54 @@ final class DocumentTypedArrayElementInputTests: XCTestCase {
     private typealias Value = DocumentTypedArray.ElementValue
     private typealias ListError = DocumentTypedArray.InputError
 
+    // MARK: - Byte array property
+
+    /// `minItems` is the smallest size, not the only one: a 2 to 8 byte
+    /// property takes 3 bytes.
+    func testByteArrayPropertyTakesEverySizeWithinItsBounds() throws {
+        let element = try XCTUnwrap(byteArrayProperty(minItems: 2, maxItems: 8).byteArrayElement)
+
+        for count in 2...8 {
+            let hex = String(repeating: "ab", count: count)
+            XCTAssertEqual(element.value(fromInput: hex), .success(.string(hex)))
+        }
+        for count in [1, 9] {
+            XCTAssertEqual(
+                element.value(fromInput: String(repeating: "ab", count: count)),
+                .failure(.wrongByteCount(count: count, minimum: 2, maximum: 8)))
+        }
+    }
+
+    func testByteArrayPropertyWithoutBoundsTakesAnySize() throws {
+        let element = try XCTUnwrap(byteArrayProperty(minItems: nil, maxItems: nil).byteArrayElement)
+
+        XCTAssertEqual(element.value(fromInput: "ab"), .success(.string("ab")))
+    }
+
+    func testIdentifierPropertyTakesBase58() throws {
+        let property = byteArrayProperty(minItems: 32, maxItems: 32)
+        property.contentMediaType = "application/x.dash.dpp.identifier"
+
+        XCTAssertEqual(property.byteArrayElement, .identifier)
+    }
+
+    func testOtherPropertiesHaveNoByteArrayElement() {
+        let property = byteArrayProperty(minItems: 2, maxItems: 8)
+        property.byteArray = false
+
+        XCTAssertNil(property.byteArrayElement)
+    }
+
+    private func byteArrayProperty(minItems: Int?, maxItems: Int?) -> PersistentProperty {
+        let property = PersistentProperty(
+            contractId: Data(repeating: 0xC1, count: 32),
+            documentTypeName: "order", name: "tag", type: "array")
+        property.byteArray = true
+        property.minItems = minItems
+        property.maxItems = maxItems
+        return property
+    }
+
     // MARK: - Integer
 
     func testIntegerInputBecomesAJSONInteger() {
