@@ -45,6 +45,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -62,12 +64,11 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
-import org.dashfoundation.example.util.AVATAR_URL_NOT_HTTPS
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.avatarUrlProblem
 import org.dashfoundation.example.util.downloadAvatar
 import org.dashfoundation.example.util.generateQrBitmap
 import org.dashfoundation.example.util.hexToBytes
-import org.dashfoundation.example.util.isHttpsAvatarUrl
 import org.dashfoundation.example.util.mayHaveGoneThroughMessage
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import java.util.concurrent.atomic.AtomicLong
@@ -427,8 +428,8 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         val displayNameUpdate = profileTextFieldUpdate(displayNameField, snapshot, snapshot?.displayName)
                         val publicMessageUpdate = profileTextFieldUpdate(publicMessageField, snapshot, snapshot?.publicMessage)
                         val avatarUrlUpdate = profileTextFieldUpdate(avatarUrlField, snapshot, snapshot?.avatarUrl)
-                        if (avatarUrlUpdate != null && !isHttpsAvatarUrl(avatarUrlUpdate)) {
-                            saveError = AVATAR_URL_NOT_HTTPS
+                        avatarUrlUpdate?.let(::avatarUrlProblem)?.let {
+                            saveError = it
                             return@SubmitButton
                         }
                         // Reserved before the first suspension, so no other
@@ -452,8 +453,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                 // A new avatar URL needs the image itself: the
                                 // wallet computes the hash and fingerprint the
                                 // contract wants beside it.
-                                val avatarBytes = avatarUrlUpdate?.let { downloadAvatar(it) }
-                                if (!stillWanted()) return@launch
+                                val avatarBytes = avatarUrlUpdate?.let { url ->
+                                    runWhile(stillWanted) { downloadAvatar(url) } ?: return@launch
+                                }
                                 // Before a create, ask the wallet again: a sync
                                 // pass may have found the profile while the form
                                 // was open, and a second create is rejected.
@@ -675,6 +677,26 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                 }
             }
         }
+    }
+}
+
+/**
+ * The result of [work], or null when [wanted], read from snapshot state,
+ * turned false first: [work] is cancelled then.
+ */
+internal suspend fun <T : Any> runWhile(wanted: () -> Boolean, work: suspend () -> T): T? = coroutineScope {
+    val result = async { work() }
+    val watch = launch {
+        snapshotFlow { wanted() }.first { !it }
+        result.cancel()
+    }
+    try {
+        result.await().takeIf { wanted() }
+    } catch (e: CancellationException) {
+        ensureActive() // the caller itself was cancelled
+        null
+    } finally {
+        watch.cancel()
     }
 }
 

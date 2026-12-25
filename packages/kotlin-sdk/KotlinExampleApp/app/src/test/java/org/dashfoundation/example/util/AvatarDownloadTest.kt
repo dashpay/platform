@@ -1,9 +1,14 @@
 package org.dashfoundation.example.util
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,6 +18,8 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** [downloadAvatar] against a fake connection: no network. */
 class AvatarDownloadTest {
@@ -21,6 +28,7 @@ class AvatarDownloadTest {
         private val status: Int = 200,
         private val body: () -> InputStream,
     ) : HttpURLConnection(url) {
+        @Volatile
         var disconnected = false
 
         override fun getResponseCode(): Int = status
@@ -121,19 +129,51 @@ class AvatarDownloadTest {
     }
 
     @Test
+    fun `should close a stalled connection when cancelled`() {
+        // A read that ends only when the connection is closed, as a socket's does.
+        val reading = CountDownLatch(1)
+        val stalled = object : InputStream() {
+            override fun read(): Int = 0
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                reading.countDown()
+                while (!connection.disconnected) Thread.sleep(1)
+                throw IOException("Socket closed")
+            }
+        }
+        runBlocking {
+            var failure: Throwable? = null
+            val job = launch(Dispatchers.Default) {
+                failure = runCatching {
+                    downloadAvatar(LINK) { FakeConnection(it, 200) { stalled }.also { opened -> connection = opened } }
+                }.exceptionOrNull()
+            }
+            assertTrue(reading.await(5, TimeUnit.SECONDS))
+            withTimeout(5_000) { job.cancelAndJoin() }
+            assertTrue("$failure", failure is CancellationException)
+        }
+    }
+
+    @Test
+    fun `should refuse a link the wallet would not show or that gives a secret away`() {
+        val longest = LINK + "a".repeat(AVATAR_URL_MAX_BYTES - LINK.length)
+        assertNull(avatarUrlProblem(longest))
+        assertEquals(AVATAR_URL_TOO_LONG, avatarUrlProblem(longest + "a"))
+        assertEquals(AVATAR_URL_HAS_CREDENTIALS, avatarUrlProblem("https://user:pass@example.org/a.png"))
+        assertNull(avatarUrlProblem("https://my_bucket.example.org/a.png?size=96"))
+    }
+
+    @Test
     fun `should open no connection for a link that is not https`() {
         val refused = listOf(
-            "http://example.org/a.png", "file:///a.png", "ipfs://abc/a.png", "example.org/a.png",
+            "http://example.org/a.png", "file:///a.png", "ipfs://abc/a.png", "example.org/a.png", "HTTPS://example.org/a.png",
             "https:///a.png", "https://", "https://example.org/a b.png", "",
         )
         for (url in refused) {
-            assertFalse(url, isHttpsAvatarUrl(url))
+            assertEquals(url, AVATAR_URL_NOT_HTTPS, avatarUrlProblem(url))
             assertThrows(url, AvatarDownloadException::class.java) {
                 runBlocking { downloadAvatar(url) { error("opened $url") } }
             }
         }
-        assertTrue(isHttpsAvatarUrl("HTTPS://example.org/a.png"))
-        assertTrue(isHttpsAvatarUrl("https://my_bucket.example.org/a.png?size=96"))
     }
 
     private companion object {

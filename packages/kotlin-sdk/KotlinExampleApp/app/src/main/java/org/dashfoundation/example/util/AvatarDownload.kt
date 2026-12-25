@@ -1,11 +1,15 @@
 package org.dashfoundation.example.util
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.MalformedURLException
 import java.net.URI
@@ -25,18 +29,36 @@ internal const val AVATAR_MAX_BYTES = 1024 * 1024
 /** Longest wait to connect, and for more data. ← Swift `avatarFetchTimeout`. */
 internal const val AVATAR_TIMEOUT_MILLIS = 15_000
 
-/**
- * Longest whole download, so a server that trickles bytes cannot hold a save.
- * Checked between reads, so a read already waiting can add [AVATAR_TIMEOUT_MILLIS].
- */
+/** Longest whole download, so a server that trickles bytes cannot hold a save. */
 internal const val AVATAR_TOTAL_TIMEOUT_MILLIS = 60_000L
 
-/** Whether [url] is a well-formed https link that names a server, in any casing. */
-fun isHttpsAvatarUrl(url: String): Boolean = httpsUrlOrNull(url) != null
+/** Longest avatar URL, in bytes: the wallet shows no avatar for a longer one. */
+internal const val AVATAR_URL_MAX_BYTES = 2048
+
+/** Shown when the avatar URL is longer than [AVATAR_URL_MAX_BYTES]. */
+const val AVATAR_URL_TOO_LONG = "Avatar URL must be at most $AVATAR_URL_MAX_BYTES bytes long."
+
+/** Shown when the avatar URL carries a user name or password. */
+const val AVATAR_URL_HAS_CREDENTIALS =
+    "Avatar URL must not contain a user name or password: everyone can read your profile."
+
+/**
+ * Why [url] cannot be saved as an avatar, or null when it can. The scheme
+ * must be lowercase, as the wallet drops any other from the profiles it reads.
+ */
+fun avatarUrlProblem(url: String): String? {
+    val parsed = httpsUrlOrNull(url)
+    return when {
+        parsed == null -> AVATAR_URL_NOT_HTTPS
+        url.encodeToByteArray().size > AVATAR_URL_MAX_BYTES -> AVATAR_URL_TOO_LONG
+        parsed.userInfo != null -> AVATAR_URL_HAS_CREDENTIALS
+        else -> null
+    }
+}
 
 private fun httpsUrlOrNull(url: String): URL? = try {
     // Through URI: it refuses what the contract's `uri` format does, such as a space.
-    URI(url).toURL().takeIf { it.protocol.equals("https", ignoreCase = true) && it.host.isNotEmpty() }
+    URI(url).takeIf { url.startsWith("https://") }?.toURL()?.takeIf { it.host.isNotEmpty() }
 } catch (_: URISyntaxException) {
     null
 } catch (_: IllegalArgumentException) {
@@ -49,7 +71,8 @@ private fun httpsUrlOrNull(url: String): URL? = try {
  * Download the image at [url] and return its raw bytes, for the wallet to
  * compute the profile's `avatarHash` and `avatarFingerprint` from (it also
  * refuses bytes that are no image). Redirects are followed between https
- * links only: [HttpURLConnection] never follows one to another scheme.
+ * links only: Android's [HttpURLConnection] never follows one from https to
+ * http. Cancelling closes the connection, so a stalled server holds nothing.
  * ← Swift `fetchAvatarBytes`.
  *
  * @throws AvatarDownloadException when there is no image to use
@@ -64,6 +87,15 @@ suspend fun downloadAvatar(
         withTimeoutOrNull(totalTimeoutMillis) {
             withContext(Dispatchers.IO) {
                 val connection = open(source)
+                // The only place that disconnects: at the end, and at once when
+                // cancelled or out of time, which ends a read that is waiting.
+                val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        connection.disconnect()
+                    }
+                }
                 try {
                     connection.connectTimeout = AVATAR_TIMEOUT_MILLIS
                     connection.readTimeout = AVATAR_TIMEOUT_MILLIS
@@ -89,8 +121,12 @@ suspend fun downloadAvatar(
                         }
                     }
                     received.toByteArray()
+                } catch (e: IOException) {
+                    // The closed connection of a cancelled download is no failure.
+                    ensureActive()
+                    throw e
                 } finally {
-                    connection.disconnect()
+                    closer.cancel()
                 }
             }
         }
