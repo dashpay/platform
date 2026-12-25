@@ -97,5 +97,8 @@ message Envelope {
     tendermint.blocksync.WitnessRequest    witness_request     = 35;
     tendermint.blocksync.WitnessResponse   witness_response    = 36;
     tendermint.blocksync.NoWitnessResponse no_witness_response = 37;
+
+    tendermint.consensus.SeedShare seed_share = 38;
+    tendermint.consensus.BlockSeed block_seed = 39;
   }
 }

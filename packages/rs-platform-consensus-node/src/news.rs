@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use platform_consensus::machine::Output;
 use platform_consensus::proto::types::DuplicateVoteEvidence;
+use platform_consensus::BlockSeed;
 use tokio::sync::broadcast;
 
 /// The news that wait for the slowest subscriber.
@@ -16,6 +17,13 @@ pub enum News {
     Step(Arc<Vec<Output>>),
     /// New evidence proved to be good.
     Evidence(Arc<DuplicateVoteEvidence>),
+    /// The seed of a block is known.
+    BlockSeed {
+        /// The seed.
+        seed: Arc<BlockSeed>,
+        /// The quorum that signed it.
+        quorum_hash: [u8; 32],
+    },
     /// The node began or ended fetching blocks.
     BlockSync {
         /// Whether it ended.

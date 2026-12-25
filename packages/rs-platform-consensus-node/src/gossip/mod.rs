@@ -655,7 +655,7 @@ impl Gossip {
     }
 
     /// The peers' node IDs and masternodes, with what they are thought to have.
-    pub fn peers(&self) -> impl Iterator<Item = (&str, &[u8], &PeerRound)> {
+    pub fn peers(&self) -> impl Iterator<Item = (&str, &[u8], &PeerRound)> + Clone {
         self.peers
             .iter()
             .map(|(id, peer)| (id.as_str(), peer.pro_tx_hash.as_slice(), &peer.at))

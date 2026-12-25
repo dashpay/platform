@@ -526,6 +526,7 @@ impl Calls {
                 Ok(json::block_results(height, &response))
             }
             "commit" => self.commit(params),
+            "block_seed" => self.block_seed(params),
             "block_witness" => self.block_witness(params),
             "remove_tx" => {
                 let hash = params.hash("txkey")?.try_into();
@@ -785,6 +786,34 @@ impl Calls {
             Some((block, _)) => block_answer(&block),
             None => json!({"block_id": json::block_id(&Default::default()), "block": null}),
         })
+    }
+
+    /// The seed of a block, with everything that is needed to check it.
+    fn block_seed(&self, params: &Params) -> Answer {
+        let missing = |height: i64| {
+            let reason =
+                format!("block has no seed known to this node (requested height: {height})");
+            RpcError::new(-32011, "Block seed not available", reason)
+        };
+        let height = match params.number("height")? {
+            Some(height) if height > self.range()?.1 => return Err(missing(height)),
+            _ => self.height(params, false)?,
+        };
+        let store = self.store();
+        let seed = store.block_seed(height)?;
+        let commit = store.seen_commit(height)?;
+        let quorum = store.stored_validators(height)?;
+        let ((seed, commit), quorum) = seed
+            .zip(commit)
+            .zip(quorum)
+            .ok_or_else(|| missing(height))?;
+        Ok(json!({
+            "height": height.to_string(),
+            "quorum_type": quorum.quorum_type,
+            "quorum_hash": hex::encode_upper(&commit.quorum_hash),
+            "block_id_hash": hex::encode_upper(commit.block_id.signed_hash()),
+            "signature": hex::encode_upper(seed.signature),
+        }))
     }
 
     fn commit(&self, params: &Params) -> Answer {

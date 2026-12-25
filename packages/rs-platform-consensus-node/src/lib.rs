@@ -7,6 +7,7 @@
 
 mod app;
 mod archive;
+mod block_seed;
 mod database;
 mod engine;
 mod evidence;
@@ -39,6 +40,7 @@ pub use archive::{
     NoSnapshots, SnapshotSource, CHUNK_CHANNEL, LIGHT_BLOCK_CHANNEL, PARAMS_CHANNEL,
     SNAPSHOT_CHANNEL,
 };
+pub use block_seed::{OpenSeedGuard, SeedGuard, SEED_WINDOW};
 pub use database::{Batch, Database, MemoryDatabase, Write};
 pub use evidence::{CommittedEvidence, EvidencePool, Verdict};
 pub use files::FileLogs;

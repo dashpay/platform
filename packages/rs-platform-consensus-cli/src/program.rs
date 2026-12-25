@@ -7,8 +7,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use platform_consensus::{Bls, SignatureScheme, Time};
 use platform_consensus_node::{
-    run_seed, start, Application, Checker, FileLogs, Genesis, GossipSettings, QuorumSource,
-    RocksDatabase, RuntimeParts, SnapshotSource, StateSyncSettings, Store, Validator,
+    run_seed, start, Application, Checker, FileLogs, Genesis, GossipSettings, OpenSeedGuard,
+    QuorumSource, RocksDatabase, RuntimeParts, SeedGuard, SnapshotSource, StateSyncSettings, Store,
+    Validator, SEED_WINDOW,
 };
 use platform_consensus_p2p::{NodeAddress, NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
 use platform_consensus_rpc::{serve, serve_metrics, AppVersion, Queries, RpcParts};
@@ -116,6 +117,20 @@ fn open_validator(
     Ok((Validator { pro_tx_hash, guard }, second))
 }
 
+/// The way to this validator's signature for the seeds of blocks, which it signs beside its votes.
+fn seed_guard(home: &Home, genesis: &Genesis, pro_tx_hash: [u8; 32]) -> OpenSeedGuard {
+    let (signer, record) = (home.signer.clone(), home.data.join("seeds.json"));
+    let chain_id = genesis.chain.chain_id.clone();
+    Box::new(move || {
+        let open = || -> Result<SeedGuard, Box<dyn Error>> {
+            let (_, signer, _) = signer.open()?;
+            let record = Box::new(FileRecord::open(&record)?) as Box<_>;
+            Ok(Guard::open(record, signer, &chain_id, pro_tx_hash, now()?)?)
+        };
+        open().map_err(|error| error.to_string())
+    })
+}
+
 /// Reads the genesis file.
 pub fn read_genesis(home: &Home) -> Result<Genesis, Box<dyn Error>> {
     Ok(Genesis::read(&fs::read_to_string(&home.genesis)?, now()?)?)
@@ -200,6 +215,7 @@ pub async fn run(
         .as_ref()
         .map(|(validator, _)| validator.pro_tx_hash);
     info.pro_tx_hash = pro_tx_hash.map(Vec::from).unwrap_or_default();
+    let seed_guard = pro_tx_hash.map(|own| seed_guard(home, &genesis, own));
     let state_sync = match home.state_sync {
         Some(discovery) => Some(StateSyncSettings {
             discovery,
@@ -219,6 +235,8 @@ pub async fn run(
             store,
             logs: Box::new(FileLogs::open(&home.data.join("log"))?),
             validator,
+            seed_guard,
+            seed_window: SEED_WINDOW,
             mempool: home.mempool,
             checker: parts.checker,
             snapshots: parts.snapshots,

@@ -8,6 +8,9 @@
 //!
 //! Nothing else can construct a [`SigningRequest`], so nothing else can ask a [`QuorumSigner`].
 //!
+//! The seed of a decided block is the one thing it signs without looking at that position. It is
+//! signed when votes for the next height may be, and has a record of its own.
+//!
 //! What it cannot see: whether the prevotes that justify a new lock are real, which it takes the
 //! state machine's word for; and that its record was replaced by an older copy. Never restore the
 //! record from a backup.
@@ -18,4 +21,6 @@ mod record;
 
 pub use self::core::{CoreQuorum, CoreRpc, CoreSigner};
 pub use guard::{Guard, GuardError, Quorum, QuorumSigner, Refusal, SignerError, SigningRequest};
-pub use record::{FileRecord, Lock, Position, Record, RecordStep, RecordStore};
+pub use record::{
+    FileRecord, Lock, Position, Record, RecordStep, RecordStore, SeedRecord, SignedSeed,
+};

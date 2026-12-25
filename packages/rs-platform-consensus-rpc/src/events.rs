@@ -160,6 +160,13 @@ fn news_notices(news: &News) -> io::Result<Vec<Notice>> {
             let value = json!({"evidence": json::evidence(evidence), "height": height.to_string()});
             notice("EvidenceValidated", "EvidenceValidated", &value)?
         }
+        News::BlockSeed { seed, .. } => {
+            let seed = json!({
+                "height": seed.height.to_string(),
+                "signature": hex::encode_upper(seed.signature),
+            });
+            notice("BlockSeed", "BlockSeed", &json!({ "seed": seed }))?
+        }
         News::BlockSync {
             is_complete,
             height,

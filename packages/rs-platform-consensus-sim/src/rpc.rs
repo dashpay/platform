@@ -11,7 +11,7 @@ use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::{Bls, SignatureScheme};
 use platform_consensus_node::{
     start, Checker, Follower, Genesis, GossipSettings, MemoryDatabase, MemoryLogs, MempoolSettings,
-    NoSnapshots, RuntimeParts, Store,
+    NoSnapshots, RuntimeParts, Store, SEED_WINDOW,
 };
 use platform_consensus_p2p::{NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
 use platform_consensus_rpc::{serve, AppVersion, RpcParts, RpcSettings};
@@ -74,6 +74,8 @@ pub async fn serve_recorded(
             store,
             logs: Box::new(MemoryLogs::default()),
             validator: None,
+            seed_guard: None,
+            seed_window: SEED_WINDOW,
             mempool: MempoolSettings::default(),
             checker: Arc::new(AcceptNone),
             snapshots: Arc::new(NoSnapshots),

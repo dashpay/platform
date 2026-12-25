@@ -26,6 +26,7 @@ use tracing::{debug, info, warn};
 
 use crate::app::{Application, Genesis};
 use crate::archive::{archive_channels, run_archive, Archive, SnapshotSource};
+use crate::block_seed::{OpenSeedGuard, SeedWave};
 use crate::engine::{run_engine, run_liveness, StepDone};
 use crate::evidence::Verdict;
 use crate::follower::{ApplyError, Follower, TrustAnchor};
@@ -101,6 +102,11 @@ pub struct RuntimeParts {
     /// The validator, for a node that is one, and a second way to its signer for what cannot
     /// conflict.
     pub validator: Option<(Validator, Box<dyn QuorumSigner + Send>)>,
+    /// How this validator signs the seeds of blocks. Without it, it takes them from the others.
+    pub seed_guard: Option<OpenSeedGuard>,
+    /// How many of the last blocks to collect seeds for: [`SEED_WINDOW`](crate::SEED_WINDOW) on a
+    /// chain whose blocks wait for the seed before them.
+    pub seed_window: i64,
     /// How many transactions wait at most.
     pub mempool: MempoolSettings,
     /// Who checks transactions.
@@ -234,6 +240,15 @@ fn ended_early(result: io::Result<()>) -> NodeError {
 /// Closes the inbox when it goes, so that the threads end with the node.
 struct CloseOnDrop(Arc<Inbox>);
 
+/// Ends the threads that collect seeds.
+struct CloseSeeds(SeedWave);
+
+impl Drop for CloseSeeds {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
         self.0.close();
@@ -261,6 +276,8 @@ pub fn start(
         store,
         logs,
         validator,
+        seed_guard,
+        seed_window,
         mempool,
         checker,
         snapshots,
@@ -340,7 +357,17 @@ pub fn start(
         matches!(origin, Origin::Middle { .. }) || (lacks_headers && state_sync.is_some());
     let own_start = has_own_start.then_some(own_start);
     let archive_task = run_archive(archive, archive_events, own_start);
+    let seeds = SeedWave::new(
+        genesis.chain.chain_id.clone(),
+        store.clone(),
+        bls.clone(),
+        news.clone(),
+        seed_window,
+        own,
+        seed_guard,
+    );
     let gossip = ConsensusTask {
+        seeds: seeds.clone(),
         gossip: Gossip::new(gossip, own, store.clone(), rand::random()),
         height: 0,
         decided,
@@ -361,7 +388,9 @@ pub fn start(
 
     let running = async move {
         let _closer = CloseOnDrop(inbox.clone());
+        let _seeds = CloseSeeds(seeds.clone());
         let engine = Engine {
+            seeds,
             config,
             genesis,
             store,
@@ -500,6 +529,7 @@ fn patience(follower: &Follower, own: Option<[u8; 32]>, has_peers: bool) -> Opti
 /// What the thread has that calls the application: first it catches up with the chain, then it
 /// takes part.
 struct Engine {
+    seeds: SeedWave,
     config: Config,
     genesis: Genesis,
     store: Store,
@@ -786,6 +816,7 @@ impl Engine {
             bls: self.bls.clone(),
             clock: Box::new(clock),
         })?;
+        node.release_seeds(self.seeds)?;
         let state = node.machine().state();
         info!(height = state.height, "taking part");
         // A proposal for a height that is decided already is of no use to anybody.
@@ -941,6 +972,7 @@ async fn run_block_sync(
 
 /// Gossips, and hands the state machine what peers say.
 struct ConsensusTask {
+    seeds: SeedWave,
     gossip: Gossip,
     router: Router,
     inbox: Arc<Inbox>,
@@ -1002,6 +1034,8 @@ consensus_messages! {
     ProposerHeartbeat,
     RoundSkipVote,
     RoundSkipCertificate,
+    SeedShare,
+    BlockSeed,
 }
 
 impl ConsensusTask {
@@ -1028,8 +1062,10 @@ impl ConsensusTask {
                     Some(event) => self.handle(event),
                     None => return Ok(()),
                 },
+                () = self.seeds.news() => self.send_seeds(),
                 _ = ticks.tick() => {
                     self.tick()?;
+                    self.send_seeds();
                     // Clients can wait for a tick. Peers come first.
                     if let Ok(answer) = asked.try_recv() {
                         // Whoever asked can go meanwhile.
@@ -1060,7 +1096,18 @@ impl ConsensusTask {
             .tick(clock(), now, &mut ConsensusPeers(&self.peers))
     }
 
+    fn send_seeds(&mut self) {
+        let mut wire = ConsensusPeers(&self.peers);
+        for number in self.seeds.send(self.gossip.peers(), &mut wire) {
+            let peer = self.peers.values().find(|peer| peer.number() == number);
+            if let Some(peer) = peer {
+                peer.condemn(&"a seed share or a seed that nobody signed");
+            }
+        }
+    }
+
     fn follow(&mut self, step: StepDone) -> io::Result<()> {
+        self.seeds.follow(&step.view.chain);
         self.gossip.follow(step.view.clone(), self.stopwatch.now());
         for output in &step.outputs {
             if let Output::PeerError(blamed) = output {
@@ -1114,6 +1161,7 @@ impl ConsensusTask {
             Event::Down(peer) => {
                 let id = peer.id().to_string();
                 self.gossip.peer_down(&id);
+                self.seeds.peer_down(peer.number(), &id);
                 self.peers.remove(&id);
                 self.inbox.forget(peer.number());
                 self.inbox.push_own(Input::PeerDisconnected(id));
@@ -1132,6 +1180,20 @@ impl ConsensusTask {
                     id: from.id().to_string(),
                     connection: from.number(),
                 };
+                if matches!(
+                    message,
+                    ConsensusSum::SeedShare(_) | ConsensusSum::BlockSeed(_)
+                ) {
+                    match self
+                        .seeds
+                        .receive((from.number(), peer.id.as_str()), &message)
+                    {
+                        Ok(()) => {}
+                        Err(fault @ Fault::Invalid(_)) => from.condemn(&fault),
+                        Err(fault @ Fault::Odd(_)) => from.blame(&fault),
+                    }
+                    return;
+                }
                 let heard = self.gossip.receive(
                     &peer,
                     message,

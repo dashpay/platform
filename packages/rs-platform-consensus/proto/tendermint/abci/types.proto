@@ -442,6 +442,9 @@ message ResponseInfo {
   uint64 app_version         = 3;  // The application protocol version.
   int64  last_block_height   = 4;  // Last height persisted by FinalizeBlock.
   bytes  last_block_app_hash = 5;  // Application hash at the last persisted height. 32 bytes.
+  // Whether the application needs the seed of the block at last_block_height,
+  // as seed_required said when it was processed.
+  bool last_block_seed_required = 6;
 }
 
 message ResponseInitChain {
@@ -547,6 +550,11 @@ message ResponsePrepareProposal {
   // Application protocol version used to create this proposal; MUST be non-zero.
   // It becomes Header.Version.App. Validators' applications verify it in ProcessProposal.
   uint64 app_version = 7;
+  // Whether the application needs the seed of this block to execute the next
+  // one. It MUST be deterministic, and MUST NOT be set together with a
+  // validator_set_update that changes the quorum. Ignored before
+  // CONSENSUS_VERSION_4.
+  bool seed_required = 8;
 }
 
 message ResponseProcessProposal {
@@ -571,6 +579,11 @@ message ResponseProcessProposal {
 
   // Type & Key-Value events for indexing
   repeated Event events = 6;
+  // Whether the application needs the seed of this block to execute the next
+  // one. It MUST be deterministic, and MUST NOT be set together with a
+  // validator_set_update that changes the quorum. Ignored before
+  // CONSENSUS_VERSION_4.
+  bool seed_required = 7;
 }
 
 // Provides a vote extension for signing. `type` and `extension` fields are mandatory for filling

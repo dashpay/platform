@@ -26,7 +26,7 @@ pub fn proposer(
     let round = i64::from(round);
     let by_height_only = match params.consensus_version {
         0 => true,
-        1..=3 => false,
+        1..=4 => false,
         _ => return Err(ConsensusError::Mismatch("consensus version")),
     };
     let index = match previous {

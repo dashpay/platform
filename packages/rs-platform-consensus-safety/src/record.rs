@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use platform_consensus::{BlockId, PartSetHeader};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -115,14 +116,37 @@ impl Record {
     }
 }
 
+/// What a validator signed for the seed of a height.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedSeed {
+    /// The height.
+    pub height: i64,
+    /// The hash that covers it.
+    #[serde(with = "hex")]
+    pub digest: [u8; 32],
+}
+
+/// The seeds a validator signed last, for the highest heights. It is apart from the [`Record`]: a
+/// seed is signed when votes for the next height may be signed already.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeedRecord {
+    /// The chain.
+    pub chain_id: String,
+    /// The validator, as Dash Core prints its proTxHash.
+    #[serde(with = "hex")]
+    pub pro_tx_hash: [u8; 32],
+    /// The seeds, with the lowest height first.
+    pub signed: Vec<SignedSeed>,
+}
+
 #[derive(Serialize, Deserialize)]
-struct Stored {
-    record: Record,
+struct Stored<T> {
+    record: T,
     #[serde(with = "hex")]
     checksum: [u8; 32],
 }
 
-fn checksum(record: &Record) -> io::Result<[u8; 32]> {
+fn checksum(record: &impl Serialize) -> io::Result<[u8; 32]> {
     Ok(Sha256::digest(serde_json::to_vec(record)?).into())
 }
 
@@ -137,6 +161,16 @@ pub trait RecordStore {
 
     /// Forgets the record. It must be gone from the disk when this returns.
     fn clear(&mut self) -> io::Result<()>;
+
+    /// Reads the record of the seeds, when there is one, as [`Self::load`] does the other.
+    fn load_seeds(&mut self) -> io::Result<Option<SeedRecord>> {
+        Ok(None)
+    }
+
+    /// Replaces the record of the seeds. It must be on disk when this returns.
+    fn save_seeds(&mut self, _: &SeedRecord) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 impl<T: RecordStore + ?Sized> RecordStore for Box<T> {
@@ -150,6 +184,14 @@ impl<T: RecordStore + ?Sized> RecordStore for Box<T> {
 
     fn clear(&mut self) -> io::Result<()> {
         (**self).clear()
+    }
+
+    fn load_seeds(&mut self) -> io::Result<Option<SeedRecord>> {
+        (**self).load_seeds()
+    }
+
+    fn save_seeds(&mut self, record: &SeedRecord) -> io::Result<()> {
+        (**self).save_seeds(record)
     }
 }
 
@@ -185,16 +227,14 @@ impl FileRecord {
             _ => Path::new("."),
         }
     }
-}
 
-impl RecordStore for FileRecord {
-    fn load(&mut self) -> io::Result<Option<Record>> {
-        let content = match fs::read(&self.path) {
+    fn read<T: Serialize + DeserializeOwned>(&self, path: &Path) -> io::Result<Option<T>> {
+        let content = match fs::read(path) {
             Ok(content) => content,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let stored: Stored = serde_json::from_slice(&content)?;
+        let stored: Stored<T> = serde_json::from_slice(&content)?;
         if checksum(&stored.record)? != stored.checksum {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -202,23 +242,33 @@ impl RecordStore for FileRecord {
             ));
         }
         // A process that died after the rename may not have synced it.
-        File::open(&self.path)?.sync_all()?;
+        File::open(path)?.sync_all()?;
         File::open(self.directory())?.sync_all()?;
         Ok(Some(stored.record))
     }
 
-    fn save(&mut self, record: &Record) -> io::Result<()> {
+    fn replace(&self, path: &Path, record: &(impl Serialize + Clone)) -> io::Result<()> {
         let stored = Stored {
             checksum: checksum(record)?,
             record: record.clone(),
         };
         // The old record stays whole until the new one is on disk.
-        let next = self.path.with_extension("next");
+        let next = path.with_extension("next");
         let mut file = private().truncate(true).open(&next)?;
         file.write_all(&serde_json::to_vec_pretty(&stored)?)?;
         file.sync_all()?;
-        fs::rename(&next, &self.path)?;
+        fs::rename(&next, path)?;
         File::open(self.directory())?.sync_all()
+    }
+}
+
+impl RecordStore for FileRecord {
+    fn load(&mut self) -> io::Result<Option<Record>> {
+        self.read(&self.path)
+    }
+
+    fn save(&mut self, record: &Record) -> io::Result<()> {
+        self.replace(&self.path, record)
     }
 
     fn clear(&mut self) -> io::Result<()> {
@@ -226,5 +276,13 @@ impl RecordStore for FileRecord {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => File::open(self.directory())?.sync_all(),
         }
+    }
+
+    fn load_seeds(&mut self) -> io::Result<Option<SeedRecord>> {
+        self.read(&self.path.with_extension("seeds"))
+    }
+
+    fn save_seeds(&mut self, record: &SeedRecord) -> io::Result<()> {
+        self.replace(&self.path.with_extension("seeds"), record)
     }
 }

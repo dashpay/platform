@@ -17,6 +17,8 @@ pub struct AppInfo {
     pub app_hash: Vec<u8>,
     /// Its protocol version.
     pub app_version: u64,
+    /// Whether it needs the seed of the block at that height.
+    pub seed_required: bool,
 }
 
 /// The application behind the blocks. A call that fails ends the node, as nothing can tell what

@@ -106,6 +106,17 @@ pub struct PeerRound {
     pub has_commit: bool,
 }
 
+#[cfg(test)]
+impl PeerRound {
+    /// A peer that just got to a height.
+    pub(crate) fn at_height(height: i64) -> Self {
+        Self {
+            height,
+            ..PeerState::new(Vec::new(), 0).at
+        }
+    }
+}
+
 /// A connected peer.
 #[derive(Debug, Clone)]
 pub(super) struct PeerState {

@@ -417,6 +417,7 @@ impl Machine {
             tx_results: &response.tx_results,
             params: response.consensus_param_updates.as_ref(),
             validators: response.validator_set_update.as_ref(),
+            seed_required: response.seed_required,
         };
         let outcome = chain.outcome(self.bls.as_ref(), changes).map_err(broken)?;
         let witness_parts = make_parts(&transactions, &witnesses, &chain.params).map_err(broken)?;
@@ -464,6 +465,7 @@ impl Machine {
                 tx_results: response.tx_results,
                 consensus_param_updates: response.consensus_param_updates,
                 validator_set_update: response.validator_set_update,
+                seed_required: response.seed_required,
                 ..Default::default()
             },
         });

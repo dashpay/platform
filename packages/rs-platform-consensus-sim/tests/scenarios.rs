@@ -143,6 +143,7 @@ impl Env for Outside {
                             .collect(),
                     })
             }
+            SignRequest::SeedShare { .. } => None,
         })
     }
 

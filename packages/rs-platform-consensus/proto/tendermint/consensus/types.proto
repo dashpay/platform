@@ -119,6 +119,18 @@ message RoundSkipCertificate {
   tendermint.types.RoundSkipCertificate certificate = 1;
 }
 
+// SeedShare carries a validator's share of the seed of the last committed block.
+message SeedShare {
+  tendermint.types.SeedShare share = 1;
+}
+
+// BlockSeed carries the seed of a committed block and names the quorum that
+// signed it.
+message BlockSeed {
+  tendermint.types.BlockSeed seed        = 1;
+  bytes                      quorum_hash = 2;
+}
+
 message Message {
   oneof sum {
     NewRoundStep         new_round_step         = 1;
@@ -136,5 +148,7 @@ message Message {
     RoundSkipVote        round_skip_vote        = 13;
     RoundSkipCertificate round_skip_certificate = 14;
     WitnessPart          witness_part           = 15;
+    SeedShare            seed_share             = 16;
+    BlockSeed            block_seed             = 17;
   }
 }

@@ -328,7 +328,8 @@ impl Quorum {
 /// - `quorum…` with a number hands the chain to another quorum, `bare…` to one whose members'
 ///   keys it leaves out;
 /// - `params…` with a number changes the consensus parameters, and `threshold…` only the voting
-///   power that decides.
+///   power that decides;
+/// - `seed…` asks for the seed of its block.
 ///
 /// Those with a witness get along without theirs, but not with another one.
 #[derive(Clone)]
@@ -390,6 +391,7 @@ struct Executed {
     tx_results: Vec<ExecTxResult>,
     params: Option<pb::ConsensusParams>,
     validators: Option<ValidatorSetUpdate>,
+    needs_seed: bool,
 }
 
 impl App {
@@ -404,6 +406,7 @@ impl App {
             tx_results: Vec::new(),
             params: None,
             validators: None,
+            needs_seed: transactions.iter().any(|one| one.starts_with(b"seed")),
         };
         let mut content = vec![height.to_le_bytes().to_vec()];
         for transaction in transactions {
@@ -495,6 +498,7 @@ impl App {
             }),
             validator_set_update: executed.validators,
             app_version: 7,
+            seed_required: executed.needs_seed,
         })
     }
 
@@ -533,6 +537,7 @@ impl App {
             tx_results: executed.tx_results,
             consensus_param_updates: executed.params,
             validator_set_update: executed.validators,
+            seed_required: executed.needs_seed,
             ..Default::default()
         })
     }

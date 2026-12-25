@@ -7,6 +7,7 @@ use platform_consensus::{Commit, Message, Proposal, SignatureScheme, Time, VoteT
 use platform_consensus_safety::{Quorum, RecordStep};
 
 use crate::app::{Application, Genesis};
+use crate::block_seed::SeedWave;
 use crate::evidence::{EvidencePool, Verdict};
 use crate::host::{Host, Validator};
 use crate::log::LogStore;
@@ -122,6 +123,16 @@ impl Node {
         };
         let outputs = node.resume()?;
         Ok((node, outputs))
+    }
+
+    /// Lets the node release the seeds of the blocks that it decides from here on, and that of the last
+    /// one.
+    pub(crate) fn release_seeds(&mut self, seeds: SeedWave) -> Result<(), NodeError> {
+        let is_required = self.host.chain.params.releases_seeds()
+            && self.host.app.info().map_err(halt)?.seed_required;
+        seeds.resume(&self.host.chain, is_required).map_err(halt)?;
+        self.host.seeds = Some(seeds);
+        Ok(())
     }
 
     /// Replays the log, and starts the current height when the log did not get that far.

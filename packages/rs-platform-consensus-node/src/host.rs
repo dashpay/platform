@@ -18,7 +18,7 @@ use platform_consensus::proto::abci::{
 use platform_consensus::proto::types::evidence::Sum;
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Evidence, EvidenceList};
 use platform_consensus::{
-    Block, ChainState, Commit, Message as ConsensusMessage, PartSet, SignatureScheme, Time,
+    Block, ChainState, Changes, Commit, Message as ConsensusMessage, PartSet, SignatureScheme, Time,
 };
 use platform_consensus_safety::{Guard, Quorum, QuorumSigner, RecordStore, Refusal};
 use prost::Message;
@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 use tracing::warn;
 
 use crate::app::Application;
+use crate::block_seed::SeedWave;
 use crate::evidence::EvidencePool;
 use crate::log::{is_logged, read_entries, read_log, Answer, Entry, LogStore, Logged, SIGN};
 use crate::pool::Transactions;
@@ -75,6 +76,8 @@ pub(crate) struct Host {
     pub(crate) clock: Box<dyn FnMut() -> Time + Send>,
     /// The chain the current height continues.
     pub(crate) chain: Arc<ChainState>,
+    /// What collects the seeds of decided blocks, in a node that runs with others.
+    pub(crate) seeds: Option<SeedWave>,
     replay: Option<Replay>,
     /// Whether the input being handled is in the log, so that the answers belong there too.
     is_recording: bool,
@@ -115,6 +118,7 @@ impl Host {
             bls,
             clock,
             chain,
+            seeds: None,
             replay: None,
             is_recording: false,
             is_dirty: false,
@@ -388,6 +392,7 @@ fn encode_request(request: &SignRequest<'_>) -> Vec<u8> {
             encoded.extend(pol_round.to_le_bytes());
             encoded
         }
+        SignRequest::SeedShare { commit, .. } => commit.to_proto().encode_to_vec(),
     }
 }
 
@@ -584,7 +589,17 @@ impl Env for Host {
         // The block reaches the disk with it.
         self.store
             .save_response(height, response)
-            .map_err(failed("the state store"))
+            .map_err(failed("the state store"))?;
+        let chain = &self.chain;
+        let is_due = chain.params.releases_seeds() && response.seed_required;
+        let Some(seeds) = self.seeds.as_ref().filter(|_| is_due) else {
+            return Ok(());
+        };
+        let outcome = chain.outcome(self.bls.as_ref(), Changes::from(response));
+        let next = outcome.map_err(|error| Halt(error.to_string()))?.validators;
+        seeds
+            .begin(height, &chain.params, &chain.validators, &next)
+            .map_err(failed("the seed of a block"))
     }
 
     fn finalize_block(

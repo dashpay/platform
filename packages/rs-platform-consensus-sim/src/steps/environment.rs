@@ -94,6 +94,7 @@ impl<'a> Environment<'a> {
                         .collect(),
                 })
             }
+            SignRequest::SeedShare { .. } => None,
         }
     }
 }
@@ -133,6 +134,9 @@ impl Env for Environment<'_> {
                 ("sign_proposal", proposal.to_proto().encode_to_vec())
             }
             SignRequest::Vote { vote, .. } => ("sign_vote", vote.to_proto().encode_to_vec()),
+            SignRequest::SeedShare { commit, .. } => {
+                ("sign_seed", commit.to_proto().encode_to_vec())
+            }
         };
         self.request(kind, &content);
         let signatures = self.signatures(&request);

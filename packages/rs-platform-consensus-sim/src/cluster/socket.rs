@@ -72,6 +72,7 @@ fn answer(
                 app_version: info.app_version,
                 last_block_height: info.height,
                 last_block_app_hash: info.app_hash,
+                last_block_seed_required: info.seed_required,
                 ..Default::default()
             })
         }

@@ -5,7 +5,9 @@ use prost_types::Timestamp;
 use crate::crypto::sha256;
 use crate::digest;
 use crate::evidence::{decode_evidence, evidence_list, GO_ZERO_TIME};
-use crate::sign::{extension_sign_items, vote_extension_type, vote_sign_item, SignItem};
+use crate::sign::{
+    block_id_hash, extension_sign_items, vote_extension_type, vote_sign_item, SignItem,
+};
 use crate::wire::decode_without;
 use crate::{decode, ConsensusError, ConsensusParams, PartSet, Time, VoteType};
 
@@ -39,6 +41,11 @@ pub struct BlockId {
 }
 
 impl BlockId {
+    /// The hash of the ID that votes for the block hold, and that its seed signs.
+    pub fn signed_hash(&self) -> [u8; 32] {
+        block_id_hash(self)
+    }
+
     /// Reads an ID, checking the sizes of its hashes.
     pub fn from_proto(block_id: Option<&pb::BlockId>) -> Result<Self, ConsensusError> {
         let block_id = block_id.cloned().unwrap_or_default();

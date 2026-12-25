@@ -9,6 +9,7 @@
 mod address;
 mod bits;
 mod block;
+mod block_seed;
 mod chain;
 mod crypto;
 pub mod digest;
@@ -33,6 +34,7 @@ mod witness;
 
 pub use bits::BitArray;
 pub use block::{Block, BlockId, Commit, PartSetHeader, BLOCK_PART_SIZE};
+pub use block_seed::{BlockSeed, SeedShare};
 pub use chain::{ChainState, Changes, Outcome, VerifiedBlock};
 pub use crypto::{
     recover_threshold_signature, verify_signature, Bls, QuorumKey, Remembering, SignatureScheme,
@@ -47,7 +49,7 @@ pub use part_set::{Part, PartSet};
 pub use proposal::Proposal;
 pub use proposer::{proposer, PreviousBlock};
 pub use round_skip::{ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote};
-pub use sign::{SignItem, MAX_VOTE_EXTENSIONS};
+pub use sign::{block_seed_sign_item, SignItem, MAX_VOTE_EXTENSIONS};
 pub use time::{Time, MILLISECOND, SECOND};
 pub use validator_set::{quorum_params, Validator, ValidatorSet, VALIDATOR_POWER};
 pub use vote::{Vote, VoteType};

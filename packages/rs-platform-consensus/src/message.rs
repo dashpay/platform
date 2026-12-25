@@ -99,7 +99,10 @@ impl Message {
             | Sum::HasVote(_)
             | Sum::VoteSetMaj23(_)
             | Sum::VoteSetBits(_)
-            | Sum::HasCommit(_) => return Ok(None),
+            | Sum::HasCommit(_)
+            // They belong to a height that is decided, and do not go through the state machine.
+            | Sum::SeedShare(_)
+            | Sum::BlockSeed(_) => return Ok(None),
         }))
     }
 
