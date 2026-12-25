@@ -193,7 +193,7 @@ async fn should_exclude_pending_spends_and_immature_coinbase_on_rerun() {
     let mut spent = HashSet::new();
     for expected in [vec![2, 3], vec![2]] {
         let result = mature(merge_confirmed(coins.clone(), &spent), |id| async move {
-            Ok(id == Txid::from_byte_array([1; 32]))
+            Ok(Some(id == Txid::from_byte_array([1; 32])))
         })
         .await
         .unwrap();
@@ -203,6 +203,45 @@ async fn should_exclude_pending_spends_and_immature_coinbase_on_rerun() {
         );
         spent.insert(coins[3].outpoint);
     }
+}
+
+#[tokio::test]
+async fn should_leave_out_a_coin_the_node_does_not_know_yet() {
+    let mut coins = vec![coin(0, 1), coin(1, 1)];
+    coins[1].outpoint.txid = Txid::from_byte_array([2; 32]);
+    let result = mature(coins, |id| async move {
+        Ok((id == Txid::from_byte_array([1; 32])).then_some(false))
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        result.iter().map(|c| c.outpoint.vout).collect::<Vec<_>>(),
+        [0]
+    );
+}
+
+#[test]
+fn should_sign_every_input_of_a_fragmented_funding() {
+    let slots = slots();
+    let coins: Vec<_> = (0..3).map(|i| coin(i, cost(&slots) / 2)).collect();
+    let funding = plan(&slots, &coins).unwrap();
+    assert!(funding.inputs.len() > 1);
+    let tx = funding.transaction(&key(1), Network::Regtest).unwrap();
+    for (index, input) in funding.inputs.iter().enumerate() {
+        let sig = tx.input[index].script_sig.as_bytes();
+        let end = sig[0] as usize;
+        assert_eq!(&sig[end + 2..], key(1).public_key().to_bytes());
+        let hash = SighashCache::new(&tx)
+            .legacy_signature_hash(index, &input.script_pubkey, 1)
+            .unwrap();
+        let signature = ecdsa::Signature::from_slice(&sig[1..=end]).unwrap();
+        key(1)
+            .public_key()
+            .inner
+            .verify(&hash.to_byte_array(), signature.signature.into())
+            .unwrap();
+    }
+    assert_eq!(deserialize::<Transaction>(&serialize(&tx)).unwrap(), tx);
 }
 
 struct Fake {

@@ -4,10 +4,11 @@ use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use bip37_bloom_filter::{BloomFilter, BloomFilterData};
 use dapi_grpc::core::v0::{
-    transactions_with_proofs_request::FromBlock, transactions_with_proofs_response::Responses,
-    BloomFilter as WireFilter, GetBlockchainStatusRequest, TransactionsWithProofsRequest,
-    TransactionsWithProofsResponse,
+    core_client::CoreClient, transactions_with_proofs_request::FromBlock,
+    transactions_with_proofs_response::Responses, BloomFilter as WireFilter,
+    GetBlockchainStatusRequest, TransactionsWithProofsRequest, TransactionsWithProofsResponse,
 };
+use dapi_grpc::tonic::transport::Channel;
 use dash_sdk::{
     platform::{fetch_current_no_parameters::FetchCurrent, types::epoch::Epoch},
     Sdk,
@@ -146,11 +147,10 @@ pub(super) fn decode(message: Result<TransactionsWithProofsResponse>) -> Vec<Res
 }
 
 async fn open(
-    sdk: &Sdk,
+    mut client: CoreClient<Channel>,
     request: TransactionsWithProofsRequest,
 ) -> Result<BoxStream<'static, Result<TransactionsWithProofsResponse>>> {
-    Ok(core_client(sdk)
-        .await?
+    Ok(client
         .subscribe_to_transactions_with_proofs(request)
         .await?
         .into_inner()
@@ -163,8 +163,8 @@ pub(super) async fn subscribe<'a>(
     txid: &Txid,
     key: &PublicKey,
 ) -> Result<BoxStream<'a, Result<LockEvent>>> {
-    let height = core_client(sdk)
-        .await?
+    let mut client = core_client(sdk).await?;
+    let height = client
         .get_blockchain_status(GetBlockchainStatusRequest {})
         .await?
         .into_inner()
@@ -172,8 +172,8 @@ pub(super) async fn subscribe<'a>(
         .context("Missing blockchain status")?
         .blocks_count;
     let req = subscription(txid, key, height);
-    let first = open(sdk, req.clone()).await?;
-    Ok(resume_once(first, move || open(sdk, req))
+    let first = open(client.clone(), req.clone()).await?;
+    Ok(resume_once(first, move || open(client, req))
         .flat_map(|item| stream::iter(decode(item)))
         .boxed())
 }

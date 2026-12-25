@@ -39,7 +39,7 @@ pub fn merge_confirmed(utxos: Vec<Utxo>, mempool_spent: &HashSet<OutPoint>) -> V
         .collect()
 }
 
-pub(super) async fn mature<F: Future<Output = Result<bool>>>(
+pub(super) async fn mature<F: Future<Output = Result<Option<bool>>>>(
     coins: Vec<Utxo>,
     lookup: impl Fn(Txid) -> F,
 ) -> Result<Vec<Utxo>> {
@@ -56,7 +56,9 @@ pub(super) async fn mature<F: Future<Output = Result<bool>>>(
                     v
                 }
             };
-            if coinbase {
+            // Core can be ahead of the DAPI node. Until that node knows the
+            // transaction we cannot rule out an immature coinbase.
+            if coinbase != Some(false) {
                 continue;
             }
         }
@@ -114,9 +116,7 @@ impl UtxoSource for CoreRpcUtxoSource<'_> {
                 .sdk
                 .get_transaction(&id.to_string())
                 .await?
-                .context("Confirmed faucet transaction missing from DAPI")?
-                .transaction
-                .is_coin_base())
+                .map(|tx| tx.transaction.is_coin_base()))
         })
         .await
     }
