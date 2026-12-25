@@ -202,6 +202,23 @@ async fn should_be_removed_the_first_time_it_can_not_be_paid() {
     );
 }
 
+/// The most a job may cost also bounds what its bucket pays for finding out that it cannot run.
+#[tokio::test]
+async fn should_not_pay_more_than_its_most_for_being_removed() {
+    let world = World::new().await;
+    world.fund(JOB_FEE).await;
+    let job = JobRequest {
+        max_fee: 1,
+        ..world.job(&[])
+    };
+    let first = job.first_run_ms;
+    let job_id = world.schedule(job).await;
+    let held = world.bucket(MAIN);
+    world.block_at(first);
+    assert_eq!(world.stored_job(job_id), None);
+    assert_eq!(held - world.bucket(MAIN), 1);
+}
+
 #[tokio::test]
 async fn should_be_removed_with_an_empty_bucket_too() {
     let world = World::new().await;

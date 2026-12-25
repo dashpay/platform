@@ -204,6 +204,17 @@ async fn should_never_cost_more_than_the_signer_agreed_to() {
             if dpp::consensus::codes::ErrorWithCode::code(&error) == IDENTITY_INSUFFICIENT_BALANCE
     ));
     assert_eq!(world.balance(&world.user), before);
+
+    // All the signer has is enough for what it agreed to and what it hands over.
+    let call = world
+        .call(ContractMethodCall {
+            max_fee: before - 1_000,
+            deposits: vec![credits(1_000)],
+            ..run(&[])
+        })
+        .await;
+    assert_success(&call.result);
+    assert_eq!(world.bucket(MAIN), 1_000);
 }
 
 #[tokio::test]
@@ -267,6 +278,73 @@ async fn should_take_gifts_the_contract_accepts() {
     assert_paid_with_code(&closed.process(give), CONTRACT_DEPOSIT_NOT_ACCEPTED);
     let call = closed.call(run(&[])).await;
     assert_paid_with_code(&call.result, CONTRACT_METHOD_NOT_CALLABLE);
+}
+
+/// A gift names no fee of its own, so what the key that signs may still spend is its limit.
+#[tokio::test]
+async fn should_not_spend_more_on_a_gift_than_the_key_that_signs_may() {
+    let mut world = World::new().await;
+    world.mint(super::tokens::identity(&world.owner), 100).await;
+    let key_id = world.add_key_with_a_budget();
+    let budget = || {
+        world
+            .platform
+            .drive
+            .fetch_identity_key_remaining_budget(
+                world.owner.id().to_buffer(),
+                key_id,
+                None,
+                PlatformVersion::latest(),
+            )
+            .expect("expected to fetch the budget of a key")
+            .expect("expected a key with a budget")
+    };
+    // With a token, whose move costs more to write than the least fee leaves room for.
+    let tokens = ContractAmount {
+        asset: ContractAsset::Token {
+            token_id: world.token_id(),
+        },
+        amount: 10,
+    };
+    let give = async |amount| {
+        let gift = SmartContractAction::Deposit(ContractDeposit {
+            bucket: MAIN.to_string(),
+            amounts: vec![credits(amount), tokens],
+        });
+        let nonce = world.owner.contract_nonce();
+        world.process(act_with_key(&world.owner, key_id, world.id(), gift, nonce).await)
+    };
+
+    // The whole budget leaves nothing for the fee. The refusal says what the least fee is.
+    let all = budget();
+    let refused = give(all).await;
+    let StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::StateError(
+        StateError::IdentityPublicKeyBudgetExceededError(error),
+    )) = &refused
+    else {
+        panic!("expected a gift beyond the budget of the key, got {refused:?}");
+    };
+    let least_fee = error.required_budget() - all;
+    assert_eq!(budget(), all);
+
+    // With exactly that left over, the writes of the gift itself are not covered: it fails, is
+    // paid for, and hands nothing over.
+    let before = world.balance(&world.owner);
+    let result = give(all - least_fee).await;
+    let spent = before - world.balance(&world.owner);
+    assert!(spent > 0 && spent <= least_fee, "{spent}: {result:?}");
+    assert_eq!(budget(), all - spent);
+    assert_eq!(world.bucket(MAIN), 0);
+    assert_eq!(world.bucket_tokens(MAIN), None);
+
+    // With room for them it is carried out, and the key has spent the gift and its fee.
+    let before = world.balance(&world.owner);
+    let (left, gift) = (budget(), 1_000_000_000);
+    assert_success(&give(gift).await);
+    let spent = before - world.balance(&world.owner);
+    assert!(spent > gift);
+    assert_eq!(budget(), left - spent);
+    assert_eq!(world.bucket(MAIN), gift);
 }
 
 #[tokio::test]
