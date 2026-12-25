@@ -57,7 +57,8 @@ pub struct AddressFundsTransitionVersions {
 pub struct ShieldedTransitionVersions {
     /// Stateless rules for the shielded withdrawal transition: 0 is the protocol version 13
     /// rule set, 1 adds the Core fee-rate cap and the fee-inclusive range check on the amount
-    /// reserved for Core of version 14.
+    /// reserved for Core of version 14. Generation 2 defers the range to the fee gate
+    /// when archive storage is charged.
     pub validate_withdrawal_structure: FeatureVersion,
 }
 

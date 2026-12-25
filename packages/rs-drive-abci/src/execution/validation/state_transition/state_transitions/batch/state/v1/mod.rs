@@ -6,6 +6,7 @@ use drive::state_transition_action::StateTransitionAction;
 
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::v0::BatchTransitionTransformerV0;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformStateRef;
@@ -73,6 +74,7 @@ impl DocumentsBatchStateTransitionStateValidationV1 for BatchTransition {
         let validation_result = self.try_into_action_v0(
             platform,
             block_info,
+            TransitionForm::Legacy,
             validation_mode.should_validate_batch_valid_against_state(),
             tx,
             execution_context,

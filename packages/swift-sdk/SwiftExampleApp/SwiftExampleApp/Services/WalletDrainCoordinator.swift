@@ -435,14 +435,14 @@ final class WalletDrainCoordinator: ObservableObject {
 
     /// Mints an operation id, stores it, then runs the drain. Nothing is
     /// called when the marker cannot be written, and a start whose body is
-    /// not scheduled leaves no marker. `minimumLockDuffs` is the confirmed
-    /// preview's lock value; the SDK refuses a drain that would carry less.
+    /// not scheduled leaves no marker. Both minima come from the confirmed preview.
     func start(
         walletId: Data,
         networkRaw: UInt32,
         fundingAccountIndex: UInt32,
         recipientRaw43: Data,
         minimumLockDuffs: UInt64?,
+        minimumRecipientCredits: UInt64?,
         walletManager: PlatformWalletManager
     ) -> StartResult {
         let record = WalletDrainOperationRecord(
@@ -466,7 +466,8 @@ final class WalletDrainCoordinator: ObservableObject {
                 operationId: record.operationId,
                 fundingAccountIndex: record.fundingAccountIndex,
                 recipientRaw43: record.recipientRaw43,
-                minimumLockDuffs: minimumLockDuffs
+                minimumLockDuffs: minimumLockDuffs,
+                minimumRecipientCredits: minimumRecipientCredits
             )
             if let error = WalletDrainCoordinator.attemptError(for: outcome) {
                 throw error

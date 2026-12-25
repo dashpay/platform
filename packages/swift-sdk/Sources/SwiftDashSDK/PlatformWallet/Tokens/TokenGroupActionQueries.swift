@@ -350,11 +350,11 @@ extension ManagedPlatformWallet {
         limit: UInt16 = 0
     ) async throws -> [TokenGroupAction] {
         let handle = self.handle
-        let contractBytes = contractId.toFFIByteArray()
-        // FFI expects a 32-byte identifier when present; surface
-        // length drift loudly instead of forwarding garbage.
+        let contractBytes = try contractId.toFFIByteArray()
+        // Rust reads 32 bytes of the cursor when one is given; any other
+        // length is a bad argument, refused before Rust is called.
         if let startAtActionId, startAtActionId.count != 32 {
-            throw PlatformWalletError.serialization(
+            throw PlatformWalletError.invalidParameter(
                 "startAtActionId must be 32 bytes, got \(startAtActionId.count)"
             )
         }
@@ -389,8 +389,8 @@ extension ManagedPlatformWallet {
         actionId: Data
     ) async throws -> [TokenGroupActionSigner] {
         let handle = self.handle
-        let contractBytes = contractId.toFFIByteArray()
-        let actionBytes = actionId.toFFIByteArray()
+        let contractBytes = try contractId.toFFIByteArray()
+        let actionBytes = try actionId.toFFIByteArray()
         let statusRaw = status.rawValue
 
         return try await Task.detached(priority: .userInitiated) {
@@ -452,18 +452,5 @@ extension ManagedPlatformWallet {
                 "Failed to decode group-action JSON: \(error.localizedDescription)"
             )
         }
-    }
-}
-
-// MARK: - Identifier helper
-
-private extension Data {
-    /// Materialise the 32-byte payload as a `[UInt8]` for use with
-    /// `withUnsafeBufferPointer`. Identifiers on Platform are always
-    /// exactly 32 bytes; the precondition surfaces the drift loudly
-    /// rather than letting Rust read garbage on dereference.
-    func toFFIByteArray() -> [UInt8] {
-        precondition(count == 32, "identifier must be 32 bytes, got \(count)")
-        return Array(self)
     }
 }

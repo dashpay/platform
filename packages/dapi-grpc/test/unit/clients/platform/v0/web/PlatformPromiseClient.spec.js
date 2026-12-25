@@ -91,7 +91,7 @@ describe('PlatformPromiseClient (web)', () => {
     });
   });
 
-  describe('#subscribeToStateTransitions', () => {
+  describe('#subscribeToEvents', () => {
     let stream;
     let handlers;
 
@@ -102,21 +102,21 @@ describe('PlatformPromiseClient (web)', () => {
           handlers[type] = handler;
         }),
       };
-      platformPromiseClient.client.subscribeToStateTransitions = this.sinon.stub()
+      platformPromiseClient.client.subscribeToEvents = this.sinon.stub()
         .returns(stream);
     });
 
     it('should return the stream of the service without waiting for it', () => {
-      const result = platformPromiseClient.subscribeToStateTransitions(request, metadata);
+      const result = platformPromiseClient.subscribeToEvents(request, metadata);
 
       expect(result).to.equal(stream);
-      expect(platformPromiseClient.client.subscribeToStateTransitions)
+      expect(platformPromiseClient.client.subscribeToEvents)
         .to.be.calledOnceWith(request, metadata);
     });
 
     it('should report a stream that ends with a failed status as an error', () => {
       const errors = [];
-      platformPromiseClient.subscribeToStateTransitions(request)
+      platformPromiseClient.subscribeToEvents(request)
         .on('error', (error) => errors.push(error));
 
       handlers.end({ code: 14, details: 'unavailable', metadata: { key: 'value' } });
@@ -130,7 +130,7 @@ describe('PlatformPromiseClient (web)', () => {
 
     it('should pass the events of the stream through', () => {
       const messages = [];
-      platformPromiseClient.subscribeToStateTransitions(request)
+      platformPromiseClient.subscribeToEvents(request)
         .on('data', (message) => messages.push(message));
 
       handlers.data(response);

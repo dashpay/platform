@@ -1,6 +1,7 @@
 use crate::version::system_limits::{EmergencySwitchPauseTier, SystemLimits};
 
 pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: None,
     max_document_revisions_erased_per_transition: None,
     max_enum_violation_listed_values: None,
     max_enum_violation_listed_bytes: None,
@@ -24,6 +25,7 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     private_document_store_min_chunk_power: None,
     private_document_store_max_chunk_power: None,
     max_private_document_entries_per_transition: None,
+    max_private_document_targets_per_transition: None,
     max_private_document_buckets: None,
     max_private_document_stores_per_contract: None,
     max_references_per_document: 256,
@@ -35,8 +37,9 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_property_constraints: 16,
     max_property_constraint_nodes: 32,
     max_property_constraint_aggregates: 4,
-    max_witness_size: None,
     max_state_transition_size: 20480, //20 KiB
+    max_witness_size: None,
+    max_contract_state_transition_size: 20_480,
     // TODO: this is currently capped at 1 because the batch state-transition
     // pipeline has known correctness issues with multi-transition batches:
     //   - It is not atomic: when one transition errors, earlier successful
@@ -63,6 +66,9 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     // nonce semantics fixed. Pulling the cap higher today would expose
     // those bugs to mainnet traffic.
     max_transitions_in_documents_batch: 1,
+    max_paid_rewinds_per_block: None,
+    max_batch_proof_keys: 0,
+    max_batch_proof_bytes: 0,
     withdrawal_transactions_per_block_limit: 4,
     withdrawal_pooling_candidates_per_block_limit: None,
     retry_signing_expired_withdrawal_documents_per_block_limit: 1,
@@ -83,6 +89,13 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_contract_group_admins: 16,
     max_contract_group_name_length: 64,
     max_contract_group_description_length: 256,
+    max_contract_keywords: 50,
+    min_contract_keyword_length: 3,
+    max_contract_keyword_length: 50,
+    min_contract_description_length: 3,
+    max_contract_description_length: 100,
+    min_identity_credit_transfer_amount: 100_000,
+    max_keys_disabled_per_identity_update: 10,
     max_contract_moderators: 16,
     max_contract_suspension_until: 9_007_199_254_740_991,
     max_contract_moderation_reason_length: 1024,
@@ -158,4 +171,6 @@ pub const SYSTEM_LIMITS_V1: SystemLimits = SystemLimits {
     max_role_delegation_depth: 4,       // read only by validate_permissions 0
     max_role_classification_steps: 2_000_000, // read only by validate_permissions 0
     max_p2pqsh_keys: None,              // read only from protocol version 16
+    max_temporary_classical_key_lifetime_ms: None, // read only from protocol version 16
+    max_temporary_classical_key_budget: None, // read only from protocol version 16
 };

@@ -508,7 +508,7 @@ struct RegisterNameView: View {
     // the `PersistentPublicKey` → Keychain lookup on a private
     // background `ModelContext` derived from
     // `modelContext.container`.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     // The DPNS document stores `label` (display form, what the user
     // typed) and `normalizedLabel` (homograph-safe lowercase, used

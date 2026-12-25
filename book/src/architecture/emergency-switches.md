@@ -86,6 +86,16 @@ Things worth knowing before anyone flips one:
 - **A key type that goes off freezes every identity whose keys are all of that
   type.** Such an identity cannot sign the update that would add a key of
   another type. Bringing it back takes a protocol version with a recovery path.
+- **`KeyTypeEcdsaP384` going off also ends new key exchanges.** A key exchange
+  proves its sender with an ECDSA P-384 signature that wallets check and the
+  chain does not. The SDK reads this switch with a proof and refuses every
+  exchange appended at or after the time it went off
+  (`KeyExchangeSigningCutOff`); exchanges appended before stay valid. A pause
+  refuses none. The chain still stores entries appended afterwards, which no
+  wallet accepts, so the wallet stops writing them
+  (`KeyExchangeSigningTurnedOff`). A new identity's key set also holds an `ECDSA_P384` key, so
+  identities with that set cannot be created while the switch is paused or
+  off.
 - **The BLS switch covers identity keys only.** Quorum signatures, chain locks
   and instant locks are consensus and are not gated by anything.
 - **`StopTransfersToCore` cannot recall a transaction Core already holds.**

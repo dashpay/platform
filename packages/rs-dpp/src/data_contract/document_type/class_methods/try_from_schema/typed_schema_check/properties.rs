@@ -13,6 +13,10 @@ use super::{
     json_number, number_is, references, Checked, Place, IDENTIFIER_BYTES, MAX_PARAMS,
     MAX_PATTERNED_LENGTH, MAX_PROPERTIES,
 };
+#[cfg(test)]
+use crate::data_contract::document_type::class_methods::shared_validation::testing::{
+    GRAMMAR, PATTERNS,
+};
 use crate::data_contract::document_type::definition::v0::property::{
     referred_definition_name, Literal, Property, SystemFunction, ValueType, ValueTypes,
     DEFINITIONS_POINTER,
@@ -26,6 +30,8 @@ use crate::data_contract::document_type::schema::validation_schema::validator_re
 
 /// Checks the contract's `definitions`, each a property a `$ref` may name.
 pub(super) fn definitions(place: &Place<'_>, definitions: &SortedMap<Property>) -> Checked {
+    #[cfg(test)]
+    GRAMMAR.set(GRAMMAR.get() + 1);
     for (name, property) in definitions.iter() {
         place.at(name, |place| references_name_definitions(place, property))?;
     }
@@ -315,6 +321,8 @@ fn value_keywords(place: &Place<'_>, property: &Property) -> Checked {
 /// A pattern that compiles under the size limit the schema check compiles one under.
 #[track_caller]
 fn compiled_pattern(place: &Place<'_>, pattern: &str) -> Checked {
+    #[cfg(test)]
+    PATTERNS.set(PATTERNS.get() + 1);
     place.ensure(
         validator_regex_within(pattern, Some(PATTERN_SIZE_LIMIT)).is_some(),
         || format!("\"{pattern}\" is not a regular expression that compiles"),

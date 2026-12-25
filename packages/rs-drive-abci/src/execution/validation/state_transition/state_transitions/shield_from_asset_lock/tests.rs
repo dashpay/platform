@@ -23,10 +23,12 @@ mod tests {
     use dpp::identity::KeyType::ECDSA_SECP256K1;
     use dpp::platform_value::BinaryData;
     use dpp::serialization::{PlatformSerializable, Signable};
+    use dpp::shielded::archive_fee::lock_archive_quote;
     use dpp::shielded::{shield_from_asset_lock_extra_sighash_data, SerializedAction};
     use dpp::state_transition::shield_from_asset_lock_transition::v0::ShieldFromAssetLockTransitionV0;
     use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
     use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+    use dpp::state_transition::split_form::StateTransitionForm;
     use dpp::state_transition::StateTransition;
     use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
     use grovedb_commitment_tree::{
@@ -2206,7 +2208,17 @@ mod tests {
                 &instant_asset_lock_proof_fixture(None, None),
                 platform_version,
             );
-            let pool_fee = pool_fee_for_actions(probe_num_actions, platform_version);
+            let pool_fee = pool_fee_for_actions(probe_num_actions, platform_version)
+                + lock_archive_quote(
+                    &instant_asset_lock_proof_fixture(None, None),
+                    probe_num_actions,
+                    SHIELD_VALUE_BASE,
+                    None,
+                    StateTransitionForm::Legacy,
+                    platform_version,
+                )
+                .unwrap()
+                .0;
 
             // Step 2: choose `shield_value` so the required lock value is a whole number of duffs.
             let correction = (CREDITS_PER_DUFF
@@ -2468,7 +2480,17 @@ mod tests {
                 build_valid_shield_bundle(shield_value, &asset_lock_proof, platform_version);
 
             // Production fee + the consumed lock value, so we can pin the surplus exactly.
-            let pool_fee = pool_fee_for_actions(actions.len(), platform_version);
+            let pool_fee = pool_fee_for_actions(actions.len(), platform_version)
+                + lock_archive_quote(
+                    &asset_lock_proof,
+                    actions.len(),
+                    shield_amount,
+                    Some(SURPLUS_OUTPUT),
+                    StateTransitionForm::Legacy,
+                    platform_version,
+                )
+                .unwrap()
+                .0;
             let consumed = DEFAULT_FIXTURE_LOCK_DUFFS * CREDITS_PER_DUFF;
             let surplus_amount = consumed
                 .checked_sub(shield_amount)

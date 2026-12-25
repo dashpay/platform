@@ -117,6 +117,7 @@ mod tests {
             )
             .expect("should create default platform state"),
             proposer_results: None,
+            consensus_params_record: None,
         })
     }
 
@@ -263,7 +264,9 @@ mod tests {
             .build_with_mock_rpc();
 
         let kept_extensions: Vec<proto::ExtendVoteExtension> =
-            (&unsigned_withdrawal_transactions(1000)).into();
+            (&unsigned_withdrawal_transactions(1000))
+                .try_into()
+                .expect("expected asset unlock transactions");
 
         for context in [
             Some(make_test_block_execution_context(

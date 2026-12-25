@@ -17,7 +17,9 @@ pub use address_witness::{AddressWitnessWasm, input_witnesses_from_js_options};
 pub use identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransitionWasm;
 pub use identity_top_up_from_shielded_pool_transition::IdentityTopUpFromShieldedPoolTransitionWasm;
 pub use orchard_action::{SerializedOrchardActionWasm, actions_from_js_options};
-pub use private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransitionWasm;
+pub use private_document_create_from_shielded_pool_transition::{
+    PrivateDocumentCreateFromShieldedPoolTransitionWasm, PrivateDocumentEntriesTargetWasm,
+};
 pub use shield_from_asset_lock_transition::ShieldFromAssetLockTransitionWasm;
 pub use shield_from_identity_transition::ShieldFromIdentityTransitionWasm;
 pub use shield_transition::ShieldTransitionWasm;

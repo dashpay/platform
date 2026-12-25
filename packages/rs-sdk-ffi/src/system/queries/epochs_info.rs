@@ -11,7 +11,8 @@ use std::ffi::{c_char, c_void, CStr, CString};
 /// # Parameters
 /// * `sdk_handle` - Handle to the SDK instance
 /// * `start_epoch` - Starting epoch index (optional, null for default)
-/// * `count` - Number of epochs to retrieve
+/// * `count` - Number of epochs to retrieve; 0 asks for the SDK's default page of 100 entries,
+///   as in the other FFI reads
 /// * `ascending` - Whether to return epochs in ascending order
 ///
 /// # Returns
@@ -98,11 +99,7 @@ fn get_epochs_info(
             )
         };
 
-        let query = LimitQuery {
-            query: EpochQuery { start, ascending },
-            limit: Some(count),
-            start_info: None,
-        };
+        let query = epochs_query(start, count, ascending);
 
         match ExtendedEpochInfo::fetch_many(&sdk, query).await {
             Ok(epochs) => {
@@ -134,10 +131,53 @@ fn get_epochs_info(
     })
 }
 
+/// The SDK query for `count` epochs from `start`. A `count` of 0 means no count was given,
+/// so the SDK sends its default page: the node refuses an explicit count of 0.
+fn epochs_query(start: Option<u16>, count: u32, ascending: bool) -> LimitQuery<EpochQuery> {
+    LimitQuery {
+        query: EpochQuery { start, ascending },
+        limit: if count == 0 { None } else { Some(count) },
+        start_info: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_utils::test_utils::create_mock_sdk_handle;
+    use dash_sdk::dapi_grpc::platform::v0::get_epochs_info_request::Version;
+    use dash_sdk::dapi_grpc::platform::v0::GetEpochsInfoRequest;
+    use dash_sdk::dpp::version::PlatformVersion;
+    use dash_sdk::platform::query::DEFAULT_EPOCH_QUERY_LIMIT;
+    use dash_sdk::platform::{Query, QuerySettings};
+
+    /// The count the gRPC request built from `count` carries.
+    fn requested_count(count: u32) -> u32 {
+        let request_settings = Default::default();
+        let settings = QuerySettings {
+            request_settings: &request_settings,
+            protocol_version: PlatformVersion::latest(),
+            verified_protocol_version: 0,
+            prove: true,
+        };
+        let request: GetEpochsInfoRequest = epochs_query(None, count, true)
+            .query(&settings)
+            .expect("encode the epochs info request");
+        match request.version {
+            Some(Version::V0(v0)) => v0.count,
+            None => panic!("the epochs info request has no version"),
+        }
+    }
+
+    #[test]
+    fn should_request_the_sdk_default_page_when_count_is_zero() {
+        assert_eq!(requested_count(0), DEFAULT_EPOCH_QUERY_LIMIT);
+    }
+
+    #[test]
+    fn should_request_a_nonzero_count_unchanged() {
+        assert_eq!(requested_count(7), 7);
+    }
 
     #[test]
     fn test_get_epochs_info_null_handle() {

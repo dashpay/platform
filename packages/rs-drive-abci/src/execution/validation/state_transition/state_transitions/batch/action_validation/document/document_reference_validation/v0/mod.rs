@@ -423,6 +423,8 @@ fn validate_document_type_references_v0(
                             document_type,
                             None,
                             owner_id,
+                            // No actor: no protocol version selecting this generation parses a key reading it
+                            None,
                             document_data,
                             execution_context,
                         )?
@@ -1391,6 +1393,8 @@ fn validate_reference_target_v0(
                         reference_value,
                         document_data,
                         owner_id,
+                        // No actor: no protocol version selecting this generation parses a key reading it
+                        None,
                         revealed.and_then(|revealed| revealed.billed_key),
                         &block_info.epoch,
                         execution_context,
@@ -1975,7 +1979,14 @@ fn validate_choose_first_v0(
     // owner in the `"$ownerId"` slots. The function reads no `"."`, which registration refuses
     let mut valid_when_preimage = choose_first
         .valid_when
-        .writer_preimage(declaring_document_type, None, owner_id, document_data)
+        .writer_preimage(
+            declaring_document_type,
+            None,
+            owner_id,
+            // No actor: no protocol version selecting this generation parses a key reading it
+            None,
+            document_data,
+        )
         .map_err(|_| {
             Error::Execution(ExecutionError::CorruptedCodeExecution(
                 "structure validation refuses a create whose validWhen preimage it cannot \

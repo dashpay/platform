@@ -1,19 +1,15 @@
 //! FFI helpers for address-funding fee estimates.
 
-use dpp::state_transition::address_funding_from_asset_lock_transition::calculate_address_funding_from_asset_lock_min_required_fee;
+use platform_wallet::wallet::platform_addresses::address_funding_fee_reserve;
 
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::{Handle, PLATFORM_WALLET_MANAGER_STORAGE};
 
-/// Estimate the static minimum fee reserve (in credits) for an
-/// `AddressFundingFromAssetLockTransition`.
-///
-/// This is the same consensus admission-floor formula used by
-/// `AddressFundingFromAssetLockTransition::calculate_min_required_fee`, but
-/// parameterized by counts so hosts can reserve Core lock value before the
-/// transition exists. It is intentionally not a state-aware real-fee quote and
-/// performs no network request.
+/// Estimate the address funding reserve in credits before building a Core lock.
+/// Includes the archive charge for a ChainLock and full key-hash witnesses
+/// where enabled. A larger InstantSend proof can require waiting for ChainLock.
+/// This estimate excludes the principal and performs no network request.
 ///
 /// # Safety
 /// `out_fee` must point to 8 writable bytes (a `u64`).
@@ -35,11 +31,10 @@ pub unsafe extern "C" fn platform_wallet_address_funding_estimate_fee(
         );
     };
 
-    *out_fee = calculate_address_funding_from_asset_lock_min_required_fee(
-        input_count,
-        output_count,
-        platform_version,
-    );
+    *out_fee = match address_funding_fee_reserve(input_count, output_count, platform_version) {
+        Ok(fee) => fee,
+        Err(error) => return error.into(),
+    };
     PlatformWalletFFIResult::ok()
 }
 
@@ -99,7 +94,7 @@ mod tests {
     }
 
     #[test]
-    fn estimate_fee_uses_address_funding_min_required_fee() {
+    fn should_estimate_address_funding_with_archive() {
         unsafe {
             let handle =
                 create_mock_manager(dpp::version::LATEST_PLATFORM_VERSION.protocol_version);
@@ -108,7 +103,7 @@ mod tests {
             let result = platform_wallet_address_funding_estimate_fee(handle, 0, 2, &mut fee);
 
             assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
-            assert_eq!(fee, 62_000_000);
+            assert!(fee > 62_000_000);
 
             let destroy = crate::manager::platform_wallet_manager_destroy(handle);
             assert_eq!(destroy.code, PlatformWalletFFIResultCode::Success);
@@ -125,8 +120,24 @@ mod tests {
             let result = platform_wallet_address_funding_estimate_fee(handle, 0, 0, &mut fee);
 
             assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
-            assert_eq!(fee, 56_000_000);
+            assert_eq!(
+                fee,
+                address_funding_fee_reserve(0, 1, dpp::version::PlatformVersion::latest()).unwrap()
+            );
 
+            let destroy = crate::manager::platform_wallet_manager_destroy(handle);
+            assert_eq!(destroy.code, PlatformWalletFFIResultCode::Success);
+        }
+    }
+
+    #[test]
+    fn should_keep_the_pv15_count_floor() {
+        unsafe {
+            let handle = create_mock_manager(15);
+            let mut fee = 0;
+            let result = platform_wallet_address_funding_estimate_fee(handle, 0, 2, &mut fee);
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(fee, 62_000_000);
             let destroy = crate::manager::platform_wallet_manager_destroy(handle);
             assert_eq!(destroy.code, PlatformWalletFFIResultCode::Success);
         }

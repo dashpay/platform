@@ -647,6 +647,7 @@ pub(in crate::execution) mod tests {
             block_address_balance_changes: Default::default(),
             block_platform_state: platform_state.clone(),
             proposer_results: None,
+            consensus_params_record: None,
         });
 
         // Process fees
@@ -694,6 +695,41 @@ pub(in crate::execution) mod tests {
         credits: Credits,
         platform_version: &PlatformVersion,
     ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
+        setup_masternode_owner_identity_with_transfer_key(
+            platform,
+            seed,
+            credits,
+            None,
+            platform_version,
+        )
+    }
+    pub(in crate::execution) fn setup_masternode_owner_identity_with_transfer_key(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        credits: Credits,
+        supplied_key: Option<IdentityPublicKey>,
+        platform_version: &PlatformVersion,
+    ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
+        setup_masternode_owner_identity_with_keys(
+            platform,
+            seed,
+            credits,
+            0,
+            supplied_key,
+            |_| {},
+            platform_version,
+        )
+    }
+
+    pub(in crate::execution) fn setup_masternode_owner_identity_with_keys(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        credits: Credits,
+        transfer_key_id: KeyID,
+        supplied_key: Option<IdentityPublicKey>,
+        adjust_keys: impl FnOnce(&mut BTreeMap<u32, IdentityPublicKey>),
+        platform_version: &PlatformVersion,
+    ) -> (Identity, SimpleSigner, IdentityPublicKey, IdentityPublicKey) {
         let mut signer = SimpleSigner::default();
 
         platform
@@ -705,7 +741,7 @@ pub(in crate::execution) mod tests {
 
         let (transfer_key, transfer_private_key) =
             IdentityPublicKey::random_masternode_transfer_key_with_rng(
-                0,
+                transfer_key_id,
                 &mut rng,
                 platform_version,
             )
@@ -719,18 +755,27 @@ pub(in crate::execution) mod tests {
             .public_key_hash()
             .expect("expected a public key hash");
 
+        let transfer_key = if let Some(supplied) = supplied_key {
+            supplied
+        } else {
+            signer.add_identity_public_key(transfer_key.clone(), transfer_private_key);
+            transfer_key
+        };
         let payout_address = transfer_key
             .public_key_hash()
-            .expect("expected a public key hash");
-
-        signer.add_identity_public_key(transfer_key.clone(), transfer_private_key);
+            .expect("expected a payout hash");
         signer.add_identity_public_key(owner_key.clone(), owner_private_key);
 
         let pro_tx_hash_bytes: [u8; 32] = rng.gen();
 
+        let mut public_keys = BTreeMap::from([
+            (transfer_key.id(), transfer_key.clone()),
+            (1, owner_key.clone()),
+        ]);
+        adjust_keys(&mut public_keys);
         let identity: Identity = IdentityV0 {
             id: pro_tx_hash_bytes.into(),
-            public_keys: BTreeMap::from([(0, transfer_key.clone()), (1, owner_key.clone())]),
+            public_keys,
             balance: credits,
             revision: 0,
         }
@@ -3431,6 +3476,110 @@ pub(in crate::execution) mod tests {
             (owner_identity, signer, key)
         }
 
+        /// A chain with a contract listing keywords and a description, and the owner's `action`
+        /// on the first entry of `entry_type`, processed.
+        async fn owner_acts_on_entry(
+            entry_type: &str,
+            delete: bool,
+        ) -> StateTransitionExecutionResult {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let (_owner, signer, key) =
+                create_contract_with_keywords_and_description(&mut platform).await;
+            let search_contract =
+                load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                    .expect("load search contract");
+            let document_type = search_contract
+                .document_type_for_name(entry_type)
+                .expect("the entry type");
+            let mut entry = platform
+                .drive
+                .query_documents(
+                    DriveDocumentQuery::all_items_query(&search_contract, document_type, None),
+                    None,
+                    false,
+                    None,
+                    Some(platform_version.protocol_version),
+                )
+                .expect("query failed")
+                .documents()
+                .first()
+                .expect("the entry")
+                .clone();
+            let transition = if delete {
+                BatchTransition::new_document_deletion_transition_from_document(
+                    entry,
+                    document_type,
+                    &key,
+                    2,
+                    0,
+                    None,
+                    &signer,
+                    platform_version,
+                    None,
+                )
+                .await
+            } else {
+                entry.set_revision(Some(entry.revision().unwrap_or_default() + 1));
+                entry.set("description", "updated description".into());
+                BatchTransition::new_document_replacement_transition_from_document(
+                    entry,
+                    document_type,
+                    &key,
+                    2,
+                    0,
+                    None,
+                    &signer,
+                    platform_version,
+                    None,
+                )
+                .await
+            }
+            .expect("build the transition");
+            let transaction = platform.drive.grove.start_transaction();
+            let mut results = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[transition.serialize_to_bytes().expect("serialize")],
+                    &platform.state.load(),
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("process")
+                .into_execution_results();
+            results.remove(0)
+        }
+
+        /// The entries may leave state (`canBeDeleted: "onlyWhenConsumed"`), but not through
+        /// their owner, who can still edit a description.
+        #[tokio::test]
+        async fn should_let_the_owner_edit_a_description_and_delete_no_entry() {
+            for entry_type in ["contractKeywords", "shortDescription", "fullDescription"] {
+                assert_matches!(
+                    owner_acts_on_entry(entry_type, true).await,
+                    PaidConsensusError {
+                        error: ConsensusError::BasicError(
+                            BasicError::InvalidDocumentTransitionActionError { .. }
+                        ),
+                        ..
+                    },
+                    "{entry_type}"
+                );
+            }
+            for entry_type in ["shortDescription", "fullDescription"] {
+                assert_matches!(
+                    owner_acts_on_entry(entry_type, false).await,
+                    SuccessfulExecution { .. },
+                    "{entry_type}"
+                );
+            }
+        }
+
         #[tokio::test]
         async fn owner_can_update_short_description_document() {
             let platform_version = PlatformVersion::latest();
@@ -4986,6 +5135,7 @@ pub(in crate::execution) mod tests {
                     contract_gas_fees_paid_by: GasFeesPaidBy::default(),
                     declared_action_fee: None,
                     shielded_token_payment: None,
+                    external_token_payment: None,
                 }),
                 block_info: BlockInfo::default_with_time(4000),
                 data: document.properties().clone(),
@@ -4997,6 +5147,7 @@ pub(in crate::execution) mod tests {
                 consumed_documents: Vec::new(),
                 derived_index_values: None,
                 decision_proposal: None,
+                change_set: None,
             })
         }
 

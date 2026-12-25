@@ -12,7 +12,9 @@ import Foundation
 /// `ManagedIdentity.dashpay_profile`. Use
 /// `ManagedIdentity.getDashPayProfile()` to read the cache and
 /// `ManagedPlatformWallet.syncDashPayProfiles()` to refresh it from
-/// Platform.
+/// Platform. `PlatformWalletManager.fetchDashPayProfile(identityId:)`
+/// builds the same type for any identity, read from Platform without a
+/// cache.
 public struct DashPayProfile: Sendable, Equatable {
     /// Display name (publicly visible, max 25 chars per DIP-15).
     public let displayName: String?

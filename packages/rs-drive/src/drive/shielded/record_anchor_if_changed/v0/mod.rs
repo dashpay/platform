@@ -145,12 +145,7 @@ impl Drive {
     /// no shielded ops yet).
     ///
     /// Used by `record_shielded_pool_anchor_if_changed_v0` to decide
-    /// whether the anchor changed this block. The drive-abci handler
-    /// (`Platform::query_most_recent_shielded_anchor_v0`) and SDK
-    /// verifier (`Drive::verify_most_recent_shielded_anchor_v0`)
-    /// share the same `PathQuery` shape via
-    /// `shielded_latest_recorded_anchor_path_query`, but operate on
-    /// proofs rather than this raw helper.
+    /// whether the anchor changed this block.
     #[cfg(test)]
     pub(in crate::drive) fn read_latest_recorded_shielded_anchor_v0(
         &self,
@@ -166,6 +161,7 @@ impl Drive {
 
     /// The pool-agnostic form of [`Drive::read_latest_recorded_shielded_anchor_v0`]: reads the
     /// highest-height entry the given `limit 1` reverse scan returns.
+    /// [`Drive::read_latest_recorded_shielded_pool_anchor`] reads through it too.
     pub(in crate::drive) fn read_latest_recorded_pool_anchor_v0(
         &self,
         latest_recorded_anchor_query: &PathQuery,

@@ -482,6 +482,37 @@ extension PlatformWalletManager {
         }
     }
 
+    /// Restart sync for a wallet: its Core filters from the wallet's birth
+    /// height, its Platform address balances with a full scan, and the
+    /// shielded pools from their first note.
+    ///
+    /// The recovery for a wallet whose synced data is wrong or stuck. Deletes
+    /// nothing, in Rust or in SwiftData, and the host deletes nothing either:
+    /// history, keys, contacts and unresolved payments stay, and the scans
+    /// correct the data held as they read it again. The shielded pools are
+    /// scanned once per network, so that scan restarts for the network's
+    /// other wallets too; a shielded note can be spent again once the scan
+    /// reaches it.
+    ///
+    /// Starts no sync loop: a running one starts over on its next pass. Safe
+    /// to call again after an error.
+    public func resyncWallet(walletId: Data) async throws {
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("walletId must be exactly 32 bytes")
+        }
+        try admitNativeOp("resyncWallet")
+        defer { finishNativeOp() }
+
+        let handle = self.handle
+        try await Task.detached(priority: .userInitiated) {
+            try walletId.withUnsafeBytes { bytes in
+                try platform_wallet_manager_resync_wallet(
+                    handle, bytes.bindMemory(to: UInt8.self).baseAddress
+                ).check()
+            }
+        }.value
+    }
+
     /// Arm an organic compact-filter rescan for one wallet by rewinding
     /// its SPV filter-scan checkpoint (`synced_height`) to `fromHeight`.
     ///

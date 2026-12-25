@@ -35,4 +35,5 @@ pub const SYSTEM_DATA_CONTRACT_VERSIONS_V4: SystemDataContractVersions =
         moderation_charters: 1,
         token_market: 0,
         decision_proposals: 1,
+        key_exchange: 0,
     };

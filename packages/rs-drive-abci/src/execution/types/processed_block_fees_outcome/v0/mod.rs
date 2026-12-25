@@ -53,6 +53,7 @@ mod tests {
             fees_in_pools: FeesInPoolsV0 {
                 processing_fees: 100,
                 storage_fees: 200,
+                archive_fees: 0,
             },
             payouts: Some(ProposersPayouts {
                 proposers_paid_count: 3,
@@ -75,6 +76,7 @@ mod tests {
             fees_in_pools: FeesInPoolsV0 {
                 processing_fees: 0,
                 storage_fees: 0,
+                archive_fees: 0,
             },
             payouts: None,
             refunded_epochs_count: None,

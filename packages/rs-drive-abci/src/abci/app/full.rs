@@ -1,6 +1,6 @@
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
 use crate::abci::handler;
-use crate::abci::handler::error::error_into_exception;
+use crate::abci::handler::error::{error_into_exception, HandlerError};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::block_execution_context::BlockExecutionContext;
@@ -60,7 +60,10 @@ impl<'a, C> TransactionalApplication<'a> for FullAbciApplication<'a, C> {
     /// create and store a new transaction
     fn start_transaction(&self) {
         let transaction = self.platform.drive.grove.start_transaction();
-        self.transaction.write().unwrap().replace(transaction);
+        self.transaction
+            .write()
+            .expect("poisoned only after a panic, which stops the node")
+            .replace(transaction);
     }
 
     fn transaction(&self) -> &RwLock<Option<Transaction<'a>>> {
@@ -72,7 +75,7 @@ impl<'a, C> TransactionalApplication<'a> for FullAbciApplication<'a, C> {
         let transaction = self
             .transaction
             .write()
-            .unwrap()
+            .expect("poisoned only after a panic, which stops the node")
             .take()
             .ok_or(Error::Execution(ExecutionError::NotInTransaction(
                 "trying to commit a transaction, but we are not in one",
@@ -204,7 +207,15 @@ where
         &self,
         _request: proto::RequestQuery,
     ) -> Result<proto::ResponseQuery, proto::ResponseException> {
-        unreachable!("query is not supported in full ABCI application")
+        let error = HandlerError::Unimplemented(
+            "query is not supported by the full ABCI application".to_string(),
+        );
+
+        Ok(proto::ResponseQuery {
+            code: error.code(),
+            log: error.message(),
+            ..Default::default()
+        })
     }
 
     fn check_tx(

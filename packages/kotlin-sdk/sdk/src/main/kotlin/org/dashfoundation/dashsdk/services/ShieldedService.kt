@@ -1,10 +1,8 @@
 package org.dashfoundation.dashsdk.services
 
-import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -22,11 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.errors.DashSdkError
-import org.dashfoundation.dashsdk.ffi.DashSDKException
-import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.ShieldedBalanceUpdate
 import org.dashfoundation.dashsdk.wallet.ShieldedLocalBalanceSnapshot
@@ -68,14 +62,14 @@ import org.dashfoundation.dashsdk.wallet.shieldedBalanceKey
  * ([PlatformWalletManager.shieldedDefaultAddress], [localBalance]) rather
  * than from this singleton mirror.
  */
-class ShieldedService(private val database: DashDatabase) {
+class ShieldedService {
 
     /**
      * Rolling shielded sync state — the Kotlin analogue of Swift's
      * `@Published` shielded scalars.
      *
      * Carries no balance: a sync result's balance goes stale between
-     * passes (a send, a failed scan, a rebind, a Clear), so the one balance
+     * passes (a send, a failed scan, a rebind), so the one balance
      * the service publishes is the one Rust announces, through
      * [shieldedBalance], [ordinaryBalance] and [accountBalance].
      *
@@ -113,75 +107,16 @@ class ShieldedService(private val database: DashDatabase) {
     /** Current rolling shielded sync state. */
     val state: StateFlow<ShieldedSyncState> = _state.asStateFlow()
 
-    private var manager: PlatformWalletManager? = null
-    private var boundWalletId: ByteArray? = null
-    /**
-     * Commitment-tree SQLite path last passed to [bind]. Retained so
-     * [clearLocalState] can re-bind after the Rust-side reset drops every
-     * coordinator registration — the cold rebuild can't start until the
-     * wallet re-registers its viewing keys on the (now empty) coordinator.
-     */
-    private var boundDbPath: String? = null
     private var eventJob: Job? = null
 
     /** Orders [bind] and [unbind]; see [BindingTurns]. */
     private val bindingTurns = BindingTurns()
 
-    /** See [withLedgerLifecycle]. */
-    private val ledgerLifecycle = Mutex()
-
-    /** A Room wipe a Clear still owes. Touched only inside [withLedgerLifecycle]. */
-    private val pendingHostWipe = PendingHostWipe()
-
     /**
-     * Run [step] with no other ledger lifecycle step in flight. Two things
-     * take it: a bind's native calls, which restore the wallet's stored
-     * notes and watermark from Room into Rust, and a Clear from its Rust
-     * reset to the end of its Room wipe. So a bind cannot restore rows into
-     * the store a Clear just emptied and then lose them to that Clear's
-     * wipe, which would leave Rust holding notes Room no longer has. A bind
-     * that arrives during a Clear waits and then restores from the wiped
-     * tables.
+     * One bind's native calls at a time, so that a bind that a later one
+     * overtook while it waited can see that and leave the native side alone.
      */
-    internal suspend fun <T> withLedgerLifecycle(step: suspend () -> T): T =
-        ledgerLifecycle.withLock { step() }
-
-    /**
-     * [withLedgerLifecycle] for a Clear, which does not wait for a step in
-     * flight: when a bind's native calls (or another Clear) hold the ledger,
-     * [step] is not run and
-     * [DashSdkError.PlatformWallet.ShieldedOperationInProgress] is thrown at
-     * once. That is the refusal Rust gives a Clear while a bind is admitted;
-     * this lock is taken before Rust is asked, so without it a Clear tapped
-     * during a bind would wait here and then go through with no second tap.
-     * A bind that arrives while the Clear holds the ledger still waits.
-     *
-     * The error is raised here, without native code 84 behind it, and the
-     * holder may be an earlier Clear that has already reset Rust and is
-     * still wiping Room. So it promises only that the refused request
-     * changed nothing, not that nothing is being cleared.
-     */
-    internal suspend fun <T> withLedgerLifecycleForClear(step: suspend () -> T): T {
-        if (!ledgerLifecycle.tryLock()) {
-            val message = "A shielded bind or another clear is in progress; clear the " +
-                "shielded state once it has finished"
-            // Raised here, before Rust is asked: it carries the code-84
-            // diagnostic but no payment class and no retry decision, which
-            // only Rust gives (`delivery` is null, `isRetryable` false).
-            throw DashSdkError.PlatformWallet.ShieldedOperationInProgress(
-                message,
-                DashSDKException(
-                    DashSdkError.PLATFORM_WALLET_CODE_OFFSET + SHIELDED_OPERATION_IN_PROGRESS_CODE,
-                    message,
-                ),
-            )
-        }
-        try {
-            return step()
-        } finally {
-            ledgerLifecycle.unlock()
-        }
-    }
+    private val nativeBind = Mutex()
     private var pollJob: Job? = null
 
     private val _boundAccounts = MutableStateFlow<List<Int>>(emptyList())
@@ -217,7 +152,7 @@ class ShieldedService(private val database: DashDatabase) {
      * null while there are no numbers: the wallet was not announced yet, it
      * is not bound, or its restoration is incomplete. Rust announces the
      * state whenever it has changed (after a scan ends, a spend reserves or
-     * releases notes, a bind, a Clear), so a collector needs no refresh of
+     * releases notes, a bind), so a collector needs no refresh of
      * its own. An update is the latest state Rust read, not one per change:
      * notes reserved and released again before Rust reads produce none.
      */
@@ -271,13 +206,9 @@ class ShieldedService(private val database: DashDatabase) {
     private val _canResume = MutableStateFlow(false)
 
     /**
-     * Whether the service has stashed enough bind credentials (manager +
-     * walletId + dbPath) to re-bind on demand — port of Swift's `canResume`.
-     * Kept `true` across a bind failure AND across [clearLocalState] so the
-     * "Clear" / "Sync Now" buttons stay usable even when the tree froze and
-     * the Rust bind is momentarily down (exactly when Clear is needed). Only a
-     * hard [unbind] (no wallet on the network) clears it. This — NOT the
-     * transient [isBound] — is what the Clear button gates on.
+     * Whether the service holds a wallet to re-bind on demand — port of
+     * Swift's `canResume`. Kept `true` across a bind failure; only a hard
+     * [unbind] (no wallet on the network) clears it.
      */
     val canResume: StateFlow<Boolean> = _canResume.asStateFlow()
 
@@ -312,51 +243,19 @@ class ShieldedService(private val database: DashDatabase) {
         dbPath: String,
         accounts: List<Int> = listOf(0),
     ) {
-        bindTurn(manager, walletId, dbPath, accounts)
-    }
-
-    /**
-     * [bind], returning its turn when this bind is still the service's latest
-     * as it ends, and null otherwise. A bind suspends in its native calls;
-     * when another bind or an [unbind] took a later turn meanwhile, this one
-     * stops without attaching its subscriptions, so it cannot point the
-     * service back at a manager that was replaced.
-     *
-     * [onlyIf] is checked under the lock that starts the turn: when it is
-     * false nothing is installed and null is returned. [clearLocalState]
-     * uses it so that its re-bind starts only while the manager it cleared
-     * is still the bound one, with no gap between that check and the bind.
-     */
-    private suspend fun bindTurn(
-        manager: PlatformWalletManager,
-        walletId: ByteArray,
-        dbPath: String,
-        accounts: List<Int>,
-        onlyIf: () -> Boolean = { true },
-    ): Long? {
-        if (!isAvailable) return null
+        if (!isAvailable) return
         val sortedAccounts = accounts.distinct().sorted()
 
-        // Cancel the prior subscriptions and zero the published mirror, but —
-        // UNLIKE unbind() — RETAIN the bind credentials: assign the new set up
-        // front so [canResume] (and therefore the Clear/Sync-Now buttons) stay
-        // usable even if the Rust bind below fails. This mirrors Swift's
-        // `ShieldedService.bind`, which sets `boundWalletId` before the `try`
-        // and keeps it on failure; only [isBound] tracks the actual outcome.
-        // The earlier port called `unbind()` here, which nulled the manager /
-        // walletId / dbPath — so a re-bind whose `bindShielded` step threw
-        // (e.g. the mnemonic resolver declined in the background) left the
-        // service permanently unbound with no path back, disabling Clear while
-        // the coordinator kept syncing. That was the on-device "Clear disabled
-        // when needed" defect.
-        val turn = bindingTurns.beginIf(onlyIf) { stillThisTurn ->
+        // Cancel the prior subscriptions and zero the published mirror, but,
+        // unlike unbind(), keep the wallet: [canResume] stays true even if the
+        // Rust bind below fails (a mnemonic resolver that declined in the
+        // background), so the screens can offer a retry. Mirrors Swift's
+        // `ShieldedService.bind`; only [isBound] tracks the actual outcome.
+        val turn = bindingTurns.begin { stillThisTurn ->
             eventJob?.cancel()
             eventJob = null
             pollJob?.cancel()
             pollJob = null
-            this.manager = manager
-            this.boundWalletId = walletId.copyOf()
-            this.boundDbPath = dbPath
             // Each write below can wake a collector on this thread, and a
             // collector may call unbind() or bind() from there, taking a
             // later turn inside this one. What that turn published must
@@ -368,35 +267,25 @@ class ShieldedService(private val database: DashDatabase) {
             if (stillThisTurn()) _state.value = ShieldedSyncState()
             if (stillThisTurn()) balanceUpdates.value = manager.shieldedBalances
             if (stillThisTurn()) _shieldedBalance.value = ordinaryBalance(walletId)
-        } ?: return null
+        }
 
         var bound = false
         try {
-            val ran = withLedgerLifecycle {
+            nativeBind.withLock {
                 // A later bind may have gone through here while this one
-                // waited for its turn at the ledger. Its registration (its
+                // waited for its turn. Its registration (its
                 // accounts) is the one that must stand, so this bind leaves
                 // the native side alone.
-                if (bindingTurns.isLatest(turn)) {
-                    // A Clear whose Room wipe failed left rows behind that
-                    // the reset tree no longer matches. The wipe goes first;
-                    // if it fails again this bind fails and restores nothing.
-                    pendingHostWipe.commit()
-                    manager.configureShielded(dbPath)
-                    manager.bindShielded(walletId, sortedAccounts)
-                    true
-                } else {
-                    false
-                }
+                if (!bindingTurns.isLatest(turn)) return
+                manager.configureShielded(dbPath)
+                manager.bindShielded(walletId, sortedAccounts)
             }
-            if (!ran) return null
             bound = true
         } catch (e: Exception) {
-            // Stay resumable: credentials are retained above, so a later
-            // bind() retry (or the Clear→re-bind path) picks up cleanly.
+            // Stay resumable: a later bind() retry picks up cleanly.
             android.util.Log.w(
                 TAG,
-                "Shielded bind failed (credentials retained for resume): ${e.message}",
+                "Shielded bind failed: ${e.message}",
                 e,
             )
         }
@@ -408,7 +297,7 @@ class ShieldedService(private val database: DashDatabase) {
         // whatever rows persist. Only the latest bind attaches them: one
         // that a later bind or an unbind overtook while it was suspended
         // above leaves the service as the later turn set it.
-        val finished = bindingTurns.finish(turn) { stillThisTurn ->
+        bindingTurns.finish(turn) { stillThisTurn ->
             _isBound.value = bound
             // A collector of [isBound] may have answered that write with an
             // unbind or a bind on this thread. The jobs below belong to this
@@ -425,7 +314,6 @@ class ShieldedService(private val database: DashDatabase) {
             }
             pollJob = scope.launch { pollSyncing(manager, turn) }
         }
-        return turn.takeIf { finished }
     }
 
     /**
@@ -437,9 +325,8 @@ class ShieldedService(private val database: DashDatabase) {
             // Poll the PASS-IN-FLIGHT flag, not the loop-alive flag. The
             // background loop stays alive (isShieldedSyncRunning == true)
             // for its whole lifetime, so polling that pinned "Syncing…" on
-            // forever and left the Clear button's `!isSyncing` gate never
-            // satisfiable. Swift polls `isShieldedSyncing()` here for the
-            // same reason.
+            // forever. Swift polls `isShieldedSyncing()` here for the same
+            // reason.
             val syncing = runCatching { manager.isShieldedSyncing() }
                 .getOrDefault(false)
             bindingTurns.finish(turn) {
@@ -478,14 +365,10 @@ class ShieldedService(private val database: DashDatabase) {
      *
      * No "already bound" fast path on purpose (iOS lesson): the only
      * cheap probe, [PlatformWalletManager.shieldedDefaultAddress],
-     * reflects the wallet-level sub-wallet binding — which SURVIVES
-     * [PlatformWalletManager.clearShieldedStorage] (Clear drops only the
-     * coordinator registrations; there is no sub-wallet unbind FFI).
-     * Skipping on that signal would silently leave post-Clear wallets
-     * unregistered (sync passes would never scan them again). Coordinator
-     * registration has no cheap query, so we always re-bind; the mnemonic
-     * read + ZIP-32 re-derivation is low-millisecond per wallet and
-     * rebind fires are rare (wallet-set change, network switch, Clear).
+     * reflects the wallet-level sub-wallet binding, not the coordinator
+     * registration, which has no cheap query. So we always re-bind; the
+     * mnemonic read + ZIP-32 re-derivation is low-millisecond per wallet
+     * and rebind fires are rare (wallet-set change, network switch).
      *
      * @return whether the engine registration succeeded; callers running
      *   a best-effort fleet pass may ignore it.
@@ -497,33 +380,16 @@ class ShieldedService(private val database: DashDatabase) {
         accounts: List<Int> = listOf(0),
     ): Boolean {
         val sortedAccounts = accounts.distinct().sorted()
-        return engineBind(manager, walletId, dbPath) { sortedAccounts }
-    }
-
-    /**
-     * [bindEngine] with the accounts read inside the ledger lifecycle step
-     * that binds them: [accountsFor] runs there, right before the native
-     * bind. [clearLocalState] uses it to ask Rust which accounts a wallet
-     * holds, so that no bind of this service can change them between the
-     * read and the bind.
-     */
-    private suspend fun engineBind(
-        manager: PlatformWalletManager,
-        walletId: ByteArray,
-        dbPath: String,
-        accountsFor: suspend () -> List<Int>,
-    ): Boolean {
         if (!isAvailable) return false
         val walletIdHex4 = walletId.take(4).joinToString("") { "%02x".format(it) }
         return try {
-            val accounts = withLedgerLifecycle {
-                pendingHostWipe.commit()
+            nativeBind.withLock {
                 manager.configureShielded(dbPath)
-                accountsFor().also { manager.bindShielded(walletId, it) }
+                manager.bindShielded(walletId, sortedAccounts)
             }
             android.util.Log.i(
                 TAG,
-                "Shielded engine-bound: walletId=$walletIdHex4… accounts=$accounts",
+                "Shielded engine-bound: walletId=$walletIdHex4… accounts=$sortedAccounts",
             )
             true
         } catch (e: Exception) {
@@ -581,8 +447,7 @@ class ShieldedService(private val database: DashDatabase) {
     }
 
     /**
-     * Hard unbind — port of Swift `reset()`. Cancels subscriptions, DROPS the
-     * stashed bind credentials (manager / walletId / dbPath / accounts), and
+     * Hard unbind — port of Swift `reset()`. Cancels subscriptions and
      * zeroes the published state including [isBound] and [canResume]. Used
      * when the active network genuinely has no wallet to bind (a network
      * switch), where there is nothing to resume to. NOT used by [bind]'s
@@ -590,274 +455,20 @@ class ShieldedService(private val database: DashDatabase) {
      * re-bind (see [bind]).
      */
     fun unbind() {
-        bindingTurns.begin { _ -> unbindNow() }
-    }
-
-    private fun unbindNow() {
-        eventJob?.cancel()
-        eventJob = null
-        pollJob?.cancel()
-        pollJob = null
-        manager = null
-        boundWalletId = null
-        boundDbPath = null
-        _boundAccounts.value = emptyList()
-        // Not an empty flow: a collector that follows this to its next
-        // inner flow must receive "not known", or it keeps showing the
-        // balance of the wallet that was unbound.
-        _shieldedBalance.value = flowOf(null)
-        balanceUpdates.value = flowOf(emptyMap())
-        _state.value = ShieldedSyncState()
-        _isBound.value = false
-        _canResume.value = false
-    }
-
-    /**
-     * Reset shielded state for the bound wallet — port of Swift
-     * `ShieldedService.clearLocalState(modelContext:)`. Two ordered halves:
-     *
-     * 1. **Rust-side reset FIRST** via
-     *    [PlatformWalletManager.clearShieldedStorage]
-     *    (`platform_wallet_manager_shielded_clear`): quiesce the background
-     *    sync loop, drop every wallet registration from the network-scoped
-     *    coordinator, empty the shared commitment tree, and reset the
-     *    caught-up cooldown. This MUST run before the Room wipe — the
-     *    coordinator keeps every bound wallet registered, so without it the
-     *    next sync pass's persister callback immediately re-creates the very
-     *    rows we're about to delete. It also resets the on-disk tree size, so
-     *    the post-clear resync cold-rebuilds from index 0 instead of
-     *    gate-skipping every re-downloaded position against a stale tree
-     *    (the frozen-tree / zero-notes desync this Clear exists to fix).
-     * 2. **Room wipe — every wallet on THIS network** (INCLUDING
-     *    `shielded_sync_states`, the per-subwallet watermark; leaving any
-     *    would let [bind]'s `restore_for_wallet` re-seed a caught-up
-     *    watermark and re-freeze the tree) in one transaction, and zero the
-     *    published counters. Scoped to the active network's wallets
-     *    (`walletDao().getByNetwork`), NOT global: [clearShieldedStorage]
-     *    empties only this network's `shielded_tree_<network>.sqlite`, so
-     *    wiping other networks' rows would drop notes/activity/watermarks
-     *    whose Rust trees are still populated → data loss + Room↔Rust
-     *    divergence on the next network switch. Within this network the wipe
-     *    must cover EVERY wallet (not just the loaded/bound fleet — an
-     *    unloaded same-network wallet's surviving watermark would restore a
-     *    position ahead of the now-empty shared tree on re-bind and
-     *    gate-skip every note, the exact Room↔SQLite watermark-divergence
-     *    freeze this Clear exists to fix).
-     * 3. **Re-bind + restart sync** — [clearShieldedStorage] dropped every
-     *    coordinator registration and quiesced the sync loop, so nothing
-     *    would resync until the next app relaunch otherwise. Re-run [bind]
-     *    for the mirror wallet (re-registers the viewing keys on the
-     *    now-empty coordinator, its `restore_for_wallet` finding no
-     *    watermark → starts at index 0), then engine-bind every OTHER
-     *    loaded wallet with the accounts Rust holds for it
-     *    ([PlatformWalletManager.shieldedOrdinaryAccounts]: the reset drops
-     *    a wallet's registration, not its keys), so each comes back with
-     *    the accounts it had and not with a default. A mirror-bind failure
-     *    does NOT skip the others ([bind] swallows its errors; the fleet
-     *    pass runs regardless, the iOS best-effort lesson). Then restart
-     *    the background loop, so the button alone triggers an in-session
-     *    cold rebuild 0→N for the whole fleet. Swift's Clear registers
-     *    nothing again; its next Sync Now does.
-     *
-     * Fail-closed: if the Rust reset throws, the exception propagates and the
-     * Room rows are left intact — the FFI's contract is that the host must
-     * not drop its persistence while the shared tree may still be populated.
-     * That includes a Clear refused because a shielded operation is in flight
-     * ([DashSdkError.PlatformWallet.ShieldedOperationInProgress], from Rust,
-     * or from this service for one of its own binds): nothing was reset,
-     * wiped or bound again, and the caller offers the Clear again once the
-     * operation has finished.
-     * No-op when unbound.
-     */
-    suspend fun clearLocalState(db: DashDatabase = database) {
-        // The binding this Clear is for: its turn and its credentials, read
-        // together. A bind or unbind that begins later makes the turn stale,
-        // which is how the steps below know the service's mirror has moved
-        // on (to another wallet or another manager) and must not be touched.
-        val binding = bindingTurns.read {
-            ClearedBinding(boundWalletId, manager, boundDbPath, _boundAccounts.value)
-        }
-        val startTurn = binding.first
-        val walletId = binding.second.walletId ?: return
-        val mgr = binding.second.manager
-        val dbPath = binding.second.dbPath
-
-        // A bound service must have a manager (both are set together in
-        // bind, cleared together in unbind). If it doesn't, the Rust-side
-        // reset can't run — fail LOUDLY rather than silently wiping only
-        // Room and leaving the on-disk tree at its full size (which would
-        // re-freeze the tree on the next cold resync).
-        if (mgr == null) {
-            error("Shielded clear: bound wallet has no manager — cannot reset the Rust store")
-        }
-
-        // Rust-side reset FIRST (empties the on-disk commitment tree +
-        // watermarks, durably). This THROWS on failure (native FFI error →
-        // DashSDKException), and we deliberately do NOT catch it: the Room
-        // wipe below must not run unless the tree was truly reset, else the
-        // host drops its rows while the shared tree stays populated and the
-        // next resync gate-skips every position. Fail-closed by propagation.
-        //
-        // The reset and the Room wipe run as one ledger lifecycle step: no
-        // bind can restore the still-present rows into the emptied store in
-        // between (see [withLedgerLifecycle]). A bind in flight refuses the
-        // Clear here, as Rust refuses it for every other shielded operation
-        // (see [withLedgerLifecycleForClear]); nothing was reset or wiped.
-        val walletIdHex = walletId.joinToString("") { "%02x".format(it) }
-        android.util.Log.i(TAG, "Shielded clear: resetting Rust store for $walletIdHex")
-        withLedgerLifecycleForClear {
-            // Once the reset has started, the wipe must follow even if the
-            // caller (a screen that was left) is cancelled: a reset whose
-            // wipe never ran would let the next bind restore the old
-            // watermark into the emptied tree.
-            withContext(NonCancellable) { resetAndWipe(mgr, db) }
-        }
-
-        // The counters belong to the binding that was cleared. If a later
-        // bind took over meanwhile, they are that binding's now.
-        bindingTurns.finish(startTurn) {
-            _state.update { it.copy(totalScanned = 0, totalNewNotes = 0) }
-        }
-
-        // Re-bind + restart so the cold rebuild runs now, not just after a
-        // relaunch. bind() re-runs configureShielded (idempotent same-path)
-        // + bindShielded (re-registers on the now-empty coordinator; its
-        // restore_for_wallet finds no watermark → starts at index 0).
-        //
-        // The reset dropped every registration on `mgr`, so the binding the
-        // service has NOW is the one to bind again, with its own wallet and
-        // accounts: the one this Clear started with, or one made on the same
-        // manager while the Clear was suspended. Each attempt reads the
-        // binding with its turn and starts only if that turn is still the
-        // latest, under the lock that starts the bind, so a bind that slips
-        // in between is never overwritten with what was read before it; the
-        // next attempt reads that newer binding instead. If the service
-        // follows another manager (another network) or was unbound, the
-        // mirror is left alone.
-        if (dbPath == null) {
-            android.util.Log.w(TAG, "Shielded clear: no dbPath retained; skipping re-bind (will resync on relaunch)")
-            return
-        }
-        for (attempt in 0 until CLEAR_REBIND_ATTEMPTS) {
-            val (readTurn, current) = bindingTurns.read {
-                ClearedBinding(boundWalletId, manager, boundDbPath, _boundAccounts.value)
-            }
-            val currentWallet = current.walletId
-            if (current.manager !== mgr || currentWallet == null) break
-            val rebound = bindTurn(
-                mgr,
-                currentWallet,
-                current.dbPath ?: dbPath,
-                current.accounts.ifEmpty { listOf(0) },
-            ) { bindingTurns.isLatest(readTurn) }
-            if (rebound != null) break
-        }
-
-        // Fleet recovery: clearShieldedStorage dropped EVERY wallet's
-        // coordinator registration, and a mirror bind restores only one.
-        // Re-register every other loaded wallet so the next pass scans the
-        // whole fleet (SH-14/15/16 survive an SH-12 run without a
-        // relaunch), and restart the sync loop the reset stopped. This does
-        // not depend on who bound the mirror: a bind that overtook the
-        // re-bind above registers one wallet and restarts nothing, so the
-        // rest is still this Clear's to do. An engine bind writes nothing
-        // to the service. Skipped only when the service left this manager.
-        //
-        // Each wallet is registered with the accounts Rust holds for it,
-        // which outlive the reset, and with the default only when Rust
-        // holds none (a wallet never bound). Rust is asked inside the step
-        // that binds, so a bind of this service that went through since
-        // the reset (a wallet that became the mirror meanwhile, with its
-        // own accounts) is read back and registered with the same accounts
-        // again, not replaced. A bind made directly on the manager in that
-        // gap is outside this service's lock and can still be replaced by
-        // the accounts read just before it.
-        if (!registerOtherWalletsAgain(mgr, dbPath)) {
-            android.util.Log.i(TAG, "Shielded clear: the service left this manager; no fleet recovery")
-            return
-        }
-        val stillOnManager = bindingTurns.read { manager === mgr }.second
-        val notRunning = runCatching { !mgr.isShieldedSyncRunning() }.getOrDefault(false)
-        if (isAvailable && notRunning && stillOnManager) {
-            runCatching { mgr.startShieldedSync() }.onFailure {
-                android.util.Log.w(TAG, "restart shielded sync after clear failed: ${it.message}", it)
-            }
-        }
-    }
-
-    /**
-     * [clearLocalState]'s fleet pass: register again, on [mgr]'s
-     * coordinator, every loaded wallet other than the mirror, each with the
-     * accounts Rust holds for it. Its own function so that the on-device
-     * test can run it after a reset without the sync restart that follows
-     * it in a Clear.
-     *
-     * @return false when the service has left [mgr] (an unbind, another
-     *   network) and nothing was registered.
-     */
-    internal suspend fun registerOtherWalletsAgain(
-        mgr: PlatformWalletManager,
-        dbPath: String,
-    ): Boolean {
-        val mirrorNow = bindingTurns.read { boundWalletId.takeIf { manager === mgr } }.second
-        if (bindingTurns.read { manager !== mgr }.second) return false
-        engineBindOtherWallets(
-            allWalletIds = mgr.wallets.value.keys,
-            mirrorWalletId = mirrorNow?.joinToString("") { "%02x".format(it) }.orEmpty(),
-        ) { otherKey ->
-            // Checked before each wallet: once the service has left this
-            // manager (an unbind, another network), the rest of its fleet
-            // is no longer this Clear's to register.
-            if (bindingTurns.read { manager === mgr }.second) {
-                mgr.wallets.value[otherKey]?.let { other ->
-                    engineBind(mgr, other.walletId, dbPath) {
-                        mgr.shieldedOrdinaryAccounts(other.walletId)
-                            .ifEmpty { NEVER_BOUND_ACCOUNTS }
-                    }
-                }
-            }
-        }
-        return true
-    }
-
-    /**
-     * The two halves of a Clear that must not be separated: the Rust reset,
-     * then the Room wipe. Called inside [withLedgerLifecycle].
-     */
-    private suspend fun resetAndWipe(mgr: PlatformWalletManager, db: DashDatabase) {
-        mgr.clearShieldedStorage()
-        android.util.Log.i(TAG, "Shielded clear: Rust store reset OK; wiping Room rows")
-        // From here the Room wipe is owed. If it fails now, no bind restores
-        // anything until it has gone through (see [PendingHostWipe]).
-        pendingHostWipe.owe { wipeNetworkRows(mgr, db) }
-        pendingHostWipe.commit()
-    }
-
-    /** Delete the shielded Room rows of every wallet on [mgr]'s network. */
-    private suspend fun wipeNetworkRows(mgr: PlatformWalletManager, db: DashDatabase) {
-
-        // Wipe every wallet on THIS network, but NOT other networks'. `mgr`
-        // is network-scoped and its shielded tree
-        // (`shielded_tree_<network>.sqlite`) is per-network, so the Rust
-        // reset above emptied only the ACTIVE network's SHARED tree. A
-        // global deleteAll* would drop other networks' notes/activity/
-        // watermarks while their Rust trees stay populated → Room/Rust
-        // divergence + data loss on the next network switch. Scope to the
-        // network via `walletDao().getByNetwork` — NOT `mgr.wallets`, which
-        // only holds the successfully-loaded fleet: a same-network wallet
-        // that failed restore still has Room rows, and a surviving watermark
-        // would restore a position ahead of the now-empty tree on re-bind
-        // and gate-skip every note (see doc, step 2).
-        val networkWalletIds = db.walletDao()
-            .getByNetwork(mgr.network.ffiValue)
-            .map { it.walletId }
-        db.withTransaction {
-            for (wid in networkWalletIds) {
-                db.shieldedDao().deleteActivityByWallet(wid)
-                db.shieldedDao().deleteOutgoingNotesByWallet(wid)
-                db.shieldedDao().deleteNotesByWallet(wid)
-                db.shieldedDao().deleteSyncStatesByWallet(wid)
-            }
+        bindingTurns.begin { _ ->
+            eventJob?.cancel()
+            eventJob = null
+            pollJob?.cancel()
+            pollJob = null
+            _boundAccounts.value = emptyList()
+            // Not an empty flow: a collector that follows this to its next
+            // inner flow must receive "not known", or it keeps showing the
+            // balance of the wallet that was unbound.
+            _shieldedBalance.value = flowOf(null)
+            balanceUpdates.value = flowOf(emptyMap())
+            _state.value = ShieldedSyncState()
+            _isBound.value = false
+            _canResume.value = false
         }
     }
 
@@ -869,60 +480,8 @@ class ShieldedService(private val database: DashDatabase) {
     private companion object {
         const val TAG = "ShieldedService"
         const val POLL_INTERVAL_MS = 1_000L
-
-        /** Times a Clear re-reads the binding when a bind slips in before its re-bind. */
-        const val CLEAR_REBIND_ATTEMPTS = 3
-
-        /** `ErrorShieldedOperationInProgress`, the code Rust gives this refusal. */
-        const val SHIELDED_OPERATION_IN_PROGRESS_CODE = 84
-
-        /**
-         * The accounts a Clear registers a wallet with when Rust holds none
-         * for it, because it was never bound: [bindEngine]'s default.
-         */
-        val NEVER_BOUND_ACCOUNTS = listOf(0)
     }
 }
-
-/**
- * A host persistence wipe that a Clear owes after its Rust reset went
- * through. Until the wipe commits, the stored notes and watermarks describe a
- * tree that no longer exists, and restoring them would make the next scan
- * skip what the tree has lost. So every step that restores from the store
- * commits the owed wipe first and fails if it cannot.
- *
- * Kept in memory: a wipe still owed when the process dies is not remembered
- * across the restart.
- */
-internal class PendingHostWipe {
-    private var owed: (suspend () -> Unit)? = null
-
-    /** Whether a wipe is owed. */
-    val isOwed: Boolean get() = owed != null
-
-    /** Record [wipe] as owed, replacing an earlier one. */
-    fun owe(wipe: suspend () -> Unit) {
-        owed = wipe
-    }
-
-    /**
-     * Run the owed wipe, if any, and forget it once it has succeeded. A
-     * failure leaves it owed and is thrown to the caller.
-     */
-    suspend fun commit() {
-        val wipe = owed ?: return
-        wipe()
-        owed = null
-    }
-}
-
-/** What [ShieldedService.clearLocalState] reads of the binding it clears. */
-private class ClearedBinding(
-    val walletId: ByteArray?,
-    val manager: PlatformWalletManager?,
-    val dbPath: String?,
-    val accounts: List<Int>,
-)
 
 /**
  * Orders the binds and unbinds of one [ShieldedService]. Each takes a turn.
@@ -951,33 +510,8 @@ internal class BindingTurns {
         turn
     }
 
-    /**
-     * [begin], but only if [allowed] holds. [allowed] is read under the same
-     * lock, so no other turn can begin between the check and this one; when
-     * it is false no turn is taken and null is returned.
-     */
-    fun beginIf(
-        allowed: () -> Boolean,
-        install: (stillThisTurn: () -> Boolean) -> Unit,
-    ): Long? = synchronized(this) {
-        if (!allowed()) {
-            null
-        } else {
-            val turn = latest + 1
-            latest = turn
-            install { latest == turn }
-            turn
-        }
-    }
-
     /** Whether no turn began after [turn]. */
     fun isLatest(turn: Long): Boolean = synchronized(this) { turn == latest }
-
-    /**
-     * The latest turn together with what [read] returns, read in one step so
-     * the value is the one that turn installed.
-     */
-    fun <T> read(read: () -> T): Pair<Long, T> = synchronized(this) { latest to read() }
 
     /**
      * Run [finish] if [turn] is still the latest, and say whether it was and

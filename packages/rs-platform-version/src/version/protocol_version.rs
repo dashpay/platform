@@ -10,13 +10,13 @@ use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
 #[cfg(feature = "mock-versions")]
-use crate::version::mocks::v5_test::TEST_PLATFORM_V5;
-#[cfg(feature = "mock-versions")]
 use crate::version::mocks::v6_test::TEST_PLATFORM_V6;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v7_test::TEST_PLATFORM_V7;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v8_test::TEST_PLATFORM_V8;
+#[cfg(feature = "mock-versions")]
+use crate::version::mocks::v9_test::TEST_PLATFORM_V9;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::system_data_contract_versions::SystemDataContractVersions;
@@ -87,10 +87,10 @@ const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V2,
     TEST_PLATFORM_V3,
     TEST_PLATFORM_V4,
-    TEST_PLATFORM_V5,
     TEST_PLATFORM_V6,
     TEST_PLATFORM_V7,
     TEST_PLATFORM_V8,
+    TEST_PLATFORM_V9,
 ];
 
 pub const LATEST_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V17;
@@ -177,14 +177,84 @@ impl PlatformVersion {
 mod authorization_split_tests {
     use super::*;
 
+    // Split CheckTx calls processor generation 1 directly for its pre-execution checks.
+    #[test]
+    fn should_pair_check_tx_generation_one_with_processor_generation_one() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            if version.drive_abci.methods.engine.check_tx == 1 {
+                assert_eq!(
+                    version
+                        .drive_abci
+                        .validation_and_processing
+                        .process_state_transition,
+                    1,
+                    "protocol version {}",
+                    version.protocol_version
+                );
+            }
+        }
+    }
+
+    /// Generation 0 of the block loop and of `check_tx` knows no batch of several items: it would
+    /// run one as an ordinary transition, without the undo journal that makes it atomic.
+    #[test]
+    fn should_select_generation_one_of_the_block_loop_and_check_tx_where_batches_execute() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            let methods = &version.drive_abci.methods;
+            let processing = &methods.state_transition_processing;
+            assert!(
+                processing.process_batch.is_none()
+                    || (processing.process_raw_state_transitions == 1
+                        && methods.engine.check_tx == 1),
+                "protocol version {}",
+                version.protocol_version
+            );
+        }
+    }
+
+    /// The processor guard below also requires the asset lock transforms and
+    /// advanced structure generations that consume split authorization.
+    #[test]
+    fn should_require_separate_authorization_for_every_split_version() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            if version
+                .dpp
+                .state_transition_serialization_versions
+                .split_form
+                .is_some()
+            {
+                assert!(
+                    version
+                        .drive_abci
+                        .validation_and_processing
+                        .process_state_transition
+                        >= 1,
+                    "protocol version {}: split processing",
+                    version.protocol_version
+                );
+            }
+        }
+    }
+
     /// Generation 1 of `process_state_transition` hands execution a transition without its
-    /// identity signature, its asset lock signature, the witnesses of its address inputs and the
-    /// proofs of possession of the keys it adds, and only the generations that ask the
-    /// authorization step for them verify them: generation 3 of the identity-signed check,
-    /// generation 1 of the transforms of an identity create, an identity top up and an address
-    /// funding from asset lock, generation 2 of the address witness check, and generation 3 of
-    /// the advanced structure of an identity create and 2 of an identity update and an identity
-    /// create from addresses. A version that selected the processing without them would refuse
+    /// identity signature, its asset lock signature, the witnesses of its address inputs, the
+    /// proofs of possession of the keys it adds and the witness of the shielded bundles it
+    /// carries, and only the generations that ask the authorization step for them
+    /// verify them: generation 3 of the identity-signed check, generation 1 of the transforms of
+    /// an identity create, an identity top up and an address funding from asset lock, generation
+    /// 2 of the address witness check, generation 3 of the advanced structure of an identity
+    /// create and 2 of an identity update and an identity create from addresses, generation 3 of
+    /// the shielded proof check, and generation 3 of the transform of a shield from asset lock
+    /// and 1 of a shield from identity. A version that selected the processing without them would refuse
     /// every such transition, or fail on it, so every version, the test versions included, that
     /// selects the processing selects them too.
     #[test]
@@ -198,6 +268,38 @@ mod authorization_split_tests {
                 continue;
             }
             let state_transitions = &validation.state_transitions;
+            let batch = &state_transitions.batch_state_transition;
+            let ops = &version
+                .drive
+                .methods
+                .state_transitions
+                .convert_to_high_level_operations;
+            for generation in [
+                version
+                    .dpp
+                    .state_transitions
+                    .documents
+                    .documents_batch_transition
+                    .validation
+                    .validate_base_structure,
+                ops.token_mint_to_pool_transition,
+                ops.token_burn_from_pool_transition,
+                batch.basic_structure,
+                batch.state,
+                batch.token_shield_transition_state_validation,
+                batch.token_unshield_transition_state_validation,
+                batch.token_shielded_transfer_transition_state_validation,
+                batch.token_mint_to_pool_transition_state_validation,
+                batch.token_burn_from_pool_transition_state_validation,
+                batch.token_claim_to_pool_transition_state_validation,
+                batch.token_direct_purchase_to_pool_transition_state_validation,
+            ] {
+                assert!(
+                    generation >= 1,
+                    "protocol version {}: batch bundle authorization",
+                    version.protocol_version
+                );
+            }
             assert!(
                 state_transitions
                     .common_validation_methods
@@ -263,6 +365,33 @@ mod authorization_split_tests {
                 assert!(
                     advanced_structure >= Some(generation),
                     "protocol version {}: the {name} advanced structure",
+                    version.protocol_version
+                );
+            }
+            assert!(
+                validation.validate_shielded_proof >= 3,
+                "protocol version {}: the shielded proof check",
+                version.protocol_version
+            );
+            for (name, transform_into_action, generation) in [
+                (
+                    "shield from asset lock",
+                    state_transitions
+                        .shield_from_asset_lock_state_transition
+                        .transform_into_action,
+                    3,
+                ),
+                (
+                    "shield from identity",
+                    state_transitions
+                        .shield_from_identity_state_transition
+                        .transform_into_action,
+                    1,
+                ),
+            ] {
+                assert!(
+                    transform_into_action >= generation,
+                    "protocol version {}: the {name} transform",
                     version.protocol_version
                 );
             }

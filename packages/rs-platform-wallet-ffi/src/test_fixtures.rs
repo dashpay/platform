@@ -1,15 +1,32 @@
 //! Test-only fixtures shared by the crate's unit tests.
 
-use std::ffi::CStr;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{c_void, CStr};
 use std::os::raw::c_char;
 use std::ptr::NonNull;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
+use dash_sdk::query_types::{AddressInfo, AddressInfos};
+use dpp::address_funds::PlatformAddress;
+use dpp::fee::Credits;
+use dpp::identity::v0::IdentityV0;
+use dpp::identity::Identity;
+use dpp::prelude::Identifier;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PersistenceCapabilities;
-use platform_wallet::PlatformWalletManager;
+use platform_wallet::test_support::TEST_PLATFORM_WALLET_MNEMONIC;
+use platform_wallet::wallet::platform_addresses::PlatformAddressWallet;
+use platform_wallet::{seed_for_mnemonic, PlatformWalletManager};
+use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use crate::event_handler::{EventExtensionCallbacks, EventHandlerCallbacks, FFIEventHandler};
+use crate::handle::{Handle, PLATFORM_WALLET_STORAGE};
+use crate::key_exchange_secret_store::{
+    dash_sdk_key_exchange_secret_store_create, KeyExchangeSecretStoreHandle,
+    KeyExchangeSecretStoreVTable, KEY_EXCHANGE_SECRET_STORE_LOCKED,
+};
 use crate::persistence::{FFIPersister, PersistenceCallbacks, PersistenceExtensionCallbacks};
 use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use crate::runtime::runtime;
@@ -43,8 +60,17 @@ pub(crate) fn noop_persister() -> FFIPersister {
 /// `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES` needs, takes every
 /// write and holds no wallet to restore.
 pub(crate) fn p2pqkh_storing_persister() -> FFIPersister {
-    use std::ffi::c_void;
+    p2pqkh_storing_persister_keeping(false)
+}
 
+/// [`p2pqkh_storing_persister`] of a host that also keeps shielded viewing
+/// keys, so a wallet on it can bind its shielded keys.
+#[cfg(feature = "shielded")]
+pub(crate) fn p2pqkh_and_viewing_key_storing_persister() -> FFIPersister {
+    p2pqkh_storing_persister_keeping(true)
+}
+
+fn p2pqkh_storing_persister_keeping(viewing_keys: bool) -> FFIPersister {
     unsafe extern "C" fn begin(_: *mut c_void, _: *const u8) -> i32 {
         0
     }
@@ -103,18 +129,39 @@ pub(crate) fn p2pqkh_storing_persister() -> FFIPersister {
     }
     unsafe extern "C" fn free_addresses(_: *mut c_void, _: *const P2pqkhAddressEntryFFI, _: usize) {
     }
+    #[allow(unused_mut)]
+    let mut callbacks = PersistenceCallbacks {
+        on_changeset_begin_fn: Some(begin),
+        on_changeset_end_fn: Some(end),
+        on_persist_wallet_metadata_fn: Some(wallet_metadata),
+        on_persist_account_registrations_fn: Some(account_registrations),
+        on_load_wallet_list_fn: Some(no_wallets),
+        on_load_wallet_list_free_fn: Some(free_no_wallets),
+        ..Default::default()
+    };
+    #[allow(unused_mut)]
+    let mut capabilities = PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+        .union(PersistenceCapabilities::ATOMIC_CHANGESETS);
+    #[cfg(feature = "shielded")]
+    if viewing_keys {
+        unsafe extern "C" fn persist_viewing_keys(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const crate::shielded_persistence::ShieldedViewingKeyFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        callbacks.on_persist_shielded_viewing_keys_fn = Some(persist_viewing_keys);
+        callbacks.on_load_shielded_viewing_keys_fn = Some(noop_load_viewing_keys);
+        callbacks.on_load_shielded_viewing_keys_free_fn = Some(noop_free_viewing_keys);
+        capabilities = capabilities.union(PersistenceCapabilities::SHIELDED_VIEWING_KEYS);
+    }
+    #[cfg(not(feature = "shielded"))]
+    let _ = viewing_keys;
     FFIPersister::new_with_persistence_capabilities_and_extensions(
-        PersistenceCallbacks {
-            on_changeset_begin_fn: Some(begin),
-            on_changeset_end_fn: Some(end),
-            on_persist_wallet_metadata_fn: Some(wallet_metadata),
-            on_persist_account_registrations_fn: Some(account_registrations),
-            on_load_wallet_list_fn: Some(no_wallets),
-            on_load_wallet_list_free_fn: Some(free_no_wallets),
-            ..Default::default()
-        },
-        PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
-            .union(PersistenceCapabilities::ATOMIC_CHANGESETS),
+        callbacks,
+        capabilities,
         PersistenceExtensionCallbacks {
             persist_p2pqkh_addresses: Some(persist_addresses),
             load_wallet_p2pqkh_addresses: Some(load_addresses),
@@ -216,6 +263,59 @@ pub(crate) fn test_mnemonic_resolver() -> *mut rs_sdk_ffi::MnemonicResolverHandl
     }
 }
 
+/// A key exchange secret store that answers locked to both callbacks, for calls that stop before
+/// they ask it. Free it with `dash_sdk_key_exchange_secret_store_destroy`.
+pub(crate) fn locked_key_exchange_store() -> *mut KeyExchangeSecretStoreHandle {
+    unsafe extern "C" fn read(_: *mut c_void, _: *const u8, _: *mut u8) -> u8 {
+        KEY_EXCHANGE_SECRET_STORE_LOCKED
+    }
+    unsafe extern "C" fn write(_: *mut c_void, _: *const u8, _: *const u8) -> u8 {
+        KEY_EXCHANGE_SECRET_STORE_LOCKED
+    }
+    unsafe {
+        dash_sdk_key_exchange_secret_store_create(KeyExchangeSecretStoreVTable {
+            context: std::ptr::null_mut(),
+            read_wrapping_key: Some(read),
+            write_wrapping_key: Some(write),
+            release: None,
+        })
+    }
+}
+
+/// A wallet of the test resolver's mnemonic on a mock SDK, in the handle storage, holding
+/// the identity `owner`, with no keys, when one is given. The manager keeps the wallet alive.
+pub(crate) fn stored_wallet(
+    owner: Option<[u8; 32]>,
+) -> (PlatformWalletManager<FFIPersister>, Handle) {
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
+    let manager = mock_manager();
+    let wallet = runtime()
+        .block_on(manager.create_wallet_from_seed_bytes(
+            key_wallet::Network::Testnet,
+            &seed,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        ))
+        .expect("a wallet");
+    if let Some(owner) = owner {
+        let identity = Identity::V0(IdentityV0 {
+            id: Identifier::from(owner),
+            public_keys: BTreeMap::new(),
+            balance: 0,
+            revision: 0,
+        });
+        runtime().block_on(async {
+            let mut wm = wallet.wallet_manager().write().await;
+            wm.get_wallet_info_mut(&wallet.wallet_id())
+                .expect("the wallet's info")
+                .identity_manager
+                .add_identity(identity, 0, wallet.wallet_id(), wallet.persister())
+                .expect("the identity");
+        });
+    }
+    (manager, PLATFORM_WALLET_STORAGE.insert(wallet))
+}
+
 /// A mnemonic resolver that reports no mnemonic stored
 /// (`mnemonic_resolver_result::NOT_FOUND`) for every wallet id. Destroy it
 /// with `rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy`.
@@ -288,4 +388,190 @@ pub(crate) unsafe extern "C" fn noop_free_viewing_keys(
     _entries: *const crate::shielded_persistence::ShieldedViewingKeyRestoreFFI,
     _count: usize,
 ) {
+}
+
+/// The message of a failed or explained result.
+pub(crate) fn message(result: &PlatformWalletFFIResult) -> String {
+    assert!(!result.message.is_null(), "the result carries a message");
+    unsafe { CStr::from_ptr(result.message) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A wallet of the test mnemonic over `sdk`, on a host that stores its
+/// `P2pqkh` addresses or on one that does not.
+pub(crate) fn wallet_over(sdk: dash_sdk::Sdk, persister: FFIPersister) -> PlatformAddressWallet {
+    let manager = mock_manager_over(sdk, persister);
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
+    runtime()
+        .block_on(manager.create_wallet_from_seed_bytes(
+            dashcore::Network::Testnet,
+            &seed,
+            key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+            Some(0),
+        ))
+        .expect("create wallet")
+        .platform()
+        .clone()
+}
+
+pub(crate) fn mock_sdk() -> dash_sdk::Sdk {
+    dash_sdk::SdkBuilder::new_mock()
+        .with_network(dashcore::Network::Testnet)
+        .build()
+        .expect("mock sdk")
+}
+
+/// `sdk` answers a request for exactly the addresses in `balances` with
+/// the balance of each.
+pub(crate) fn expect_balances(sdk: &dash_sdk::Sdk, balances: &[(PlatformAddress, Credits)]) {
+    let answer: AddressInfos = balances
+        .iter()
+        .map(|(address, balance)| {
+            let info = AddressInfo {
+                address: *address,
+                nonce: 4,
+                balance: *balance,
+            };
+            (*address, Some(info))
+        })
+        .collect();
+    let mut sdk = sdk.clone();
+    runtime().block_on(async {
+        sdk.mock()
+            .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
+                balances
+                    .iter()
+                    .map(|(address, _)| *address)
+                    .collect::<BTreeSet<_>>(),
+                Some(answer),
+            )
+            .await
+            .expect("the expectation is taken");
+    });
+}
+
+/// A host signer that records what it is asked to sign for and answers every
+/// request with 65 bytes. By default it says it holds no key: a spend whose
+/// inputs the wallet chooses then leaves the `P2pkh` addresses out.
+#[derive(Default)]
+pub(crate) struct HostSigner {
+    holds_keys: bool,
+    offered: Mutex<BTreeSet<Vec<u8>>>,
+    asked: Mutex<Vec<Vec<u8>>>,
+}
+
+impl HostSigner {
+    /// One that says it holds the key of every address.
+    pub(crate) fn holding_every_key() -> Self {
+        Self {
+            holds_keys: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn handle(&self) -> *mut SignerHandle {
+        unsafe extern "C" fn sign(
+            signer: *const c_void,
+            pubkey: *const u8,
+            pubkey_len: usize,
+            _key_type: u8,
+            _data: *const u8,
+            _data_len: usize,
+            completion_ctx: *mut c_void,
+            completion: rs_sdk_ffi::SignCompletionCallback,
+        ) {
+            let asked = std::slice::from_raw_parts(pubkey, pubkey_len).to_vec();
+            (*(signer as *const HostSigner))
+                .asked
+                .lock()
+                .expect("not poisoned")
+                .push(asked);
+            let signature = [7u8; 65];
+            completion(
+                completion_ctx,
+                signature.as_ptr(),
+                signature.len(),
+                0,
+                std::ptr::null(),
+            );
+        }
+        unsafe extern "C" fn can_sign(
+            signer: *const c_void,
+            pubkey: *const u8,
+            pubkey_len: usize,
+            _key_type: u8,
+        ) -> bool {
+            let signer = &*(signer as *const HostSigner);
+            let offered = std::slice::from_raw_parts(pubkey, pubkey_len).to_vec();
+            signer.offered.lock().expect("not poisoned").insert(offered);
+            signer.holds_keys
+        }
+        unsafe {
+            rs_sdk_ffi::dash_sdk_signer_create_with_ctx(
+                self as *const Self as *mut c_void,
+                sign,
+                can_sign,
+                None,
+            )
+        }
+    }
+
+    /// The hashes of the addresses it was asked whether it holds the key of.
+    pub(crate) fn offered(&self) -> BTreeSet<Vec<u8>> {
+        self.offered.lock().expect("not poisoned").clone()
+    }
+
+    pub(crate) fn asked(&self) -> Vec<Vec<u8>> {
+        self.asked.lock().expect("not poisoned").clone()
+    }
+}
+
+/// A resolver that counts its calls and answers with `phrase`, or with
+/// `NOT_FOUND` when there is none.
+pub(crate) struct CountingResolver {
+    asked: AtomicUsize,
+    phrase: Option<&'static str>,
+}
+
+impl CountingResolver {
+    pub(crate) fn new(phrase: Option<&'static str>) -> Self {
+        Self {
+            asked: AtomicUsize::new(0),
+            phrase,
+        }
+    }
+
+    pub(crate) fn handle(&self) -> *mut MnemonicResolverHandle {
+        unsafe extern "C" fn resolve(
+            ctx: *const c_void,
+            _wallet_id_bytes: *const u8,
+            out_buf: *mut c_char,
+            out_capacity: usize,
+            out_len: *mut usize,
+        ) -> i32 {
+            let resolver = &*(ctx as *const CountingResolver);
+            resolver.asked.fetch_add(1, Ordering::SeqCst);
+            let Some(phrase) = resolver.phrase else {
+                return rs_sdk_ffi::mnemonic_resolver_result::NOT_FOUND;
+            };
+            assert!(phrase.len() < out_capacity);
+            std::ptr::copy_nonoverlapping(phrase.as_ptr() as *const c_char, out_buf, phrase.len());
+            *out_buf.add(phrase.len()) = 0;
+            *out_len = phrase.len();
+            rs_sdk_ffi::mnemonic_resolver_result::SUCCESS
+        }
+        unsafe extern "C" fn destroy(_ctx: *mut c_void) {}
+        unsafe {
+            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
+                self as *const Self as *mut c_void,
+                resolve,
+                destroy,
+            )
+        }
+    }
+
+    pub(crate) fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
 }

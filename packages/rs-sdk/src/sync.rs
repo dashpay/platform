@@ -855,6 +855,56 @@ mod test {
         );
     }
 
+    /// A wait that timed out is held against its node only when a node has answered since the
+    /// last attempt without an answer. A client that has lost its network times out on every
+    /// node, and they are only set aside for a few seconds.
+    #[tokio::test]
+    async fn should_only_set_nodes_aside_when_every_wait_times_out() {
+        let mut list = AddressList::new();
+        for port in 1..=4 {
+            list.add(format!("http://127.0.0.1:{port}").parse().expect("address"));
+        }
+        let closure = |_settings: RequestSettings| {
+            let node = list.get_live_address();
+            async move {
+                Err::<rs_dapi_client::ExecutionResponse<()>, _>(match node {
+                    Some(node) => ExecutionError {
+                        possibly_accepted: false,
+                        inner: Error::TimeoutReached(Duration::from_secs(1), "wait".to_string()),
+                        retries: 0,
+                        address: Some(node),
+                    },
+                    None => ExecutionError {
+                        possibly_accepted: false,
+                        inner: Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+                        retries: 0,
+                        address: None,
+                    },
+                })
+            }
+        };
+        let settings = RequestSettings {
+            retries: Some(10),
+            ..RequestSettings::default()
+        };
+
+        retry(&list, settings, closure)
+            .await
+            .expect_err("no node answers in time");
+
+        let bans = list.ban_info();
+        let latest = bans
+            .iter()
+            .filter_map(|info| info.banned_until)
+            .max()
+            .expect("every node was asked");
+        assert_eq!(bans.iter().filter(|info| info.banned).count(), 4);
+        assert!(
+            latest <= chrono::Utc::now() + chrono::Duration::seconds(5),
+            "set aside for seconds, not banned on the ladder: {bans:#?}"
+        );
+    }
+
     /// Test that if we get "no available addresses" on the first call (no previous error),
     /// we still return it as-is (not wrapped).
     #[tokio::test]

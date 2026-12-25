@@ -73,6 +73,20 @@ App hash: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 Emergency Switches: n/a
 ```
 
+## Witness history
+
+After witness activation, Tenderdash 3 can report where the node's continuous
+witness history begins.
+
+- `Witness base` is the lowest height from which the node holds all required
+  witness sidecars through its latest block.
+- `Validated base` is the lowest height from which the node has validated all
+  required witnesses through its latest block.
+
+Each row appears when Tenderdash reports a positive height. With `--format=json`,
+the corresponding fields are `tenderdash.witnessBase` and
+`tenderdash.validatedBase`, with `null` when a height is unavailable.
+
 ## Emergency switches
 
 From protocol version 16 the evonodes can pause or turn off single Platform features by

@@ -9,6 +9,7 @@ mod orchard_address;
 mod platform_address;
 #[cfg(feature = "json-conversion")]
 pub mod serde_helpers;
+mod verify_p2sh_witness;
 mod witness;
 mod witness_verification_operations;
 

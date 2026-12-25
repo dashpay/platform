@@ -66,6 +66,8 @@ class DashDatabaseTest {
         dao.upsertNote(note(5, 0, 700, spent = true))
         dao.upsertNote(note(6, 0, 800, wallet = ByteArray(32) { 2 }))
         assertEquals(300L, dao.observeUnspentNotesByWalletAccount(walletId, 0).first().sumOf { it.value })
+        // Every account of the wallet, still without spent notes or another wallet's.
+        assertEquals(1_700L, dao.observeUnspentNotesByWallet(walletId).first().sumOf { it.value })
     }
 
     @Test
@@ -300,7 +302,7 @@ class DashDatabaseTest {
     }
 
     @Test
-    fun schemaIsAtVersion22WithTheSweepHoldIndexes() = runTest {
+    fun schemaIsAtVersion26WithTheSweepHoldIndexes() = runTest {
         // The sweep-hold columns land in ONE migration (10 → 11), with the
         // two `pending_inputs` indexes the sweep's claimed-row lookup
         // (`spendingTxid`) and the end-of-round collector
@@ -314,10 +316,14 @@ class DashDatabaseTest {
         // 17 → 18 the masternode voting key check columns on `identities`,
         // 18 → 19 the masternode pro_tx_hash column on `identities`,
         // 19 → 20 the shielded recipient column on `asset_locks`,
-        // 20 → 21 the DashPay profile payment address columns, and
+        // 20 → 21 the DashPay profile payment address columns,
         // 21 → 22 the per-key repair record ("left unchecked" and "refused")
-        // on `public_keys`.
-        assertEquals(22, db.openHelper.readableDatabase.version)
+        // on `public_keys`, 22 → 23 the identity recipient column on
+        // `asset_locks`, 23 → 24 the post-quantum Platform address table,
+        // 24 → 25 the per-wallet transaction accounting table with its
+        // backfill marker on `wallets`, and 25 → 26 the `core_addresses` key
+        // of wallet and address.
+        assertEquals(26, db.openHelper.readableDatabase.version)
         val indexes = mutableSetOf<String>()
         db.openHelper.readableDatabase.query("PRAGMA index_list('pending_inputs')").use { c ->
             val nameColumn = c.getColumnIndexOrThrow("name")
@@ -483,5 +489,22 @@ class DashDatabaseTest {
 
         db.walletDao().upsert(WalletEntity(walletId = walletId, networkRaw = 1))
         assertEquals(1L, counts.countWallets().first())
+    }
+
+    @Test
+    fun shouldSetAndClearAnIdentityAliasAndNothingElse() = runTest {
+        val id = ByteArray(32) { 7 }
+        db.identityDao().upsert(
+            IdentityEntity(identityId = id, networkRaw = 1, balance = 50, mainDpnsName = "main"),
+        )
+
+        assertEquals(1, db.identityDao().updateAlias(id, "Savings", 1))
+        val named = db.identityDao().getByIdentityId(id)!!
+        assertEquals("Savings", named.alias)
+        assertEquals(50L, named.balance)
+        assertEquals("main", named.mainDpnsName)
+
+        assertEquals(1, db.identityDao().updateAlias(id, null, 2))
+        assertNull(db.identityDao().getByIdentityId(id)!!.alias)
     }
 }

@@ -193,12 +193,20 @@ impl<C> Platform<C> {
                 Err(e) => return Err(e.into()),
             };
 
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, merged_proof, GroveDBToUse::Current)?;
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                merged_proof,
+                GroveDBToUse::Current,
+                platform_version,
+            )?;
 
             GetDocumentsResponseV1 {
                 result: Some(get_documents_response_v1::Result::Proof(proof)),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
             let outcome = match self.drive.query_chained_documents(
@@ -267,7 +275,11 @@ impl<C> Platform<C> {
                         removed_outer_documents,
                     })),
                 })),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

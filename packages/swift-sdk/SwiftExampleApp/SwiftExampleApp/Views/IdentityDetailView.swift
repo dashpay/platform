@@ -14,23 +14,26 @@ struct IdentityDetailView: View {
     /// alias edit), SwiftUI re-renders this view automatically.
     @Query private var identities: [PersistentIdentity]
 
-    /// Reactively observe the confirmed DPNS labels owned by this
-    /// identity. Filters by the denormalized `identityId` column on
-    /// `PersistentDPNSName` (not the optional relationship traversal
-    /// `identity?.identityId`, which SwiftData's predicate engine
-    /// chokes on for nullable relationships). Newest acquisition first
-    /// — the `acquiredAt` Unix-millis timestamp is `0` when unknown,
-    /// so legacy / un-timestamped rows naturally sort to the bottom.
+    /// Reactively observe the confirmed DPNS labels this identity owns
+    /// on `network`, selected by the SDK's
+    /// `PersistentDPNSName.predicate(identityId:network:)`. Newest
+    /// acquisition first: the `acquiredAt` Unix-millis timestamp is `0`
+    /// when unknown, so legacy / un-timestamped rows naturally sort to
+    /// the bottom.
     @Query private var dpnsNamesRows: [PersistentDPNSName]
 
-    init(identityId: Data) {
+    /// `network` is the app's selected network (`AppState.currentNetwork`),
+    /// threaded in by the parent because the `@Query` above is built here,
+    /// before environment objects can be read. Same pattern as
+    /// `IdentitiesContentView`.
+    init(identityId: Data, network: Network) {
         self.identityId = identityId
         let target = identityId
         _identities = Query(
             filter: #Predicate<PersistentIdentity> { $0.identityId == target }
         )
         _dpnsNamesRows = Query(
-            filter: PersistentDPNSName.predicate(identityId: target),
+            filter: PersistentDPNSName.predicate(identityId: target, network: network),
             sort: [SortDescriptor(\PersistentDPNSName.acquiredAt, order: .reverse)]
         )
     }
@@ -159,6 +162,14 @@ struct IdentityDetailView: View {
                     Text(identity.formattedBalance)
                         .foregroundColor(.blue)
                         .fontWeight(.medium)
+                }
+
+                HStack {
+                    Label("Revision", systemImage: "clock.arrow.circlepath")
+                    Spacer()
+                    Text(String(UInt64(bitPattern: identity.revision)))
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("identityDetail.revision")
                 }
 
                 // Top-up entry point. Hidden for identities whose
@@ -492,6 +503,7 @@ struct IdentityDetailView: View {
             DashPayProfileEditorView(
                 identityId: identity.identityId,
                 walletId: identity.wallet?.walletId,
+                network: identity.network,
                 existing: dashpayProfile,
                 onSaved: { saved in
                     // Adopt the freshly-broadcast profile into the UI
@@ -1195,6 +1207,8 @@ struct DashPayProfileEditorView: View {
     /// current single-wallet UI but will need tightening once the
     /// app supports multiple concurrent wallets.
     let walletId: Data?
+    /// The identity's network, which the profile write signs for.
+    let network: Network
     let existing: DashPayProfile?
     let onSaved: (DashPayProfile) -> Void
 
@@ -1221,11 +1235,13 @@ struct DashPayProfileEditorView: View {
     init(
         identityId: Data,
         walletId: Data?,
+        network: Network,
         existing: DashPayProfile?,
         onSaved: @escaping (DashPayProfile) -> Void
     ) {
         self.identityId = identityId
         self.walletId = walletId
+        self.network = network
         self.existing = existing
         self.onSaved = onSaved
         _paymentAddresses = StateObject(
@@ -1445,7 +1461,7 @@ struct DashPayProfileEditorView: View {
                 // does. Routes the document state-transition signature
                 // through the iOS Keychain so watch-only wallets work
                 // end-to-end.
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                 let saved: DashPayProfile
                 dispatched = true
                 if isCreating {

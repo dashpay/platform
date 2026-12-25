@@ -42,6 +42,15 @@ impl DocumentV0 {
         &self,
         document_type: DocumentTypeRef,
     ) -> Result<Vec<u8>, ProtocolError> {
+        // Only format 3 has a place for `$editorId`, which only a document type with
+        // permissions records (protocol version 16, format 3): this format never meets one
+        if self.editor_id.is_some() {
+            return Err(ProtocolError::NotSupported(
+                "document serialization format 2 has no place for $editorId; serialize such a \
+                 document in format 3"
+                    .to_string(),
+            ));
+        }
         let mut buffer: Vec<u8> = 2u64.encode_var_vec(); //version 2
 
         // $id
@@ -520,6 +529,7 @@ impl DocumentV0 {
             creator_id,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 }

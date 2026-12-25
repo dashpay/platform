@@ -5604,6 +5604,75 @@ mod tests {
         use super::*;
         use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
 
+        use crate::execution::validation::state_transition::processor::v1::tests::state_at;
+        use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+        use dpp::tests::fixtures::instant_asset_lock_proof_transaction_fixture;
+
+        #[tokio::test]
+        async fn should_defer_archive_settlement_for_an_unknown_chain_lock_until_the_block() {
+            let pv = PlatformVersion::latest();
+            let mut rng = StdRng::seed_from_u64(725);
+            let (_, key) = ECDSA_SECP256K1
+                .random_public_and_private_key_data(&mut rng, pv)
+                .unwrap();
+            let tx = instant_asset_lock_proof_transaction_fixture(
+                Some(PrivateKey::from_byte_array(&key, Network::Testnet).unwrap()),
+                Some(1),
+            );
+            let proof = AssetLockProof::Chain(ChainAssetLockProof::new(
+                100,
+                OutPoint::new(tx.txid(), 0).into(),
+            ));
+            let p = create_platform_with_chain_asset_lock_mock(PlatformConfig::default(), tx, 50)
+                .set_genesis_state_with_activation_info(0, 1);
+            fast_forward_to_block(&p, 0, 1, 200, 0, false);
+            let state = state_at(&p, pv.protocol_version);
+            let raw = create_signed_address_funding_from_asset_lock_transition(
+                proof,
+                &key,
+                &TestAddressSigner::new(),
+                BTreeMap::new(),
+                BTreeMap::from([(create_p2pqkh_address(1), None)]),
+                vec![AddressFundsFeeStrategyStep::ReduceOutput(0)],
+            )
+            .await
+            .serialize_to_bytes()
+            .unwrap();
+            let result = p
+                .check_tx(
+                    &raw,
+                    CheckTxLevel::Recheck,
+                    &PlatformRef {
+                        drive: &p.drive,
+                        state: &state,
+                        config: &p.config,
+                        core_rpc: &p.core_rpc,
+                    },
+                    pv,
+                )
+                .unwrap();
+            assert!(result.is_valid());
+            let transaction = p.drive.grove.start_transaction();
+            let block = p
+                .platform
+                .process_raw_state_transitions(
+                    &[raw],
+                    &state,
+                    &BlockInfo {
+                        height: 1,
+                        core_height: 200,
+                        ..Default::default()
+                    },
+                    &transaction,
+                    pv,
+                    true,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(block.invalid_unpaid_count(), 1);
+            assert_eq!(block.credit_mints(), 0);
+        }
+
         #[tokio::test]
         async fn test_chain_asset_lock_proof_basic() {
             // Test with ChainAssetLockProof instead of InstantAssetLockProof
@@ -6464,9 +6533,12 @@ mod tests {
             );
         }
 
+        /// 3 signatures for a 2-of-3 multisig: from protocol version 16 a P2SH witness carries
+        /// exactly the threshold of signatures (`verify_p2sh_witness` 1), since an entry past
+        /// it is never needed and anyone relaying the transition could add one, so the funding
+        /// is refused unpaid.
         #[tokio::test]
-        async fn test_p2sh_more_signatures_than_threshold() {
-            // Provide 3 signatures for a 2-of-3 multisig
+        async fn test_p2sh_more_signatures_than_threshold_refused() {
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
@@ -6532,10 +6604,13 @@ mod tests {
                 )
                 .expect("expected to process state transition");
 
-            // Should succeed - extra signatures are valid
             assert_matches!(
                 processing_result.execution_results().as_slice(),
-                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::SignatureError(
+                        dpp::consensus::signature::SignatureError::InvalidStateTransitionSignatureError(_)
+                    )
+                )]
             );
         }
 
@@ -9434,7 +9509,7 @@ mod tests {
 
             // Fees the engine books into the Pools sum tree at block end.
             let fees = processing_result.aggregated_fees();
-            let fees_to_pools = fees.storage_fee as i128 + fees.processing_fee as i128;
+            let fees_to_pools = fees.total_base_fee() as i128;
 
             let after = platform
                 .drive

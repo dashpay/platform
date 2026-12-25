@@ -125,6 +125,10 @@ impl DocumentV0 {
     /// values. Used by client-side proof verification and private-document
     /// payload decoding so zero-width typed-array elements on protocol-version-14
     /// contracts cannot expand a small byte slice into unbounded memory.
+    ///
+    /// A document stored under a newer version of its contract, with properties
+    /// `document_type` does not know, is refused with
+    /// [`ProtocolError::DocumentHoldsUnknownProperties`].
     pub fn from_bytes_with_budget(
         mut serialized_document: &[u8],
         document_type: DocumentTypeRef,
@@ -188,10 +192,9 @@ impl DocumentV0 {
             3 => DocumentV0::from_bytes_v3_with_budget(
                 serialized_document,
                 document_type,
-                Some(budget),
+                budget,
                 platform_version,
-            )
-            .map_err(ProtocolError::DataContractError),
+            ),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "Document::from_bytes (deserialization)".to_string(),
                 known_versions: vec![0, 1, 2, 3],
@@ -271,14 +274,20 @@ impl DocumentPlatformConversionMethodsV0 for DocumentV0 {
             // will encode all integers as i64.
             return Err(ProtocolError::NotSupported("Serializing with data contract version 0 or data contract config version 0 is not supported outside of feature version 0".to_string()));
         };
-        // Only format 3 has a place for the moderation stamp: an earlier format would drop it
-        // and give back other bytes than the stored document's. (`serialize` never meets one:
-        // only a type keeping fields for its moderators is stamped, which needs config version
-        // 2, whose documents are written in format 3.)
-        if feature_version < 3 && (self.moderated_at.is_some() || self.moderated_by.is_some()) {
+        // Only format 3 has a place for the moderation stamp and for `$editorId`: an earlier
+        // format would drop them and give back other bytes than the stored document's.
+        // (`serialize` never meets one: only a type keeping fields for its moderators is
+        // stamped, which needs config version 2, and only a type with permissions records an
+        // editor, which needs protocol version 16; the documents of both are written in
+        // format 3.)
+        if feature_version < 3
+            && (self.moderated_at.is_some()
+                || self.moderated_by.is_some()
+                || self.editor_id.is_some())
+        {
             return Err(ProtocolError::NotSupported(format!(
                 "document serialization format {feature_version} has no place for \
-                 $moderatedAt or $moderatedBy; serialize a moderated document in format 3"
+                 $moderatedAt, $moderatedBy or $editorId; serialize such a document in format 3"
             )));
         }
         match feature_version {

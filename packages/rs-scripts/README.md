@@ -171,7 +171,7 @@ cargo run -p rs-scripts --bin protocol-16-features -- \
 | Scenario | What it sends |
 |----------|---------------|
 | `status` | Nothing: prints the protocol version and where each emergency switch stands |
-| `add-key --key-type <N>` | An identity update adding one key of key type `N`, with its proof of possession where the type has one. `--purpose`, `--security-level` and `--expires-in-seconds` (a temporary key) choose the rest |
+| `add-key --key-type <N>` | An identity update adding one key of key type `N`, with its proof of possession where the type has one. `--purpose`, `--security-level`, `--expires-in-seconds` (a temporary key) and `--total-budget` (in credits) choose the rest. From protocol version 16 a temporary classical key lasts at most 14 days and needs a budget of at most 10 Dash |
 | `fund-address` | A credit transfer from the identity to new addresses: `--kind p2pqkh` (with `--count` for several in one transition), `--kind p2pqsh` (a set of `--keys` keys with a `--threshold`), or `--kind p2pkh`, a classical address. Signed with the identity's first transfer key, or with `--signing-key-id` |
 | `spend-addresses --from <N,...>` | A transfer from addresses this script made, with the `--witness` form of a `P2pqkh` input: `carry` (the public key), `store` (the public key, with the request to store it) or `stored` (no public key, verified with the stored one). The credits go to a new `P2pqkh` address, or with `--to p2pkh` to a classical address |
 | `emergency-switch --switch <ID> --pro-tx-hash <HEX>` | A masternode's flip of an emergency switch, or with `--withdraw` the withdrawal of its flip. The voting key is read from `MASTERNODE_VOTING_KEY_WIF` |
@@ -192,9 +192,10 @@ done
 protocol-16-features ... add-key --key-type 6 --purpose encryption --security-level medium
 protocol-16-features ... add-key --key-type 10 --security-level medium
 
-# A classical key is refused, a temporary P-384 key is not
+# A classical key is refused, a temporary P-384 key is not, if it has a budget of at most 10 Dash
 protocol-16-features ... --expect-error-code 10541 add-key --key-type 0
-protocol-16-features ... add-key --key-type 10 --expires-in-seconds 3600
+protocol-16-features ... --expect-error-code 10542 add-key --key-type 10 --expires-in-seconds 3600
+protocol-16-features ... add-key --key-type 10 --expires-in-seconds 3600 --total-budget 100000000000
 
 # A transfer key, which every fund-address below signs with
 protocol-16-features ... add-key --key-type 5 --purpose transfer --security-level critical

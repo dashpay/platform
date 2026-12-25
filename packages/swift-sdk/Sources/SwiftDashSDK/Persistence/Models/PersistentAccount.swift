@@ -58,9 +58,19 @@ public final class PersistentAccount {
     public var accountIndex: UInt32
     /// Human-readable account type name.
     public var accountTypeName: String
-    /// Per-account confirmed balance in duffs.
+    /// This wallet's confirmed balance in the account, in duffs. Written by
+    /// the persistence handler from the balances Rust sends after each
+    /// round's changeset callback
+    /// (`on_persist_wallet_changeset_account_balances_fn`), computed by the
+    /// rule the live per-account read (`accountBalances(for:)`) uses. Stays
+    /// 0 for an account that holds none of the wallet's own coins (a
+    /// keys-only account, or a contact's account the wallet only pays), and
+    /// until the first round that carries balances after the account is
+    /// stored.
     public var balanceConfirmed: UInt64
-    /// Per-account unconfirmed balance in duffs.
+    /// This wallet's unconfirmed balance in the account, in duffs. Written
+    /// with `balanceConfirmed`, from the same values. The immature and
+    /// locked parts Rust also sends have no column.
     public var balanceUnconfirmed: UInt64
     /// External address pool: highest used index (-1 = none).
     public var externalHighestUsed: Int32

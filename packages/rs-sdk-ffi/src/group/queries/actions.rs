@@ -13,6 +13,9 @@ use std::ffi::{c_char, c_void, CStr, CString};
 /// * `group_contract_position` - Position of the group in the contract
 /// * `status` - Action status (0=Pending, 1=Completed, 2=Expired)
 /// * `start_at_action_id` - Optional starting action ID (Base58-encoded)
+/// * `start_action_id_included` - Whether the action at `start_at_action_id`
+///   belongs to the page; read only when `start_at_action_id` is non-null
+///   (`false` pages after it)
 /// * `limit` - Maximum number of actions to return; 0 lets Platform use its default
 ///
 /// # Returns
@@ -35,6 +38,7 @@ pub unsafe extern "C" fn dash_sdk_group_get_actions(
     group_contract_position: u16,
     status: u8,
     start_at_action_id: *const c_char,
+    start_action_id_included: bool,
     limit: u16,
 ) -> DashSDKResult {
     match get_group_actions(
@@ -43,6 +47,7 @@ pub unsafe extern "C" fn dash_sdk_group_get_actions(
         group_contract_position,
         status,
         start_at_action_id,
+        start_action_id_included,
         limit,
     ) {
         Ok(Some(json)) => {
@@ -87,6 +92,7 @@ fn get_group_actions(
     group_contract_position: u16,
     status: u8,
     start_at_action_id: *const c_char,
+    start_action_id_included: bool,
     limit: u16,
 ) -> Result<Option<String>, String> {
     // Check for null pointers
@@ -139,7 +145,7 @@ fn get_group_actions(
             let action_id: [u8; 32] = action_id_bytes
                 .try_into()
                 .map_err(|_| "Action ID must be exactly 32 bytes".to_string())?;
-            Some((dash_sdk::platform::Identifier::new(action_id), true))
+            Some((Identifier::new(action_id), start_action_id_included))
         };
 
         let query = GroupActionsQuery {
@@ -198,7 +204,28 @@ fn group_actions_json<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::test_utils::create_mock_sdk_handle;
+    use crate::sdk::SDKWrapper;
+    use crate::test_utils::test_utils::{create_mock_sdk_handle, destroy_mock_sdk_handle};
+    use drive_proof_verifier::types::groups::GroupActions;
+
+    /// A mock SDK handle that answers `query` with `actions`.
+    fn mock_sdk_answering(query: GroupActionsQuery, actions: GroupActions) -> *mut SDKHandle {
+        let mut wrapper = Box::new(SDKWrapper::new_mock());
+        // Registering expectations is async, and the FFI entry point spins up
+        // its own runtime and blocks on it, so this runtime must be gone by the
+        // time it runs.
+        let setup_runtime = tokio::runtime::Runtime::new().expect("create setup runtime");
+        setup_runtime.block_on(async {
+            wrapper
+                .sdk
+                .mock()
+                .expect_fetch_many::<Identifier, GroupAction, _, GroupActions>(query, Some(actions))
+                .await
+                .expect("register the group actions expectation");
+        });
+        drop(setup_runtime);
+        Box::into_raw(wrapper) as *mut SDKHandle
+    }
 
     #[test]
     fn test_get_group_actions_null_handle() {
@@ -209,6 +236,7 @@ mod tests {
                 0,
                 0,
                 std::ptr::null(),
+                true,
                 10,
             );
             assert!(!result.error.is_null());
@@ -219,10 +247,17 @@ mod tests {
     fn test_get_group_actions_null_contract_id() {
         let handle = create_mock_sdk_handle();
         unsafe {
-            let result =
-                dash_sdk_group_get_actions(handle, std::ptr::null(), 0, 0, std::ptr::null(), 10);
+            let result = dash_sdk_group_get_actions(
+                handle,
+                std::ptr::null(),
+                0,
+                0,
+                std::ptr::null(),
+                true,
+                10,
+            );
             assert!(!result.error.is_null());
-            crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
+            destroy_mock_sdk_handle(handle);
         }
     }
 
@@ -280,5 +315,47 @@ mod tests {
         );
         // An explicit null, not a missing key (indexing a missing key yields Null too).
         assert_eq!(parsed[1].get("action"), Some(&serde_json::Value::Null));
+    }
+
+    /// `start_action_id_included` reaches the query: the mock answers only the
+    /// exact request, so a start sent as included would find no answer.
+    #[test]
+    fn should_send_the_start_action_as_excluded_when_asked() {
+        let contract_id = Identifier::new([3; 32]);
+        let start_id = Identifier::new([1; 32]);
+        let next_id = Identifier::new([2; 32]);
+        let query = GroupActionsQuery {
+            contract_id,
+            group_contract_position: 4,
+            status: GroupActionStatus::ActionActive,
+            start_at_action_id: Some((start_id, false)),
+            limit: Some(10),
+        };
+        let actions: GroupActions = [(next_id, None)].into_iter().collect();
+        let handle = mock_sdk_answering(query, actions);
+        let contract_id = CString::new(bs58::encode(contract_id.as_bytes()).into_string()).unwrap();
+        let start_id = CString::new(bs58::encode(start_id.as_bytes()).into_string()).unwrap();
+        unsafe {
+            let result = dash_sdk_group_get_actions(
+                handle,
+                contract_id.as_ptr(),
+                4,
+                0,
+                start_id.as_ptr(),
+                false,
+                10,
+            );
+            assert!(result.error.is_null(), "the call must succeed");
+            assert_eq!(result.data_type, DashSDKResultDataType::String);
+            let json = CString::from_raw(result.data as *mut c_char)
+                .into_string()
+                .expect("utf-8 json");
+            let parsed: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
+            assert_eq!(
+                parsed[0]["id"],
+                bs58::encode(next_id.as_bytes()).into_string()
+            );
+        }
+        destroy_mock_sdk_handle(handle);
     }
 }

@@ -22,7 +22,9 @@ use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 /// - `identity_id`: Base58-encoded identity ID
 ///
 /// # Returns
-/// A JSON string containing the identity's public keys
+/// A JSON object of the identity's public keys keyed by key id. An identity
+/// Platform does not hold gives `{}`: `fetch_many` answers a proof of no keys
+/// with an empty map, and this function passes that answer on unchanged.
 #[no_mangle]
 pub unsafe extern "C" fn dash_sdk_identity_fetch_public_keys(
     sdk_handle: *const SDKHandle,

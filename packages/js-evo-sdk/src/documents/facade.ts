@@ -152,6 +152,10 @@ export class DocumentsFacade {
    * document.revision += 1n;
    * document.properties = { ...document.properties, name: 'New name' };
    * await sdk.documents.replace({ document, identityKey, signer });
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`.
    */
   async replace(options: wasm.DocumentReplaceOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
@@ -159,10 +163,14 @@ export class DocumentsFacade {
   }
 
   /**
-   * Deletes a document and resolves once the proof shows it gone. For an
-   * indexOnly type the proof shows the document's entry gone at the proof's
-   * block, not that this delete removed it: no stronger proof exists for one.
+   * Deletes a document and resolves once the proof shows it gone at the
+   * proof's block. It does not show that this delete removed it: an earlier
+   * delete, or a document that never existed, leaves the same proof.
    * A delete carries no revision: pass the document as fetched.
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`.
    */
   async delete(options: wasm.DocumentDeleteOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
@@ -173,8 +181,10 @@ export class DocumentsFacade {
    * Erases a chunk of the retained revisions of an already deleted document.
    *
    * A document with more retained revisions than one transition may remove
-   * needs several calls. The first must be signed by the document's owner and
-   * commits the document to erasure; any identity may sign the ones after it.
+   * needs several calls. The first must be signed by the document's owner, or
+   * on a document type with `permissions` by an identity a rule grants
+   * `erase`, named as `identityId`, and commits the document to erasure; any
+   * identity may sign the ones after it.
    * Read `history` to see how many revisions are left.
    */
   async erase(options: wasm.DocumentEraseOptions): Promise<void> {
@@ -184,6 +194,13 @@ export class DocumentsFacade {
 
   /**
    * Transfers a document to `options.recipientId` and resolves once Platform confirms it.
+   * Every transfer clears the document's price. A transfer to the document's
+   * current owner keeps the owner, clears the price, increases the revision and
+   * records the transfer in any `$transferredAt*` field the type requires, which
+   * takes a listed document off sale. The document type must be
+   * transferable (`transferable: 1`). Platform refuses the transfer with a
+   * duplicate unique index error if the type has a unique index that includes
+   * `$ownerId` and the document has a value for every property of that index.
    *
    * Pass the document with its `revision` already increased by one: the
    * revision this transfer writes is the stored revision + 1, and the SDK
@@ -195,6 +212,10 @@ export class DocumentsFacade {
    * if (document?.revision === undefined) throw new Error('no stored revision');
    * document.revision += 1n;
    * await sdk.documents.transfer({ document, recipientId, identityKey, signer });
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`; the recipient becomes the owner.
    */
   async transfer(options: wasm.DocumentTransferOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
@@ -202,7 +223,11 @@ export class DocumentsFacade {
   }
 
   /**
-   * Buys a document listed for sale at `options.price` and resolves once Platform confirms it.
+   * Buys a document listed for sale at `options.price` and waits for a verified document state.
+   * On a type with permissions, the buyer must own the document at or after the requested
+   * revision. At that revision it must be unlisted; a later revision may be listed again.
+   * A transfer can leave the same state, so resolution is not a receipt that this purchase
+   * executed or paid `options.price`.
    *
    * Pass the document with its `revision` already increased by one: the
    * revision this purchase writes is the stored revision + 1, and the SDK
@@ -223,7 +248,8 @@ export class DocumentsFacade {
   /**
    * Sets the sale price of a document and resolves once Platform confirms it.
    * A price of 0 does not take the document off sale: it stays listed, and
-   * anyone may buy it for 0 credits.
+   * anyone may buy it for 0 credits. To take it off sale, {@link transfer} it
+   * to its current owner, which clears the price, if its type is transferable.
    *
    * Pass the document with its `revision` already increased by one: the
    * revision this price update writes is the stored revision + 1, and the SDK
@@ -235,6 +261,10 @@ export class DocumentsFacade {
    * if (document?.revision === undefined) throw new Error('no stored revision');
    * document.revision += 1n;
    * await sdk.documents.setPrice({ document, price: 5000000n, identityKey, signer });
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`.
    */
   async setPrice(options: wasm.DocumentSetPriceOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();

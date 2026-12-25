@@ -26,5 +26,7 @@ pub mod record_core_credit_pool_blocks;
 pub mod record_credit_inflow;
 /// Functions related to the per-block record of total credits the daily withdrawal limit reads
 pub mod record_total_credits_history;
+/// Functions related to the removal of what the withdrawal limits no longer read
+pub mod remove_expired_withdrawal_limit_entries;
 /// Functions related to withdrawal transactions
 pub mod transaction;

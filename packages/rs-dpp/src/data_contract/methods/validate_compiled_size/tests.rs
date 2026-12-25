@@ -130,9 +130,12 @@ fn contract_from_dense_definitions(
 fn should_hold_the_definitions_of_a_contract_to_the_size_drive_stores_at() {
     let platform_version = PlatformVersion::latest();
     let max_serialized_size = platform_version.dpp.contract_versions.max_serialized_size;
-    let (contract, wire_size) = contract_from_dense_definitions(12, platform_version);
+    let (contract, wire_size) = contract_from_dense_definitions(20, platform_version);
     assert!(
-        (wire_size as u64) < platform_version.system_limits.max_state_transition_size,
+        (wire_size as u64)
+            < platform_version
+                .system_limits
+                .max_contract_state_transition_size,
         "{wire_size} wire bytes"
     );
     let measured = contract

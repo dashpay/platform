@@ -65,6 +65,10 @@ before each insert.
 
 - **Exact:** verifying the signature (15,000 credits for an ECDSA key, 300,000
   for BLS) and fetching the signing key and the identity's balance (18,000).
+  From protocol version 16 also hashing the batch's signable bytes
+  (`signedBytesHash`): 100 credits and 5,000 for each whole 64-byte block,
+  15,100 for a small document. Only the estimate with the archive fee
+  (`documentCreateCost`) has this part, because it builds the batch.
 - **Estimated:** the work of the writes (seeks, hashing and rewriting the path
   to each new element in its tree and above), for an assumed number of stored
   documents, each with its own values (1,000 by default); and the small reads

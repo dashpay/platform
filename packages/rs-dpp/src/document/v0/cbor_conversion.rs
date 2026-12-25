@@ -72,6 +72,8 @@ pub struct DocumentForCbor {
         skip_serializing_if = "Option::is_none"
     )]
     pub moderated_by: Option<Identifier>,
+    #[serde(rename = "$editorId", default, skip_serializing_if = "Option::is_none")]
+    pub editor_id: Option<Identifier>,
 
     /// The contract-version stamp. Skipped when absent so pre-stamp CBOR
     /// output stays byte-identical; `default` keeps old CBOR readable.
@@ -105,6 +107,7 @@ impl TryFrom<DocumentV0> for DocumentForCbor {
             creator_id,
             moderated_at,
             moderated_by,
+            editor_id,
             contract_version,
         } = value;
         Ok(DocumentForCbor {
@@ -126,6 +129,7 @@ impl TryFrom<DocumentV0> for DocumentForCbor {
             creator_id,
             moderated_at,
             moderated_by,
+            editor_id,
         })
     }
 }
@@ -182,6 +186,9 @@ impl DocumentV0 {
         let moderated_by = document_map
             .remove_optional_identifier(property_names::MODERATED_BY)
             .map_err(ProtocolError::ValueError)?;
+        let editor_id = document_map
+            .remove_optional_identifier(property_names::EDITOR_ID)
+            .map_err(ProtocolError::ValueError)?;
 
         // dev-note: properties is everything other than the id and owner id
         Ok(DocumentV0 {
@@ -202,6 +209,7 @@ impl DocumentV0 {
             creator_id,
             moderated_at,
             moderated_by,
+            editor_id,
         })
     }
 }
@@ -258,7 +266,7 @@ mod tests {
     use crate::data_contract::accessors::v0::DataContractV0Getters;
     use crate::data_contract::document_type::random_document::CreateRandomDocument;
     use crate::document::serialization_traits::DocumentCborMethodsV0;
-    use crate::document::DocumentV0Getters;
+    use crate::document::{Document, DocumentV0Getters};
     use crate::tests::json_document::json_document_to_contract;
     use platform_version::version::PlatformVersion;
 
@@ -286,6 +294,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
     }
 
@@ -324,6 +333,20 @@ mod tests {
             .expect("expected to deserialize from cbor");
         let Document::V0(restored_unstamped) = restored_unstamped;
         assert_eq!(restored_unstamped.contract_version, None);
+    }
+
+    /// `$editorId` round-trips through CBOR as a system field, never among the properties.
+    #[test]
+    fn should_round_trip_the_editor_through_cbor() {
+        let platform_version = PlatformVersion::latest();
+        let mut document = make_document_v0_with_timestamps();
+        document.editor_id = Some(Identifier::new([6; 32]));
+
+        let cbor = document.to_cbor().expect("expected to serialize to cbor");
+        let Document::V0(restored) = Document::from_cbor(&cbor, None, None, platform_version)
+            .expect("expected to deserialize from cbor");
+        assert_eq!(restored.editor_id, document.editor_id);
+        assert!(!restored.properties.contains_key(property_names::EDITOR_ID));
     }
 
     #[test]

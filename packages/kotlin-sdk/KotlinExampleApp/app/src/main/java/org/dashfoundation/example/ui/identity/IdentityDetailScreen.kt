@@ -35,11 +35,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.ContestDetail
@@ -58,6 +55,7 @@ import org.dashfoundation.example.navigation.WithdrawCredits
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.LocalFieldEditor
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
@@ -106,9 +104,11 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
     val identity by remember(idBytes) {
         container.database.identityDao().observeByIdentityId(idBytes)
     }.collectEachAsStateWithLifecycle(initialValue = null)
-    val dpnsNames by container.database.dpnsNameDao()
-        .observeByIdentity(idBytes)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val network by appState.currentNetwork.collectAsStateWithLifecycle()
+    // The names of the selected network only: the database is shared by every network.
+    val dpnsNames by remember(idBytes, network) {
+        container.database.dpnsNameDao().observeByIdentity(idBytes, network.ffiValue)
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val keysBase58 by container.database.publicKeyDao()
         .observeByIdentityId(idBase58)
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -123,15 +123,14 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
     var contestedNamesState by remember { mutableStateOf<ContestedNamesState>(ContestedNamesState.Loading) }
     var contestedNamesRetry by remember { mutableStateOf(0) }
 
-    // Pull the identity's on-chain balance (and revision) and persist it —
-    // port of `IdentityDetailView`'s toolbar refresh button. A credit
-    // transfer credits the *recipient* identity, but nothing on this device
-    // observes that until we re-fetch, so a loaded/received-into identity
-    // otherwise shows a stale balance (e.g. ID-14 A→B). `updateBalance` is a
-    // targeted UPDATE, so isLocal / alias / keys are preserved.
+    // Port of `IdentityDetailView`'s toolbar refresh button (`refreshIdentityRow`). A credit
+    // transfer credits the *recipient* identity, but nothing on this device observes that until
+    // we read it again, so a loaded or received-into identity otherwise shows a stale balance
+    // (e.g. ID-14 A→B).
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
     var refreshError by remember { mutableStateOf<String?>(null) }
+    var aliasEditorOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(manager, identity, idBytes, contestedNamesRetry) {
         val currentManager = manager
@@ -189,18 +188,23 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                     IconButton(
                         onClick = {
                             val activeSdk = sdk ?: return@IconButton
+                            val row = identity ?: return@IconButton
+                            val wallet = row.walletId?.let { manager?.wallet(forWalletId = it) }
+                            val updates = manager?.identityUpdates
                             isRefreshing = true
                             scope.launch {
                                 try {
-                                    val json = activeSdk.identities.fetch(identityIdHex)
-                                    if (json != null) {
-                                        val balance = runCatching {
-                                            Json.parseToJsonElement(json).jsonObject["balance"]
-                                                ?.jsonPrimitive?.longOrNull ?: 0L
-                                        }.getOrDefault(0L)
-                                        container.database.identityDao()
-                                            .updateBalance(idBytes, balance, System.currentTimeMillis())
-                                    }
+                                    refreshIdentityRow(
+                                        identity = row,
+                                        fetchNetworkRaw = activeSdk.network.ffiValue,
+                                        dao = container.database.identityDao(),
+                                        refreshInWallet = if (wallet != null && updates != null) {
+                                            { updates.refreshIdentity(wallet.handle, idBytes) }
+                                        } else {
+                                            null
+                                        },
+                                        fetch = { activeSdk.identities.fetch(identityIdHex) },
+                                    )
                                 } catch (e: Exception) {
                                     // A manual refresh failing (DAPI/network
                                     // outage, or a Room write error) must not
@@ -214,7 +218,7 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                                 }
                             }
                         },
-                        enabled = sdk != null && !isRefreshing,
+                        enabled = sdk != null && identity != null && !isRefreshing,
                         modifier = Modifier.testTag("identityDetail.refresh"),
                     ) {
                         if (isRefreshing) {
@@ -237,6 +241,17 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
         ) {
             FormSection(title = "Identity") {
                 LabeledContent("Name", identity?.mainDpnsName ?: identity?.alias ?: "—")
+                // A row of its own, since Name prefers the main DPNS name
+                // (← IdentityDetailView's Add Alias).
+                identity?.let { current ->
+                    current.alias?.let {
+                        LabeledContent("Alias", it, modifier = Modifier.testTag("identityDetail.alias"))
+                    }
+                    TextButton(
+                        onClick = { aliasEditorOpen = true },
+                        modifier = Modifier.testTag("identityDetail.aliasEdit"),
+                    ) { Text(if (current.alias == null) "Add Alias" else "Edit Alias") }
+                }
                 LabeledContent("Type", identity?.identityType ?: "User")
                 Text(
                     identityIdHex,
@@ -255,6 +270,11 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
 
             FormSection(title = "Balance") {
                 LabeledContent("Credits", "${identity?.balance ?: 0}")
+                LabeledContent(
+                    "Revision",
+                    "${identity?.revision ?: 0}",
+                    modifier = Modifier.testTag("identityDetail.revision"),
+                )
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 ListItem(
                     headlineContent = { Text("Top Up from Core") },
@@ -421,6 +441,29 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                 )
             }
         }
+    }
+
+    if (aliasEditorOpen) {
+        LocalFieldEditor(
+            title = "Alias",
+            prompt = "Kept on this device only",
+            initialValue = identity?.alias ?: "",
+            identifierPrefix = "identityDetail.alias",
+            onDismiss = { aliasEditorOpen = false },
+            onSave = { alias ->
+                aliasEditorOpen = false
+                scope.launch {
+                    try {
+                        container.database.identityDao()
+                            .updateAlias(idBytes, alias, System.currentTimeMillis())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        refreshError = e.message ?: "Failed to save the alias"
+                    }
+                }
+            },
+        )
     }
 
     ErrorAlertDialog(message = refreshError, onDismiss = { refreshError = null })

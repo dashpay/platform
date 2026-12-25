@@ -23,12 +23,14 @@ use dpp::platform_value::{BinaryData, Identifier};
 use dpp::serialization::PlatformSerializable;
 use dpp::shielded::SerializedAction;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 use dpp::state_transition::batch_transition::document_delete_transition::{
     DocumentDeleteTransition, DocumentDeleteTransitionV0,
 };
+use dpp::state_transition::batch_transition::TokenClaimToPoolTransition;
 use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::data_contract_create_transition::{
     DataContractCreateTransition, DataContractCreateTransitionV0, DataContractCreateTransitionV1,
@@ -42,7 +44,9 @@ use dpp::state_transition::identity_credit_transfer_to_addresses_transition::Ide
 use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV1, PrivateDocumentEntriesTarget,
+};
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -50,6 +54,7 @@ use dpp::state_transition::StateTransition;
 use dpp::version::feature_initial_protocol_versions::{
     ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION, CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION,
     PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION,
+    TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION,
 };
 use dpp::version::{PlatformVersion, ProtocolVersion, INITIAL_PROTOCOL_VERSION, LATEST_VERSION};
 use dpp::ProtocolError;
@@ -421,10 +426,12 @@ fn private_create(bucket: Option<u16>) -> StateTransition {
         ),
         Some(bucket) => PrivateDocumentCreateFromShieldedPoolTransition::V1(
             PrivateDocumentCreateFromShieldedPoolTransitionV1 {
-                data_contract_id: Identifier::from([2; 32]),
-                document_type_name: "secret".to_string(),
-                bucket,
-                entries: vec![BinaryData::new(vec![7; 64])],
+                targets: vec![PrivateDocumentEntriesTarget {
+                    data_contract_id: Identifier::from([2; 32]),
+                    document_type_name: "secret".to_string(),
+                    bucket,
+                    entries: vec![BinaryData::new(vec![7; 64])],
+                }],
                 actions: vec![action],
                 value_balance: 1_000,
                 anchor: [8; 32],
@@ -436,7 +443,7 @@ fn private_create(bucket: Option<u16>) -> StateTransition {
     StateTransition::PrivateDocumentCreateFromShieldedPool(transition)
 }
 
-// Version 1 of a private document create, which names a bucket, did not decode in any build
+// Version 1 of a private document create, which names its targets, did not decode in any build
 // before it existed: it decodes from protocol version 16, as a network takes it, and version 0
 // decodes at every version, as it did.
 #[test]
@@ -451,6 +458,23 @@ fn should_decode_a_private_document_create_naming_a_bucket_only_from_its_version
         &private_create(None),
         INITIAL_PROTOCOL_VERSION..=LATEST_VERSION,
     );
+}
+
+#[test]
+fn should_gate_only_the_nested_claim_to_pool_version_that_states_an_amount() {
+    for (amount, start) in [
+        (None, INITIAL_PROTOCOL_VERSION),
+        (Some(1), TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION),
+    ] {
+        let claim = TokenClaimToPoolTransition::new(Default::default(), amount);
+        let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+            transitions: vec![BatchedTransition::Token(TokenTransition::ClaimToPool(
+                claim,
+            ))],
+            ..Default::default()
+        }));
+        assert_decoded_exactly_at("a claim to pool", &batch, start..=LATEST_VERSION);
+    }
 }
 
 // The transitions this build does not hold to their active range decode at every version,

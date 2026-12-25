@@ -1,0 +1,76 @@
+/**
+ * What the native mock resolves with in `__tests__/Coverage.test.tsx`, per
+ * call of the package's `dashpay.ts`, where a screen's fill-in reads the result
+ * (a list, an object). Every call not listed in any `results/*.ts` resolves
+ * `null`.
+ */
+const OWNER = '11'.repeat(32);
+const BOB = '22'.repeat(32);
+const CAROL = '33'.repeat(32);
+
+/** One stored contact request row. */
+export function storedRequest(
+  contactIdentityId: string,
+  isOutgoing: boolean,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    ownerIdentityId: OWNER,
+    contactIdentityId,
+    isOutgoing,
+    senderKeyIndex: 1,
+    recipientKeyIndex: 2,
+    accountReference: 0,
+    coreHeightCreatedAt: 1200000,
+    createdAtMillis: '1765000000000',
+    autoAcceptProof: null,
+    paymentChannelBroken: false,
+    contactAlias: null,
+    contactNote: null,
+    contactHidden: false,
+    contactAccountLabel: null,
+    ...overrides,
+  };
+}
+
+export const RESULTS: Readonly<Record<string, unknown>> = {
+  paymentAddressSupport: { core: true, platform: true, shielded: false },
+  paymentAddressBytes: `8c${'44'.repeat(20)}`,
+  dashPayContactRequests: [
+    storedRequest(BOB, true, { contactAlias: 'Bob' }),
+    storedRequest(BOB, false, { contactAlias: 'Bob', contactAccountLabel: 'Main' }),
+    storedRequest(CAROL, false),
+  ],
+  dashPayIgnoredSenders: [
+    { ownerIdentityId: OWNER, ignoredSenderId: CAROL, ignoredAtMs: '1765000000000' },
+  ],
+  dashPayPayments: [
+    {
+      ownerIdentityId: OWNER,
+      counterpartyIdentityId: BOB,
+      amountDuffs: '150000',
+      direction: 0,
+      status: 1,
+      txid: 'ab'.repeat(32),
+      memo: 'lunch',
+      createdAtMs: '1765000000000',
+    },
+  ],
+  invitationMinimumDuffs: '120000',
+  invitations: [
+    {
+      outPointHex: `${'dc'.repeat(32)}:1`,
+      outPointTxid: 'dc'.repeat(32),
+      outPointVout: 1,
+      walletId: 'aa'.repeat(32),
+      fundingIndex: 0,
+      amountDuffs: '120000',
+      expiryUnix: '1765086400',
+      createdAtSecs: '1765000000',
+      hasInviter: true,
+      status: 0,
+      reclaimInFlight: false,
+    },
+  ],
+  claimInvitation: '55'.repeat(32),
+};

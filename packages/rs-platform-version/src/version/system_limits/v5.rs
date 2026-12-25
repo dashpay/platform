@@ -40,6 +40,7 @@ use crate::version::system_limits::SystemLimits;
 ///   to the composite-key layout in batches of about 500 GroveDB operations
 ///   (`max_history_migration_batch_operations`, `None` before).
 pub const SYSTEM_LIMITS_V5: SystemLimits = SystemLimits {
+    max_transfer_keys_read_for_withdrawal: None,
     max_summed_value_magnitude_without_type_total: Some(1 << 27), // changed: larger summed values need a minimum of 0 and the type's total
     max_summed_value_magnitude_in_64_bit_sums: Some(1 << 27), // changed: a type summing larger values keeps its sums in 128 bits
     max_document_revisions_erased_per_transition: Some(100), // one bounded lifecycle erasure chunk (note 41)
@@ -51,6 +52,7 @@ pub const SYSTEM_LIMITS_V5: SystemLimits = SystemLimits {
     private_document_store_min_chunk_power: Some(4), // changed: and its chunk power is at least 4
     private_document_store_max_chunk_power: Some(11), // changed: and at most 11
     max_private_document_entries_per_transition: Some(16), // changed: a PrivateDocumentCreateFromShieldedPool appends at most 16 entries
+    max_private_document_targets_per_transition: None,
     max_private_document_buckets: None,
     max_private_document_stores_per_contract: None,
     max_history_migration_batch_operations: Some(500), // changed: the protocol version 15 move of retained document histories applies its writes in batches of about this many operations

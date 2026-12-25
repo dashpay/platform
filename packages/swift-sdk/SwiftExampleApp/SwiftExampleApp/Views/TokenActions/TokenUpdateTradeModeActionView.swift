@@ -29,21 +29,13 @@ struct TokenUpdateTradeModeActionView: View {
     @State private var newTradeMode: TokenTradeMode
     @State private var publicNote: String = ""
     @State private var isSubmitting: Bool = false
-    @State private var submitError: AlertMessage?
-    /// Shown after a confirmed update whose contract could not be stored.
-    @State private var refreshNotice: AlertMessage?
+    @State private var formAlert: FormAlert?
     /// Set when an update may have been broadcast and its outcome is unknown: it may
     /// have taken effect, so the form does not offer to send another one.
-    @State private var outcomeUnknown: AlertMessage?
     @State private var submissionMayHaveLanded: Bool = false
     /// Generation counter so a late `MainActor.run` from a previous
     /// `submit()` Task can't write back to a re-entered view instance.
     @State private var submitGeneration: Int = 0
-
-    private struct AlertMessage: Identifiable {
-        let id = UUID()
-        let message: String
-    }
 
     init(token: PersistentToken, identity: PersistentIdentity) {
         self.token = token
@@ -110,27 +102,7 @@ struct TokenUpdateTradeModeActionView: View {
         }
         .navigationTitle("Update Trade Mode")
         .navigationBarTitleDisplayMode(.inline)
-        .alert(item: $submitError) { msg in
-            Alert(
-                title: Text("Update failed"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK"))
-            )
-        }
-        .alert(item: $outcomeUnknown) { msg in
-            Alert(
-                title: Text("Update not confirmed"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK"))
-            )
-        }
-        .alert(item: $refreshNotice) { msg in
-            Alert(
-                title: Text("Trade mode updated"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK")) { dismiss() }
-            )
-        }
+        .formAlert($formAlert) { dismiss() }
     }
 
     // MARK: - Derived state
@@ -144,19 +116,20 @@ struct TokenUpdateTradeModeActionView: View {
 
     private func submit() {
         guard let wallet = managedWallet else {
-            submitError = .init(message: "The wallet that owns this identity isn't loaded.")
+            formAlert = FormAlert(title: "Update failed", message: "The wallet that owns this identity isn't loaded.")
             return
         }
         guard let position = UInt16(exactly: token.position) else {
-            submitError = .init(message: "Invalid token position.")
+            formAlert = FormAlert(title: "Update failed", message: "Invalid token position.")
             return
         }
 
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
+        let network = identity.network
         let contractId = token.contractId
         let change = TokenConfigChange.marketplaceTradeMode(newTradeMode)
         let note = publicNote.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -181,12 +154,15 @@ struct TokenUpdateTradeModeActionView: View {
                     if let reason = ContractDownloader.storeConfigUpdateOutcome(
                         outcome,
                         contractId: contractId,
+                        network: network,
                         modelContext: modelContext
                     ) {
-                        self.refreshNotice = .init(
+                        self.formAlert = FormAlert(
+                            title: "Trade mode updated",
                             message: "The update was confirmed, but the updated contract could not be "
                                 + "saved on this device (\(reason)). It keeps showing the old trade "
-                                + "mode until the contract is refreshed."
+                                + "mode until the contract is refreshed.",
+                            closesForm: true
                         )
                     } else {
                         self.dismiss()
@@ -200,7 +176,8 @@ struct TokenUpdateTradeModeActionView: View {
                     // The update may have been broadcast and taken effect,
                     // so sending another one could pay for it twice.
                     self.submissionMayHaveLanded = true
-                    self.outcomeUnknown = .init(
+                    self.formAlert = FormAlert(
+                        title: "Update not confirmed",
                         message: "The update may have been sent, and its result is not confirmed (\(detail)). "
                             + "It may have taken effect. Refresh the contract and check the token's "
                             + "trade mode before sending another update."
@@ -209,7 +186,7 @@ struct TokenUpdateTradeModeActionView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Update failed", message: error.localizedDescription)
                     self.isSubmitting = false
                 }
             }

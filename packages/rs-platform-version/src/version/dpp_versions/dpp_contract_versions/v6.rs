@@ -66,11 +66,13 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         validate_update: 1,
         schema: 0,
         validate_groups: 0,
+        validate_new_contract_description: 0,
         validate_moderation_config: 0,
         equal_ignoring_time_fields: 0,
         registration_cost: 2, // changed: charges the once-per-identity token distribution surcharge
         validate_schema_patterns: None,
         validate_no_transient_summed_property: None,
+        validate_distinct_index_properties: None,
         validate_gained_requirements: None,
         validate_compiled_size: 0,
     },
@@ -142,6 +144,7 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
             canonical_contested_index_values: Some(0), // new: identifier index values of a contest are written as identifiers
             fill_generated_properties: Some(0), // new: a created or replaced document that leaves out a `generatedFrom` property whose params it supplies gets the property generated on arrival; None before this version leaves the data as sent
             validate_generated_from: Some(0), // new: `validate_generated_from_properties` refuses a document whose `generatedFrom` property is not what its function generates from its params, or is present without them (DocumentPropertyNotGeneratedError, 10424); None before this version returns an empty result
+            authorize_document_action: None,
         },
     },
     token_versions: TokenVersions {

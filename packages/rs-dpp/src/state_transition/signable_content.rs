@@ -1,6 +1,6 @@
 use crate::consensus::ConsensusError;
 use crate::serialization::SignableContent;
-use crate::state_transition::validate_state_transition_size;
+use crate::state_transition::validate_state_transition_bytes_size;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 
@@ -24,8 +24,9 @@ const CONTENT_MAX_VALUE_DEPTH_WITHOUT_A_PROTOCOL_BOUND: usize =
 ///
 /// The content is what the signatures of a transition commit to; `StateTransitionSignable`
 /// is the content of every transition as `Signable::signable_bytes` encodes it. Its bytes are
-/// part of a transition, so bytes longer than the protocol's `max_state_transition_size` are
-/// refused before anything is decoded, with the error a transition of that size gets. Values
+/// part of a transition and start with its kind tag. Before decoding, contract creates and
+/// updates are held to `max_contract_state_transition_size`, all other kinds to
+/// `max_state_transition_size`, with the error a transition of that size gets. Values
 /// nested in the content are bounded as the transition decoder bounds them
 /// (`max_document_value_depth`), and where the protocol version sets no bound, by the default
 /// nesting bound of a value (`platform_value::DEFAULT_MAX_VALUE_DECODE_DEPTH`). The decoding
@@ -68,8 +69,7 @@ fn in_content_bounds<T>(
     decode: impl FnOnce() -> Result<T, ProtocolError>,
     platform_version: &PlatformVersion,
 ) -> Result<T, ProtocolError> {
-    let size_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    validate_state_transition_size(size_bytes, platform_version)
+    validate_state_transition_bytes_size(bytes, platform_version)
         .map_err(|error| ProtocolError::from(ConsensusError::from(error)))?;
     let max_value_depth = platform_version
         .system_limits

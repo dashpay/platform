@@ -161,8 +161,9 @@ struct TokenConfigChangeForm<NewValue: View>: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
+        let network = identity.network
         let contractId = token.contractId
         let itemName = itemName
         let note = publicNote.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -184,6 +185,7 @@ struct TokenConfigChangeForm<NewValue: View>: View {
                     if let reason = ContractDownloader.storeConfigUpdateOutcome(
                         outcome,
                         contractId: contractId,
+                        network: network,
                         modelContext: modelContext
                     ) {
                         self.outcomeAlert = .init(

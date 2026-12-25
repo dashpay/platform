@@ -50,7 +50,8 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V10: DriveAbciMethodVersions = DriveAbciMet
     },
     core_based_updates: DriveAbciCoreBasedUpdatesMethodVersions {
         update_core_info: 0,
-        update_masternode_list: 1, // resolves nested platform ports before storing masternodes
+        update_masternode_list: 1,
+        update_state_masternode_list: 1, // resolves nested platform ports before storing masternodes
         update_quorum_info: 0,
         masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
             get_voter_identity_key: 0,
@@ -65,6 +66,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V10: DriveAbciMethodVersions = DriveAbciMet
             disable_identity_keys: 0,
             update_masternode_identities: 1, // tolerates absent owner identities and reconciles payout-list TRANSFER authority
             update_operator_identity: 0,
+            reconcile_payout_keys: None,
             update_owner_withdrawal_address: 1,
             update_voter_identity: 0,
         },
@@ -96,6 +98,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V10: DriveAbciMethodVersions = DriveAbciMet
     },
     fee_pool_inwards_distribution: DriveAbciFeePoolInwardsDistributionMethodVersions {
         add_distribute_block_fees_into_pools_operations: 1, // changed in v14: document ttl storage fees go to the lifetime storage fee pools
+        add_distribute_archive_fee_to_epochs_operations: None,
         add_distribute_storage_fee_to_epochs_operations: 1, // changed in v14: claws each pending refund back from the epochs it was priced for
     },
     fee_pool_outwards_distribution: DriveAbciFeePoolOutwardsDistributionMethodVersions {
@@ -136,6 +139,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V10: DriveAbciMethodVersions = DriveAbciMet
         evaluate_emergency_switches: None,
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+        process_batch: None,
         execute_event: 1, // changed: deducts what a budgeted signing key spent from its remaining budget, and charges a document batch's gas sponsor instead of its signer
         process_raw_state_transitions: 0,
         // unchanged from V9: v1 since v13 (records the balance effects of paid-INVALID /

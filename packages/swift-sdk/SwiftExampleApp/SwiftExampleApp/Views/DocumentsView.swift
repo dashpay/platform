@@ -240,18 +240,6 @@ struct DocumentDetailView: View {
         .accessibilityIdentifier("documentAction.menu")
     }
 
-    /// The `PersistentDocumentType` backing this document — preferred via
-    /// the persisted relationship, falling back to a contract+name lookup
-    /// (older rows may predate the relationship being linked). Drives the
-    /// `transferable` / `tradeMode` gating.
-    private var documentTypeRow: PersistentDocumentType? {
-        if let linked = document.documentType_relation {
-            return linked
-        }
-        return document.dataContract?.documentTypes?
-            .first { $0.name == document.documentType }
-    }
-
     /// True when the document's owner is an identity this wallet controls
     /// (held locally with a wallet, so a `KeychainSigner` can sign).
     private var ownerIsControlled: Bool {
@@ -276,7 +264,7 @@ struct DocumentDetailView: View {
     /// for-sale state and disables the button if it isn't for sale.
     private var availableActions: [DocumentAction] {
         var actions: [DocumentAction] = []
-        let docType = documentTypeRow
+        let docType = document.documentTypeRow
         // `tradeMode == 1` is DirectPurchase — the only mode that supports
         // listing/buying — matching the marketplace gating in
         // TransitionInputView (`$0.tradeMode == 1`).
@@ -556,10 +544,11 @@ struct ReplaceDocumentView: View {
     /// (`DocumentImmutablePropertyChangedError`, code 40128), and the rejected
     /// transition is still paid for. This surface knows the stored document,
     /// so a settable-once property is listed as still open only while the
-    /// document really has no value for it.
+    /// document really has no value for it. A property frozen under a
+    /// condition is listed with the condition, which only Rust evaluates.
     @ViewBuilder
     private var immutabilitySection: some View {
-        let immutability = document.documentType_relation?.immutability
+        let immutability = document.documentTypeRow?.immutability
             ?? DocumentTypeImmutability.none
         if !immutability.isEmpty {
             let storedNames = Set((document.properties ?? [:]).keys)
@@ -585,12 +574,42 @@ struct ReplaceDocumentView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                 }
+                ForEach(immutability.conditionallyImmutable, id: \.property) { entry in
+                    Label(
+                        "Immutable under a condition: \(entry.summary)",
+                        systemImage: "lock.trianglebadge.exclamationmark"
+                    )
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .accessibilityIdentifier("documentReplace.conditional.\(entry.property)")
+                }
             } header: {
                 Text("Immutable Properties")
             } footer: {
-                Text("Keep the immutable values exactly as seeded. A settable-once property may still be given a value while the document has none.")
+                Text(immutabilityFooter(
+                    hasFrozen: !frozen.isEmpty,
+                    hasSettable: !settableNow.isEmpty,
+                    hasConditional: !immutability.conditionallyImmutable.isEmpty
+                ))
             }
         }
+    }
+
+    /// One sentence per kind of entry the section lists.
+    private func immutabilityFooter(
+        hasFrozen: Bool, hasSettable: Bool, hasConditional: Bool
+    ) -> String {
+        var sentences: [String] = []
+        if hasFrozen {
+            sentences.append("Keep the immutable values exactly as seeded.")
+        }
+        if hasSettable {
+            sentences.append("A settable-once property may still be given a value while the document has none.")
+        }
+        if hasConditional {
+            sentences.append("Platform refuses a replace that changes, adds or removes a property while its condition holds, and still charges for it.")
+        }
+        return sentences.joined(separator: " ")
     }
 
     private var submitSection: some View {
@@ -662,7 +681,7 @@ struct ReplaceDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -792,7 +811,7 @@ struct DeleteDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -1084,7 +1103,7 @@ struct EraseDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         // The erase runs on the owner's network; captured before awaiting it.
         let eraseNetworkRaw = owner.networkRaw
@@ -1269,7 +1288,7 @@ struct TransferDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -1417,7 +1436,7 @@ struct SetDocumentPriceView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -1612,7 +1631,7 @@ struct PurchaseDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: purchaser.network)
         let purchaserId = purchaser.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -2113,11 +2132,11 @@ struct CreateDocumentView: View {
         // Fresh `KeychainSigner` per submit pass, same as
         // `TransferCreditsView` / `RegisterNameView`: the trampoline
         // derives the signing key on demand — no bytes leave Rust.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let network = ownerIdentity.network
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
         let ownerId = ownerIdentity.identityId
         let contractId = docType.contractId
         let typeName = docType.name
-        let network = appState.currentNetwork
         let parentContract = docType.dataContract
 
         Task {
@@ -2214,8 +2233,9 @@ struct CreateDocumentView: View {
             network: network
         )
         // Link to the parent contract so cascading cleanup works and the
-        // contract-scoped document list picks it up.
+        // contract-scoped document list picks it up, and to its type's row.
         document.dataContract = parentContract
+        document.documentType_relation = document.documentTypeRow
         modelContext.insert(document)
         document.linkToLocalIdentityIfNeeded(in: modelContext)
         do {

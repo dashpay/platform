@@ -122,11 +122,15 @@ pub enum AddressWitness {
     /// P2SH witness: signatures + redeem script
     ///
     /// Used for spending from a Pay-to-Script-Hash address (e.g., multisig).
-    /// For a 2-of-3 multisig, signatures would be `[OP_0, sig1, sig2]` and
-    /// redeem_script would be `OP_2 <pub1> <pub2> <pub3> OP_3 OP_CHECKMULTISIG`.
+    /// For a 2-of-3 multisig signed by the first and third keys, signatures would be
+    /// `[sig1, sig3]` and redeem_script would be
+    /// `OP_2 <pub1> <pub2> <pub3> OP_3 OP_CHECKMULTISIG`.
     #[cfg_attr(feature = "serde-conversion", serde(rename = "p2sh"))]
     P2sh {
-        /// The signatures (may include placeholder bytes like OP_0 for CHECKMULTISIG bug)
+        /// The 65-byte compact signatures, in the order of their keys in the script. From
+        /// protocol version 16 exactly the script's threshold of them and nothing else; earlier
+        /// versions skip empty and `[0x00]` placeholder entries and ignore entries past the
+        /// signatures they need
         signatures: Vec<BinaryData>,
         /// The redeem script that hashes to the address
         #[cfg_attr(feature = "serde-conversion", serde(rename = "redeemScript"))]

@@ -1,6 +1,7 @@
 use crate::consensus::basic::contract_moderation::{
     ContractModerationReasonTooLongError, InvalidContractModerationReasonDocumentsError,
 };
+use crate::data_contract::document_type::MAX_DOCUMENT_TYPE_NAME_LENGTH;
 #[cfg(feature = "json-conversion")]
 use crate::serialization::JsonSafeFields;
 use crate::validation::SimpleConsensusValidationResult;
@@ -9,10 +10,6 @@ use platform_value::Identifier;
 use platform_version::version::PlatformVersion;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-
-/// The longest document type name a contract admits, in bytes: the bound the document type
-/// parser enforces on a schema, applied here to a name a reason cites.
-const MAX_DOCUMENT_TYPE_NAME_LENGTH: usize = 64;
 
 /// A document a moderation reason is about, named by its document type and its id.
 #[derive(

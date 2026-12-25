@@ -1,10 +1,11 @@
 //! Resolving a system data contract for the helpers built on one (DPNS, DashPay, moderation
-//! charters).
+//! charters), and any data contract the context provider should hold to verify a proof.
 
 use crate::platform::{DataContract, Fetch, Identifier};
 use crate::{Error, Sdk};
 use dash_context_provider::ContextProvider;
 use dpp::version::ProtocolVersion;
+use rs_dapi_client::RequestSettings;
 use std::sync::Arc;
 
 impl Sdk {
@@ -50,11 +51,25 @@ impl Sdk {
         &self,
         contract_id: Identifier,
     ) -> Result<Option<Arc<DataContract>>, Error> {
+        self.held_or_fetched_data_contract(contract_id, None).await
+    }
+
+    /// The data contract `contract_id`, from the context provider when it holds it, fetched
+    /// and proved under `request_settings` otherwise, and then registered with the provider
+    /// as [`Sdk::fetch_system_data_contract`] registers a system contract, with the same
+    /// limitations. `None` when the network has no such contract.
+    pub(crate) async fn held_or_fetched_data_contract(
+        &self,
+        contract_id: Identifier,
+        request_settings: Option<RequestSettings>,
+    ) -> Result<Option<Arc<DataContract>>, Error> {
         let provider = self.context_provider_arc();
         if let Some(contract) = provider.get_data_contract(&contract_id, self.version())? {
             return Ok(Some(contract));
         }
-        let contract = DataContract::fetch(self, contract_id).await?.map(Arc::new);
+        let (contract, _) =
+            DataContract::fetch_with_metadata(self, contract_id, request_settings).await?;
+        let contract = contract.map(Arc::new);
         // Each `set_context_provider` installs a new `Arc`, so an unchanged pointer means the
         // fetch verified with `provider`.
         if let Some(contract) = &contract {

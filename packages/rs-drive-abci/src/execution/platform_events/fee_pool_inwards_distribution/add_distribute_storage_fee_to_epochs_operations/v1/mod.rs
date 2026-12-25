@@ -35,7 +35,13 @@ fn spread_credits_over_epochs(
                     "overflow indexing the epochs a lifetime storage fee covers",
                 ))?;
         let epoch_credits = if offset == 0 {
-            share + remainder
+            // Checked in place in this shipped generation, which changes no outcome: a share and
+            // the remainder of the same division never add up to more than `credits`.
+            share
+                .checked_add(remainder)
+                .ok_or(ExecutionError::Overflow(
+                    "overflow adding the remainder of a lifetime storage fee",
+                ))?
         } else {
             share
         };

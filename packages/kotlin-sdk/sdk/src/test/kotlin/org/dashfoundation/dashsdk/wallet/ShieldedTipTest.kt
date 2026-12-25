@@ -64,6 +64,18 @@ class ShieldedTipTest {
     }
 
     @Test
+    fun shouldReadATipThatMayHaveBeenPaidWithItsRecipient() {
+        val review = decodeShieldedTipReview(
+            reviewBlob(change = 3, unresolved = 0, previousId, previousAddress),
+        )
+        assertEquals(
+            ShieldedTipRecipientChange.MaybePaid(ShieldedTipRecipient(previousId, previousAddress)),
+            review.change,
+        )
+        assertFalse(review.unresolved)
+    }
+
+    @Test
     fun shouldCarryAPreviousRecipientOnlyWhenTheRecipientChanged() {
         // The C struct zeroes the previous recipient unless the recipient
         // changed; even bytes in that place are not read as one otherwise.
@@ -77,7 +89,7 @@ class ShieldedTipTest {
 
     @Test
     fun shouldReadTheUnresolvedFlagForEveryChange() {
-        for (change in 0..2) {
+        for (change in 0..3) {
             assertTrue(decodeShieldedTipReview(reviewBlob(change, unresolved = 1)).unresolved)
             assertFalse(decodeShieldedTipReview(reviewBlob(change, unresolved = 0)).unresolved)
         }
@@ -85,7 +97,7 @@ class ShieldedTipTest {
 
     @Test
     fun shouldRefuseAReviewItCannotReadExactly() {
-        val unknownChange = reviewBlob(change = 3, unresolved = 0)
+        val unknownChange = reviewBlob(change = 4, unresolved = 0)
         val unknownFlag = reviewBlob(change = 0, unresolved = 2)
         val whole = reviewBlob(change = 0, unresolved = 0)
         val malformed = listOf(

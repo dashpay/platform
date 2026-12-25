@@ -23,6 +23,8 @@ mod validation_schema;
 
 use crate::data_contract::config::moderation::SettledDeletionRule;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
+use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::property::{DocumentProperty, GeneratedFrom};
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
@@ -53,7 +55,7 @@ use validation_schema::StoredValidation;
 pub(crate) use validation_schema::EncodedValidationSchema;
 
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::schema::validation_schema::native_validator_of;
+use crate::data_contract::document_type::schema::validation_schema::native_validator_with_shared_validation;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::validator::{
     LoadedValidationSchema, StatelessJsonSchemaLazyValidator,
@@ -173,6 +175,7 @@ impl DocumentTypeInSerializationFormatV0 {
     pub(super) fn try_from_document_type(
         document_type: DocumentTypeRef,
         contract_definitions: ContractSchemaDefinitions,
+        shared: Option<&mut SharedValidation<'_>>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         let index_builder = platform_version
@@ -195,7 +198,12 @@ impl DocumentTypeInSerializationFormatV0 {
             DocumentTypeRef::V1(v1) => Cow::Owned(v1.clone().into()),
             DocumentTypeRef::V2(v2) => Cow::Borrowed(v2),
         };
-        let validation = stored_validation(&document_type, contract_definitions, platform_version)?;
+        let validation = stored_validation(
+            &document_type,
+            contract_definitions,
+            shared,
+            platform_version,
+        )?;
         let rules = |rules: &BTreeMap<String, _>| {
             rules
                 .iter()
@@ -355,18 +363,26 @@ impl DocumentTypeInSerializationFormatV0 {
     /// `contract_definitions`, compiles to at `platform_version`: the same stored form, what
     /// its documents are checked against included. A build without `validation`, which cannot
     /// compile a type, compares the type this form reads back as with `document_type`.
+    ///
+    /// This form holds no permissions, so it is the stored form of no type declaring some,
+    /// whatever the rest compiles to. Only a parse of protocol version 16 or later gives a type
+    /// permissions, so at every earlier version the comparison is the one it was.
     pub(super) fn is_compiled_from(
         &self,
         document_type: DocumentTypeRef,
         contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<bool, ProtocolError> {
+        if document_type.permissions().is_some() {
+            return Ok(false);
+        }
         #[cfg(feature = "validation")]
         {
             Ok(*self
                 == Self::try_from_document_type(
                     document_type,
                     contract_definitions,
+                    None,
                     platform_version,
                 )?)
         }
@@ -402,6 +418,7 @@ impl DocumentTypeInSerializationFormatV0 {
                 == Self::try_from_document_type(
                     document_type,
                     contract_definitions,
+                    None,
                     platform_version,
                 )?)
         }
@@ -666,11 +683,12 @@ fn stored_generated_from_fields(
 /// What `document_type`'s documents are checked against, to store: what it was read back with
 /// from a stored form, as stored; otherwise what the builder `platform_version` selects makes of
 /// its schema, or of its typed definition where it holds one, the build registration kept when
-/// there is one ([`native_validator_of`]), or none when that version selects no builder.
+/// there is one ([`native_validator_with_shared_validation`]), or none when that version selects no builder.
 #[cfg(feature = "validation")]
 fn stored_validation(
     document_type: &DocumentTypeV2,
     contract_definitions: ContractSchemaDefinitions,
+    shared: Option<&mut SharedValidation<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<StoredValidation, ProtocolError> {
     let validators = &document_type.json_schema_validator;
@@ -704,9 +722,10 @@ fn stored_validation(
         return Ok(StoredValidation::NoBuilder);
     };
     Ok(
-        match native_validator_of(
+        match native_validator_with_shared_validation(
             validators,
             DocumentTypeRef::V2(document_type).declared_in(contract_definitions),
+            shared,
             platform_version,
         )? {
             Ok(validator) => StoredValidation::Built {
@@ -727,6 +746,7 @@ fn stored_validation(
 fn stored_validation(
     _document_type: &DocumentTypeV2,
     _contract_definitions: ContractSchemaDefinitions,
+    _shared: Option<&mut SharedValidation<'_>>,
     _platform_version: &PlatformVersion,
 ) -> Result<StoredValidation, ProtocolError> {
     Err(ProtocolError::NotSupported(

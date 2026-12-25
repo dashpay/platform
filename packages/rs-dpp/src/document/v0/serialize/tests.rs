@@ -1,10 +1,13 @@
 use super::*;
 use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use crate::data_contract::document_type::random_document::CreateRandomDocument;
 use crate::data_contract::document_type::{DocumentPropertyType, DocumentType};
+use crate::document::Document;
+use crate::tests::fixtures::document_permissions::grants;
 use crate::tests::json_document::json_document_to_contract;
 use integer_encoding::VarInt;
 use platform_value::{Identifier, Value};
@@ -570,6 +573,7 @@ fn doc_with_ids() -> DocumentV0 {
         creator_id: None,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     }
 }
 
@@ -1232,6 +1236,132 @@ fn should_refuse_the_moderation_stamp_in_an_older_format() {
     );
 }
 
+/// The grants contract (document permissions, protocol version 16) and its `award` type.
+fn awards() -> DataContract {
+    DataContract::from_value(
+        platform_value::to_value(grants()).expect("the contract converts"),
+        true,
+        PlatformVersion::latest(),
+    )
+    .expect("expected the grants contract to register")
+}
+
+/// `$editorId` has a place in format 3 alone, behind presence bit 2048 after the moderation
+/// stamp, on a document type with permissions: an older format refuses a document carrying it
+/// rather than dropping it, and format 3 adds its 32 bytes and reads it back, alone and beside
+/// the stamp.
+#[test]
+fn should_keep_the_editor_of_a_type_with_permissions_in_format_3_only() {
+    let platform_version = PlatformVersion::latest();
+    let contract = awards();
+    let document_type = contract
+        .document_type_for_name("award")
+        .expect("expected the award type");
+    let Document::V0(mut document) = document_type
+        .random_document(Some(9), platform_version)
+        .expect("expected random document");
+    let unedited = document
+        .serialize_specific_version(document_type, &contract, 3)
+        .expect("format 3 serializes the document");
+    document.editor_id = Some(Identifier::new([6; 32]));
+
+    for (format, written) in [
+        ("0", document.serialize_v0(document_type)),
+        ("1", document.serialize_v1(document_type)),
+        ("2", document.serialize_v2(document_type)),
+        (
+            "1 by version",
+            document.serialize_specific_version(document_type, &contract, 1),
+        ),
+        (
+            "2 by version",
+            document.serialize_specific_version(document_type, &contract, 2),
+        ),
+    ] {
+        let error = written.expect_err("an older format can not hold the editor");
+        assert!(
+            error.to_string().contains("$editorId"),
+            "format {format}: expected the refusal to name the editor, got {error}"
+        );
+    }
+    let edited = document
+        .serialize_specific_version(document_type, &contract, 3)
+        .expect("format 3 holds the editor");
+    assert_eq!(
+        edited.len(),
+        unedited.len() + 32,
+        "the editor adds its 32 bytes and nothing else"
+    );
+    assert_eq!(
+        DocumentV0::from_bytes(&edited, document_type, platform_version)
+            .expect("expected to deserialize the edited document"),
+        document
+    );
+
+    document.moderated_at = Some(1_700_000_000_000);
+    document.moderated_by = Some(Identifier::new([5; 32]));
+    let stamped = document
+        .serialize_specific_version(document_type, &contract, 3)
+        .expect("format 3 holds the stamp and the editor");
+    assert_eq!(
+        DocumentV0::from_bytes(&stamped, document_type, platform_version)
+            .expect("expected to deserialize the stamped, edited document"),
+        document
+    );
+}
+
+/// A document type without permissions, every type before protocol version 16, neither writes
+/// nor reads `$editorId`: at protocol version 15 format 3 refuses to write one, and reads bytes
+/// setting bit 2048 as it read them before the bit had a meaning, the bit unread.
+#[test]
+fn should_neither_write_nor_read_the_editor_on_a_type_without_permissions() {
+    // Protocol version 15, the last shipped, reads the bytes as before
+    let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+    let mut contract = json_document_to_contract(
+        "../rs-drive/tests/supporting_files/contract/dashpay/dashpay-contract.json",
+        false,
+        platform_version,
+    )
+    .expect("expected to load dashpay contract");
+    contract.set_config(
+        DataContractConfig::default_for_version(platform_version).expect("a latest config"),
+    );
+    let document_type = contract
+        .document_type_for_name("contactRequest")
+        .expect("expected contactRequest document type");
+    let Document::V0(mut document) = document_type
+        .random_document(Some(11), platform_version)
+        .expect("expected random document");
+    let plain = document
+        .serialize_specific_version(document_type, &contract, 3)
+        .expect("format 3 serializes the document");
+
+    // The high byte of the presence mask is the first byte the moderator's bit (1024) changes
+    let mut moderated = document.clone();
+    moderated.moderated_by = Some(Identifier::new([5; 32]));
+    let moderated = moderated
+        .serialize_specific_version(document_type, &contract, 3)
+        .expect("format 3 serializes the moderated document");
+    let mask_high = plain
+        .iter()
+        .zip(moderated.iter())
+        .position(|(a, b)| a != b)
+        .expect("the moderator's bit changes the mask");
+    let mut flagged = plain.clone();
+    flagged[mask_high] |= 0x08;
+    assert_eq!(
+        DocumentV0::from_bytes(&flagged, document_type, platform_version)
+            .expect("expected the flagged bytes to read as before"),
+        DocumentV0::from_bytes(&plain, document_type, platform_version)
+            .expect("expected the bytes to read")
+    );
+
+    document.editor_id = Some(Identifier::new([6; 32]));
+    assert!(document
+        .serialize_specific_version(document_type, &contract, 3)
+        .is_err());
+}
+
 #[test]
 fn serialize_v3_missing_plain_required_property_errors() {
     let document_type = kitchen_sink_document_type();
@@ -1541,6 +1671,121 @@ fn stale_document_type_rejects_document_stamped_under_newer_contract() {
             )) if message.contains("trailing bytes")
         ),
         "a stale document type must reject a newer-stamped document, got {result:?}"
+    );
+}
+
+/// The type `a` of [`required_since_document_type`] as it was before an update appended `b`
+/// and `c`.
+fn document_type_before_the_update() -> crate::data_contract::document_type::DocumentType {
+    use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::document_type::DocumentType;
+    use platform_value::platform_value;
+
+    let platform_version = PlatformVersion::latest();
+    let config = DataContractConfig::default_for_version(platform_version)
+        .expect("should create a default config");
+    DocumentType::try_from_schema(
+        Identifier::new([1; 32]),
+        1,
+        config.version(),
+        "test",
+        platform_value!({
+            "type": "object",
+            "properties": {
+                "a": {"type": "string", "position": 0, "maxLength": 60_u32},
+            },
+            "required": ["a"],
+            "additionalProperties": false,
+        }),
+        None,
+        &BTreeMap::new(),
+        &config,
+        false,
+        &mut Vec::new(),
+        platform_version,
+    )
+    .expect("failed to create the document type")
+}
+
+/// A client reading a document with a contract from before an update gets an error of its own
+/// kind for it, naming the contract, so it can tell it from a corrupted document. The stamp
+/// does not matter: a transfer after the update stores the new properties' presence bytes and
+/// keeps the stamp the document had, or its lack of one.
+#[test]
+fn should_tell_a_client_that_its_contract_does_not_know_a_documents_properties() {
+    let platform_version = PlatformVersion::latest();
+    let stale_document_type = document_type_before_the_update();
+    let current_document_type = required_since_document_type();
+    let old_properties = BTreeMap::from([("a".to_string(), Value::Text("alpha".to_string()))]);
+    let mut new_properties = old_properties.clone();
+    new_properties.insert("b".to_string(), Value::Text("beta".to_string()));
+
+    for (stamp, properties) in [
+        (Some(2), new_properties),
+        (Some(1), old_properties.clone()),
+        (None, old_properties),
+    ] {
+        let serialized = stamped_document(stamp, properties, current_document_type.as_ref())
+            .serialize_v3(current_document_type.as_ref())
+            .expect("expected serialization");
+        let error = Document::from_bytes_bounded(
+            &serialized,
+            stale_document_type.as_ref(),
+            platform_version,
+        )
+        .expect_err("a stale document type does not know every property");
+        assert!(
+            matches!(
+                error,
+                ProtocolError::DocumentHoldsUnknownProperties { contract_id }
+                    if contract_id == Identifier::new([1; 32])
+            ),
+            "stamp {stamp:?}: {error:?}"
+        );
+        // The reader consensus runs keeps its error, whose code a node's refusal carries.
+        let error =
+            DocumentV0::from_bytes(&serialized, stale_document_type.as_ref(), platform_version)
+                .expect_err("a stale document type does not know every property");
+        assert!(
+            matches!(
+                &error,
+                ProtocolError::DataContractError(DataContractError::CorruptedSerialization(message))
+                    if *message == format!(
+                        "serialized document has trailing bytes: it was serialized under contract \
+                         version {} with properties this document type does not know; refetch the \
+                         contract",
+                        stamp.unwrap_or_default()
+                    )
+            ),
+            "stamp {stamp:?}: {error:?}"
+        );
+        Document::from_bytes_bounded(
+            &serialized,
+            current_document_type.as_ref(),
+            platform_version,
+        )
+        .expect("the updated contract reads the document");
+    }
+}
+
+/// A document cut short is corrupted, whatever its stamp says: a newer stamp alone does not
+/// make a client blame its own contract.
+#[test]
+fn should_not_blame_the_contract_for_a_document_cut_short() {
+    let document_type = document_type_before_the_update();
+    let properties = BTreeMap::from([("a".to_string(), Value::Text("alpha".to_string()))]);
+    let serialized = stamped_document(Some(2), properties, document_type.as_ref())
+        .serialize_v3(document_type.as_ref())
+        .expect("expected serialization");
+    let error = Document::from_bytes_bounded(
+        &serialized[..serialized.len() - 1],
+        document_type.as_ref(),
+        PlatformVersion::latest(),
+    )
+    .expect_err("the last property is cut short");
+    assert!(
+        matches!(error, ProtocolError::DataContractError(_)),
+        "{error:?}"
     );
 }
 

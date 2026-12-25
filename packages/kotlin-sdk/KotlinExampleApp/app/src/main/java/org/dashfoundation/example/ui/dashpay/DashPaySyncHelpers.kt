@@ -127,6 +127,27 @@ suspend fun syncPrivateContactRequests(
 }
 
 /**
+ * Read the contact requests written through a key exchange (protocol version
+ * 16) for [wallet], which tracks what it finds, so the lists show it from
+ * their stored rows. Returns what the refresh should tell the user, or null.
+ * ← Swift `syncKeyExchangeContactRequests` (`ContactsView.swift`).
+ */
+suspend fun syncKeyExchangeContactRequests(
+    wallet: ManagedPlatformWallet,
+    manager: PlatformWalletManager,
+): String? = try {
+    val result = manager.syncKeyExchangeContactRequests(wallet.walletId)
+    KeyExchangeContactRefreshNotice.notice(
+        secureStoreLocked = result.wrappingKeyUnavailable,
+        unpersistedIdentityCount = result.unpersistedIdentityCount,
+    )
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    KeyExchangeContactRefreshNotice.notice(e)
+}
+
+/**
  * Accept the incoming request from [senderId] to [ourIdentityId], signed by
  * the manager's identity signer. By default ([CollisionAccept.ReplyInKind])
  * with the wallet's one accept, which replies the way the request came:

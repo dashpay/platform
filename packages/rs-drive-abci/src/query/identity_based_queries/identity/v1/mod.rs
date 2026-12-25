@@ -56,7 +56,11 @@ impl<C> Platform<C> {
         Ok(QueryValidationResult::new_with_data(
             GetIdentityResponseV1 {
                 result: Some(result),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             },
         ))
     }

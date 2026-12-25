@@ -67,7 +67,6 @@ mod tests {
     use crate::data_contract::config::v2::DataContractConfigV2;
     use crate::data_contract::config::v3::DataContractConfigV3;
     use platform_value::{platform_value, Value};
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 
     fn member_by_identity() -> Value {
         platform_value!({
@@ -114,7 +113,7 @@ mod tests {
     fn should_accept_an_update_keeping_the_roles() {
         let contract_id = Identifier::new([1u8; 32]);
         let config = with_roles(&["member"]);
-        let result = config.validate_update_v3(&config, contract_id, &TEST_PLATFORM_V5);
+        let result = config.validate_update_v3(&config, contract_id, PlatformVersion::latest());
         assert!(result.is_valid(), "{:?}", result.errors);
     }
 
@@ -143,11 +142,11 @@ mod tests {
             }),
         )]);
         assert_eq!(stored, reordered);
-        let result = stored.validate_update_v3(&reordered, contract_id, &TEST_PLATFORM_V5);
+        let result = stored.validate_update_v3(&reordered, contract_id, PlatformVersion::latest());
         assert!(result.is_valid(), "{:?}", result.errors);
         let changed = with_declared(vec![("member", written(Value::U64(3)))]);
         assert_refused(
-            stored.validate_update_v3(&changed, contract_id, &TEST_PLATFORM_V5),
+            stored.validate_update_v3(&changed, contract_id, PlatformVersion::latest()),
             ROLE_CHANGE,
         );
     }
@@ -183,7 +182,7 @@ mod tests {
             ),
         ] {
             assert_refused(
-                stored.validate_update_v3(&changed, contract_id, &TEST_PLATFORM_V5),
+                stored.validate_update_v3(&changed, contract_id, PlatformVersion::latest()),
                 ROLE_CHANGE,
             );
         }
@@ -207,7 +206,7 @@ mod tests {
             (with_roles(&["member"]), changed),
         ] {
             assert_refused(
-                old.validate_update_v3(&new, contract_id, &TEST_PLATFORM_V5),
+                old.validate_update_v3(&new, contract_id, PlatformVersion::latest()),
                 ROLE_CHANGE,
             );
         }
@@ -221,7 +220,7 @@ mod tests {
         let lowered = DataContractConfig::V2(DataContractConfigV2::default());
         for stored in [with_roles(&["member"]), with_roles(&[])] {
             assert_refused(
-                stored.validate_update_v3(&lowered, contract_id, &TEST_PLATFORM_V5),
+                stored.validate_update_v3(&lowered, contract_id, PlatformVersion::latest()),
                 "can not lower its config from version 3 to version 2",
             );
         }
@@ -235,7 +234,7 @@ mod tests {
         use crate::data_contract::config::v0::DataContractConfigV0;
         use crate::data_contract::config::v1::DataContractConfigV1;
         assert_eq!(
-            TEST_PLATFORM_V5
+            PlatformVersion::latest()
                 .dpp
                 .validation
                 .data_contract
@@ -257,7 +256,7 @@ mod tests {
                 }
                 lowerings += 1;
                 let result = stored
-                    .validate_update(sent, contract_id, &TEST_PLATFORM_V5)
+                    .validate_update(sent, contract_id, PlatformVersion::latest())
                     .expect("the version selects a generation");
                 assert_refused(
                     result,
@@ -280,7 +279,7 @@ mod tests {
         let contract_id = Identifier::new([1u8; 32]);
         let stored = DataContractConfig::V2(DataContractConfigV2::default());
         let sent = DataContractConfig::V1(DataContractConfigV1::default());
-        for protocol_version in [14, 15, 16] {
+        for protocol_version in [14, 15] {
             let platform_version =
                 PlatformVersion::get(protocol_version).expect("a known protocol version");
             assert_eq!(
@@ -302,7 +301,7 @@ mod tests {
             );
         }
         assert_refused(
-            stored.validate_update_v3(&sent, contract_id, &TEST_PLATFORM_V5),
+            stored.validate_update_v3(&sent, contract_id, PlatformVersion::latest()),
             "can not lower its config from version 2 to version 1",
         );
     }
@@ -313,10 +312,15 @@ mod tests {
     fn should_accept_raising_a_v2_config_to_v3_without_roles() {
         let contract_id = Identifier::new([1u8; 32]);
         let stored = DataContractConfig::V2(DataContractConfigV2::default());
-        let result = stored.validate_update_v3(&with_roles(&[]), contract_id, &TEST_PLATFORM_V5);
+        let result =
+            stored.validate_update_v3(&with_roles(&[]), contract_id, PlatformVersion::latest());
         assert!(result.is_valid(), "{:?}", result.errors);
         assert_refused(
-            stored.validate_update_v3(&with_roles(&["member"]), contract_id, &TEST_PLATFORM_V5),
+            stored.validate_update_v3(
+                &with_roles(&["member"]),
+                contract_id,
+                PlatformVersion::latest(),
+            ),
             ROLE_CHANGE,
         );
     }

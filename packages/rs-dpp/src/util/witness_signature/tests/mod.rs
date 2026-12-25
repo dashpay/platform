@@ -2,11 +2,10 @@ mod classical;
 mod post_quantum;
 
 use super::{identity_entry_len, SignatureScheme};
-use crate::identity::KeyType;
+use crate::identity::KeyType::{self, *};
 
 #[test]
 fn should_size_identity_entries_and_full_keys_independently() {
-    use KeyType::*;
     let supported = [
         (ECDSA_SECP256K1, 33, 65, 65),
         (ECDSA_HASH160, 33, 65, 65),

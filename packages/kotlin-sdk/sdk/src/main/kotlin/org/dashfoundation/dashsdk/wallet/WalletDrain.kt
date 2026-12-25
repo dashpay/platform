@@ -22,7 +22,10 @@ data class WalletDrainPreview(
     val poolFeeCredits: Long,
     /** Null when the estimate could not be sized (see [Status.InputLimitMayBeExceeded]). */
     val estimatedL1FeeDuffs: Long?,
-    /** Null when nothing would arrive, or the estimate could not be sized. */
+    /**
+     * Confirm this net amount as `minimumRecipientCredits` alongside the lock minimum.
+     * Null when nothing would arrive or the estimate could not be sized.
+     */
     val estimatedRecipientCredits: Long?,
     val status: Status,
     /**
@@ -145,7 +148,7 @@ class WalletDrainOutcome(
             WalletDrainOutcome(State.Pending, outpoint = null, error = error)
 
         /**
-         * Decode [WalletDrainNative.fundFromWalletDrainV3]'s (or
+         * Decode [WalletDrainNative.fundFromWalletDrainV4]'s (or
          * [WalletDrainNative.statusV2]'s) result. Never throws: whatever
          * cannot be decoded becomes a pending outcome with the reason as
          * its error, keeping any outpoint that was readable.

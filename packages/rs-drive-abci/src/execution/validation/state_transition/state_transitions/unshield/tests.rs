@@ -13,6 +13,7 @@ mod tests {
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::state::state_error::StateError;
     use dpp::consensus::ConsensusError;
+    use dpp::serialization::PlatformSerializable;
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::unshield_transition::v0::UnshieldTransitionV0;
     use dpp::state_transition::unshield_transition::UnshieldTransition;
@@ -37,8 +38,18 @@ mod tests {
     /// what every test in this module uses) so the test fixtures track the per-action / address-write
     /// fee constants and can never go stale relative to the consensus fee gate.
     fn unshield_fee(num_actions: usize) -> u64 {
-        dpp::shielded::compute_shielded_unshield_fee(num_actions, PlatformVersion::latest())
-            .expect("unshield fee computation")
+        let pv = PlatformVersion::latest();
+        let flat = dpp::shielded::compute_shielded_unshield_fee(num_actions, pv).unwrap();
+        let st = create_unshield_transition(
+            create_output_address(),
+            vec![create_dummy_serialized_action(); num_actions],
+            flat,
+            [42; 32],
+            vec![0; 100],
+            [0; 64],
+        );
+        flat + st.serialize_to_bytes().unwrap().len() as u64
+            * pv.fee_version.archive.transaction_credit_per_byte
     }
 
     /// Builds an `UnshieldTransition` state transition.
@@ -777,9 +788,7 @@ mod tests {
             // verification, so this must clear `compute_shielded_unshield_fee(2)` for this test to
             // reach the proof-verification stage it asserts on. Sourced from the canonical fee fn so
             // it tracks the per-action / address-write storage constants and cannot go stale.
-            let unshielding_amount =
-                dpp::shielded::compute_shielded_unshield_fee(2, platform_version)
-                    .expect("unshield fee computation");
+            let unshielding_amount = unshield_fee(2);
 
             let transition = create_unshield_transition(
                 create_output_address(),

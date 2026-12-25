@@ -91,4 +91,16 @@ data class AssetLockEntity(
      * pass the timestamps keep compiling.
      */
     val shieldedRecipientRaw43: ByteArray? = null,
+    /**
+     * The 32-byte id of the identity an unbound identity top-up
+     * (`fundingTypeRaw == 2`) was built or assigned to pay (SQLite
+     * `V026__asset_lock_identity_recipient`), or null for every other lock
+     * and for an unbound lock rebuilt from the chain until the user assigns
+     * one. Written by `onPersistAssetLockIdentityRecipient`, after the row's
+     * upsert in the same round or alone in an assignment round, never
+     * changed afterwards, and kept through later status upserts and on the
+     * terminal row: a resume after a restart pays this identity and refuses
+     * another.
+     */
+    val identityRecipientId: ByteArray? = null,
 )

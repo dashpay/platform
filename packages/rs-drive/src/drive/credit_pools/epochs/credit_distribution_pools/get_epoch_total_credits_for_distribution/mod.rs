@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use grovedb::TransactionArg;
 
@@ -41,9 +42,14 @@ impl Drive {
                 transaction,
                 platform_version,
             ),
+            1 => self.get_epoch_total_credits_for_distribution_v1(
+                epoch_tree,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "get_epoch_total_credits_for_distribution".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

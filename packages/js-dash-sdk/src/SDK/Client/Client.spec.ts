@@ -10,6 +10,7 @@ import 'mocha';
 import { createFakeInstantLock } from '../../utils/createFakeIntantLock';
 
 import { StateTransitionBroadcastError } from '../../errors/StateTransitionBroadcastError';
+import { BatchNotSupportedError } from '../../errors/BatchNotSupportedError';
 import { PlatformProofVerificationUnavailableError } from '../../errors/PlatformProofVerificationUnavailableError';
 
 import { createIdentityFixtureInAccount } from '../../test/fixtures/createIdentityFixtureInAccount';
@@ -714,6 +715,18 @@ describe('Dash - Client', function suite() {
   });
 
   describe('#platform.documents.broadcast', () => {
+    it('should_refuse_a_multi_document_broadcast_with_upgrade_guidance', async () => {
+      for (const documents of [
+        { create: documentsFixture },
+        { replace: [documentsFixture[0]], delete: [documentsFixture[1]] },
+      ]) {
+        await expect(client.platform.documents.broadcast(documents, identityFixture))
+          .to.be.rejectedWith(BatchNotSupportedError, /js-evo-sdk.*BatchBuilder/);
+      }
+      expect(dapiClientMock.platform.broadcastStateTransition).not.to.have.been.called();
+      expect(dapiClientMock.platform.waitForStateTransitionResult).not.to.have.been.called();
+    });
+
     it('should throw TransitionBroadcastError when transport resolves error', async () => {
       const errorResponse = {
         error: {
@@ -728,7 +741,7 @@ describe('Dash - Client', function suite() {
       let error;
       try {
         await client.platform.documents.broadcast({
-          create: documentsFixture,
+          create: [documentsFixture[0]],
         }, identityFixture);
       } catch (e) {
         error = e;
@@ -750,7 +763,7 @@ describe('Dash - Client', function suite() {
       dapiClientMock.platform.waitForStateTransitionResult.resolves({ proof: { }, metadata: { } });
 
       await client.platform.documents.broadcast({
-        create: documentsFixture,
+        create: [documentsFixture[0]],
       }, identityAtSlotOne);
 
       const serializedSt = dapiClientMock.platform.broadcastStateTransition.getCall(0).args[0];
@@ -774,7 +787,7 @@ describe('Dash - Client', function suite() {
       let error;
       try {
         await client.platform.documents.broadcast({
-          create: documentsFixture,
+          create: [documentsFixture[0]],
         }, identityFixture);
       } catch (e) {
         error = e;
@@ -786,7 +799,7 @@ describe('Dash - Client', function suite() {
       expect(dapiClientMock.platform.broadcastStateTransition).to.not.have.been.called();
     });
 
-    it('should broadcast documents', async () => {
+    it('should broadcast one document', async () => {
       const proofResponse = {
         proof: { },
         metadata: { },
@@ -795,7 +808,7 @@ describe('Dash - Client', function suite() {
       dapiClientMock.platform.waitForStateTransitionResult.resolves(proofResponse);
 
       await client.platform.documents.broadcast({
-        create: documentsFixture,
+        create: [documentsFixture[0]],
       }, identityFixture);
 
       const serializedSt = dapiClientMock.platform.broadcastStateTransition.getCall(0).args[0];
@@ -809,8 +822,7 @@ describe('Dash - Client', function suite() {
 
       const documentTransitions = interceptedSt.getTransitions();
 
-      expect(documentTransitions.length).to.be.greaterThan(0);
-      expect(documentTransitions.length).to.be.equal(documentsFixture.length);
+      expect(documentTransitions.length).to.be.equal(1);
     });
   });
 

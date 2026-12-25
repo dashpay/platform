@@ -367,11 +367,13 @@ impl StateTransitionActionTransformer for StateTransition {
                 tx,
             ),
             StateTransition::Unshield(st) => {
-                st.transform_into_action_for_unshield_transition(platform, tx)
+                st.transform_into_action_for_unshield_transition(platform, execution_context, tx)
             }
             StateTransition::IdentityTopUpFromShieldedPool(st) => st
                 .transform_into_action_for_identity_top_up_from_shielded_pool_transition(
-                    platform, tx,
+                    platform,
+                    execution_context,
+                    tx,
                 ),
             StateTransition::TokenShieldedTransferWithShieldedFee(st) => st
                 .transform_into_action_for_token_shielded_transfer_with_shielded_fee_transition(
@@ -402,7 +404,12 @@ impl StateTransitionActionTransformer for StateTransition {
                 )
             }
             StateTransition::ShieldedWithdrawal(st) => st
-                .transform_into_action_for_shielded_withdrawal_transition(platform, block_info, tx)
+                .transform_into_action_for_shielded_withdrawal_transition(
+                    platform,
+                    block_info,
+                    execution_context,
+                    tx,
+                )
                 .and_then(|action_result| {
                     validate_large_withdrawal_total_credits_of(action_result, platform, tx)
                 }),

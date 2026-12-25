@@ -12,7 +12,6 @@ use dpp::identity::KeyType;
 use dpp::prelude::ConsensusValidationResult;
 
 use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
-use dpp::state_transition::signable_bytes_hasher::SignableBytesHasher;
 use dpp::state_transition::StateTransitionEstimatedFeeValidation;
 use dpp::version::PlatformVersion;
 use drive::state_transition_action::address_funds::address_funding_from_asset_lock::AddressFundingFromAssetLockTransitionAction;
@@ -28,7 +27,7 @@ use crate::execution::types::state_transition_execution_context::{
 };
 use crate::execution::validation::state_transition::common::asset_lock::proof::validate::AssetLockProofValidation;
 use crate::execution::validation::state_transition::common::asset_lock::transaction::fetch_asset_lock_transaction_output_sync::fetch_asset_lock_transaction_output_sync;
-use crate::execution::validation::state_transition::authorization::AssetLockSignatureAuthorization;
+use crate::execution::validation::state_transition::authorization::{AssetLockSignatureAuthorization, AssetLockSigningMessage};
 use crate::execution::validation::state_transition::ValidationMode;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
@@ -41,7 +40,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::addres
     fn transform_into_action_v1<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        message: AssetLockSigningMessage,
         inputs_with_remaining_balance: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
         authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
@@ -54,15 +53,13 @@ pub(in crate::execution::validation::state_transition::state_transitions::addres
 impl AddressFundingFromAssetLockStateTransitionTransformIntoActionValidationV1
     for AddressFundingFromAssetLockTransition
 {
-    /// Generation 0, with the asset lock signature verified by `authorization` instead of read
-    /// from the transition. Execution validates the asset lock, reads the key of its output and
-    /// charges for hashing the signable bytes and for verifying the signature, as generation 0
-    /// does; only the verification is the authorization step's, at the point where generation 0
-    /// verified the signature it read. Its refusal is without a fee and carries no action.
+    /// The asset lock signature and replay check share a digest. Legacy hashes
+    /// its signable bytes lazily. Split uses the signed part's digest and charges
+    /// for hashing the entire transaction. A signature refusal carries no action.
     fn transform_into_action_v1<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        message: AssetLockSigningMessage,
         inputs_with_remaining_balance: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
         authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
@@ -72,9 +69,7 @@ impl AddressFundingFromAssetLockStateTransitionTransformIntoActionValidationV1
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
         let required_balance = self.calculate_min_required_fee(platform_version)?;
 
-        let signable_bytes_len = signable_bytes.len();
-
-        let mut signable_bytes_hasher = SignableBytesHasher::Bytes(signable_bytes);
+        let (mut signable_bytes_hasher, hash_fee_len) = message.into_hasher_and_fee_length();
 
         // Validate asset lock proof state
         let asset_lock_proof_validation = if validation_mode != ValidationMode::NoValidation {
@@ -176,7 +171,7 @@ impl AddressFundingFromAssetLockStateTransitionTransformIntoActionValidationV1
 
             // Version 0 of the count, which every shipped protocol version selects, is the
             // `as u16` narrowing this line did itself; version 1 counts lengths past 65,535.
-            let block_count = sha256_block_count(signable_bytes_len, platform_version)?;
+            let block_count = sha256_block_count(hash_fee_len, platform_version)?;
 
             execution_context.add_operation(ValidationOperation::DoubleSha256(block_count));
             execution_context.add_operation(ValidationOperation::SignatureVerification(
@@ -186,6 +181,7 @@ impl AddressFundingFromAssetLockStateTransitionTransformIntoActionValidationV1
             // The signature is the authorization step's to verify: execution has read the
             // key it is checked against and charged for checking it.
             let authorization_result = authorization.authorize_asset_lock_signature(
+                self.into(),
                 signable_bytes_hasher.hash_bytes().as_slice(),
                 public_key_hash,
                 platform_version,

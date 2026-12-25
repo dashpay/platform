@@ -17,6 +17,7 @@ one goes through review like any other change.
 
 | Skill | What it does | Use it when |
 | --- | --- | --- |
+| `dash-qa` | Inspects on-chain QA coverage, claims tests for a build, records verified runs and manages the test catalog. | Finding untested rows, coordinating device passes or recording results on the QA contract. |
 | `emulator-control` | Drives and inspects KotlinExampleApp on a booted Android emulator: taps, typing, screenshots, the view tree, funding, full identity and DashPay flows against testnet. | Reproducing a KotlinExampleApp bug, or checking an SDK change end to end on Android. |
 | `layer-ownership` | Places a change in the right repository, crate and module, following the [coding conventions](coding-conventions.md). Flags business logic in bindings, duplicated validation and implementation details that leak to API clients. | Planning or writing code, and reviewing a pull request for where its code lives. |
 | `pr-description` | Writes the pull request title and description for the current branch from the project's template, opening with the basic explanation. | Opening a pull request. |
@@ -25,6 +26,7 @@ one goes through review like any other change.
 | `qa-fix-loop` | Runs the SwiftExampleApp and KotlinExampleApp test plans on devices against a devnet, testnet or local network, starts one fix thread with its own pull request for every defect, and retests when those pull requests merge, until every row passes. | Running a QA pass on the example apps, or retesting after fixes merged. |
 | `release` | Cuts a Platform release from start to finish: the `yarn release` pull request, the GitHub release, its assets, and the signed dashmate checksums. | Publishing a stable version or a prerelease. |
 | `review-rounds` | Reads a pull request's review history, finds why it needed so many rounds, decides whether the cause is architectural, and says what to change. | A pull request has gone through about four rounds or more, or is stuck in review. |
+| `roadmap` | Queries Dash Platform roadmap releases, gates, blockers, and review slots via `dashpay/roadmap`, and dry-runs pull request linking or Project #3 card updates before applying with confirmation. | Checking roadmap progress or blockers, or linking a pull request and updating epic tracking. |
 | `simulator-control` | Drives and inspects SwiftExampleApp on the booted iOS simulator: taps, typing, screenshots, SwiftData, logs, the accessibility tree. | Reproducing a SwiftExampleApp bug, or checking the app's stored state against what it shows. |
 
 Each skill's own `SKILL.md` is the reference for how it works. This table only

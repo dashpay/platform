@@ -54,34 +54,6 @@ use grovedb::TransactionArg;
 pub type IndexOnlyEntryPathsAndKey = (Vec<Vec<Vec<u8>>>, Vec<u8>);
 
 impl Drive {
-    /// Reconstruct the document an indexOnly delete's entries were written
-    /// from: the carried values plus the owner, with `$createdAt` moved
-    /// from its system key in `data` back to the document's own field
-    /// (where `get_raw_for_document_type` reads it).
-    pub fn index_only_document_from_values(
-        document_id: Identifier,
-        owner_id: Identifier,
-        mut data: std::collections::BTreeMap<String, dpp::platform_value::Value>,
-    ) -> Result<Document, Error> {
-        let created_at = data
-            .remove(dpp::document::property_names::CREATED_AT)
-            .map(|value| value.to_integer::<u64>())
-            .transpose()
-            .map_err(|_| {
-                Error::Drive(DriveError::CorruptedCodeExecution(
-                    "indexOnly values carried a non-integer $createdAt",
-                ))
-            })?;
-        Ok(dpp::document::DocumentV0 {
-            id: document_id,
-            owner_id,
-            properties: data,
-            created_at,
-            ..Default::default()
-        }
-        .into())
-    }
-
     /// The grove paths and member key of `document`'s entries under
     /// `index`: each path is `[DataContractDocuments, contract_id, 1,
     /// doctype, (<level key>, <value key>)*, 0]` with the terminal

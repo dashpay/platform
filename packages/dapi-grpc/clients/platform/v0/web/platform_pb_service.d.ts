@@ -139,6 +139,15 @@ type PlatformgetDataContractsLatestVersions = {
   readonly responseType: typeof platform_pb.GetDataContractsLatestVersionsResponse;
 };
 
+type PlatformgetAssetLockOutpointInfo = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetAssetLockOutpointInfoRequest;
+  readonly responseType: typeof platform_pb.GetAssetLockOutpointInfoResponse;
+};
+
 type PlatformgetDataContracts = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -742,13 +751,13 @@ type PlatformgetBlocks = {
   readonly responseType: typeof platform_pb.GetBlocksResponse;
 };
 
-type PlatformsubscribeToStateTransitions = {
+type PlatformsubscribeToEvents = {
   readonly methodName: string;
   readonly service: typeof Platform;
   readonly requestStream: false;
   readonly responseStream: true;
-  readonly requestType: typeof platform_pb.SubscribeToStateTransitionsRequest;
-  readonly responseType: typeof platform_pb.SubscribeToStateTransitionsResponse;
+  readonly requestType: typeof platform_pb.SubscribeToEventsRequest;
+  readonly responseType: typeof platform_pb.SubscribeToEventsResponse;
 };
 
 export class Platform {
@@ -768,6 +777,7 @@ export class Platform {
   static readonly getDataContract: PlatformgetDataContract;
   static readonly getDataContractHistory: PlatformgetDataContractHistory;
   static readonly getDataContractsLatestVersions: PlatformgetDataContractsLatestVersions;
+  static readonly getAssetLockOutpointInfo: PlatformgetAssetLockOutpointInfo;
   static readonly getDataContracts: PlatformgetDataContracts;
   static readonly getDataContractsByRange: PlatformgetDataContractsByRange;
   static readonly getContractGroupInfo: PlatformgetContractGroupInfo;
@@ -835,7 +845,7 @@ export class Platform {
   static readonly getPrivateDocumentEntries: PlatformgetPrivateDocumentEntries;
   static readonly getOwnerTransactionsInBlock: PlatformgetOwnerTransactionsInBlock;
   static readonly getBlocks: PlatformgetBlocks;
-  static readonly subscribeToStateTransitions: PlatformsubscribeToStateTransitions;
+  static readonly subscribeToEvents: PlatformsubscribeToEvents;
 }
 
 export type ServiceError = { message: string, code: number; metadata: grpc.Metadata }
@@ -1005,6 +1015,15 @@ export class PlatformClient {
     requestMessage: platform_pb.GetDataContractsLatestVersionsRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetDataContractsLatestVersionsResponse|null) => void
   ): UnaryResponse;
+  getAssetLockOutpointInfo(
+    requestMessage: platform_pb.GetAssetLockOutpointInfoRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetAssetLockOutpointInfoResponse|null) => void
+  ): UnaryResponse;
+  getAssetLockOutpointInfo(
+    requestMessage: platform_pb.GetAssetLockOutpointInfoRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetAssetLockOutpointInfoResponse|null) => void
+  ): UnaryResponse;
   getDataContracts(
     requestMessage: platform_pb.GetDataContractsRequest,
     metadata: grpc.Metadata,
@@ -1608,6 +1627,6 @@ export class PlatformClient {
     requestMessage: platform_pb.GetBlocksRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetBlocksResponse|null) => void
   ): UnaryResponse;
-  subscribeToStateTransitions(requestMessage: platform_pb.SubscribeToStateTransitionsRequest, metadata?: grpc.Metadata): ResponseStream<platform_pb.SubscribeToStateTransitionsResponse>;
+  subscribeToEvents(requestMessage: platform_pb.SubscribeToEventsRequest, metadata?: grpc.Metadata): ResponseStream<platform_pb.SubscribeToEventsResponse>;
 }
 

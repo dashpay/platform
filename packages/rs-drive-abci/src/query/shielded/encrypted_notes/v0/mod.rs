@@ -15,8 +15,9 @@ use dpp::check_validation_result_with_data;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
 use crate::query::shielded::ShieldedPoolSelector;
-use drive::drive::shielded::paths::{SHIELDED_NOTES_CHUNK_POWER, SHIELDED_NOTES_KEY};
-use drive::grovedb::{PathQuery, Query, QueryItem, SizedQuery, SubqueryBranch};
+use drive::drive::shielded::paths::{
+    shielded_encrypted_notes_page_limit, SHIELDED_NOTES_CHUNK_POWER,
+};
 use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
@@ -71,97 +72,59 @@ impl<C> Platform<C> {
             ));
         }
 
-        let effective = if count == 0 || count > max_notes {
-            max_notes
-        } else {
-            count
-        };
-        let limit = effective.min(u16::MAX as u32) as u16;
+        let limit = shielded_encrypted_notes_page_limit(count, max_notes);
 
         let response = if prove {
-            // V1 proof: PathQuery with subquery targeting positions in the CommitmentTree
-            let end_index = start_index + limit as u64 - 1;
-            let mut inner_query = Query::new();
-            inner_query.insert_range_inclusive(
-                start_index.to_be_bytes().to_vec()..=end_index.to_be_bytes().to_vec(),
-            );
-
-            let path_query = PathQuery {
-                path: pool.pool_path_vec(),
-                query: SizedQuery {
-                    query: Query {
-                        read_mode: None,
-                        limit: None,
-                        offset: None,
-                        items: vec![QueryItem::Key(vec![SHIELDED_NOTES_KEY])],
-                        default_subquery_branch: SubqueryBranch {
-                            subquery_path: None,
-                            subquery: Some(inner_query.into()),
-                        },
-                        left_to_right: true,
-                        conditional_subquery_branches: None,
-                        add_parent_tree_on_subquery: false,
-                    },
-                    limit: None,
-                    offset: None,
-                },
-            };
-
+            // `limit >= 1`, as the page maximum is at least one chunk. Only a page that runs past
+            // the last position saturates. A release build used to wrap its end below its start,
+            // and the proof is the same: neither range holds a position the pool has reached.
+            let end_index = start_index.saturating_add(u64::from(limit) - 1);
             let proof =
-                check_validation_result_with_data!(self.drive.grove_get_proved_path_query_v1(
-                    &path_query,
-                    &mut vec![],
-                    &platform_version.drive,
+                check_validation_result_with_data!(self.drive.prove_shielded_pool_encrypted_notes(
+                    pool.pool_path_vec(),
+                    start_index..=end_index,
+                    platform_version,
                 ));
 
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                proof,
+                GroveDBToUse::Current,
+                platform_version,
+            )?;
 
             GetShieldedEncryptedNotesResponseV0 {
                 result: Some(get_shielded_encrypted_notes_response_v0::Result::Proof(
                     proof,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
             check_validation_result_with_data!(
                 pool.validate_pool_exists(&self.drive, platform_version)?
             );
 
-            // Non-proved: one chunk-aligned range read. Each compacted chunk
-            // the page overlaps is read and deserialized once, where reading
-            // position by position would deserialize the whole chunk blob
-            // again for every note in it.
-            let pool_path = pool.pool_path_vec();
-            let page = self
+            let entries = self
                 .drive
-                .grove
-                .commitment_tree_get_range(
-                    pool_path.as_slice(),
-                    &[SHIELDED_NOTES_KEY],
+                .read_shielded_pool_encrypted_notes(
+                    &pool.pool_path_vec(),
                     start_index,
                     limit,
                     None,
-                    &platform_version.drive.grove_version,
-                )
-                .unwrap()
-                .map_err(|e| Error::Drive(drive::error::Error::GroveDB(Box::new(e))))?;
-
-            // The page is contiguous from `start_index` and already stops at
-            // the end of the tree.
-            let mut entries = Vec::with_capacity(page.entries.len());
-            for (_, value) in page.entries {
-                // Stored value = cmx (32) || rho (32) || cv_net (32) || encrypted_note (rest)
-                if value.len() <= 96 {
-                    break;
-                }
-                entries.push(EncryptedNote {
-                    cmx: value[..32].to_vec(),
-                    nullifier: value[32..64].to_vec(),
-                    cv_net: value[64..96].to_vec(),
-                    encrypted_note: value[96..].to_vec(),
-                });
-            }
+                    platform_version,
+                )?
+                .into_iter()
+                .map(|note| EncryptedNote {
+                    nullifier: note.nullifier.to_vec(),
+                    cmx: note.cmx.to_vec(),
+                    encrypted_note: note.encrypted_note,
+                    cv_net: note.cv_net.to_vec(),
+                })
+                .collect();
 
             GetShieldedEncryptedNotesResponseV0 {
                 result: Some(
@@ -169,7 +132,11 @@ impl<C> Platform<C> {
                         EncryptedNotes { entries },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 
@@ -184,7 +151,7 @@ mod tests {
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TempPlatform;
     use dpp::dashcore::Network;
-    use drive::drive::shielded::paths::shielded_credit_pool_path;
+    use drive::drive::shielded::paths::{shielded_credit_pool_path, SHIELDED_NOTES_KEY};
     use grovedb_commitment_tree::{DashMemo, NoteBytesData, TransmittedNoteCiphertext};
 
     /// MMR chunk size used for alignment. Derived from

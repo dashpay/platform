@@ -5,6 +5,8 @@ pub mod identity_token_balances;
 pub mod token_contract_info;
 /// Token info queries
 pub mod token_info;
+/// Token perpetual distribution last claim query
+pub mod token_perpetual_distribution_last_claim;
 /// Token pre-programmed distributions query
 pub mod token_pre_programmed_distributions;
 /// Token status query

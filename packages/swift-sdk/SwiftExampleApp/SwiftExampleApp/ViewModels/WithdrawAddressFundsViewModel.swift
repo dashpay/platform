@@ -13,7 +13,7 @@ final class WithdrawAddressFundsViewModel: BaseViewModel {
   @Published var changeAddressHex = ""
   @Published var changeAmount = ""
   @Published var useChangeAddress = false
-  @Published var coreFeePerByte = "1"
+  @Published var coreFeePerByte = String(WithdrawalFees.defaultCoreFeePerByte)
   @Published var poolingStrategy: Addresses.PoolingStrategy = .never
   @Published var result: PlatformAddressInfosResult?
 
@@ -40,7 +40,7 @@ final class WithdrawAddressFundsViewModel: BaseViewModel {
     changeAddressHex = ""
     changeAmount = ""
     useChangeAddress = false
-    coreFeePerByte = "1"
+    coreFeePerByte = String(WithdrawalFees.defaultCoreFeePerByte)
     poolingStrategy = .never
     result = nil
   }

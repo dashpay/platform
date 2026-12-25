@@ -66,6 +66,7 @@ import org.dashfoundation.dashsdk.persistence.UInt64Value
 import org.dashfoundation.dashsdk.persistence.entities.PendingInputEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountInvolvementEntity
+import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountingEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.dashfoundation.dashsdk.persistence.entities.WalletEntity
 import java.util.concurrent.Executors
@@ -111,7 +112,6 @@ import java.util.concurrent.Executors
  * as [DashSdkError.PlatformWallet.PersisterLoadFatal]. Degrading to an
  * empty result would report a successful restore of nothing, which Rust
  * reads as a fresh device — a store fault would masquerade as data loss.
- * [onGetCoreTxRecord] is the sole exception, by FFI contract; see its doc.
  *
  * @param database the Room database to persist into.
  * @param dispatcher single-thread dispatcher confining all callback work;
@@ -176,6 +176,13 @@ class PlatformWalletPersistenceHandler(
      * Robolectric.
      */
     private val canonicalTokenIds: CanonicalTokenIds = NativeCanonicalTokenIds,
+    /**
+     * Whether this store keeps the wallets' own post-quantum (P2PQKH)
+     * Platform addresses, declaring [CAPABILITY_PLATFORM_P2PQKH_ADDRESSES].
+     * Off by default, as Swift's `storesP2pqkhAddresses`: declaring it is
+     * what makes a wallet hold such addresses at all.
+     */
+    private val storesP2pqkhAddresses: Boolean = false,
 ) : NativePersistenceBridge(), AutoCloseable {
 
     override fun persistenceCapabilitiesVersion(): Int = PERSISTENCE_CAPABILITIES_VERSION
@@ -193,7 +200,9 @@ class PlatformWalletPersistenceHandler(
             CAPABILITY_CORE_SWEEP_REMOVAL or
             CAPABILITY_ASSET_LOCK_OPERATION_IDS or
             CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS or
-            CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE
+            CAPABILITY_PRIVATE_CONTACT_REQUEST_SCAN_STATE or
+            CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS or
+            (if (storesP2pqkhAddresses) CAPABILITY_PLATFORM_P2PQKH_ADDRESSES else 0L)
 
     /**
      * The single-thread executor created when no [dispatcher] is injected.
@@ -234,6 +243,22 @@ class PlatformWalletPersistenceHandler(
      */
     private class ChangesetBuffer {
         val ops: MutableList<suspend (DashDatabase) -> Unit> = mutableListOf()
+
+        /**
+         * Outpoint hexes of the asset locks this round upserted. An identity
+         * recipient for any other lock arrives alone, in an assignment round
+         * (see [onPersistAssetLockIdentityRecipient]).
+         */
+        val upsertedAssetLocks: MutableSet<String> = mutableSetOf()
+
+        /**
+         * The identity recipient each of [upsertedAssetLocks] carries in this
+         * round, by outpoint hex. Recorded when the recipient callback runs,
+         * so the row's upsert, which runs at the round's end, checks it
+         * against the row as stored before the round, as the SQLite store
+         * does.
+         */
+        val incomingIdentityRecipients: MutableMap<String, ByteArray> = mutableMapOf()
 
         /**
          * [pendingIdentityKeys] map deltas staged by
@@ -346,7 +371,7 @@ class PlatformWalletPersistenceHandler(
      * per walletId hex. Only aliases [DerivedKeyStoreResult.wasNewlyCreated]
      * marks true are recorded — re-derives that overwrite an already-valid
      * scalar (add-key flows that store before Rust persistence begins,
-     * `disable_keys` re-emitting breadcrumbs on existing keys) must never
+     * a load or discovery re-emitting breadcrumbs on existing keys) must never
      * become rollback-deletion candidates.
      *
      * The alias write happens immediately (the identifier must be baked
@@ -819,7 +844,12 @@ class PlatformWalletPersistenceHandler(
         0
     }
 
-    // ── Sync state (network-scoped) ───────────────────────────────────
+    // ── Sync state (one position per wallet) ──────────────────────────
+    //
+    // Stored as given: Rust rewinds it to zero for a resync. Earlier versions
+    // kept one row per network, where a wallet's pass moved the others past
+    // blocks they had not scanned. That row is dropped, so each wallet scans
+    // its addresses in full once.
 
     override fun onPersistSyncState(
         walletId: ByteArray,
@@ -828,14 +858,12 @@ class PlatformWalletPersistenceHandler(
         lastKnownRecentBlock: Long,
     ): Int = guarded {
         stage(walletId) { db ->
-            // Network-scoped, keyed by a "platform-sync:<network>" pseudo
-            // id (mirror of `syncStateScopeId`). Resolve the network from
-            // the wallet row; skip if unknown.
+            // Resolve the network from the wallet row; skip if unknown.
             val networkRaw = db.walletDao().getByWalletId(walletId)?.networkRaw ?: return@stage
-            val scopeId = syncStateScopeId(networkRaw)
+            db.platformAddressDao().deleteSyncState(legacySyncStateKey(networkRaw))
             db.platformAddressDao().upsertSyncState(
                 PlatformAddressesSyncStateEntity(
-                    walletId = scopeId,
+                    walletId = walletId,
                     networkRaw = networkRaw,
                     syncHeight = syncHeight,
                     syncTimestamp = syncTimestamp,
@@ -1001,6 +1029,7 @@ class PlatformWalletPersistenceHandler(
             // Core (on-chain) address pool → CoreAddressEntity.
             db.coreAddressDao().upsert(
                 CoreAddressEntity(
+                    walletId = walletId,
                     address = addressBase58,
                     publicKey = if (hasPublicKey) publicKey else ByteArray(0),
                     poolTypeTag = addressPoolTypeTag.toInt() and 0xFF,
@@ -1148,6 +1177,34 @@ class PlatformWalletPersistenceHandler(
             runBlockingResult {
                 database.privateContactScanStateDao().walletIdsWithPositions()
                     .fold(ByteArray(0)) { packed, id -> packed + id }
+            }
+        }
+
+    /**
+     * Port of `PlatformWalletPersistenceHandler.swift`'s
+     * `persistP2pqkhAddresses`: staged into the round (Rust fires it only
+     * inside one, and an address must commit with the round that derived
+     * it), applied by [applyP2pqkhAddresses].
+     */
+    override fun onPersistP2pqkhAddresses(walletId: ByteArray, entries: ByteArray): Int = guarded {
+        if (openRound(walletId) == null) {
+            Log.e(TAG, "P2PQKH addresses arrived outside a changeset round")
+            return@guarded 1
+        }
+        val rows = P2pqkhAddressRows.unpack(entries)
+        stage(walletId) { db ->
+            // Drop stale post-deletion callbacks (can't resurrect a wallet).
+            db.walletDao().getByWalletId(walletId) ?: return@stage
+            applyP2pqkhAddresses(db.platformP2pqkhAddressDao(), walletId, rows, System.currentTimeMillis())
+        }
+        0
+    }
+
+    /** Every P2PQKH address stored for [walletId], packed as stored. */
+    override fun onLoadWalletP2pqkhAddresses(walletId: ByteArray): ByteArray =
+        loadOrThrow {
+            runBlockingResult {
+                P2pqkhAddressRows.pack(database.platformP2pqkhAddressDao().byWallet(walletId))
             }
         }
 
@@ -1299,6 +1356,8 @@ class PlatformWalletPersistenceHandler(
                     blockTimestamp = blockTimestamp,
                     blockPosition = blockPosition,
                     hasBlockPosition = hasBlockPosition,
+                    // The shared last-writer scalars. The wallet's own values
+                    // arrive through [onPersistTransactionAccounting].
                     direction = direction,
                     transactionType = transactionType.ifEmpty { "Standard" },
                     transactionTypeKind = transactionTypeKind,
@@ -1310,29 +1369,34 @@ class PlatformWalletPersistenceHandler(
                     lastUpdated = now(),
                 ),
             )
-            // The JNI trampoline forwards the full enclosing account tuple.
-            // Only provider-key accounts (AccountTypeTagFFI 8…11) can own
-            // provider-special payload involvement. A provider-kind record
-            // merely observed by a Standard account must not leak into an
-            // unrelated provider account's restore set.
+            // Record the account Rust attributed this record to, as Swift
+            // does for `involvedAccounts`. For an asset lock crediting one of
+            // this wallet's identity keys but funded by another wallet it is
+            // the only trace of the wallet's part. The account row is the one
+            // `onWalletChangesetAccountBegin` upserted earlier in this round.
+            // The provider restore set filters on the account type itself, so
+            // a provider-kind record seen by a Standard account does not reach
+            // a provider account's set.
             val accountType = accountTypeTag.toInt() and 0xFF
-            val isProviderAccount = accountType in 8..11
-            val isProviderTransaction = transactionTypeKind in 2..5
-            if (isProviderAccount && isProviderTransaction) {
-                val account = fetchAccount(
-                    db,
-                    walletId,
-                    accountType,
-                    accountIndex,
-                    accountStandardTag.toInt() and 0xFF,
-                    accountRegistrationIndex,
-                    accountKeyClass,
-                    accountUserIdentityId,
-                    accountFriendIdentityId,
-                ) ?: error("transaction callback account tuple was not persisted")
+            val account = fetchAccount(
+                db,
+                walletId,
+                accountType,
+                accountIndex,
+                accountStandardTag.toInt() and 0xFF,
+                accountRegistrationIndex,
+                accountKeyClass,
+                accountUserIdentityId,
+                accountFriendIdentityId,
+            )
+            if (account != null) {
                 db.transactionDao().upsertInvolvement(
                     TransactionAccountInvolvementEntity(txid, account.id),
                 )
+            } else if (accountType in 8..11 && transactionTypeKind in 2..5) {
+                // A provider transaction may have no other link to its wallet,
+                // and a restore without it loses the masternode.
+                error("transaction callback account tuple was not persisted")
             }
             // Reconcile every spent input outpoint against our TXOs — a port
             // of Swift `resolveInputOutpoint`
@@ -1433,6 +1497,136 @@ class PlatformWalletPersistenceHandler(
         }
         0
     }
+
+    /**
+     * Port of `PlatformWalletPersistenceHandler.swift`'s
+     * `persistWalletChangesetAccountBalances`: store one account's balance
+     * as Rust sent it on that account's rows. When either value differs
+     * from what a row holds, `balanceConfirmed` and `balanceUnconfirmed`
+     * take the values given and `lastUpdated` moves; otherwise the row is
+     * left as it is. `immature` and `locked` have no column. An account
+     * this store holds no row for is skipped: account rows come from
+     * registration and the changeset callback, which runs earlier in the
+     * same round.
+     *
+     * Rows are matched as [findReconcileAccount] matches them: an empty
+     * identity column and 32 zero bytes both mean "no identity", so a row
+     * stored with either form gets its balance. Every matching row is
+     * written. A read that fails fails the round, as every other callback
+     * of the round does.
+     */
+    @Suppress("LongParameterList")
+    override fun onWalletChangesetAccountBalance(
+        walletId: ByteArray,
+        accountIndex: Int,
+        typeTag: Byte,
+        standardTag: Byte,
+        registrationIndex: Int,
+        keyClass: Int,
+        userIdentityId: ByteArray,
+        friendIdentityId: ByteArray,
+        confirmed: Long,
+        unconfirmed: Long,
+        immature: Long,
+        locked: Long,
+    ): Int = guarded {
+        stage(walletId) { db ->
+            val rows = matchingAccounts(
+                db, walletId, typeTag.toInt() and 0xFF, accountIndex,
+                standardTag.toInt() and 0xFF, registrationIndex, keyClass,
+                userIdentityId, friendIdentityId,
+                normaliseIdentity = { if (it.isEmpty()) ByteArray(32) else it },
+            )
+            for (account in rows) {
+                if (account.balanceConfirmed == confirmed &&
+                    account.balanceUnconfirmed == unconfirmed
+                ) {
+                    continue
+                }
+                db.accountDao().update(
+                    account.copy(
+                        balanceConfirmed = confirmed,
+                        balanceUnconfirmed = unconfirmed,
+                        lastUpdated = now(),
+                    ),
+                )
+            }
+        }
+        0
+    }
+
+    /**
+     * Port of `PlatformWalletPersistenceHandler.swift`'s
+     * `persistTransactionAccounting`: upsert one wallet's Rust-emitted
+     * accounting rows, keyed by (wallet, txid), in the round they came with.
+     * A wallet deleted meanwhile gets none, and a transaction this store does
+     * not hold has nothing to attach a row to. A failed read fails the round:
+     * read as a miss, the backfill would record completion over a row it
+     * never wrote.
+     */
+    @Suppress("LongParameterList")
+    override fun onPersistTransactionAccounting(
+        walletId: ByteArray,
+        txids: ByteArray,
+        netAmounts: LongArray,
+        directions: IntArray,
+        fees: LongArray,
+        hasFees: BooleanArray,
+        count: Int,
+    ): Int = guarded {
+        val ids = unpackFixed(txids, count, TXID_BYTES, "transaction accounting txids")
+        require(listOf(netAmounts.size, directions.size, fees.size, hasFees.size).all { it == count }) {
+            "transaction accounting columns do not match their count ($count)"
+        }
+        stage(walletId) { db ->
+            // Drop stale post-deletion callbacks (can't resurrect a wallet).
+            db.walletDao().getByWalletId(walletId) ?: return@stage
+            val stored = chunkedFlatMap(ids) { db.transactionDao().getExistingTxids(it) }
+                .mapTo(HashSet()) { it.toHex() }
+            val updated = now()
+            db.transactionDao().upsertAccounting(
+                ids.indices.filter { ids[it].toHex() in stored }.map { i ->
+                    TransactionAccountingEntity(
+                        walletId = walletId,
+                        txid = ids[i],
+                        netAmount = netAmounts[i],
+                        direction = directions[i],
+                        fee = if (hasFees[i]) fees[i] else null,
+                        lastUpdated = updated,
+                    )
+                },
+            )
+        }
+        0
+    }
+
+    /**
+     * Port of Swift `persistCoreHistoryAccounted`: Rust's accounting backfill
+     * covered this wallet's stored history. Staged into the backfill's round
+     * after its rows, so both commit or neither does.
+     */
+    override fun onPersistCoreHistoryAccounted(walletId: ByteArray): Int = guarded {
+        stage(walletId) { db -> db.walletDao().markTransactionAccountingBackfilled(walletId) }
+        0
+    }
+
+    /**
+     * Port of Swift `loadCoreHistoryForAccounting`: null once the wallet's
+     * marker is set (or its row is gone), one indexed read; otherwise the
+     * bodies of its stored transactions without its accounting row. Rust
+     * fetches any funding transaction it needs itself ([onGetCoreTxRecord]).
+     */
+    override fun onLoadCoreHistoryForAccounting(walletId: ByteArray): Array<ByteArray>? =
+        loadOrThrow {
+            runBlockingResult {
+                val wallet = database.walletDao().getByWalletId(walletId)
+                if (wallet == null || wallet.transactionAccountingBackfilled) {
+                    null
+                } else {
+                    database.transactionDao().getUnaccountedBodies(walletId).toTypedArray()
+                }
+            }
+        }
 
     override fun onWalletChangesetUtxoAdded(
         walletId: ByteArray,
@@ -1583,7 +1777,9 @@ class PlatformWalletPersistenceHandler(
                 existing?.spendingInputIndex
             },
             accountId = existing?.accountId ?: resolvedAccountId,
-            coreAddressId = existing?.coreAddressId ?: coreAddressIdIfPresent(db, coreAddressId),
+            // Looked up even for a linked row: it may have been another
+            // wallet's until now, and the link names this wallet's address.
+            coreAddressId = coreAddressIdIfPresent(db, walletId, coreAddressId ?: existing?.coreAddressId),
             createdAt = existing?.createdAt ?: java.util.Date(),
             lastUpdated = now(),
             supersededByTxid = if (clearRecovered) null else existing?.supersededByTxid,
@@ -2296,7 +2492,7 @@ class PlatformWalletPersistenceHandler(
         }
         val addressRows = chunkedFlatMap(
             eligible.filter { accounts[it] != null }.map { it.row.address }.distinct(),
-        ) { database.coreAddressDao().getByAddresses(it) }.associateBy { it.address }
+        ) { database.coreAddressDao().getByAddresses(walletId, it) }.associateBy { it.address }
 
         val healed = ArrayList<ByteArray>()
         val healedSpent = ArrayList<ByteArray>()
@@ -2599,8 +2795,9 @@ class PlatformWalletPersistenceHandler(
      * row is not there yet, and the address-pool callback that inserts it
      * later does not backfill the TXO, so `coreAddressId` alone misses rows
      * the loader restores. [accountByAddress] and [accountById] memoise
-     * the address leg and the account reads across one walk (a wallet's
-     * coins cluster on few addresses and accounts).
+     * the address leg and the account reads across one walk of one wallet (its
+     * coins cluster on few addresses and accounts). The screens' queries use
+     * the same rule in SQL (`ACCOUNT_OWNS_TXO` in `TxoDao.kt`).
      */
     private suspend fun resolveTxoOwnerAccount(
         txo: TxoEntity,
@@ -2611,7 +2808,7 @@ class PlatformWalletPersistenceHandler(
         txo.accountId?.let { id -> account(id)?.let { return it } }
         val address = txo.coreAddressId ?: txo.address.takeIf { it.isNotEmpty() } ?: return null
         return accountByAddress.memo(address) {
-            database.coreAddressDao().getByAddress(address)?.accountId?.let { account(it) }
+            database.coreAddressDao().getByAddress(txo.walletId, address)?.accountId?.let { account(it) }
         }
     }
 
@@ -3298,16 +3495,18 @@ class PlatformWalletPersistenceHandler(
             )
             db.identityDao().upsert(row)
 
-            // IdentityEntryFFI carries the complete canonical label set. Drop
-            // owned labels that are no longer present; a marketplace state
-            // callback in the same changeset re-inserts departed rows with
-            // their sold/transferred status and counterparty.
+            // IdentityEntryFFI carries the complete canonical label set of this
+            // wallet's network. Drop owned labels that are no longer present; a
+            // marketplace state callback in the same changeset re-inserts
+            // departed rows with their sold/transferred status and
+            // counterparty. Rows another network stored for the same identity
+            // are not described by this snapshot and are left alone.
             val canonicalLabels = dpnsNames
                 .asSequence()
                 .filter { it.isNotEmpty() }
                 .map(::normalizeDpnsLabel)
                 .toSet()
-            for (persisted in db.dpnsNameDao().getAllByIdentity(identityId)) {
+            for (persisted in db.dpnsNameDao().getAllByIdentityOnNetwork(identityId, networkRaw)) {
                 if (persisted.normalizedLabel in canonicalLabels) continue
                 if (persisted.documentId == null) {
                     // No marketplace history is attached, so this is only a
@@ -3407,7 +3606,7 @@ class PlatformWalletPersistenceHandler(
                         .map { PendingIdentityKeyDelete(it.publicKeyData.toHex(), owner) },
                 )
             }
-            deleteIdentityFootprint(db, identityId)
+            deleteIdentityFootprint(db, identityId, balanceNetwork(db, walletId))
         }
         // The identity delete cascades away all of its public-key rows, so
         // every pending-repair entry for this identity is now a phantom —
@@ -3549,7 +3748,7 @@ class PlatformWalletPersistenceHandler(
         // sibling wallet's concurrent store of the same alias to land
         // between a check and this store and be mis-classified. add-key
         // flows store the scalar before Rust persistence begins, and
-        // existing-key operations (disable_keys) re-emit breadcrumbs — an
+        // existing-key operations (a load or discovery) re-emit breadcrumbs: an
         // overwrite of an already-valid scalar must never become a
         // rollback-deletion candidate; a failed derive/store is treated as
         // "not newly created" (never wrongly delete; at worst the
@@ -4164,9 +4363,30 @@ class PlatformWalletPersistenceHandler(
         status: Byte,
         proofBytes: ByteArray?,
     ): Int = guarded {
+        // An identity recipient that follows this upsert in the round rides
+        // with the row; one that arrives alone is an assignment.
+        val round = openRound(walletId)
+        round?.upsertedAssetLocks?.add(encodeOutPointHex(outPoint))
         stage(walletId) { db ->
             val outPointHex = encodeOutPointHex(outPoint)
             val existing = db.assetLockDao().getByOutPointHex(outPointHex)
+            // A snapshot naming another identity than the stored row's is
+            // judged against the row as it was before this upsert, as the
+            // SQLite store judges it: refused, failing the round, for a live
+            // row; skipped whole for a terminal one, which pays no one again.
+            // Checked after the upsert, it would let a stale `Consumed`
+            // snapshot mark a live lock consumed.
+            val incomingRecipient = round?.incomingIdentityRecipients?.get(outPointHex)
+            val storedRecipient = existing?.identityRecipientId
+            if (existing != null && storedRecipient != null && incomingRecipient != null &&
+                !storedRecipient.contentEquals(incomingRecipient)
+            ) {
+                if (isTerminalAssetLockStatus(existing.statusRaw)) {
+                    Log.w(TAG, "snapshot for consumed asset lock $outPointHex names another identity; skipped")
+                    return@stage
+                }
+                error("asset lock $outPointHex already records a different identity recipient")
+            }
             // Consumed (4) is the terminal lifecycle state — never let a
             // non-Consumed snapshot regress it. Writers race: the
             // wallet-event adapter's batched drain can deliver a stale
@@ -4205,6 +4425,7 @@ class PlatformWalletPersistenceHandler(
                     // must not erase them.
                     operationId = existing?.operationId,
                     shieldedRecipientRaw43 = existing?.shieldedRecipientRaw43,
+                    identityRecipientId = existing?.identityRecipientId,
                     createdAt = existing?.createdAt ?: java.util.Date(),
                     updatedAt = now(),
                 ),
@@ -4373,6 +4594,96 @@ class PlatformWalletPersistenceHandler(
         0
     }
 
+    /**
+     * The identity an unbound identity top-up pays, for the lock at
+     * [outPoint] (`on_persist_asset_lock_identity_recipient_fn`). Staged into
+     * the round and checked when it commits, as the shielded recipient is:
+     * the row must be there and must not record a different identity, or the
+     * commit fails and the row and its recipient land together or not at
+     * all. Refused outside a round.
+     *
+     * Native sends it in one of two rounds, which the SQLite store
+     * (`rs-platform-wallet-storage`, `schema::asset_locks`) treats apart:
+     * - After the row's upsert in the same round: a different identity for a
+     *   terminal (Consumed or DrainCompleted) row is skipped, not refused.
+     *   Nothing can pay from that lock again, so a snapshot naming another
+     *   identity is stale, and refusing it would fail the whole changeset.
+     * - Alone, in an assignment round (`assign_identity_recipient`): a
+     *   terminal row is refused even when it records none, since the lock
+     *   may already have paid, and a row recording another identity is
+     *   refused too.
+     *
+     * A consumed row keeps the recipient it records either way.
+     */
+    override fun onPersistAssetLockIdentityRecipient(
+        walletId: ByteArray,
+        outPoint: ByteArray,
+        identityId: ByteArray,
+    ): Int = guarded {
+        require(outPoint.size == RAW_OUT_POINT_SIZE) {
+            "asset-lock outpoint must be $RAW_OUT_POINT_SIZE bytes, got ${outPoint.size}"
+        }
+        require(identityId.size == NativePersistenceBridge.ASSET_LOCK_IDENTITY_RECIPIENT_SIZE) {
+            "asset-lock identity recipient must be " +
+                "${NativePersistenceBridge.ASSET_LOCK_IDENTITY_RECIPIENT_SIZE} bytes, " +
+                "got ${identityId.size}"
+        }
+        val round = checkNotNull(openRound(walletId)) {
+            "an asset-lock identity recipient is stored only inside a changeset round"
+        }
+        val outPointHex = encodeOutPointHex(outPoint)
+        val identity = identityId.copyOf()
+        val assignment = outPointHex !in round.upsertedAssetLocks
+        if (!assignment) round.incomingIdentityRecipients[outPointHex] = identity
+        round.ops.add { db ->
+            val dao = db.assetLockDao()
+            val row = dao.getByOutPointHex(outPointHex)
+                ?.takeIf { it.walletId.contentEquals(walletId) }
+                ?: error("asset lock $outPointHex is not stored; its identity recipient has no row")
+            val previous = row.identityRecipientId
+            val terminal = isTerminalAssetLockStatus(row.statusRaw)
+            if (previous != null && !previous.contentEquals(identity)) {
+                if (terminal && !assignment) {
+                    Log.w(TAG, "identity recipient for consumed asset lock $outPointHex differs; skipped")
+                    return@add
+                }
+                error("asset lock $outPointHex already records a different identity recipient")
+            }
+            check(!(assignment && terminal && previous == null)) {
+                "asset lock $outPointHex is consumed; no identity recipient can be assigned"
+            }
+            if (previous == null) {
+                check(dao.setIdentityRecipient(outPointHex, identity) == 1) {
+                    "asset lock $outPointHex vanished before its identity recipient was stored"
+                }
+            }
+        }
+        0
+    }
+
+    /**
+     * The identity recipient stored for the restored lock at [outPoint]
+     * (`on_load_asset_lock_identity_recipient_fn`), or null when it records
+     * none. A lock that is not stored and a recipient of the wrong size both
+     * throw, failing the native load: neither is evidence that the lock pays
+     * no one.
+     */
+    override fun onLoadAssetLockIdentityRecipient(walletId: ByteArray, outPoint: ByteArray): ByteArray? =
+        loadOrThrow {
+            require(outPoint.size == RAW_OUT_POINT_SIZE) {
+                "asset-lock outpoint must be $RAW_OUT_POINT_SIZE bytes, got ${outPoint.size}"
+            }
+            val outPointHex = encodeOutPointHex(outPoint)
+            val row = runBlockingResult { database.assetLockDao().getByOutPointHex(outPointHex) }
+                ?.takeIf { it.walletId.contentEquals(walletId) }
+                ?: error("asset lock $outPointHex is not stored; cannot read its identity recipient")
+            row.identityRecipientId?.also { identity ->
+                check(identity.size == NativePersistenceBridge.ASSET_LOCK_IDENTITY_RECIPIENT_SIZE) {
+                    "asset lock $outPointHex stores an identity recipient of ${identity.size} bytes"
+                }
+            }
+        }
+
     // ── Invitations (DIP-13) ──────────────────────────────────────────
 
     override fun onPersistInvitationUpsert(
@@ -4501,9 +4812,7 @@ class PlatformWalletPersistenceHandler(
         lastSyncedIndex: Long,
     ): Int = guarded {
         stage(walletId) { db ->
-            val existing = db.shieldedDao().getSyncState(noteWalletId, accountIndex)
-            // Monotonic watermark: only advance.
-            if (existing != null && existing.lastSyncedIndex >= lastSyncedIndex) return@stage
+            // Stored as handed over: Rust advances it, and rewinds it to 0 for a resync.
             db.shieldedDao().upsertSyncState(
                 ShieldedSyncStateEntity(
                     walletId = noteWalletId,
@@ -4656,9 +4965,7 @@ class PlatformWalletPersistenceHandler(
                         accountXpubBytes = a.accountExtendedPubKeyBytes ?: ByteArray(0),
                     )
                 }.toTypedArray()
-                val syncState = w.networkRaw?.let {
-                    database.platformAddressDao().getSyncState(syncStateScopeId(it))
-                }
+                val syncState = database.platformAddressDao().getSyncState(w.walletId)
                 // Wallet-owned identities + their public keys, so each
                 // restored `Identity` enters the in-memory `IdentityManager`
                 // with a populated `public_keys` map — the gap that left
@@ -4693,7 +5000,7 @@ class PlatformWalletPersistenceHandler(
                 // `unused_asset_locks` map so a registration / top-up
                 // funding flow interrupted mid-flight resumes from its
                 // latest persisted status instead of re-deriving a fresh
-                // lock. ALL rows (Rust drops `Consumed` itself). Mirror of
+                // lock. ALL rows (Rust keeps `Consumed` rows as tombstones). Mirror of
                 // the Swift `buildAssetLockRestoreBuffer` slice.
                 val trackedAssetLocks = buildTrackedAssetLockData(w.walletId)
                 // Funding-tx records for the `statusRaw < 2` locks — re-seed
@@ -4861,15 +5168,16 @@ class PlatformWalletPersistenceHandler(
         }
 
     /**
-     * The one load slot allowed to contain its own failure: the FFI
-     * defines a non-zero return here as a transient miss surfaced to the
-     * asset-lock proof flow as `None`, which is exactly what a `null`
-     * answer produces. Both paths fall through to the SPV-event wait, so
-     * reporting a miss hides nothing (see `on_get_core_tx_record_fn` in
+     * The stored transaction [txid], or null when this store holds none it
+     * can hand over. A failed read throws, as in Swift: Rust's asset-lock
+     * proof flow reads the failure as a miss and waits for the SPV event, but
+     * its accounting backfill must tell the two apart, since a wallet input
+     * whose funding transaction reads as missing could pass for a foreign one
+     * (see `get_core_transaction` in
      * `rs-platform-wallet-ffi/src/persistence.rs`).
      */
     override fun onGetCoreTxRecord(walletId: ByteArray, txid: ByteArray): CoreTxRecordData? =
-        guardedLoad(null) {
+        loadOrThrow {
             runBlockingResult {
                 // walletId unused — txid is globally unique.
                 val tx = database.transactionDao().getByTxid(txid) ?: return@runBlockingResult null
@@ -5369,9 +5677,10 @@ class PlatformWalletPersistenceHandler(
     /**
      * Assemble the [TrackedAssetLockRestoreData] rows for one wallet: every
      * persisted `asset_locks` row (ALL statuses — the Rust load path
-     * `build_unused_asset_locks` is the sole filter and skips `Consumed`
-     * itself, so this builder emits terminal rows too, matching the Swift
-     * `loadCachedAssetLocksOnQueue`).
+     * `build_unused_asset_locks` keeps `Consumed` rows as recovery
+     * tombstones, so a used lock is not rebuilt from the chain as a fresh,
+     * unassigned one; this builder emits terminal rows too, matching the
+     * Swift `loadCachedAssetLocksOnQueue`).
      *
      * The persisted primary key `outPointHex` is display-order; [decodeOutPointHex]
      * flips it back to the 36-byte wire form the Rust trampoline reads via a
@@ -5527,10 +5836,27 @@ class PlatformWalletPersistenceHandler(
         // Maps an identity column to its canonical form before comparing,
         // on both sides. The persister's own lookups compare as stored.
         normaliseIdentity: (ByteArray) -> ByteArray = { it },
-    ): AccountEntity? {
+    ): AccountEntity? = matchingAccounts(
+        db, walletId, accountType, accountIndex, standardTag, registrationIndex, keyClass,
+        userIdentityId, friendIdentityId, normaliseIdentity,
+    ).firstOrNull()
+
+    /** Every account row [fetchAccount] would match, in the order Room returns them. */
+    private suspend fun matchingAccounts(
+        db: DashDatabase,
+        walletId: ByteArray,
+        accountType: Int,
+        accountIndex: Int,
+        standardTag: Int,
+        registrationIndex: Int,
+        keyClass: Int,
+        userIdentityId: ByteArray,
+        friendIdentityId: ByteArray,
+        normaliseIdentity: (ByteArray) -> ByteArray = { it },
+    ): List<AccountEntity> {
         val user = normaliseIdentity(userIdentityId)
         val friend = normaliseIdentity(friendIdentityId)
-        return db.accountDao().getByKey(walletId, accountType, accountIndex).firstOrNull { c ->
+        return db.accountDao().getByKey(walletId, accountType, accountIndex).filter { c ->
             c.standardTag == standardTag &&
                 c.registrationIndex == registrationIndex &&
                 c.keyClass == keyClass &&
@@ -5539,9 +5865,13 @@ class PlatformWalletPersistenceHandler(
         }
     }
 
-    private suspend fun coreAddressIdIfPresent(db: DashDatabase, address: String?): String? {
+    private suspend fun coreAddressIdIfPresent(
+        db: DashDatabase,
+        walletId: ByteArray,
+        address: String?,
+    ): String? {
         if (address == null) return null
-        return if (db.coreAddressDao().getByAddress(address) != null) address else null
+        return if (db.coreAddressDao().getByAddress(walletId, address) != null) address else null
     }
 
     // ── Wallet deletion (port of PlatformWalletPersistenceHandler.swift
@@ -5566,7 +5896,7 @@ class PlatformWalletPersistenceHandler(
      * SQLite cascades cleanly in one pass (unlike SwiftData, which fatals
      * nullifying a non-optional inverse mid-save and forces the Swift
      * multi-phase delete), so the wallet-owned CASCADE children — accounts
-     * → core/platform addresses, and every identity's public keys / DPNS
+     * → core/platform addresses, transaction accounting rows, and every identity's public keys / DPNS
      * names / DashPay profile / contact requests / contact profiles /
      * payments / ignored senders — drop when their parent row is deleted.
      * The rows this delete must handle explicitly are:
@@ -5576,10 +5906,7 @@ class PlatformWalletPersistenceHandler(
      *    inputs, asset locks, invitations, platform addresses + sync
      *    state, and the five shielded (Orchard) tables.
      *
-     * The platform-addresses network sync-state row is shared across a
-     * network's wallets (keyed by [syncStateScopeId]); it is dropped only
-     * when no sibling wallet remains on this network — mirroring Swift's
-     * sibling check. Idempotent: deleting an already-removed wallet is a
+     * Idempotent: deleting an already-removed wallet is a
      * no-op.
      *
      * Runs under [withCallbackExclusion] so no persistence callback (and
@@ -5642,6 +5969,7 @@ class PlatformWalletPersistenceHandler(
             // identity it names.
             database.privateContactScanStateDao().deleteUnmarkedPositionsByWallet(walletId)
             database.privateContactScanStateDao().deleteAddressesByWallet(walletId)
+            database.platformP2pqkhAddressDao().deleteByWallet(walletId)
 
             // The wallet row itself — cascades accounts → core / platform
             // addresses.
@@ -5651,14 +5979,9 @@ class PlatformWalletPersistenceHandler(
             // transactions no TXO / pending-input references anymore.
             database.transactionDao().deleteOrphanTransactions()
 
-            // Network sync-state is shared by every wallet on this
-            // network; only drop it once the last one is gone.
+            database.platformAddressDao().deleteSyncState(walletId)
             if (walletNetwork != null) {
-                val siblings = database.walletDao().getByNetwork(walletNetwork)
-                    .count { !it.walletId.contentEquals(walletId) }
-                if (siblings == 0) {
-                    database.platformAddressDao().deleteSyncState(syncStateScopeId(walletNetwork))
-                }
+                database.platformAddressDao().deleteSyncState(legacySyncStateKey(walletNetwork))
             }
         }
         // Only AFTER the delete transaction commits: prune every pending
@@ -5696,21 +6019,24 @@ class PlatformWalletPersistenceHandler(
      * identity through [onPersistIdentityRemoval]. An open changeset round is
      * not discarded: it belongs to the whole wallet.
      */
-    internal suspend fun deleteIdentityDataLocked(identityId: ByteArray) = runBlockingCatching {
-        database.withTransaction { deleteIdentityFootprint(database, identityId) }
+    internal suspend fun deleteIdentityDataLocked(identityId: ByteArray, networkRaw: Int) = runBlockingCatching {
+        database.withTransaction { deleteIdentityFootprint(database, identityId, networkRaw) }
         publishPendingKeyDeltas(listOf(PendingKeyDelta.ClearIdentity(identityId.toBase58String())))
     }
 
     /**
      * An identity's Room footprint, in the caller's transaction: its token
-     * balances (SET_NULL children), its private contact scan state (a position
+     * balances on [networkRaw] (SET_NULL children, kept per network, so another
+     * network's manager keeps its rows for the same identity id; none when
+     * [networkRaw] is unknown, which never deletes another network's rows),
+     * its private contact scan state (a position
      * marked unresolved kept but rewound to the start), then the identity row,
      * whose delete cascades its public keys, DPNS names, documents and DashPay
      * rows. Shared by [deleteIdentityDataLocked] and [onPersistIdentityRemoval],
      * so a removal Rust persisted leaves no dependent row behind either.
      */
-    private suspend fun deleteIdentityFootprint(db: DashDatabase, identityId: ByteArray) {
-        db.tokenDao().deleteBalancesByIdentity(identityId)
+    private suspend fun deleteIdentityFootprint(db: DashDatabase, identityId: ByteArray, networkRaw: Int?) {
+        if (networkRaw != null) db.tokenDao().deleteBalancesByIdentityOnNetwork(identityId, networkRaw)
         db.privateContactScanStateDao().deleteUnmarkedPositionsOfIdentity(identityId)
         db.privateContactScanStateDao().rewindMarkedPositionsOfIdentity(identityId)
         db.privateContactScanStateDao().deleteAddressesOwnedBy(identityId)
@@ -6495,11 +6821,17 @@ class PlatformWalletPersistenceHandler(
      * column-scoped update of those rows, and the clear run in one hold of the
      * callback exclusion, one step against a persist round's write of these
      * rows, a repair's, and [recordSigningKeyRefused]; the verification point
-     * is taken inside it.
+     * is taken inside it. [holdStoredEntry] wraps the check of the copy and
+     * the record, inside that exclusion: a caller that passes the secure
+     * storage's private-key exclusion makes them one step against any write
+     * of the copy too, so a copy written between the check and the record is
+     * never taken as verified. The record calls no secure-storage locking
+     * entry point.
      */
     internal suspend fun recordSigningKeyAccepted(
         pubkeyHex: String,
         keyType: Int,
+        holdStoredEntry: suspend (suspend () -> Unit) -> Unit = { it() },
         isStillStored: suspend () -> Boolean,
     ) {
         val publicKeyData = pubkeyHex.hexToByteArray()
@@ -6508,37 +6840,49 @@ class PlatformWalletPersistenceHandler(
         val listed = _pendingIdentityKeys.value.values.any { it.publicKeyHex == pubkeyHex && it.keyType == keyType }
         if (!listed && dao.getIdsAwaitingVerification(publicKeyData, keyTypeText).isEmpty()) return
         withCallbackExclusion {
-            val verifiedAt = pendingKeyRecordSequence.incrementAndGet()
-            if (!isStillStored()) return@withCallbackExclusion
-            val recorded = database.withTransaction {
-                val ids = dao.getIdsAwaitingVerification(publicKeyData, keyTypeText)
-                if (ids.isNotEmpty()) {
-                    dao.recordVerifiedAtSigning(
-                        ids,
-                        IdentityKeyPrivateKeyDeriver.PRIVKEY_IDENTIFIER_PREFIX + pubkeyHex,
-                    )
-                }
-                ids.size
-            }
-            if (recorded > 0) {
-                Log.i(
-                    TAG,
-                    "stored copy ${pubkeyHex.take(16)}… signed as the key type $keyType key: " +
-                        "$recorded row(s) recorded as verified",
+            holdStoredEntry { recordAcceptedLocked(pubkeyHex, publicKeyData, keyType, keyTypeText, isStillStored) }
+        }
+    }
+
+    /** [recordSigningKeyAccepted]'s check and record, run under its exclusions. */
+    private suspend fun recordAcceptedLocked(
+        pubkeyHex: String,
+        publicKeyData: ByteArray,
+        keyType: Int,
+        keyTypeText: String,
+        isStillStored: suspend () -> Boolean,
+    ) {
+        val dao = database.publicKeyDao()
+        val verifiedAt = pendingKeyRecordSequence.incrementAndGet()
+        if (!isStillStored()) return
+        val recorded = database.withTransaction {
+            val ids = dao.getIdsAwaitingVerification(publicKeyData, keyTypeText)
+            if (ids.isNotEmpty()) {
+                dao.recordVerifiedAtSigning(
+                    ids,
+                    IdentityKeyPrivateKeyDeriver.PRIVKEY_IDENTIFIER_PREFIX + pubkeyHex,
                 )
             }
-            val published = _pendingIdentityKeys.value.keys
-            for (row in dao.getByPublicKeyDataAndKeyType(publicKeyData, keyTypeText)) {
-                val key = keyRowOf(row) ?: continue
-                durableVerdicts[key] = DurableVerdict(verifiedAt, refused = false)
-                // The key's own record, and any entry of the same key that a
-                // record of another wallet names.
-                val refs = published.filterTo(mutableSetOf()) {
-                    it.identityIdBase58 == key.identityIdBase58 && it.keyId == key.keyId && it.keyType == key.keyType
-                }
-                repairRefOf(row)?.let(refs::add)
-                for (ref in refs) markIdentityKeyRepaired(ref, recordedUpTo = verifiedAt)
+            ids.size
+        }
+        if (recorded > 0) {
+            Log.i(
+                TAG,
+                "stored copy ${pubkeyHex.take(16)}… signed as the key type $keyType key: " +
+                    "$recorded row(s) recorded as verified",
+            )
+        }
+        val published = _pendingIdentityKeys.value.keys
+        for (row in dao.getByPublicKeyDataAndKeyType(publicKeyData, keyTypeText)) {
+            val key = keyRowOf(row) ?: continue
+            durableVerdicts[key] = DurableVerdict(verifiedAt, refused = false)
+            // The key's own record, and any entry of the same key that a
+            // record of another wallet names.
+            val refs = published.filterTo(mutableSetOf()) {
+                it.identityIdBase58 == key.identityIdBase58 && it.keyId == key.keyId && it.keyType == key.keyType
             }
+            repairRefOf(row)?.let(refs::add)
+            for (ref in refs) markIdentityKeyRepaired(ref, recordedUpTo = verifiedAt)
         }
     }
 
@@ -6762,22 +7106,6 @@ class PlatformWalletPersistenceHandler(
             throw t
         }
 
-    /**
-     * Load-callback variant for the ONE slot whose failure and whose
-     * empty answer are equivalent by contract: [onGetCoreTxRecord]. The
-     * FFI documents a non-zero return there as a transient backend miss
-     * surfaced to the proof flow as `None` — the same outcome [fallback]
-     * produces — so containing the fault here hides nothing. Every other
-     * load uses [loadOrThrow].
-     */
-    private fun <T> guardedLoad(fallback: T, body: () -> T): T =
-        try {
-            runBlocking { callbackExclusion.withLock { body() } }
-        } catch (t: Throwable) {
-            Log.e(TAG, "persistence record lookup failed; reporting a miss", t)
-            fallback
-        }
-
     private fun runBlockingCatching(block: suspend () -> Unit) {
         runBlocking(dispatcher) { block() }
     }
@@ -6790,6 +7118,9 @@ class PlatformWalletPersistenceHandler(
          *  the vout as a little-endian `Int`. Also the wire format of the
          *  reconcile's outpoint-classification batch. */
         internal const val OUTPOINT_BYTES = 36
+
+        /** Bytes of a `transactions.txid`. */
+        private const val TXID_BYTES = 32
 
         /** `UTXO_CREDIT_VERDICT_*` codes of the credit-verdict slot
          *  (rs-platform-wallet-ffi `core_wallet_types.rs`). Observed spent:
@@ -6911,6 +7242,9 @@ class PlatformWalletPersistenceHandler(
         internal const val CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS: Long =
             NativePersistenceBridge.CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS
 
+        internal const val CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS: Long =
+            NativePersistenceBridge.CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS
+
         /** A stored shielded recipient of any size but 43 bytes is corruption. */
         private fun checkShieldedRecipientSize(outPointHex: String, recipient: ByteArray) {
             check(recipient.size == NativePersistenceBridge.ASSET_LOCK_SHIELDED_RECIPIENT_SIZE) {
@@ -6992,6 +7326,10 @@ class PlatformWalletPersistenceHandler(
                         incoming != ASSET_LOCK_STATUS_DRAIN_COMPLETED
                 else -> false
             }
+
+        /** Consumed or DrainCompleted: both project to SQLite's `consumed`. */
+        internal fun isTerminalAssetLockStatus(status: Int): Boolean =
+            status == ASSET_LOCK_STATUS_CONSUMED || status == ASSET_LOCK_STATUS_DRAIN_COMPLETED
 
         private val HEX = "0123456789abcdef".toCharArray()
     }
@@ -7404,10 +7742,10 @@ internal fun normalizeDpnsLabel(label: String): String =
     }
 
 /**
- * Network-scoped sync-state pseudo id: UTF-8 of `"platform-sync:<network>"`
- * zero-padded to 32 bytes (mirror of `syncStateScopeId`).
+ * The key of the per-network address sync-state row earlier versions kept:
+ * UTF-8 of `"platform-sync:<network>"` zero-padded to 32 bytes.
  */
-internal fun syncStateScopeId(networkRaw: Int): ByteArray {
+internal fun legacySyncStateKey(networkRaw: Int): ByteArray {
     val name = when (networkRaw) {
         0 -> "mainnet"
         1 -> "testnet"
