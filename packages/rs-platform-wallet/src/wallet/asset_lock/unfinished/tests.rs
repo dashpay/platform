@@ -245,7 +245,10 @@ impl Tracking {
 
 fn adopted() -> LockReconciliation {
     LockReconciliation::Consumed {
-        identity: Some(registered_identity()),
+        identity: Some(RegisteredAtSlot {
+            identity: registered_identity(),
+            identity_index: SLOT,
+        }),
     }
 }
 
@@ -427,12 +430,8 @@ async fn should_return_an_identity_the_wallet_holds_at_another_slot_than_the_loc
     assert_eq!(tracking.reconcile().await, adopted());
 
     assert_eq!(
-        tracking
-            .wallet
-            .identity()
-            .held_identity_index(&registered_identity().id())
-            .await,
-        Some(SLOT)
+        tracking.held_at_the_slot().await,
+        Some(registered_identity().id())
     );
     assert_eq!(tracking.row().await.status, Consumed);
     assert!(tracking
@@ -502,7 +501,10 @@ async fn should_store_every_key_it_holds_when_a_node_answers_with_an_older_ident
     assert_eq!(
         tracking.reconcile().await,
         LockReconciliation::Consumed {
-            identity: Some(newer.clone())
+            identity: Some(RegisteredAtSlot {
+                identity: newer.clone(),
+                identity_index: SLOT,
+            })
         }
     );
 

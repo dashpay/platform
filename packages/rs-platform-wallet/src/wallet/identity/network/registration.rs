@@ -42,6 +42,13 @@ use crate::BlockTime;
 
 use super::*;
 
+/// A registered identity and the registration slot its keys are derived at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegisteredAtSlot {
+    pub identity: Identity,
+    pub identity_index: u32,
+}
+
 impl IdentityWallet {
     /// Register a new asset-lock-funded identity on Platform.
     ///
@@ -142,6 +149,37 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
+        self.register_identity_with_funding_and_slot(
+            funding,
+            identity_index,
+            keys_map,
+            identity_signer,
+            asset_lock_signer,
+            key_seed,
+            settings,
+        )
+        .await
+        .map(|registered| registered.identity)
+    }
+
+    /// [`Self::register_identity_with_funding`], returning the slot of the identity too: a resume
+    /// can return one an earlier attempt registered, which the wallet holds at another slot than
+    /// `identity_index` when its lock was rebuilt from the chain.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn register_identity_with_funding_and_slot<S, AS>(
+        &self,
+        funding: AssetLockFunding,
+        identity_index: u32,
+        keys_map: BTreeMap<u32, IdentityPublicKey>,
+        identity_signer: &S,
+        asset_lock_signer: &AS,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<RegisteredAtSlot>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
+    {
         let registered = self
             .register_identity_with_funding_at_slot(
                 funding,
@@ -167,7 +205,7 @@ impl IdentityWallet {
         asset_lock_signer: &AS,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
         settings: Option<PutSettings>,
-    ) -> WalletResult<Identity>
+    ) -> WalletResult<RegisteredAtSlot>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -415,7 +453,10 @@ impl IdentityWallet {
         )
         .await;
 
-        Ok(identity)
+        Ok(RegisteredAtSlot {
+            identity,
+            identity_index,
+        })
     }
 
     async fn registration_proof<'a>(
@@ -874,17 +915,6 @@ impl IdentityWallet {
             }
             _ => error,
         }
-    }
-
-    /// The registration slot this wallet holds `identity_id` at, if it holds it as its own. A
-    /// registration resumed from a lock can return an identity held at another slot than the one
-    /// asked for (see [`Self::register_identity_with_funding`]).
-    pub async fn held_identity_index(&self, identity_id: &Identifier) -> Option<u32> {
-        let state = self.core.ledger().read().await.ok()?;
-        state
-            .identity_manager
-            .wallet_identity(&self.core.wallet_id, identity_id)?
-            .identity_index
     }
 
     /// Fetch an identity this wallet may not manage, before anything pays it.

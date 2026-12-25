@@ -28,7 +28,7 @@ use super::tracked::AssetLockStatus;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::PlatformWalletChangeSet;
 use crate::error::PlatformWalletError;
-use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet};
+use crate::wallet::identity::network::{IdentityKeySeedResolver, IdentityWallet, RegisteredAtSlot};
 use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::{BlockTime, WalletResult};
 
@@ -133,7 +133,7 @@ pub(crate) enum LockReconciliation {
     /// The lock is used up. `identity` is the one it registered, now held by this wallet; `None`
     /// when it registered none, one this wallet could not take in, or one that could not be read
     /// (the row then stays unconsumed, so the next reconciliation asks for it again).
-    Consumed { identity: Option<Identity> },
+    Consumed { identity: Option<RegisteredAtSlot> },
     /// Nothing was established: the read failed. The row is as it was.
     ReadFailed,
     /// Nothing was established: the network does not serve the read. The row is as it was.
@@ -391,28 +391,16 @@ impl IdentityWallet {
         let seed = key_seed()?;
         self.refuse_a_seed_of_another_wallet(&seed).await?;
 
-        let mut to_derive = identity.clone();
-        let mut slot = identity_index;
-        {
+        let slot = {
             let state = self.core.ledger().read().await?;
-            let manager = &state.identity_manager;
-            if let Some(held) = manager.identity(&identity_id) {
-                // The answer of a node behind an update the wallet holds lacks that update's keys,
-                // which an earlier adoption may have failed to store.
-                if held.identity.revision() > identity.revision() {
-                    for (key_id, key) in held.identity.public_keys() {
-                        if !identity.public_keys().contains_key(key_id) {
-                            to_derive.add_public_key(key.clone());
-                        }
-                    }
-                }
-            }
-            if manager.wallet_identity(&wallet_id, &identity_id).is_some() {
-                slot = manager.identity_index(&identity_id).unwrap_or(slot);
-            }
-        }
+            state
+                .identity_manager
+                .wallet_identity(&wallet_id, &identity_id)
+                .and_then(|held| held.identity_index)
+                .unwrap_or(identity_index)
+        };
         let key_decisions = self
-            .derive_key_breadcrumbs(&to_derive, slot, self.core.sdk.network, Some(&seed))
+            .derive_key_breadcrumbs(&identity, slot, self.core.sdk.network, Some(&seed))
             .await?;
 
         let mut info = self.core.ledger().write().await?;
@@ -444,7 +432,10 @@ impl IdentityWallet {
             .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
         managed.status = IdentityStatus::Active;
         let changes = managed.fold_fetched_identity_keys(&identity, key_decisions, block_time);
-        let adopted = managed.identity.clone();
+        let adopted = RegisteredAtSlot {
+            identity: managed.identity.clone(),
+            identity_index: slot,
+        };
         Ok(match self.persister.store_durably(changes) {
             Ok(()) => Adoption::Stored(adopted),
             Err(error) => {
@@ -463,9 +454,9 @@ impl IdentityWallet {
 
 enum Adoption {
     /// The wallet holds the identity, on disk too.
-    Stored(Identity),
+    Stored(RegisteredAtSlot),
     /// The wallet holds the identity in memory; the store did not take it.
-    NotStored(Identity),
+    NotStored(RegisteredAtSlot),
     /// Not taken in: the lock's slot holds another identity, or is not shown to be this one's.
     NotThisSlots,
 }

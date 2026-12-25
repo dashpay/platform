@@ -25,7 +25,7 @@
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
-use platform_wallet::{AssetLockFunding, PlatformWalletError};
+use platform_wallet::{AssetLockFunding, RegisteredAtSlot};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
 
 use crate::check_ptr;
@@ -370,8 +370,8 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
             // SAFETY: the same resolver, pinned alive for this call.
             let key_seed =
                 move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
-            let identity = identity_wallet
-                .register_identity_with_funding(
+            identity_wallet
+                .register_identity_with_funding_and_slot(
                     existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
                     identity_index,
                     keys_map,
@@ -380,20 +380,17 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
                     Some(&key_seed),
                     None,
                 )
-                .await?;
-            // An identity an earlier attempt registered keeps the slot the wallet holds it at.
-            let held_at = identity_wallet
-                .held_identity_index(&identity.id())
                 .await
-                .unwrap_or(identity_index);
-            Ok::<_, PlatformWalletError>((identity, held_at))
         })
     });
     let result = unwrap_option_or_return!(option);
-    let (identity, held_at) = unwrap_result_or_return!(result);
+    let RegisteredAtSlot {
+        identity,
+        identity_index,
+    } = unwrap_result_or_return!(result);
     let id_bytes: [u8; 32] = identity.id().to_buffer();
     *out_identity_id = id_bytes;
-    let managed = platform_wallet::ManagedIdentity::new(identity, held_at);
+    let managed = platform_wallet::ManagedIdentity::new(identity, identity_index);
     let handle = MANAGED_IDENTITY_STORAGE.insert(managed);
     *out_identity_handle = handle;
     PlatformWalletFFIResult::ok()
