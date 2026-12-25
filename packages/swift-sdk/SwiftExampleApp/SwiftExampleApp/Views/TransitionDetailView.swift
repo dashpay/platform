@@ -1171,35 +1171,16 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    // Pick an authentication key meeting the document-type's required
-    // security level (no bytes extraction); the KeychainSigner
-    // trampoline pulls private bytes from Keychain on demand at
-    // sign time.
+    // The SDK picks the signing key at the required level, among those the
+    // signer holds.
     let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
-    let selectedKey = try await MainActor.run { () throws -> IdentityPublicKey in
-      let km = KeyManager.withSharedKeychain()
-      guard let k = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .authentication,
-        minimumSecurityLevel: requiredSecurityLevel,
-        preferCritical: true,
-        signer: signer.handle
-      ) else {
-        throw KeyManagerError.noSuitableKey(
-          "No authentication key with security \(requiredSecurityLevel.name) or higher and available private key"
-        )
-      }
-      return k
-    }
-
-    print("🔑 Selected signing key: ID: \(selectedKey.id), Purpose: \(selectedKey.purpose.name), Security: \(selectedKey.securityLevel.name)")
-
     let result = try await sdk.documentCreate(
       contractId: contractId,
       documentType: documentType,
       ownerIdentity: dppIdentity,
       properties: properties,
-      signer: signer.handle
+      signer: signer.handle,
+      minimumSecurityLevel: requiredSecurityLevel
     )
     _ = signer  // keepalive
 
@@ -1552,35 +1533,17 @@ struct TransitionDetailView: View {
       revision: 0
     )
 
-    // Pick an authentication key meeting the required security
-    // level (no bytes extraction). Sign-time bytes come through
-    // the KeychainSigner trampoline.
+    // The SDK picks the signing key at the required level, among those the
+    // signer holds.
     let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
-    let selectedKey = try await MainActor.run { () throws -> IdentityPublicKey in
-      let km = KeyManager.withSharedKeychain()
-      guard let k = km.findSigningKey(
-        for: dppIdentity,
-        purpose: .authentication,
-        minimumSecurityLevel: requiredSecurityLevel,
-        preferCritical: true,
-        signer: signer.handle
-      ) else {
-        throw KeyManagerError.noSuitableKey(
-          "No authentication key with security \(requiredSecurityLevel.name) or higher and available private key"
-        )
-      }
-      return k
-    }
-
-    print("🔑 Selected signing key: ID: \(selectedKey.id), Purpose: \(selectedKey.purpose.name), Security: \(selectedKey.securityLevel.name)")
-
     let result = try await sdk.documentReplace(
       contractId: contractId,
       documentType: documentType,
       documentId: documentId,
       ownerIdentity: dppIdentity,
       properties: properties,
-      signer: signer.handle
+      signer: signer.handle,
+      minimumSecurityLevel: requiredSecurityLevel
     )
     _ = signer  // keepalive
 

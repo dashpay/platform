@@ -542,8 +542,11 @@ struct IdentityDetailView: View {
 
             // Show the contested names the wallet knows at once, then read
             // both lists from the network: a contest can have started or
-            // ended elsewhere, whatever names are already shown.
-            loadCachedContestedNames(for: identity)
+            // ended elsewhere, whatever names are already shown. Names on
+            // screen stay: they can be newer than the wallet's.
+            if contestedDpnsNames.isEmpty {
+                loadCachedContestedNames(for: identity)
+            }
             loadDPNSNames()
 
             do {

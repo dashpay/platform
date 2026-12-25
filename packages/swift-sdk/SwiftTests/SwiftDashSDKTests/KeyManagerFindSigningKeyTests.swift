@@ -108,4 +108,20 @@ final class KeyManagerFindSigningKeyTests: XCTestCase {
             keyManager.findSigningKey(
                 for: identity([bls, elsewhere]), purpose: .authentication, signer: signer.handle))
     }
+
+    /// A document operation signs at the level its document type asks for,
+    /// also when the signer holds a key below it.
+    func testShouldNotSignADocumentBelowTheRequiredSecurityLevel() throws {
+        let medium = key(0, .medium, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x44, count: 32)))
+        let high = key(1, .high, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x55, count: 32)))
+        let signer = try signer([(medium, derivable: true), (high, derivable: true)])
+        func selected(_ keys: [IdentityPublicKey], _ level: SecurityLevel?) -> IdentityPublicKey? {
+            selectSigningKey(
+                from: identity(keys), operation: "TEST", signer: signer.handle, minimumSecurityLevel: level)
+        }
+
+        XCTAssertEqual(selected([medium, high], .high), high)
+        XCTAssertNil(selected([medium], .high))
+        XCTAssertEqual(selected([medium], nil), medium)
+    }
 }

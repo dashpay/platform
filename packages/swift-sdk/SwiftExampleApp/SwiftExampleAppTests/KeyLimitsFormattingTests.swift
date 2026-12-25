@@ -140,6 +140,16 @@ final class KeyLimitsFormattingTests: XCTestCase {
         )
     }
 
+    func testShouldNotStartBeforeTheCurrentExpiry() {
+        // The latest expiry is 10 seconds later, in the same minute
+        let current: UInt64 = 1_800_000_035_000
+        XCTAssertEqual(
+            KeyLimitsFormatting.startingExpiry(
+                current: current, latest: current + 10_000, now: Date(timeIntervalSince1970: 1_798_800_000)),
+            Date(timeIntervalSince1970: 1_800_000_035)
+        )
+    }
+
     func testShouldStartFromNowForAKeyAlreadyExpired() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         XCTAssertEqual(

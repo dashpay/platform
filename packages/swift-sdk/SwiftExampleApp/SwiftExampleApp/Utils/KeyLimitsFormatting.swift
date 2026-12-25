@@ -64,13 +64,15 @@ enum KeyLimitsFormatting {
     /// Where a picker for a later expiry starts: 30 days after the current
     /// expiry, or after `now` for a key already expired, but no later than
     /// `latest`, the latest expiry the network takes as Rust reports it
-    /// (`ManagedPlatformWallet.latestKeyExpiry`). `latest` is rounded down to
-    /// the minute the picker shows. A starting point only: Rust judges the pick.
+    /// (`ManagedPlatformWallet.latestKeyExpiry`), rounded down to the minute
+    /// the picker shows. Never before the current expiry: for a key already at
+    /// `latest` it starts there, and Rust says that no later one is left. A
+    /// starting point only: Rust judges the pick.
     static func startingExpiry(current: TimestampMillis, latest: TimestampMillis?, now: Date) -> Date {
-        let start = max(Date(timeIntervalSince1970: TimeInterval(current) / 1000), now)
-            .addingTimeInterval(30 * 24 * 60 * 60)
+        let expiry = Date(timeIntervalSince1970: TimeInterval(current) / 1000)
+        let start = max(expiry, now).addingTimeInterval(30 * 24 * 60 * 60)
         guard let latest else { return start }
-        return min(start, Date(timeIntervalSince1970: TimeInterval(latest / 60_000 * 60)))
+        return max(expiry, min(start, Date(timeIntervalSince1970: TimeInterval(latest / 60_000 * 60))))
     }
 
     /// "0.004 of 0.01 DASH left" or, without a remaining figure, "0.01 DASH".

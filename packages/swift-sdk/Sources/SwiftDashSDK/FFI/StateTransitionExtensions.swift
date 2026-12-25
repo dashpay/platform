@@ -41,32 +41,34 @@ private func withSignerCreationOptions<T>(
     }
 }
 
-/// Helper to select the appropriate key for signing operations: a key the
-/// supplied `signer` can sign with (`KeyManager.findSigningKey`), so the
-/// preflight matches what will happen at sign time whichever signer it is.
+/// The AUTHENTICATION key a document operation signs with: one the supplied
+/// `signer` can sign with (`KeyManager.findSigningKey`), CRITICAL keys first,
+/// at `minimumSecurityLevel` or higher when given.
 @MainActor
-private func selectSigningKey(
+func selectSigningKey(
     from identity: DPPIdentity,
     operation: String,
-    signer: OpaquePointer
+    signer: OpaquePointer,
+    minimumSecurityLevel: SecurityLevel? = nil
 ) -> IdentityPublicKey? {
     print("🔑 [\(operation)] Selecting public key for identity \(identity.id.toBase58String())")
-
-    // Contract create/update require a CRITICAL + AUTHENTICATION key;
-    // document ops require any AUTHENTICATION key (prefer CRITICAL).
-    let isContractOp = operation == "CONTRACT CREATE" || operation == "CONTRACT UPDATE"
-    let level = isContractOp ? "CRITICAL AUTHENTICATION" : "AUTHENTICATION"
     guard let key = KeyManager.withSharedKeychain().findSigningKey(
         for: identity,
         purpose: .authentication,
-        minimumSecurityLevel: isContractOp ? .critical : nil,
+        minimumSecurityLevel: minimumSecurityLevel,
         signer: signer
     ) else {
-        print("❌ [\(operation)] No \(level) key the signer can sign with")
+        print("❌ [\(operation)] No AUTHENTICATION key the signer can sign with")
         return nil
     }
-    print("📝 [\(operation)] Selected \(level) key #\(key.id) (security \(key.securityLevel.name))")
+    print("📝 [\(operation)] Selected AUTHENTICATION key #\(key.id) (security \(key.securityLevel.name))")
     return key
+}
+
+/// Why ``selectSigningKey(from:operation:signer:minimumSecurityLevel:)`` found no key.
+private func noSigningKey(atLeast level: SecurityLevel?) -> SDKError {
+    let required = level.map { " with security \($0.name) or higher" } ?? ""
+    return .invalidParameter("No authentication key\(required) that the signer can sign with")
 }
 
 /// Helper to create a public key handle from an IdentityPublicKey
@@ -485,22 +487,27 @@ extension SDK {
     /// contest a contested document joins, and the owner must hold it;
     /// `nil` states the current fund to join, read just before signing. A
     /// document that joins no contest ignores it.
+    ///
+    /// `minimumSecurityLevel` is the document type's signature security level:
+    /// Platform refuses a key below it. `nil` takes any authentication key.
     public func documentCreate(
         contractId: String,
         documentType: String,
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
         signer: OpaquePointer,
-        maxContestFund: UInt64? = nil
+        maxContestFund: UInt64? = nil,
+        minimumSecurityLevel: SecurityLevel? = nil
     ) async throws -> [String: Any] {
         try await documentCreate(
             contractId: contractId, documentType: documentType, ownerIdentity: ownerIdentity,
             properties: properties, signer: signer, maxContestFund: maxContestFund,
+            minimumSecurityLevel: minimumSecurityLevel,
             waitEvidence: .discard
         ).value
     }
 
-    /// ``documentCreate(contractId:documentType:ownerIdentity:properties:signer:maxContestFund:)``
+    /// ``documentCreate(contractId:documentType:ownerIdentity:properties:signer:maxContestFund:minimumSecurityLevel:)``
     /// with the evidence of its wait: what Rust verified beside the created document.
     public func documentCreateWithWaitResult(
         contractId: String,
@@ -508,11 +515,13 @@ extension SDK {
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
         signer: OpaquePointer,
-        maxContestFund: UInt64? = nil
+        maxContestFund: UInt64? = nil,
+        minimumSecurityLevel: SecurityLevel? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await documentCreate(
             contractId: contractId, documentType: documentType, ownerIdentity: ownerIdentity,
             properties: properties, signer: signer, maxContestFund: maxContestFund,
+            minimumSecurityLevel: minimumSecurityLevel,
             waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
@@ -524,6 +533,7 @@ extension SDK {
         properties: [String: Any],
         signer: OpaquePointer,
         maxContestFund: UInt64?,
+        minimumSecurityLevel: SecurityLevel?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
@@ -540,8 +550,11 @@ extension SDK {
 
         // Select the signing key on the MainActor (KeyManager is @MainActor)
         // before dispatching the FFI work off-actor.
-        guard let signingKey = selectSigningKey(from: ownerIdentity, operation: "DOCUMENT CREATE", signer: signer) else {
-            throw SDKError.invalidParameter("No public key found for identity")
+        guard let signingKey = selectSigningKey(
+            from: ownerIdentity, operation: "DOCUMENT CREATE", signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel
+        ) else {
+            throw noSigningKey(atLeast: minimumSecurityLevel)
         }
 
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(value: [String: Any], evidence: Evidence), Error>) in
@@ -720,22 +733,27 @@ extension SDK {
     /// `ownerIdentity` is the identity that signs: the document's owner, or an identity the
     /// document type's permissions grant the replace (protocol version 16), whose key and
     /// identity contract nonce then sign it while the document keeps its owner.
+    ///
+    /// `minimumSecurityLevel` is the document type's signature security level:
+    /// Platform refuses a key below it. `nil` takes any authentication key.
     public func documentReplace(
         contractId: String,
         documentType: String,
         documentId: String,
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        minimumSecurityLevel: SecurityLevel? = nil
     ) async throws -> [String: Any] {
         try await documentReplace(
             contractId: contractId, documentType: documentType, documentId: documentId,
             ownerIdentity: ownerIdentity, properties: properties, signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel,
             waitEvidence: .discard
         ).value
     }
 
-    /// ``documentReplace(contractId:documentType:documentId:ownerIdentity:properties:signer:)``
+    /// ``documentReplace(contractId:documentType:documentId:ownerIdentity:properties:signer:minimumSecurityLevel:)``
     /// with the evidence of its wait: what Rust verified beside the replaced document.
     public func documentReplaceWithWaitResult(
         contractId: String,
@@ -743,11 +761,13 @@ extension SDK {
         documentId: String,
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
-        signer: OpaquePointer
+        signer: OpaquePointer,
+        minimumSecurityLevel: SecurityLevel? = nil
     ) async throws -> TypedWaitResult<[String: Any]> {
         let (value, evidence) = try await documentReplace(
             contractId: contractId, documentType: documentType, documentId: documentId,
             ownerIdentity: ownerIdentity, properties: properties, signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel,
             waitEvidence: .keep)
         return TypedWaitResult(value: value, evidence: evidence)
     }
@@ -759,6 +779,7 @@ extension SDK {
         ownerIdentity: DPPIdentity,
         properties: [String: Any],
         signer: OpaquePointer,
+        minimumSecurityLevel: SecurityLevel?,
         waitEvidence: WaitEvidenceRequest<Evidence>
     ) async throws -> (value: [String: Any], evidence: Evidence) {
         let signerBox = SendableOpaque(signer)
@@ -773,8 +794,11 @@ extension SDK {
 
         // Select the signing key on the MainActor (KeyManager is @MainActor)
         // before dispatching the FFI work off-actor.
-        guard let signingKey = selectSigningKey(from: ownerIdentity, operation: "DOCUMENT REPLACE", signer: signer) else {
-            throw SDKError.invalidParameter("No public key found")
+        guard let signingKey = selectSigningKey(
+            from: ownerIdentity, operation: "DOCUMENT REPLACE", signer: signer,
+            minimumSecurityLevel: minimumSecurityLevel
+        ) else {
+            throw noSigningKey(atLeast: minimumSecurityLevel)
         }
         guard ownerIdentity.id.count == 32 else {
             throw SDKError.invalidParameter("The signing identity's id is not 32 bytes")
