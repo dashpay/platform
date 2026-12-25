@@ -123,12 +123,10 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
     var contestedNamesState by remember { mutableStateOf<ContestedNamesState>(ContestedNamesState.Loading) }
     var contestedNamesRetry by remember { mutableStateOf(0) }
 
-    // Pull the identity's on-chain balance and revision and persist them:
-    // port of `IdentityDetailView`'s toolbar refresh button. A credit
-    // transfer credits the *recipient* identity, but nothing on this device
-    // observes that until we re-fetch, so a loaded/received-into identity
-    // otherwise shows a stale balance (e.g. ID-14 A→B). `updateBalance` is a
-    // targeted UPDATE, so isLocal / alias / keys are preserved.
+    // Port of `IdentityDetailView`'s toolbar refresh button (`refreshIdentityRow`). A credit
+    // transfer credits the *recipient* identity, but nothing on this device observes that until
+    // we read it again, so a loaded or received-into identity otherwise shows a stale balance
+    // (e.g. ID-14 A→B).
     val scope = rememberCoroutineScope()
     var isRefreshing by remember { mutableStateOf(false) }
     var refreshError by remember { mutableStateOf<String?>(null) }
@@ -190,28 +188,23 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                     IconButton(
                         onClick = {
                             val activeSdk = sdk ?: return@IconButton
-                            // The screen stays open over a network switch, and the same id can
-                            // be another identity's state there.
-                            val fetchNetwork = activeSdk.network.ffiValue
-                            if (identity?.let { it.networkRaw != fetchNetwork } == true) {
-                                refreshError = "This identity belongs to another network. Switch back to refresh it."
-                                return@IconButton
-                            }
+                            val row = identity ?: return@IconButton
+                            val wallet = row.walletId?.let { manager?.wallet(forWalletId = it) }
+                            val updates = manager?.identityUpdates
                             isRefreshing = true
                             scope.launch {
                                 try {
-                                    val json = activeSdk.identities.fetch(identityIdHex)
-                                    if (json != null) {
-                                        val now = System.currentTimeMillis()
-                                        val dao = container.database.identityDao()
-                                        dao.updateBalance(idBytes, fetchedIdentityLong(json, "balance"), now)
-                                        dao.raiseRevision(
-                                            idBytes,
-                                            fetchNetwork,
-                                            fetchedIdentityLong(json, "revision"),
-                                            now,
-                                        )
-                                    }
+                                    refreshIdentityRow(
+                                        identity = row,
+                                        fetchNetworkRaw = activeSdk.network.ffiValue,
+                                        dao = container.database.identityDao(),
+                                        refreshInWallet = if (wallet != null && updates != null) {
+                                            { updates.refreshIdentity(wallet.handle, idBytes) }
+                                        } else {
+                                            null
+                                        },
+                                        fetch = { activeSdk.identities.fetch(identityIdHex) },
+                                    )
                                 } catch (e: Exception) {
                                     // A manual refresh failing (DAPI/network
                                     // outage, or a Room write error) must not
@@ -225,7 +218,7 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                                 }
                             }
                         },
-                        enabled = sdk != null && !isRefreshing,
+                        enabled = sdk != null && identity != null && !isRefreshing,
                         modifier = Modifier.testTag("identityDetail.refresh"),
                     ) {
                         if (isRefreshing) {

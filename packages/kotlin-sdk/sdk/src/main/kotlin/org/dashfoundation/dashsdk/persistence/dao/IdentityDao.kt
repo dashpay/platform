@@ -191,6 +191,17 @@ interface IdentityDao {
     )
     suspend fun raiseRevision(identityId: ByteArray, networkRaw: Int, revision: Long, nowMillis: Long): Int
 
+    /**
+     * Store [balance], from a Platform fetch of the identity on [networkRaw], for an identity no
+     * wallet holds. A wallet's persister writes the balance of the others, through its proved
+     * refresh, and the same id on another network is another identity's state.
+     */
+    @Query(
+        "UPDATE identities SET balance = :balance, lastUpdated = :nowMillis " +
+            "WHERE identityId = :identityId AND networkRaw = :networkRaw AND walletId IS NULL"
+    )
+    suspend fun updateFetchedBalance(identityId: ByteArray, networkRaw: Int, balance: Long, nowMillis: Long): Int
+
     /** Mirror of `PersistentIdentity.updateBalance(in:identityId:balance:)`. */
     @Query(
         "UPDATE identities SET balance = :balance, lastUpdated = :nowMillis " +

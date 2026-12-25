@@ -310,10 +310,6 @@ final class FetchedIdentityPublicKeysTests: XCTestCase {
                        [newRow.persistentModelID])
     }
 
-    /// A row written by the old load path carries the identity id as HEX,
-    /// which the persister's fallback query cannot see. The merge matches it
-    /// by key id, type and bytes anyway, keeps its metadata and rewrites the
-    /// id to base58.
     func testShouldStoreAFetchedRevisionOnlyWhenItIsHigher() {
         let identity = PersistentIdentity(identityId: identityId, balance: 0, revision: 0, network: .testnet)
 
@@ -329,6 +325,10 @@ final class FetchedIdentityPublicKeysTests: XCTestCase {
         XCTAssertEqual(identity.revision, 9_007_199_254_740_993)
     }
 
+    /// A row written by the old load path carries the identity id as HEX,
+    /// which the persister's fallback query cannot see. The merge matches it
+    /// by key id, type and bytes anyway, keeps its metadata and rewrites the
+    /// id to base58.
     func testMergeRewritesALegacyHexIdentityIdToBase58() throws {
         let (_, context, identity) = try makeStore()
         let legacy = PersistentPublicKey(
