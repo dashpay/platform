@@ -200,9 +200,21 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                             unconfirmedNotice =
                                 ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE
                         }
+                        // Nothing was sent, and nothing failed: the wallet
+                        // holds the pair or is not ready yet.
+                        ContactRequestSubmissionOutcome.PrivateRequestPending ->
+                            errorMessage =
+                                ContactRequestSubmissionOutcome.PRIVATE_REQUEST_PENDING_MESSAGE
+                        ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored ->
+                            errorMessage = ContactRequestSubmissionOutcome.restoringMessage(
+                                recipientPending.restoreFailure,
+                                shieldedStoreFailure,
+                            )
+                        ContactRequestSubmissionOutcome.PrivateStoreNotRead ->
+                            errorMessage =
+                                ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE
                         is ContactRequestSubmissionOutcome.Failed ->
                             errorMessage = "QR request failed: ${outcome.message}"
-                        else -> errorMessage = "QR request failed: ${e.message ?: "unknown error"}"
                     }
                 } finally {
                     isSending = false
