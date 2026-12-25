@@ -101,7 +101,7 @@ internal fun rememberPlatformDestinationForm(walletId: ByteArray?, accountIndex:
     val externalText = rememberSaveable { mutableStateOf("") }
 
     val ownRecipient = rememberOwnRecipient(walletId, accountIndex, enabled = useOwnWallet.value)
-    val rows by remember(walletId) {
+    val rows by remember(walletId?.toHex()) {
         database.platformAddressDao().observeByWallet(walletId ?: ByteArray(0))
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     val options = remember(ownRecipient.recipient, rows) { ownDestinations(ownRecipient.recipient, rows) }

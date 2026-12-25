@@ -36,8 +36,9 @@ are data encrypted under Keystore-wrapped AES keys).
   an rs-sdk-ffi `DashSDKError` reports a consensus rejection
   (`DashSdkError.consensusError`; branch on that, never on the message), and a
   platform-wallet result's payment-delivery class and retry
-  (`DashSdkError.delivery`, `heldAssetLock`, `isRetryable`: all Rust's, read
-  and never decided from lists of error types); panics
+  (`DashSdkError.delivery`, `heldAssetLock`, `isRetryable`), and whether hosts
+  show it as Platform's refusal (`isPlatformRefusal`): all Rust's, read and
+  never decided from lists of error types; panics
   are caught at every export (`support::guard`) — the JNI library must never
   abort the app process (workspace profiles `*-android` keep
   `panic = "unwind"`).

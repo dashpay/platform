@@ -66,9 +66,9 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
-import org.dashfoundation.example.ui.identity.HoldSecureWindow
 import org.dashfoundation.example.util.hexToBytes
 
 /** The store pages one Read or Read more asks for. One tap, one call: the screen never reads on by itself. */
@@ -182,7 +182,7 @@ fun PrivateDocumentEntriesScreen(
         }
     }
 
-    // The app's FLAG_SECURE toggle (LocalSecureScreen), held while this screen is shown
+    // The app window's FLAG_SECURE, held while this screen is shown
     HoldSecureWindow()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
 

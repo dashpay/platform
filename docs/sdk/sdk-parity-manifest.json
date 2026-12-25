@@ -2744,7 +2744,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "Identity registration lets Rust select the account's inputs: IdentityRegistration.registerFromAddressesAuto bridges platform_wallet_register_identity_with_signer_auto (JNI registerIdentityFromAddressesAuto), and CreateIdentityScreen uses it for the first Platform Payment account. Top-ups from addresses still take inputs the example app packs greedily."
+          "reason": "Identity registration and top-ups let Rust select the account's inputs: IdentityRegistration.registerFromAccountAddresses and IdentityCredits.topUpIdentityFromAccountAddresses, which CreateIdentityScreen and TopUpIdentityScreen use. IdentityRegistration.registerFromAddressesAuto (platform_wallet_register_identity_with_signer_auto) and the calls that take inputs stay in the SDK. No device run of the account-scoped calls is recorded."
         }
       },
       "verification": [
@@ -6457,7 +6457,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.transferWithP2pqkh, the three withdrawWithP2pqkh overloads and the two preflightWithdrawalWithP2pqkh overloads (ManagedPlatformWalletP2pqkh.kt) marshal only, through rs-unified-sdk-jni platform_address_p2pqkh.rs; the inputs, the fee and the protocol version they need are platform-wallet's. Partial because no device run of the bindings is recorded and no public network runs protocol version 16. KotlinExampleApp transfers and withdraws with them (TEST_PLAN ADDR-17); shielding from these addresses is not bridged."
+          "reason": "ManagedPlatformWallet.transferWithP2pqkh, the four withdrawWithP2pqkh overloads and the two preflightWithdrawalWithP2pqkh overloads (ManagedPlatformWalletP2pqkh.kt) marshal only, through rs-unified-sdk-jni platform_address_p2pqkh.rs; the inputs, the fee and the protocol version they need are platform-wallet's. Partial because no device run of the bindings is recorded and no public network runs protocol version 16. KotlinExampleApp transfers, withdraws and shields with them (TEST_PLAN ADDR-17). PlatformWalletManager.shieldedShieldPreflightWithP2pqkh and shieldedShieldWithP2pqkh (PlatformWalletManagerShieldFromP2pqkh.kt, JNI shield_p2pqkh.rs) bridge the shield with its fee limit; withdrawWithP2pqkh takes a fee limit for the full balance. The transfer preflight, the fee limits of a transfer and of a withdrawal of a chosen amount, and the shield to a third party are not bridged."
         }
       },
       "verification": [
@@ -6524,6 +6524,22 @@
           "id": "shouldBindTheP2pqkhSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/ShieldedShieldPreflightTest.kt",
+          "id": "shouldDecodeWhatTheAccountCanShield",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests 'org.dashfoundation.dashsdk.wallet.ShieldedShieldPreflightTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
+          "id": "shouldBindTheShieldFromP2pqkhSymbolsAndRejectInvalidInput",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
+          "covers_restart": false
         }
       ]
     },
@@ -6543,10 +6559,10 @@
           "reason": "ManagedPlatformWallet.registerIdentityFromAccountAddresses marshals only; the inputs, the fee kept, who signs for which address and whether the mnemonic is read are platform-wallet's. SwiftExampleApp's CreateIdentityView still registers through the P2PKH-only registerIdentityFromAddresses(accountIndex:amountCredits:), and no public network runs protocol version 16, so the call has not been run against one."
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
+          "sdk": "partial",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "rs-unified-sdk-jni and the Kotlin SDK do not bridge the export: IdentityRegistration.registerFromAddressesAuto selects among the account's P2PKH addresses only."
+          "reason": "IdentityRegistration.registerFromAccountAddresses bridges the export through rs-unified-sdk-jni platform_address_p2pqkh_funding.rs and CreateIdentityScreen uses it for Platform account 0 (TEST_PLAN ID-08, ADDR-17). Partial because no device run of the binding is recorded and no public network runs protocol version 16."
         }
       },
       "verification": [
@@ -6564,6 +6580,22 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AccountAddressRegistrationTests.swift",
           "id": "testHandsItsArgumentsToTheExportAndReturnsItsIdentity",
           "command": "swift test --package-path packages/swift-sdk --filter AccountAddressRegistrationTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/identity/NewIdentityKeysTest.kt",
+          "id": "should hand Rust the account and both signers to register from either address type",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests 'org.dashfoundation.dashsdk.identity.NewIdentityKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/SyncAndAddressSymbolsSmokeTest.kt",
+          "id": "shouldBindTheP2pqkhFundingSymbolsAndRejectInvalidInput",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
           "covers_restart": false
         }
       ]
