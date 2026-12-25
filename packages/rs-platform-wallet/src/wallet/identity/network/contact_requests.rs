@@ -2,6 +2,7 @@
 
 use super::document::document_signing_key;
 use super::gated_signer::GatedSigner;
+use super::identity_handle::{identity_auth_derivation_path_for_type, MASTER_KEY_INDEX};
 use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
 mod ingest;
@@ -25,6 +26,7 @@ use dpp::identity::IdentityPublicKey;
 use dpp::identity::KeyType;
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
+use dpp::util::hash::ripemd160_sha256;
 #[cfg(test)]
 pub(crate) use seed_provider::SeedCryptoProvider;
 
@@ -101,6 +103,37 @@ pub trait ContactCryptoProvider {
             keys.push(self.receiving_xpub(path).await?);
         }
         Ok(keys)
+    }
+
+    /// The hash of the MASTER key of `key_type` that the wallet's seed derives at
+    /// `identity_index` on `network` (`dash_sdk::platform::identity_keys::master_key_hash_of_type`):
+    /// what proves that an identity the wallet holds at that index is its own. The wallet asks
+    /// only for the MASTER key types the identity carries. A post-quantum key comes from the
+    /// seed's hardened trees, which no derivation path of an extended key reaches, so this takes
+    /// the key type and the index where the other methods take a path.
+    ///
+    /// The default derives the secp256k1 key, the one of DIP-9's identity authentication path,
+    /// through [`Self::receiving_xpub`], and refuses every other type. A provider backed by the
+    /// seed derives them all.
+    async fn master_key_hash(
+        &self,
+        network: key_wallet::Network,
+        key_type: KeyType,
+        identity_index: u32,
+    ) -> WalletResult<[u8; 20]> {
+        if key_type != KeyType::ECDSA_SECP256K1 {
+            return Err(PlatformWalletError::KeyDerivation(format!(
+                "this crypto provider derives no {key_type} master key"
+            )));
+        }
+        let path = identity_auth_derivation_path_for_type(
+            network,
+            key_wallet::bip32::KeyDerivationType::ECDSA,
+            identity_index,
+            MASTER_KEY_INDEX,
+        )?;
+        let xpub = self.receiving_xpub(&path).await?;
+        Ok(ripemd160_sha256(&xpub.public_key.to_compressed()))
     }
 
     /// ECDH shared secret between our key at `path` and the contact's `peer`

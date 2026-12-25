@@ -40,7 +40,7 @@ use dash_sdk::platform::dashpay::PrivateContactRequest;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
 use dash_sdk::platform::private_document_seal::PrivateDocumentEntryRequest;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::version::PlatformVersion;
@@ -1317,6 +1317,19 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
         // key-unavailable outcome, as for `receiving_xpub`.
         self.signer
             .extended_public_keys(paths)
+            .map_err(private_document_signer_error)
+    }
+
+    async fn master_key_hash(
+        &self,
+        network: key_wallet::Network,
+        key_type: KeyType,
+        identity_index: u32,
+    ) -> Result<[u8; 20], platform_wallet::PlatformWalletError> {
+        // From the seed, for every type: the post-quantum MASTER key of an identity registered
+        // from protocol version 16 has no extended key to derive it from.
+        self.signer
+            .identity_master_key_hash(network, key_type, identity_index)
             .map_err(private_document_signer_error)
     }
 

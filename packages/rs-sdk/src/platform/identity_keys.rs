@@ -858,13 +858,44 @@ mod derivation {
         network: Network,
         identity_index: u32,
     ) -> Result<Vec<MasterKeyHash>, Error> {
-        master_key_types()?
-            .into_iter()
-            .map(|key_type| {
+        master_key_hashes_of_types(seed, network, identity_index, &master_key_types()?)
+    }
+
+    /// The hashes of the MASTER keys of `key_types` that the seed derives at `identity_index`,
+    /// in their order ([`master_key_hash_of_type`]). With the types an identity carries
+    /// ([`master_key_types_of`]), this proves that the identity is the seed's at that index
+    /// without the key pairs of the other types.
+    pub fn master_key_hashes_of_types(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        key_types: &[KeyType],
+    ) -> Result<Vec<MasterKeyHash>, Error> {
+        key_types
+            .iter()
+            .map(|&key_type| {
                 master_key_hash_of_type(seed, network, key_type, identity_index)
                     .map(|hash| MasterKeyHash { key_type, hash })
             })
             .collect()
+    }
+
+    /// The [`master_key_types`] that `identity` carries as an AUTHENTICATION key at MASTER, in
+    /// their order: the types a seed can prove the identity's index by. A type the identity
+    /// holds only in another role, and a type outside [`master_key_types`] (a hash-only key
+    /// among them), is left out, so an identity with no such key gives none.
+    pub fn master_key_types_of(identity: &Identity) -> Result<Vec<KeyType>, Error> {
+        let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        Ok(master_key_types()?
+            .into_iter()
+            .filter(|&key_type| {
+                identity.public_keys().values().any(|key| {
+                    key.key_type() == key_type
+                        && key.purpose() == purpose
+                        && key.security_level() == security_level
+                })
+            })
+            .collect())
     }
 
     /// Whether `identity` carries the MASTER key `asked` is the hash of: an AUTHENTICATION
@@ -873,7 +904,11 @@ mod derivation {
     /// identity that holds the key in another role was not registered with it as its MASTER
     /// key. A disabled key counts: an identity that replaced its MASTER key was still
     /// registered at the index.
-    fn carries_master_key(identity: &Identity, asked: &MasterKeyHash) -> bool {
+    ///
+    /// The same check proves to a wallet that an identity it holds at an index is its own:
+    /// the identity carries a MASTER key whose hash the wallet's seed derives there
+    /// ([`master_key_hashes_of_types`]).
+    pub fn carries_master_key(identity: &Identity, asked: &MasterKeyHash) -> bool {
         let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
         identity.public_keys().values().any(|key| {
             key.key_type() == asked.key_type
@@ -2032,6 +2067,63 @@ mod tests {
             )
             .expect("derives")
             .is_empty());
+        }
+
+        /// A new identity is proved by its composite MASTER key alone: its other keys are not at
+        /// MASTER, so only that type's key pair is made, and its hash is the one the identity
+        /// carries at its own index and not at another. An identity of the secp256k1 type is
+        /// proved by it the same way. A key held only below MASTER, or a hash-only key, gives no
+        /// type to prove the identity by.
+        #[test]
+        fn should_prove_an_identity_by_the_master_key_types_it_carries() {
+            let identity = identity_at(2);
+            let key_types = master_key_types_of(&identity).expect("the rule");
+            assert_eq!(key_types, vec![KeyType::ML_DSA_65_ECDSA_P384]);
+            let hashes = master_key_hashes_of_types(&seed(), Network::Testnet, 2, &key_types)
+                .expect("derives");
+            assert_eq!(
+                hashes,
+                vec![master_key_hashes(&seed(), Network::Testnet, 2).expect("derives")[0]]
+            );
+            assert!(carries_master_key(&identity, &hashes[0]));
+            let elsewhere = master_key_hashes_of_types(&seed(), Network::Testnet, 3, &key_types)
+                .expect("derives");
+            assert!(!carries_master_key(&identity, &elsewhere[0]));
+
+            let secp256k1 = identity_with_master(4, KeyType::ECDSA_SECP256K1, 0x05);
+            let key_types = master_key_types_of(&secp256k1).expect("the rule");
+            assert_eq!(key_types, vec![KeyType::ECDSA_SECP256K1]);
+            let hashes = master_key_hashes_of_types(&seed(), Network::Testnet, 4, &key_types)
+                .expect("derives");
+            assert!(carries_master_key(&secp256k1, &hashes[0]));
+
+            let below_master = identity_with_key(
+                0,
+                KeyType::ML_DSA_65,
+                dpp::identity::SecurityLevel::HIGH,
+                0x06,
+            );
+            let hash_only = Identity::V0(IdentityV0 {
+                id: Identifier::new([0x07; 32]),
+                public_keys: [(
+                    MASTER_KEY_ID,
+                    super::key(
+                        MASTER_KEY_ID,
+                        KeyType::ECDSA_HASH160,
+                        dpp::identity::SecurityLevel::MASTER,
+                        vec![0x07; 20],
+                    ),
+                )]
+                .into(),
+                balance: 0,
+                revision: 0,
+            });
+            for identity in [below_master, hash_only] {
+                assert_eq!(
+                    master_key_types_of(&identity).expect("the rule"),
+                    Vec::<KeyType>::new()
+                );
+            }
         }
 
         /// An identity that holds the key asked for in another role (here at HIGH) was not
