@@ -111,3 +111,14 @@ export function addressList(text: string): string[] {
     .map(part => part.trim())
     .filter(part => part !== '');
 }
+
+/** What the fill-in found: how many addresses of each kind, and why there may be no post-quantum one. */
+export function walletAddressesFound(
+  stored: number,
+  postQuantum: number,
+): string {
+  const found = `${stored} P2PKH and ${postQuantum} post-quantum platform addresses of the session's wallet`;
+  return postQuantum > 0
+    ? found
+    : `${found}. Post-quantum ones, the only ones credited from protocol version 16, are stored only by a manager opened with storesPostQuantumAddresses true.`;
+}

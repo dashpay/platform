@@ -26,6 +26,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   platformAddresses,
+  postQuantumAddresses,
   subscribeToEvents,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -55,6 +56,7 @@ import {
   rowOf,
   saveHeight,
   useSavedHeight,
+  walletAddressesFound,
 } from './liveEvents';
 
 const FILTER_KINDS: readonly LiveFilterKind[] = [
@@ -204,11 +206,21 @@ export function LiveEventsScreen() {
 
   const fillWalletAddresses = () => {
     setWalletAddressesNote('Reading…');
-    platformAddresses(managerId, walletId).then(
-      found => {
-        setAddresses(found.map(row => row.address).join('\n'));
+    // Both kinds: from protocol version 16 only a post-quantum address can be
+    // credited.
+    Promise.all([
+      platformAddresses(managerId, walletId),
+      postQuantumAddresses(managerId, walletId),
+    ]).then(
+      ([stored, postQuantum]) => {
+        setAddresses(
+          [
+            ...stored.map(row => row.address),
+            ...postQuantum.map(record => record.address.bech32m),
+          ].join('\n'),
+        );
         setWalletAddressesNote(
-          `${found.length} platform addresses of the session's wallet`,
+          walletAddressesFound(stored.length, postQuantum.length),
         );
       },
       failure => setWalletAddressesNote(toJsonText(errorToJson(failure))),
