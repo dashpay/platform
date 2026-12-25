@@ -430,6 +430,29 @@ impl Error {
         )
     }
 
+    /// The hash of the quorum an answer names, when this client could not get that quorum's
+    /// key and its quorum source did not say why.
+    ///
+    /// A node that made the quorum up fails this way, and so does every honest node while
+    /// the client's quorum source is behind the network: Platform has moved to a quorum the
+    /// source does not list yet. One answer cannot tell which, so the node is banned only
+    /// while no other node names the same quorum
+    /// ([`AddressList::ban_unless_corroborated`](rs_dapi_client::AddressList::ban_unless_corroborated)).
+    /// The answer is not accepted either way.
+    ///
+    /// `None` for a source that gave no answer
+    /// ([`ContextProviderError::QuorumSourceUnavailable`]) and for a provider that is not
+    /// set up to give keys ([`ContextProviderError::Config`]): those are not `Proof` errors,
+    /// and never ban a node.
+    pub(crate) fn quorum_without_key(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_hash, ..
+            }) => Some(*quorum_hash),
+            _ => None,
+        }
+    }
+
     /// The error a request reports when every one of its attempts ended with this kind of
     /// error and no attempt is left.
     ///
@@ -440,8 +463,26 @@ impl Error {
     /// When no answer could be verified on a network proven to run a protocol version newer
     /// than this build knows, the request fails as a configuration error too: the SDK has to
     /// be updated.
+    ///
+    /// When every node asked named a quorum this client has no key for, and more than one
+    /// node named the same one, the request fails because the client's quorum source is
+    /// behind the network ([`ContextProviderError::QuorumSourceUnavailable`]), not because a
+    /// proof failed: the same request works once the source lists the quorum.
     pub(crate) fn into_exhausted_error(self) -> Self {
         match self {
+            Self::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type,
+                quorum_hash,
+                core_chain_locked_height,
+                error,
+            }) => {
+                Self::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(format!(
+                "quorum {quorum_type}:{} at Core chain-locked height {core_chain_locked_height}: \
+                 more than one node names this quorum and the quorum source does not give its \
+                 key yet ({error})",
+                hex::encode(quorum_hash)
+            )))
+            }
             // The message holds none of the verifier's own text, which the bindings that
             // classify an error by its words would read.
             Self::StaleNode(StaleNodeError::NewerProtocolVersion {
@@ -972,6 +1013,70 @@ mod tests {
             "{error:?}"
         );
         assert!(!error.can_retry());
+    }
+
+    /// Only a proof signed by a quorum the client has no key for is weighed against what
+    /// other nodes name. A quorum source that gave no answer and a provider that is not set
+    /// up for keys never ban a node, and any other proof failure always does.
+    #[test]
+    fn should_name_the_quorum_only_of_a_proof_whose_quorum_key_is_missing() {
+        let missing_key = |error| drive_proof_verifier::Error::QuorumKeyUnavailable {
+            quorum_type: 107,
+            quorum_hash: [0x5c; 32],
+            core_chain_locked_height: 5232,
+            error,
+        };
+        for miss in [
+            ContextProviderError::InvalidQuorum("not listed".to_string()),
+            ContextProviderError::Generic("quorum not found".to_string()),
+        ] {
+            let error = Error::from(missing_key(miss));
+            assert_eq!(error.quorum_without_key(), Some([0x5c; 32]), "{error}");
+            assert!(error.can_retry(), "{error}");
+        }
+
+        let never_bans = [
+            Error::from(missing_key(ContextProviderError::QuorumSourceUnavailable(
+                "HTTP 503".to_string(),
+            ))),
+            Error::from(missing_key(ContextProviderError::Config(
+                "no quorum source".to_string(),
+            ))),
+        ];
+        for error in never_bans {
+            assert_eq!(error.quorum_without_key(), None, "{error}");
+            assert!(!error.can_retry(), "{error}");
+        }
+
+        let forged = Error::from(drive_proof_verifier::Error::InvalidSignature {
+            error: "signature does not match".to_string(),
+        });
+        assert_eq!(forged.quorum_without_key(), None);
+        assert!(forged.can_retry());
+    }
+
+    /// A request whose every answer named a quorum that more than one node names ends as a
+    /// failure of the quorum source, with the quorum in its message.
+    #[test]
+    fn should_report_a_shared_quorum_without_a_key_as_a_quorum_source_failure() {
+        let error = Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+            quorum_type: 107,
+            quorum_hash: [0x5c; 32],
+            core_chain_locked_height: 5232,
+            error: ContextProviderError::InvalidQuorum("Quorum not found in cache".to_string()),
+        })
+        .into_exhausted_error();
+
+        assert!(error.is_quorum_source_unavailable(), "{error:?}");
+        assert!(!error.can_retry());
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("107:{}", "5c".repeat(32)))
+                && message.contains("height 5232")
+                && message.contains("more than one node")
+                && message.contains("Quorum not found in cache"),
+            "{message}"
+        );
     }
 
     /// A result that verified but cannot be returned as the requested type is the same from
