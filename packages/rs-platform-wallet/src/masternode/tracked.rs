@@ -707,8 +707,9 @@ impl TrackedMasternodes {
         ))
     }
 
-    /// Read the stored set. A failure does not fail the wallets' load: the next call that needs
-    /// the set reads it again, and is refused if it still cannot.
+    /// Read the stored set. A failure does not fail the wallets' load, which would keep a person
+    /// from all funds over this list: the wallets run without its collaterals until the next call
+    /// that needs the set, which reads it again and is refused if it still cannot.
     pub(crate) async fn load_from_persistence(&self) {
         warn_unread(self.ensure_read().await);
     }
