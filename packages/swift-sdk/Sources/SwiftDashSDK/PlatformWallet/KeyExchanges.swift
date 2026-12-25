@@ -200,7 +200,8 @@ extension PlatformWalletManager {
     /// `.notSent`: `.keyExchangeAlreadyEstablished`, `.keyExchangePending`,
     /// `.keyExchangeSigningKeyMissing`, `.keyExchangeRecipientUnavailable`,
     /// `.keyExchangeNoShieldedFunds`, `.keyExchangeShieldedBalanceNotKnown`
-    /// (run the shielded sync first), `.keyExchangeSigningTurnedOff`, and
+    /// (run the shielded sync first), `.keyExchangeSigningTurnedOff`,
+    /// `.identityLookupFailed` (retry the signing key lookup by sending again), and
     /// `.keyExchangeReadNotSettled`, whose `payment.isRetryable` says whether
     /// to call again. `.shieldedSpendUnconfirmed` means the payment may
     /// already be on chain: do not send again.

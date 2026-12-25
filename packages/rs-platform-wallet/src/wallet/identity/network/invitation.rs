@@ -438,11 +438,8 @@ impl IdentityWallet {
 
     async fn holds_identity(&self, identity_id: &Identifier) -> bool {
         self.core.ledger().read().await.is_ok_and(|info| {
-            let manager = &info.identity_manager;
-            manager.identity_index(identity_id).is_some()
-                && manager
-                    .managed_identity(identity_id)
-                    .is_some_and(|managed| managed.wallet_id == Some(self.core.wallet_id))
+            info.identity_manager
+                .holds_invitation_identity(&self.core.wallet_id, identity_id)
         })
     }
 

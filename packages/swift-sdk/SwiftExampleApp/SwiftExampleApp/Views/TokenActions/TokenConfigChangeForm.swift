@@ -199,7 +199,7 @@ struct TokenConfigChangeForm<NewValue: View>: View {
                     }
                 }
             } catch let error where PaymentFailure.holdsSubmission(after: error) {
-                let detail = error.localizedDescription
+                let detail = PlatformRefusalText.detail(for: error)
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
@@ -209,15 +209,16 @@ struct TokenConfigChangeForm<NewValue: View>: View {
                     self.outcomeAlert = .init(
                         kind: .notConfirmed,
                         message: "The update may have been sent, but its outcome could not be confirmed. "
-                            + "Details: \(detail). These details are not proven, so the update may "
+                            + "The details below are not proven, so the update may "
                             + "or may not have taken effect. Refresh the contract and check the "
                             + "token's \(itemName) before sending another update."
+                            + "\n\nDetails: \(detail)"
                     )
                 }
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.outcomeAlert = .init(kind: .failed, message: error.localizedDescription)
+                    self.outcomeAlert = .init(kind: .failed, message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }

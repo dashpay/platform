@@ -41,9 +41,10 @@ import org.dashfoundation.dashsdk.ffi.TrackedAssetLocksNativeResult
  *   [AssetLockConsumptionUnknown][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockConsumptionUnknown]
  *   without it. Rust decides the flag; this model only carries it.
  *
- * The shielded recipient a type-5 lock records is not carried: this model
- * admits identity locks only, and the entry it is copied from has no such
- * field.
+ * Neither the shielded recipient a type-5 lock records nor the
+ * Platform-address recipients of a type-4 one are carried: this model admits
+ * identity locks only. [TrackedAssetLockSnapshot.hasPlatformAddressRecipients]
+ * flags the latter.
  */
 data class TrackedAssetLock(
     val outpointTxid: ByteArray,

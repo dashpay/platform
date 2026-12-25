@@ -128,6 +128,21 @@ pub(crate) fn parse_destination_funding_rows(
     Ok(rows)
 }
 
+/// Write `rows` as the destination-funding BLOB [`parse_destination_funding_rows`]
+/// reads, in their order; the remainder is written with `hasCredits = 0`. The
+/// addresses are ones the wallet hands out, 21 or 33 bytes, so each length
+/// fits its byte.
+pub(crate) fn encode_destination_funding_rows(rows: &[DestinationFundingRow]) -> Vec<u8> {
+    let mut blob = (rows.len() as u32).to_be_bytes().to_vec();
+    for (address, credits) in rows {
+        blob.push(address.len() as u8);
+        blob.extend_from_slice(address);
+        blob.push(u8::from(credits.is_some()));
+        blob.extend_from_slice(&credits.unwrap_or(0).to_be_bytes());
+    }
+    blob
+}
+
 /// Parse an address BLOB: the destination rows without credits. Layout
 /// (big-endian): `u32 rowCount` then per row `u8 addressLen,
 /// u8[addressLen] address`, the address in storage form. Bytes after the
@@ -281,6 +296,24 @@ mod tests {
             unsafe { parse_destination_fundings(ffi.as_ptr(), ffi.len()) }.expect("decode");
         assert_eq!(decoded.get(&remainder), Some(&None));
         assert_eq!(decoded.get(&payee), Some(&Some(700)));
+    }
+
+    /// Rows written for Kotlin read back unchanged through the frame Kotlin
+    /// writes: a 21- and a 33-byte address, explicit credits and the
+    /// remainder.
+    #[test]
+    fn should_write_funding_rows_the_parser_reads_back() {
+        let rows = vec![
+            (PlatformAddress::P2pkh([0x11; 20]).to_bytes(), Some(700)),
+            (PlatformAddress::P2pqkh([0x22; 32]).to_bytes(), Some(5)),
+            (PlatformAddress::P2pqkh([0x33; 32]).to_bytes(), None),
+        ];
+        let encoded = encode_destination_funding_rows(&rows);
+        assert_eq!(encoded.len(), 4 + (1 + 21 + 9) + 2 * (1 + 33 + 9));
+        assert_eq!(
+            parse_destination_funding_rows(&encoded, "recipients"),
+            Ok(rows)
+        );
     }
 
     #[test]

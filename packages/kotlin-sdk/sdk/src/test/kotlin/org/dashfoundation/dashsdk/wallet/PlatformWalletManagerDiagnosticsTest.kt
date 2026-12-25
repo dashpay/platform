@@ -53,6 +53,7 @@ class PlatformWalletManagerDiagnosticsTest {
             chainLockHeight = 99,
             identityRecipient = null,
             identityRecipientUnassigned = false,
+            hasPlatformAddressRecipients = true,
         )
 
         val lock = TrackedAssetLockSnapshot.fromNative(native)
@@ -63,6 +64,7 @@ class PlatformWalletManagerDiagnosticsTest {
         assertEquals(0x8000_0000L, lock.registrationIndex)
         assertEquals(99L, lock.chainLockHeight)
         assertNull(lock.identityRecipient)
+        assertTrue(lock.hasPlatformAddressRecipients)
     }
 
     @Test

@@ -8,6 +8,10 @@ import SwiftDashSDK
 /// reads the error's case, or the consensus code Platform refused with, and
 /// the error's payment class for whether anything was sent. An error it has
 /// no wording for keeps the SDK's own description.
+///
+/// Every text for an error Platform refused with a consensus code ends with
+/// that code, whatever the payment class is: the code names the rule, and
+/// says nothing about whether the request was sent.
 enum PlatformRefusalText {
     /// Consensus codes of the refusals worded here, as rs-dpp numbers them.
     /// They name a refusal Platform (or the wallet, before signing) already
@@ -110,14 +114,37 @@ enum PlatformRefusalText {
     }
 
     /// The wording alone, for a screen that states what was sent itself
-    /// (`PaymentFailure`), or the error's own description.
+    /// (`PaymentFailure`), or the error's own description. Ends with the
+    /// consensus code when the error carries one.
     static func detail(for error: Error) -> String {
-        refusal(of: error).map(sentence(for:)) ?? error.localizedDescription
+        withConsensusCode(of: error, refusal(of: error).map(sentence(for:)) ?? error.localizedDescription)
     }
 
-    /// `message(for:)`, or the error's own description.
+    /// `message(for:)`, or the error's own description. Ends with the
+    /// consensus code when the error carries one.
     static func describe(_ error: Error) -> String {
-        message(for: error) ?? error.localizedDescription
+        withConsensusCode(of: error, message(for: error) ?? error.localizedDescription)
+    }
+
+    /// The error's own description, never the wording, then the consensus
+    /// code: for a write to any contract, where Platform's message names the
+    /// document type and the rule that the wording leaves out.
+    static func ownDescription(of error: Error) -> String {
+        withConsensusCode(of: error, error.localizedDescription)
+    }
+
+    /// `instruction`, then Platform's message and code when the error
+    /// carries a consensus error. Any other error leaves it as it is.
+    static func instruction(_ instruction: String, withRefusalOf error: Error) -> String {
+        guard consensusCode(of: error) != nil else { return instruction }
+        return "\(instruction)\n\n\(ownDescription(of: error))"
+    }
+
+    /// `text` with the consensus code as its last line, once.
+    private static func withConsensusCode(of error: Error, _ text: String) -> String {
+        guard let code = consensusCode(of: error) else { return text }
+        let line = "\n\nConsensus error code: \(code)"
+        return text.hasSuffix(line) ? text : text + line
     }
 
     static func message(for refusal: Refusal, sentNothing: Bool) -> String {

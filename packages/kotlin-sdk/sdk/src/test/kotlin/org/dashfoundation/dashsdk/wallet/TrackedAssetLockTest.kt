@@ -23,6 +23,7 @@ class TrackedAssetLockTest {
             chainLockHeight = if (status == 3) 500 else 0,
             identityRecipient = null,
             identityRecipientUnassigned = false,
+            hasPlatformAddressRecipients = type == 4,
         )
         val native = TrackedAssetLocksNativeResult(
             arrayOf(
@@ -62,6 +63,7 @@ class TrackedAssetLockTest {
             chainLockHeight = 500,
             identityRecipient = recipient,
             identityRecipientUnassigned = unassigned,
+            hasPlatformAddressRecipients = false,
         )
         val recipient = ByteArray(32) { 0x2A }
         val native = TrackedAssetLocksNativeResult(
