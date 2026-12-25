@@ -1158,10 +1158,12 @@ mod tests {
 
         let other = bls::SecretKey::from_be_bytes(&[1; 32]).expect("a secret key");
         let other_provider = ValidKeyContextProvider::serving(&other);
-        assert!(matches!(
-            verify_tenderdash_proof(&proof, &metadata, &root, &other_provider),
-            Err(Error::InvalidSignature { .. })
-        ));
+        for _ in 0..2 {
+            assert!(matches!(
+                verify_tenderdash_proof(&proof, &metadata, &root, &other_provider),
+                Err(Error::InvalidSignature { .. })
+            ));
+        }
         assert!(other_provider.verified().is_empty());
     }
 
@@ -1187,11 +1189,47 @@ mod tests {
         assert_ne!(signature, proof.signature);
         let forged = Proof { signature, ..proof };
         let provider = ValidKeyContextProvider::serving(&key);
+        // Twice: a refusal must not be remembered as a success.
+        for _ in 0..2 {
+            assert!(matches!(
+                verify_tenderdash_proof(&forged, &metadata, &root, &provider),
+                Err(Error::InvalidSignature { .. })
+            ));
+        }
+        assert!(provider.verified().is_empty());
+    }
+
+    /// Only a check that succeeded is remembered, and it is remembered: otherwise every response
+    /// of a block pays for its own pairing again.
+    #[test]
+    fn should_remember_a_signature_only_once_it_verified() {
+        let (key, public_key) = test_keypair();
+        let public_key: [u8; 48] = public_key.to_bytes().try_into().expect("48 bytes");
+        let digest = [0x5a; 32];
+        let genuine = key.sign(&digest).expect("sign the digest").to_bytes();
+        let forged = key
+            .sign(&[0x5b; 32])
+            .expect("sign another digest")
+            .to_bytes();
+        let provider = ValidKeyContextProvider::serving(&key);
+        let check = |signature: &[u8; 96]| {
+            verify_quorum_signature(&provider, 1, [2; 32], 1, &public_key, &digest, signature)
+        };
+        let remembered = |signature: &[u8; 96]| {
+            verified_signatures::contains(
+                &verified_signatures::key(&digest, signature, &public_key).expect("32-byte digest"),
+            )
+        };
+
         assert!(matches!(
-            verify_tenderdash_proof(&forged, &metadata, &root, &provider),
+            check(&forged),
             Err(Error::InvalidSignature { .. })
         ));
-        assert!(provider.verified().is_empty());
+        assert!(!remembered(&forged));
+
+        assert!(!remembered(&genuine));
+        check(&genuine).expect("a genuine signature");
+        assert!(remembered(&genuine));
     }
 
     /// A cached check reports the Core height verified exactly as the first check did.
