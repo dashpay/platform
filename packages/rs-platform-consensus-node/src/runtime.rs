@@ -540,8 +540,7 @@ impl Engine {
         if let Some(trusted) = self.trusted.clone() {
             follower = follower.trusting(trusted)?;
         }
-        let threshold = follower.chain().params.voting_power_threshold;
-        let older = self.fetch_older_headers(threshold, events, peers)?;
+        let older = self.fetch_older_headers(events, peers)?;
         let height = follower.chain().last_height;
         if is_middle && height > 0 {
             self.news.tell(News::StateSync {
@@ -613,7 +612,6 @@ impl Engine {
     /// Has another thread fetch the older headers, when some are missing.
     fn fetch_older_headers(
         &self,
-        threshold: Option<u64>,
         mut events: mpsc::UnboundedReceiver<Event>,
         peers: SyncPeers,
     ) -> Result<OlderHeaders, NodeError> {
@@ -633,7 +631,7 @@ impl Engine {
             .name("headers".to_string())
             .spawn(move || {
                 let (bls, events) = (bls.as_ref(), &mut events);
-                let mut sync = StateSync::new(&settings, &genesis, &store, bls, threshold, events);
+                let mut sync = StateSync::new(&settings, &genesis, &store, bls, None, events);
                 sync.meet(peers);
                 let give_up = || fetched.are_awaited.store(false, Ordering::Release);
                 let result = runtime.block_on(async {

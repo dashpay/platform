@@ -327,7 +327,8 @@ impl Quorum {
 /// - `reject…` and `unknown…` make it refuse a proposal, or say nothing about it;
 /// - `quorum…` with a number hands the chain to another quorum, `bare…` to one whose members'
 ///   keys it leaves out;
-/// - `params…` with a number changes the consensus parameters.
+/// - `params…` with a number changes the consensus parameters, and `threshold…` only the voting
+///   power that decides.
 ///
 /// Those with a witness get along without theirs, but not with another one.
 #[derive(Clone)]
@@ -424,6 +425,15 @@ impl App {
                 executed.params = Some(match world.edges {
                     true => edge_params_update(number),
                     false => params_update(number),
+                });
+            }
+            if let Some(threshold) = number(transaction, b"threshold") {
+                executed.params = Some(pb::ConsensusParams {
+                    validator: Some(pb::ValidatorParams {
+                        pub_key_types: vec!["bls12381".to_string()],
+                        voting_power_threshold: Some(threshold),
+                    }),
+                    ..Default::default()
                 });
             }
         }
