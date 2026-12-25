@@ -694,11 +694,35 @@ async fn update_keys(ctx: Arc<CaseContext>) -> Result<()> {
     Ok(())
 }
 
-// The identities Drive creates that the registration and the current list entry determine.
+// Core writes an operator key in the legacy or the basic BLS scheme, which differ only in the
+// flag bits of the first byte. Drive derives the identity from the bytes Core gave it, and the
+// masternode list can give the other form (it does for keys registered in the legacy scheme),
+// so the identity of any form is this key's. The listed form comes first.
+fn operator_identity_ids(hash: ProTxHash, listed: &[u8; 48]) -> Vec<Identifier> {
+    let x = listed[0] & 0x1f;
+    let mut encodings = vec![listed[0]];
+    // Legacy with either sign, then basic (compressed) with either sign.
+    encodings.extend(
+        [x, x | 0x80, x | 0xa0]
+            .into_iter()
+            .filter(|first| *first != listed[0]),
+    );
+    encodings
+        .into_iter()
+        .map(|first| {
+            let mut key = *listed;
+            key[0] = first;
+            Identifier::create_operator_identifier(&hash.to_byte_array(), &key)
+        })
+        .collect()
+}
+
+// The identities Drive creates that the registration and the current list entry determine,
+// each with the ids it may have.
 fn masternode_identity_ids(
     payload: &ProviderRegistrationPayload,
     entry: &MasternodeInfo,
-) -> Vec<(&'static str, Identifier)> {
+) -> Vec<(&'static str, Vec<Identifier>)> {
     let hash = entry.pro_tx_hash;
     let mut ids = Vec::new();
     // A shared masternode has no owner address, so Platform gives it no owner identity.
@@ -707,18 +731,19 @@ fn masternode_identity_ids(
         .as_ref()
         .is_some_and(|terms| !terms.shares.is_empty());
     if !shared {
-        ids.push(("owner", Identifier::from(hash.to_byte_array())));
+        ids.push(("owner", vec![Identifier::from(hash.to_byte_array())]));
     }
-    if payload.operator_reward > 0 {
-        let operator = Identifier::create_operator_identifier(
-            &hash.to_byte_array(),
-            &entry.operator_public_key,
-        );
-        ids.push(("operator", operator));
-    }
+    // Every masternode gets an operator identity, whatever its operator reward.
+    ids.push((
+        "operator",
+        operator_identity_ids(hash, &entry.operator_public_key),
+    ));
     // The list entry carries the current voting key, which is the one Platform holds.
     if entry.voting_key_hash != payload.owner_key_hash.to_byte_array() {
-        ids.push(("voter", voter_identity_id(hash, &entry.voting_key_hash)));
+        ids.push((
+            "voter",
+            vec![voter_identity_id(hash, &entry.voting_key_hash)],
+        ));
     }
     ids
 }
@@ -728,10 +753,16 @@ async fn require_masternode_identity(
     ctx: &CaseContext,
     hash: ProTxHash,
     role: &str,
-    id: Identifier,
+    ids: &[Identifier],
 ) -> Result<()> {
-    ctx.eventually(&format!("{role} identity {id} for {hash}"), || async {
-        Ok(Identity::fetch(&ctx.e2e().sdk, id).await?.map(|_| ()))
+    let listed = ids.first().context("No identity id to look for")?;
+    ctx.eventually(&format!("{role} identity {listed} for {hash}"), || async {
+        for id in ids {
+            if Identity::fetch(&ctx.e2e().sdk, *id).await?.is_some() {
+                return Ok(Some(()));
+            }
+        }
+        Ok(None)
     })
     .await
 }
@@ -756,8 +787,8 @@ async fn masternode_identities(ctx: Arc<CaseContext>) -> Result<()> {
             }
             _ => bail!("Expected ProRegTx payload for {hash}"),
         };
-        for (role, id) in masternode_identity_ids(&payload, entry) {
-            require_masternode_identity(&ctx, hash, role, id).await?;
+        for (role, ids) in masternode_identity_ids(&payload, entry) {
+            require_masternode_identity(&ctx, hash, role, &ids).await?;
         }
     }
     Ok(())
@@ -852,7 +883,7 @@ mod tests {
         }
     }
 
-    fn roles(ids: &[(&'static str, Identifier)]) -> Vec<&'static str> {
+    fn roles(ids: &[(&'static str, Vec<Identifier>)]) -> Vec<&'static str> {
         ids.iter().map(|(role, _)| *role).collect()
     }
 
@@ -871,11 +902,42 @@ mod tests {
     }
 
     #[test]
+    fn should_expect_the_operator_identity_without_an_operator_reward() {
+        let mut unrewarded = registration(Vec::new());
+        unrewarded.operator_reward = 0;
+        let ids = masternode_identity_ids(&unrewarded, &listed(3));
+        assert_eq!(roles(&ids), ["owner", "operator", "voter"]);
+    }
+
+    #[test]
+    fn should_accept_the_operator_identity_of_either_bls_encoding() {
+        let hash = ProTxHash::from_byte_array([7; 32]);
+        let operator_id = |first_byte: u8| {
+            let mut key = [4; 48];
+            key[0] = first_byte;
+            Identifier::create_operator_identifier(&hash.to_byte_array(), &key)
+        };
+        let mut entry = listed(3);
+        entry.operator_public_key[0] = 0x8b;
+        let ids = masternode_identity_ids(&registration(Vec::new()), &entry);
+        let accepted = &ids.iter().find(|(role, _)| *role == "operator").unwrap().1;
+        assert_eq!(accepted[0], operator_id(0x8b), "the listed key comes first");
+        // The same key without the compression flag, and with either sign bit.
+        for first_byte in [0x0b, 0x8b, 0xab] {
+            assert!(
+                accepted.contains(&operator_id(first_byte)),
+                "{first_byte:#x}"
+            );
+        }
+        assert_eq!(accepted.len(), 3, "no encoding is looked for twice");
+    }
+
+    #[test]
     fn should_expect_the_voter_identity_of_the_current_voting_key() {
         let rotated = masternode_identity_ids(&registration(Vec::new()), &listed(8));
-        let voter = rotated.iter().find(|(role, _)| *role == "voter").unwrap().1;
+        let voter = &rotated.iter().find(|(role, _)| *role == "voter").unwrap().1;
         let hash = ProTxHash::from_byte_array([7; 32]);
-        assert_eq!(voter, voter_identity_id(hash, &[8; 20]));
+        assert_eq!(*voter, [voter_identity_id(hash, &[8; 20])]);
         // A voting key equal to the owner key has no separate identity to check.
         let owner_votes = masternode_identity_ids(&registration(Vec::new()), &listed(1));
         assert_eq!(roles(&owner_votes), ["owner", "operator"]);
