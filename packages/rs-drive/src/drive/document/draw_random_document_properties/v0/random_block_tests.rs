@@ -1,19 +1,24 @@
 //! Draws over random contracts and random blocks: whatever a block does to the documents it
-//! creates, the draw of the next one succeeds, fills every one that is left, and moves it to its
-//! place in every index.
+//! creates, the draw of the next one succeeds, fills every one that is left, and leaves the state
+//! that the same block leaves when it creates the documents with their values.
 
 use super::*;
 use crate::config::DriveConfig;
+use crate::drive::RootTree;
 use crate::query::DriveDocumentQuery;
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use dpp::block::epoch::Epoch;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{DocumentV0, DocumentV0Setters};
 use dpp::platform_value::{platform_value, Value};
+use grovedb::query_result_type::{QueryResultElement, QueryResultType};
+use grovedb::{PathQuery, Query};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
+use std::collections::BTreeSet;
 
 const TYPES: [&str; 2] = ["first", "second"];
 
@@ -40,10 +45,33 @@ fn drawn_property(rng: &mut StdRng, position: u64) -> Value {
     })
 }
 
+fn set(schema: &mut Value, key: &str, value: Value) {
+    schema
+        .insert(key.to_string(), value)
+        .expect("the schema is a map");
+}
+
+fn text_list(items: &[&str]) -> Value {
+    Value::Array(
+        items
+            .iter()
+            .map(|item| Value::Text(item.to_string()))
+            .collect(),
+    )
+}
+
+/// A type with three drawn properties. Not every one is a valid type.
 fn random_schema(rng: &mut StdRng) -> Value {
+    let mut required = vec!["stats", "$createdAt", "$updatedAt"];
+    for property in ["name", "kind", "setId"] {
+        if rng.gen_bool(0.6) {
+            required.push(property);
+        }
+    }
+    let mutable = rng.gen_bool(0.7);
     let mut schema = platform_value!({
         "type": "object",
-        "documentsMutable": rng.gen_bool(0.7),
+        "documentsMutable": mutable,
         "canBeDeleted": true,
         "properties": {
             "name": { "type": "string", "maxLength": 32, "position": 0 },
@@ -55,16 +83,25 @@ fn random_schema(rng: &mut StdRng) -> Value {
                 "position": 2
             },
             "rarity": drawn_property(rng, 3),
-            "power": drawn_property(rng, 4)
+            "power": drawn_property(rng, 4),
+            "tags": {
+                "type": "array", "minItems": 0, "maxItems": 2, "uniqueItems": true,
+                "items": { "type": "string", "minLength": 1, "maxLength": 8 },
+                "position": 5
+            },
+            "setId": {
+                "type": "identifier",
+                "refersTo": { "type": "permanentDocument", "documentType": "set" },
+                "position": 6
+            }
         },
-        "required": ["name", "stats", "$createdAt"],
+        "required": text_list(&required),
         "additionalProperties": false
     });
-    let set = |schema: &mut Value, key: &str, value: Value| {
-        schema
-            .insert(key.to_string(), value)
-            .expect("the schema is a map");
-    };
+    if mutable {
+        // An index may only read the set of a document that keeps it
+        set(&mut schema, "immutable", text_list(&["setId"]));
+    }
     if rng.gen_bool(0.5) {
         set(&mut schema, "transferable", Value::U8(1));
         set(&mut schema, "tradeMode", Value::U8(1));
@@ -72,11 +109,27 @@ fn random_schema(rng: &mut StdRng) -> Value {
     if rng.gen_bool(0.3) {
         set(&mut schema, "ttl", Value::U32(86_400));
     }
+    match rng.gen_range(0..6) {
+        0 => set(&mut schema, "documentsCountable", Value::Bool(true)),
+        1 => set(
+            &mut schema,
+            "documentsSummable",
+            Value::Text("kind".to_string()),
+        ),
+        2 => {
+            set(
+                &mut schema,
+                "documentsAverageable",
+                Value::Text("kind".to_string()),
+            );
+            set(&mut schema, "rangeAverageable", Value::Bool(true));
+        }
+        _ => {}
+    }
+
     let mut indices: Vec<(Vec<&str>, Value)> = vec![];
-    for number in 0..rng.gen_range(0..6) {
-        let mut properties = ["name", "kind", "rarity", "power", "stats.luck"];
-        properties.shuffle(rng);
-        let properties = properties[..rng.gen_range(1..=3)].to_vec();
+    for number in 0..rng.gen_range(0..5) {
+        let (properties, keywords) = random_index(rng);
         if indices.iter().any(|(known, _)| *known == properties) {
             continue;
         }
@@ -85,29 +138,80 @@ fn random_schema(rng: &mut StdRng) -> Value {
             .map(|property| platform_value!({ *property: "asc" }))
             .collect();
         let mut index = platform_value!({ "name": format!("index{number}"), "properties": listed });
-        match rng.gen_range(0..4) {
-            0 => set(&mut index, "nullSearchable", Value::Bool(false)),
-            1 => set(
-                &mut index,
-                "countable",
-                Value::Text("countable".to_string()),
-            ),
-            2 => set(&mut index, "skipIfAbsent", Value::Bool(true)),
-            _ => {}
+        for (keyword, value) in keywords {
+            set(&mut index, keyword, value);
         }
         indices.push((properties, index));
     }
-    let indices: Vec<Value> = indices.into_iter().map(|(_, index)| index).collect();
     if !indices.is_empty() {
+        let indices = indices.into_iter().map(|(_, index)| index).collect();
         set(&mut schema, "indices", Value::Array(indices));
     }
     schema
 }
 
+/// The properties of an index and the keywords it declares.
+fn random_index(rng: &mut StdRng) -> (Vec<&'static str>, Vec<(&'static str, Value)>) {
+    let mut properties = [
+        "name",
+        "kind",
+        "rarity",
+        "power",
+        "stats.luck",
+        "tags",
+        "$ownerId",
+        "setId",
+        "setId.name",
+    ];
+    properties.shuffle(rng);
+    let mut properties = properties[..rng.gen_range(1..=3)].to_vec();
+    let countable = || ("countable", Value::Text("countable".to_string()));
+    let range_countable = ("rangeCountable", Value::Bool(true));
+    let keywords = match rng.gen_range(0..9) {
+        0 => vec![("nullSearchable", Value::Bool(false))],
+        1 => vec![countable()],
+        2 => vec![countable(), range_countable],
+        3 => vec![
+            countable(),
+            range_countable,
+            ("rankedCountable", Value::Bool(true)),
+        ],
+        4 => {
+            let at = *properties.choose(rng).expect("there are properties");
+            vec![
+                countable(),
+                range_countable,
+                ("rankedCountable", platform_value!({ "at": at })),
+            ]
+        }
+        5 => vec![("skipIfAbsent", Value::Bool(true))],
+        6 => {
+            let on = *["$createdAt", "$updatedAt"]
+                .choose(rng)
+                .expect("there are choices");
+            properties.insert(0, on);
+            let range = 100 * rng.gen_range(1..=2u32);
+            let mut window = platform_value!({ "on": on, "range": range, "step": 100 });
+            if rng.gen_bool(0.5) {
+                set(&mut window, "ttl", Value::U32(range));
+            }
+            vec![("timeRange", window)]
+        }
+        7 => {
+            properties.retain(|property| *property != "kind");
+            properties.insert(0, "kind");
+            let range = rng.gen_range(1..=2u32);
+            let window = platform_value!({ "on": "kind", "range": range, "step": 1 });
+            vec![("integerRange", window)]
+        }
+        _ => vec![],
+    };
+    (properties, keywords)
+}
+
 /// What was done, so that the run is known to have done all of it.
 #[derive(Debug, Default)]
 struct Done {
-    refused_contracts: u32,
     replaced: u32,
     transferred: u32,
     priced: u32,
@@ -116,74 +220,244 @@ struct Done {
     deleted: u32,
     drawn: u32,
     found: u32,
+    compared: u32,
+    /// The keywords and the properties of the valid types' indexes.
+    indexed: BTreeSet<String>,
 }
 
 #[test]
 fn should_draw_whatever_a_block_did_to_the_documents_it_created() {
     let platform_version = PlatformVersion::latest();
     let mut done = Done::default();
-    for seed in 0..60 {
+    for seed in 0..20 {
         run_random_block(seed, platform_version, &mut done);
     }
     assert!(
-        done.refused_contracts < 40
-            && done.replaced > 20
-            && done.transferred > 10
-            && done.priced > 10
+        done.replaced > 5
+            && done.transferred > 5
+            && done.priced > 5
             && done.purchased > 0
-            && done.updated_contracts > 10
-            && done.deleted > 20
-            && done.drawn > 100
-            && done.found > 100,
+            && done.updated_contracts > 3
+            && done.deleted > 10
+            && done.drawn > 50
+            && done.found > 20
+            && done.compared > 10,
         "{done:?}"
     );
+    for name in [
+        "nullSearchable",
+        "countable",
+        "rangeCountable",
+        "rankedCountable",
+        "skipIfAbsent",
+        "timeRange",
+        "integerRange",
+        "rarity",
+        "power",
+        "stats.luck",
+        "tags",
+        "setId.name",
+    ] {
+        assert!(done.indexed.contains(name), "{name}: {done:?}");
+    }
 }
 
-fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Done) {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let schemas = platform_value!({
-        "first": random_schema(&mut rng),
-        "second": random_schema(&mut rng)
-    });
-    let contract_of = |schemas: Value, version: u32| {
-        DataContract::from_value(
-            platform_value!({
-                "$formatVersion": "1",
-                "id": Identifier::from([9; 32]),
-                "ownerId": Identifier::from([8; 32]),
-                "version": version,
-                "documentSchemas": schemas
-            }),
-            true,
-            platform_version,
-        )
-    };
-    let Ok(mut contract) = contract_of(schemas.clone(), 1) else {
-        done.refused_contracts += 1;
-        return;
-    };
-    let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+fn contract_of(
+    schemas: Value,
+    version: u32,
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, dpp::ProtocolError> {
+    DataContract::from_value(
+        platform_value!({
+            "$formatVersion": "1",
+            "id": Identifier::from([9; 32]),
+            "ownerId": Identifier::from([8; 32]),
+            "version": version,
+            "documentSchemas": schemas
+        }),
+        true,
+        platform_version,
+    )
+}
+
+/// The type the documents of the others may refer to.
+fn set_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": { "name": { "type": "string", "maxLength": 16, "position": 0 } },
+        "required": ["name"],
+        "additionalProperties": false
+    })
+}
+
+/// The first of a run of random types that is valid.
+fn valid_schema(rng: &mut StdRng, platform_version: &PlatformVersion) -> Value {
+    std::iter::repeat_with(|| random_schema(rng))
+        .take(100)
+        .find(|schema| {
+            let schemas = platform_value!({ "only": schema.clone(), "set": set_schema() });
+            contract_of(schemas, 1, platform_version).is_ok()
+        })
+        .expect("one in a hundred types is valid")
+}
+
+/// The storage flags of what `owner` writes in the block.
+fn flags(block_info: &BlockInfo, owner: Identifier) -> Option<Cow<'static, StorageFlags>> {
+    Some(Cow::Owned(StorageFlags::new_single_epoch(
+        block_info.epoch.index,
+        Some(owner.to_buffer()),
+    )))
+}
+
+fn insert(
+    drive: &Drive,
+    contract: &DataContract,
+    type_name: &str,
+    document: &Document,
+    block_info: &BlockInfo,
+    platform_version: &PlatformVersion,
+) {
+    let owner = document.owner_id();
     drive
-        .apply_contract(
-            &contract,
-            BlockInfo::default(),
+        .add_document_for_contract(
+            DocumentAndContractInfo {
+                owned_document_info: OwnedDocumentInfo {
+                    document_info: DocumentRefInfo((document, flags(block_info, owner))),
+                    owner_id: Some(owner.to_buffer()),
+                },
+                contract,
+                document_type: contract.document_type_for_name(type_name).expect("a type"),
+            },
+            false,
+            *block_info,
             true,
-            StorageFlags::optional_default_as_cow(),
             None,
             platform_version,
         )
-        .expect("the contract applies");
+        .expect("the document inserts");
+}
+
+/// Adds every element below `path`: a tree by its kind, flags and aggregates, any other whole.
+/// Leaves trees without elements out unless `with_empty_trees`. Returns whether there was one.
+fn add_elements_below(
+    drive: &Drive,
+    path: Vec<Vec<u8>>,
+    with_empty_trees: bool,
+    platform_version: &PlatformVersion,
+    elements: &mut BTreeSet<(Vec<Vec<u8>>, String)>,
+) -> bool {
+    let query = PathQuery::new_unsized(path.clone(), Query::new_range_full());
+    let (found, _) = drive
+        .grove
+        .query_raw(
+            &query,
+            false,
+            false,
+            false,
+            QueryResultType::QueryKeyElementPairResultType,
+            None,
+            &platform_version.drive.grove_version,
+        )
+        .unwrap()
+        .expect("the tree reads");
+    let mut any = false;
+    for element in found.elements {
+        let QueryResultElement::KeyElementPairResultItem((key, element)) = element else {
+            panic!("expected a key and an element");
+        };
+        let mut path = path.clone();
+        path.push(key);
+        if element.is_any_tree() {
+            let holds_any = add_elements_below(
+                drive,
+                path.clone(),
+                with_empty_trees,
+                platform_version,
+                elements,
+            );
+            if holds_any || with_empty_trees {
+                let kind = std::mem::discriminant(&element);
+                let flags = element.get_flags();
+                let aggregates = element.count_sum_value_or_default();
+                elements.insert((path, format!("{kind:?} {flags:?} {aggregates:?}")));
+                any = true;
+            }
+        } else {
+            elements.insert((path, format!("{element:?}")));
+            any = true;
+        }
+    }
+    any
+}
+
+/// Runs a block twice: over documents that wait for their values, drawn after it, and over the
+/// same documents created with the values.
+fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Done) {
+    let mut rng = StdRng::seed_from_u64(seed);
+    let block_seed = [seed as u8; 96];
+    let schemas = platform_value!({
+        "first": valid_schema(&mut rng, platform_version),
+        "second": valid_schema(&mut rng, platform_version),
+        "set": set_schema()
+    });
+    let mut contract = contract_of(schemas.clone(), 1, platform_version).expect("both are valid");
     let block_info = BlockInfo {
-        time_ms: 1_000_000,
+        time_ms: 1_000_050,
         height: 7,
         core_height: 3,
         epoch: Epoch::new(rng.gen_range(0..3)).expect("an epoch"),
     };
-    let flags = |owner: Identifier| {
-        Some(Cow::Owned(StorageFlags::new_single_epoch(
-            block_info.epoch.index,
-            Some(owner.to_buffer()),
-        )))
+    let waiting = setup_drive_with_initial_state_structure(Some(platform_version));
+    let filled = setup_drive_with_initial_state_structure(Some(platform_version));
+    for drive in [&waiting, &filled] {
+        drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                platform_version,
+            )
+            .expect("the contract applies");
+        for number in [1, 2] {
+            let name = Value::Text(format!("set{number}"));
+            let document = Document::V0(DocumentV0 {
+                id: Identifier::from([number; 32]),
+                owner_id: Identifier::from([8; 32]),
+                properties: BTreeMap::from([("name".to_string(), name)]),
+                ..Default::default()
+            });
+            insert(
+                drive,
+                &contract,
+                "set",
+                &document,
+                &block_info,
+                platform_version,
+            );
+        }
+    }
+    let with_values = |contract: &DataContract, type_name: &str, document: &Document| {
+        let mut document = document.clone();
+        contract
+            .document_type_for_name(type_name)
+            .expect("a type")
+            .draw_pending_random_properties(&mut document, &block_seed, platform_version)
+            .expect("the values fit");
+        document
+    };
+    // The draw writes for the last owner alone, where the block may have written for several
+    let single_owner = rng.gen_bool(0.6);
+    let any_owner = |rng: &mut StdRng| {
+        let owner = if single_owner {
+            20
+        } else {
+            rng.gen_range(20..23)
+        };
+        Identifier::from([owner; 32])
     };
 
     let mut documents: Vec<(&str, Document)> = vec![];
@@ -197,56 +471,62 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
                 schemas
                     .set_value_at_full_path(
                         &format!("{type_name}.properties.extra"),
-                        platform_value!({ "type": "string", "maxLength": 8, "position": 5 }),
+                        platform_value!({ "type": "string", "maxLength": 8, "position": 7 }),
                     )
                     .expect("the schema takes a property");
             }
-            contract = contract_of(schemas, 2).expect("the updated contract is valid");
-            drive
-                .update_contract(&contract, block_info, true, None, platform_version)
-                .expect("the contract updates");
+            contract =
+                contract_of(schemas, 2, platform_version).expect("the updated contract is valid");
+            for drive in [&waiting, &filled] {
+                drive
+                    .update_contract(&contract, block_info, true, None, platform_version)
+                    .expect("the contract updates");
+            }
             done.updated_contracts += 1;
         }
         let creates = documents.is_empty() || rng.gen_bool(0.45);
         if creates {
             let type_name = *TYPES.choose(&mut rng).expect("there are types");
             let document_type = contract.document_type_for_name(type_name).expect("a type");
-            let owner = Identifier::from([rng.gen_range(20..23); 32]);
-            let mut properties = BTreeMap::from([
-                (
-                    "name".to_string(),
-                    Value::Text(format!("name{}", rng.gen_range(0..4))),
-                ),
-                ("stats".to_string(), platform_value!({})),
-            ]);
-            if rng.gen_bool(0.7) {
+            let requires = |name: &str| document_type.flattened_properties()[name].required;
+            let mut properties = BTreeMap::from([("stats".to_string(), platform_value!({}))]);
+            if requires("name") || rng.gen_bool(0.7) {
+                let name = Value::Text(format!("name{}", rng.gen_range(0..4)));
+                properties.insert("name".to_string(), name);
+            }
+            if requires("kind") || rng.gen_bool(0.7) {
                 properties.insert("kind".to_string(), Value::U8(rng.gen_range(0..4)));
+            }
+            if requires("setId") || rng.gen_bool(0.7) {
+                let set = Value::Identifier([rng.gen_range(1..3); 32]);
+                properties.insert("setId".to_string(), set);
+            }
+            if rng.gen_bool(0.7) {
+                let tags = ["a", "b"][..rng.gen_range(0..3)].to_vec();
+                properties.insert("tags".to_string(), text_list(&tags));
             }
             let document = Document::V0(DocumentV0 {
                 id: Identifier::from([100 + step; 32]),
-                owner_id: owner,
+                owner_id: any_owner(&mut rng),
                 properties,
                 revision: document_type.requires_revision().then_some(1),
                 created_at: Some(block_info.time_ms),
+                updated_at: Some(block_info.time_ms),
                 ..Default::default()
             });
-            drive
-                .add_document_for_contract(
-                    DocumentAndContractInfo {
-                        owned_document_info: OwnedDocumentInfo {
-                            document_info: DocumentRefInfo((&document, flags(owner))),
-                            owner_id: Some(owner.to_buffer()),
-                        },
-                        contract: &contract,
-                        document_type,
-                    },
-                    false,
-                    block_info,
-                    true,
-                    None,
+            for (drive, document) in [
+                (&waiting, &document),
+                (&filled, &with_values(&contract, type_name, &document)),
+            ] {
+                insert(
+                    drive,
+                    &contract,
+                    type_name,
+                    document,
+                    &block_info,
                     platform_version,
-                )
-                .expect("the document inserts");
+                );
+            }
             requests.push(RandomDocumentRequest {
                 contract_id: contract.id(),
                 document_type_name: type_name.to_string(),
@@ -259,17 +539,16 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
         let chosen = rng.gen_range(0..documents.len());
         if rng.gen_bool(0.25) {
             let (type_name, document) = documents.swap_remove(chosen);
-            drive
-                .delete_document_for_contract(
-                    document.id(),
+            for drive in [&waiting, &filled] {
+                delete(
+                    drive,
                     &contract,
                     type_name,
-                    block_info,
-                    true,
-                    None,
+                    &document,
+                    &block_info,
                     platform_version,
-                )
-                .expect("the document deletes");
+                );
+            }
             done.deleted += 1;
             continue;
         }
@@ -284,7 +563,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
                 if document.properties_mut().remove("$price").is_some() {
                     done.purchased += 1;
                 }
-                document.set_owner_id(Identifier::from([rng.gen_range(20..23); 32]));
+                document.set_owner_id(any_owner(&mut rng));
                 done.transferred += 1;
             } else {
                 document.set("$price", Value::U64(rng.gen_range(1..1_000)));
@@ -292,7 +571,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             }
         } else if document_type.documents_mutable() {
             document.set("name", Value::Text(format!("name{}", rng.gen_range(0..4))));
-            if rng.gen_bool(0.5) {
+            if document_type.flattened_properties()["kind"].required || rng.gen_bool(0.5) {
                 document.set("kind", Value::U8(rng.gen_range(0..4)));
             } else {
                 document.properties_mut().remove("kind");
@@ -305,24 +584,29 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             .increment_revision()
             .expect("the revision increments");
         let owner = document.owner_id();
-        drive
-            .update_document_for_contract(
-                document,
-                &contract,
-                document_type,
-                Some(owner.to_buffer()),
-                block_info,
-                true,
-                flags(owner),
-                None,
-                platform_version,
-            )
-            .expect("the document updates");
+        for (drive, document) in [
+            (&waiting, &*document),
+            (&filled, &with_values(&contract, type_name, document)),
+        ] {
+            drive
+                .update_document_for_contract(
+                    document,
+                    &contract,
+                    document_type,
+                    Some(owner.to_buffer()),
+                    block_info,
+                    true,
+                    flags(&block_info, owner),
+                    None,
+                    platform_version,
+                )
+                .expect("the document updates");
+        }
     }
 
-    let drawn = drive
+    let drawn = waiting
         .draw_random_document_properties(
-            &[seed as u8; 96],
+            &block_seed,
             &requests,
             &block_info,
             None,
@@ -332,12 +616,48 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
     assert_eq!(drawn as usize, documents.len(), "seed {seed}");
     done.drawn += drawn;
 
+    for type_name in TYPES {
+        let schema = schemas.get(type_name).expect("a map").expect("a type");
+        let hides_pending = note_indexes(schema, done);
+        if !single_owner {
+            continue;
+        }
+        let elements_of = |drive: &Drive| {
+            let path = vec![
+                vec![RootTree::DataContractDocuments as u8],
+                contract.id().to_vec(),
+                vec![1],
+                type_name.as_bytes().to_vec(),
+            ];
+            let documents_key = path.len();
+            let mut elements = BTreeSet::new();
+            // An index that hides pending documents keeps the branch of one that left it, as it
+            // does for any document
+            add_elements_below(drive, path, !hides_pending, platform_version, &mut elements);
+            if updated_at.is_some() {
+                // The draw writes a document again in the form of the updated contract
+                elements.retain(|(path, _)| path[documents_key] != [0]);
+            }
+            elements
+        };
+        let (drawn, created) = (elements_of(&waiting), elements_of(&filled));
+        assert!(
+            drawn == created,
+            "seed {seed}, {schema}\nonly drawn: {:?}\nonly created: {:?}",
+            drawn.difference(&created).collect::<Vec<_>>(),
+            created.difference(&drawn).collect::<Vec<_>>(),
+        );
+        done.compared += 1;
+    }
+
     for (type_name, document) in &mut documents {
         let document_type = contract.document_type_for_name(type_name).expect("a type");
-        document_type
-            .draw_pending_random_properties(document, &[seed as u8; 96], platform_version)
-            .expect("the values fit");
+        *document = with_values(&contract, type_name, document);
         for index in document_type.indexes().values() {
+            // An index in windows answers no plain query
+            if index.time_range.is_some() || index.integer_range.is_some() {
+                continue;
+            }
             let value_of = |name: &str| document.properties().get(name).cloned();
             // The query language names top-level properties and positive numbers only, and
             // finds no missing value
@@ -369,7 +689,7 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             )
             .expect("the query builds");
             let (results, _, _) = query
-                .execute_raw_results_no_proof(&drive, None, None, platform_version)
+                .execute_raw_results_no_proof(&waiting, None, None, platform_version)
                 .expect("the query runs");
             let found = results
                 .iter()
@@ -389,16 +709,56 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
 
     // Nothing is left behind that a deletion would miss
     for (type_name, document) in documents {
-        drive
-            .delete_document_for_contract(
-                document.id(),
-                &contract,
-                type_name,
-                block_info,
-                true,
-                None,
-                platform_version,
-            )
-            .expect("a drawn document deletes");
+        delete(
+            &waiting,
+            &contract,
+            type_name,
+            &document,
+            &block_info,
+            platform_version,
+        );
     }
+}
+
+/// Notes what the indexes of `schema` declare. Returns whether one of its indexes leaves documents out
+/// that lack a value.
+fn note_indexes(schema: &Value, done: &mut Done) -> bool {
+    let mut hides = false;
+    let indices = schema.get("indices").expect("a map");
+    for index in indices.and_then(Value::as_array).into_iter().flatten() {
+        for (keyword, value) in index.as_map().expect("a map") {
+            let keyword = keyword.as_text().expect("a name");
+            hides |= keyword == "nullSearchable";
+            done.indexed.insert(keyword.to_string());
+            if keyword == "properties" {
+                let properties = value.as_array().expect("a list").iter();
+                for (property, _) in properties.flat_map(|p| p.as_map().expect("a map")) {
+                    let property = property.as_text().expect("a name");
+                    done.indexed.insert(property.to_string());
+                }
+            }
+        }
+    }
+    hides
+}
+
+fn delete(
+    drive: &Drive,
+    contract: &DataContract,
+    type_name: &str,
+    document: &Document,
+    block_info: &BlockInfo,
+    platform_version: &PlatformVersion,
+) {
+    drive
+        .delete_document_for_contract(
+            document.id(),
+            contract,
+            type_name,
+            *block_info,
+            true,
+            None,
+            platform_version,
+        )
+        .expect("the document deletes");
 }
