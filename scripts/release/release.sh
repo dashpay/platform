@@ -74,6 +74,9 @@ if ! gh auth status&> /dev/null; then
   gh auth login
 fi
 
+# The Tenderdash seed history below covers the releases of every branch, by tag.
+git fetch --no-tags origin 'refs/tags/v*:refs/tags/v*'
+
 # bump version
 if [ -n "$TARGET_VERSION" ]; then
   yarn node $DIR/bump_version.js "$RELEASE_TYPE" --target-version="$TARGET_VERSION"

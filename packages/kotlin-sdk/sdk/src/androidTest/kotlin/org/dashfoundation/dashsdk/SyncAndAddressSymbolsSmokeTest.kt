@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.ffi.P2pqkhNative
 import org.dashfoundation.dashsdk.ffi.PlatformAddressAmountsNative
 import org.dashfoundation.dashsdk.ffi.ShieldP2pqkhNative
 import org.dashfoundation.dashsdk.ffi.SyncStatusNative
+import org.dashfoundation.dashsdk.ffi.TrackedMasternodesNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -45,6 +46,50 @@ class SyncAndAddressSymbolsSmokeTest {
             MasternodesNative.withdraw(0L, ByteArray(32), ByteArray(32), 1L, false, "yAddress", false, 0L, 0L)
         }
         assertEquals(1, noResolver.code)
+    }
+
+    /**
+     * The tracked masternode and locator symbols. Bad input is refused at the
+     * boundary (code 1) before any manager is looked up; with good input and
+     * no manager, Rust answers its invalid-handle code (1001). The capability
+     * call needs no manager, and its answer is Rust's.
+     */
+    @Test
+    fun shouldBindTheTrackedMasternodeSymbolsAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        val hash = ByteArray(32)
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+
+        assertEquals(1, code { TrackedMasternodesNative.track(0L, ByteArray(31), null) })
+        assertEquals(1, code { TrackedMasternodesNative.untrack(0L, ByteArray(31)) })
+        assertEquals(1, code { TrackedMasternodesNative.setLabel(0L, ByteArray(31), "label") })
+        assertEquals(1, code { TrackedMasternodesNative.refresh(0L, ByteArray(31)) })
+        assertEquals(1, code { TrackedMasternodesNative.capabilities(256) })
+        assertEquals(1, code { TrackedMasternodesNative.capabilities(-1) })
+        val key = "0".repeat(64).toByteArray()
+        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, -1L, 0, key, null) })
+        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, 1L, 256, key, null) })
+        assertEquals(1, code { TrackedMasternodesNative.withdraw(0L, hash, 1L, 0, byteArrayOf(0x31, 0), null) })
+        assertEquals(1, code { TrackedMasternodesNative.locate(0L, byteArrayOf(0x31, 0), false) })
+        assertEquals(1, code { TrackedMasternodesNative.verifyKey(0L, ByteArray(31), 0, key) })
+        assertEquals(1, code { TrackedMasternodesNative.verifyKey(0L, hash, 256, key) })
+        assertEquals(1, code { TrackedMasternodesNative.verifyKey(0L, hash, 0, byteArrayOf(0x31, 0)) })
+
+        val invalidHandle = 1001
+        assertEquals(invalidHandle, code { TrackedMasternodesNative.track(0L, hash, "label") })
+        assertEquals(invalidHandle, code { TrackedMasternodesNative.untrack(0L, hash) })
+        assertEquals(invalidHandle, code { TrackedMasternodesNative.setLabel(0L, hash, null) })
+        assertEquals(invalidHandle, code { TrackedMasternodesNative.list(0L) })
+        assertEquals(invalidHandle, code { TrackedMasternodesNative.refresh(0L, hash) })
+        assertEquals(invalidHandle, code { TrackedMasternodesNative.locate(0L, "1.2.3.4".toByteArray(), false) })
+        assertEquals(invalidHandle, code { TrackedMasternodesNative.verifyKey(0L, hash, 0, key) })
+        // A role Rust does not know is its invalid-parameter code, before the manager is looked up.
+        assertEquals(1002, code { TrackedMasternodesNative.verifyKey(0L, hash, 42, key) })
+
+        assertEquals(0, TrackedMasternodesNative.capabilities(0))
+        // The owner key (role 0) and the payout address key (role 4) each withdraw.
+        assertEquals(1, TrackedMasternodesNative.capabilities(1))
+        assertEquals(1, TrackedMasternodesNative.capabilities(1 shl 4))
     }
 
     @Test

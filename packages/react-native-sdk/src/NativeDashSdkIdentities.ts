@@ -305,6 +305,16 @@ export interface Spec extends TurboModule {
   ): Promise<Array<NativeIdentityWithdrawal>>;
 
   // Keys
+  identityNeedsClassicalDashPayKeys(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<boolean>;
+  prepareClassicalDashPayKeys(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<Array<NativeIdentityKey>>;
   updateIdentity(
     managerId: string,
     walletId: string,

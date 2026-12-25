@@ -199,6 +199,29 @@ final class Protocol16RefusalTextTests: XCTestCase {
             "Platform refused this. Check before trying again.\n\(typed.localizedDescription)")
     }
 
+    /// The whole text of a screen whose submission may have gone through:
+    /// its own note, or the refusal note alone when Rust marked the error,
+    /// then the error's text and code once.
+    func testShouldReplaceAScreensOwnMaybeSentTextForARefusal() {
+        let note = "The update may have been sent, and its result is not confirmed."
+        let marked = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        for code: UInt32 in [10603, 40706] {
+            let details = "\n\nraw rust text\n\nConsensus error code: \(code)"
+            let refused = consensus(code, payment: marked)
+            XCTAssertEqual(
+                PlatformRefusalText.maybeSentMessage(note, for: refused),
+                "Platform refused this. Check before trying again." + details)
+            XCTAssertTrue(PaymentFailure.holdsSubmission(after: refused), "the hold stays")
+
+            XCTAssertEqual(
+                PlatformRefusalText.maybeSentMessage(note, for: consensus(code, payment: .maybeSent)),
+                note + details)
+        }
+        let lost = PlatformWalletError.walletOperation("lost", payment: .maybeSent)
+        XCTAssertEqual(
+            PlatformRefusalText.maybeSentMessage(note, for: lost), "\(note)\n\n\(lost.localizedDescription)")
+    }
+
     /// `PaymentFailure` states what was sent itself, so its detail is the
     /// wording alone.
     func testShouldGiveAPaymentFailureTheWordingWithoutTheSentSentence() {
