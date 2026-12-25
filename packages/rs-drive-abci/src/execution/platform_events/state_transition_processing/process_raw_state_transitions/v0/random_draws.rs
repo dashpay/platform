@@ -11,6 +11,7 @@
 //! Every protocol version selects the loop this serves, and it is inert before 17: the limit is
 //! `None` there, and nothing is counted or collected.
 
+use crate::abci::block_seed::SEEDS_REACH_BLOCKS;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
@@ -40,10 +41,19 @@ pub(in crate::execution) struct RandomDraws {
 /// before protocol version 17, where no document type draws a value.
 ///
 /// It is none at all when the next block could not carry the seed the values are drawn from:
-/// the block runs under a Tenderdash consensus version without seeds, as the block switching to
-/// protocol version 17 does, or it hands the chain over to another quorum, and the one that
-/// would have to make its seed is no longer there to.
+/// this build does not pass seeds on ([`SEEDS_REACH_BLOCKS`]), the block runs under a Tenderdash
+/// consensus version without seeds, as the block switching to protocol version 17 does, or it
+/// hands the chain over to another quorum, and the one that would have to make its seed is no
+/// longer there to.
 pub(super) fn random_draw_work_limit(
+    block_platform_state: &PlatformState,
+    platform_version: &PlatformVersion,
+) -> Result<Option<u32>, Error> {
+    draw_work_limit_when(SEEDS_REACH_BLOCKS, block_platform_state, platform_version)
+}
+
+fn draw_work_limit_when(
+    seeds_reach_blocks: bool,
     block_platform_state: &PlatformState,
     platform_version: &PlatformVersion,
 ) -> Result<Option<u32>, Error> {
@@ -61,11 +71,13 @@ pub(super) fn random_draw_work_limit(
     let hands_over = block_platform_state
         .next_validator_set_quorum_hash()
         .is_some_and(|next| next != block_platform_state.current_validator_set_quorum_hash());
-    Ok(Some(if carries_seeds && !hands_over {
-        limit
-    } else {
-        0
-    }))
+    Ok(Some(
+        if seeds_reach_blocks && carries_seeds && !hands_over {
+            limit
+        } else {
+            0
+        },
+    ))
 }
 
 impl<C> Platform<C> {
@@ -113,5 +125,38 @@ impl<C> Platform<C> {
             }
         }
         Ok(draws)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test::helpers::setup::TestPlatformBuilder;
+
+    /// The next block could not carry the seed, and the chain would stop there.
+    #[test]
+    fn should_admit_no_draw_work_in_a_build_that_passes_no_seeds_on() {
+        let platform_version = PlatformVersion::latest();
+        let platform = TestPlatformBuilder::new()
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let state = platform.state.load();
+        let limit = platform_version
+            .system_limits
+            .max_random_draw_work_per_block;
+        assert_eq!(limit, Some(128));
+        for (seeds_reach_blocks, expected) in [(true, limit), (false, Some(0))] {
+            assert_eq!(
+                draw_work_limit_when(seeds_reach_blocks, &state, platform_version)
+                    .expect("expected a limit"),
+                expected
+            );
+        }
+        // This build passes them on
+        assert_eq!(
+            random_draw_work_limit(&state, platform_version).expect("expected a limit"),
+            limit
+        );
     }
 }

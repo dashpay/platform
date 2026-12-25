@@ -1,9 +1,10 @@
 //! The seed of the last block in the ABCI messages, one function for each field that carries it.
 //!
 //! The pinned `tenderdash-abci` does not have the fields yet. Until it does, every function here
-//! reads "no seed" and drops what it is given, so a protocol version whose blocks ask for seeds
-//! must not run under a Tenderdash consensus version that sends them. Under test, the mimic of
-//! Tenderdash passes the values through [`stand_in`] instead.
+//! reads "no seed" and drops what it is given. A block that asks for a seed could then never be
+//! followed by another, so such a build takes no create with a random value
+//! ([`SEEDS_REACH_BLOCKS`]). Under test, the mimic of Tenderdash passes the values through
+//! [`stand_in`] instead.
 
 use tenderdash_abci::proto::abci::{
     RequestFinalizeBlock, RequestPrepareProposal, RequestProcessProposal, ResponseInfo,
@@ -58,15 +59,28 @@ pub(crate) fn set_last_block_seed_required_of_info(
 }
 
 #[cfg(not(any(feature = "mocks", test)))]
-fn last_block_seed_at(_height: i64) -> Option<[u8; 96]> {
-    None
-}
-
-#[cfg(not(any(feature = "mocks", test)))]
-fn record_seed_required(_seed_required: bool) {}
-
+use missing::{last_block_seed_at, record_seed_required};
 #[cfg(any(feature = "mocks", test))]
 use stand_in::{last_block_seed_at, record_seed_required};
+
+/// Whether a seed that a block asks for gets to the block that has to carry it. Where it does
+/// not, no block may ask for one.
+#[cfg(not(any(feature = "mocks", test)))]
+pub(crate) use missing::SEEDS_REACH_BLOCKS;
+#[cfg(any(feature = "mocks", test))]
+pub(crate) use stand_in::SEEDS_REACH_BLOCKS;
+
+/// The fields as the pinned `tenderdash-abci` has them: not at all.
+#[cfg(not(any(feature = "mocks", test)))]
+mod missing {
+    pub(crate) const SEEDS_REACH_BLOCKS: bool = false;
+
+    pub(super) fn last_block_seed_at(_height: i64) -> Option<[u8; 96]> {
+        None
+    }
+
+    pub(super) fn record_seed_required(_seed_required: bool) {}
+}
 
 /// What the mimic of Tenderdash exchanges with the handlers in place of the missing fields, on
 /// its own thread.
@@ -74,6 +88,8 @@ use stand_in::{last_block_seed_at, record_seed_required};
 pub mod stand_in {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
+
+    pub(crate) const SEEDS_REACH_BLOCKS: bool = true;
 
     thread_local! {
         static SEEDS_BY_CARRYING_HEIGHT: RefCell<BTreeMap<i64, [u8; 96]>> =
