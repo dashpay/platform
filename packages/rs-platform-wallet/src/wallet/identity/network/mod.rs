@@ -118,6 +118,8 @@ pub(crate) use withdrawal::{
     SentWithdrawal,
 };
 
+// Asking for the pages of a private store's buckets together.
+mod bucket_pages;
 mod contact_claim;
 mod contact_info;
 mod contact_requests;

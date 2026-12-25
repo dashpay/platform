@@ -8,8 +8,9 @@
 //!   whether or not it keeps an exchange there, so the buckets it asks for do not tell which of
 //!   them hold its exchanges. It asks for a page of each of them on every read, where the
 //!   exchange reads page only the buckets whose counts moved: the node serving it sees the
-//!   identity's bucket numbers on every read, not only when an exchange arrives. An exchange's
-//!   requests go to its own bucket, in both directions.
+//!   identity's bucket numbers on every read, not only when an exchange arrives. The pages are
+//!   asked for a group of buckets at a time (`bucket_pages`) and taken in bucket order. An
+//!   exchange's requests go to its own bucket, in both directions.
 //! - **Recognising.** An identity follows two channels per exchange it keeps, its own requests
 //!   and the counterparty's, by the tag keys the key exchange sync kept with the exchange. An
 //!   entry is matched by its first bytes, with no secret; only a match takes the exchange's
@@ -39,8 +40,9 @@
 //! A node behind the one that served a bucket's first page, which serves no further entries, ends
 //! that bucket's walk early: its cursor stays where the walk got to, and the entries left are
 //! reported ([`PrivateContactRequestV2SyncReport::entries_not_served`]). An identity removed
-//! while it is read, or loaded again, stops being read at the next page or bucket; the others go
-//! on.
+//! while it is read, or loaded again, stops being read at the next page or bucket: no page is
+//! asked for on its account after that, and nothing is taken for it from those asked for before.
+//! The others go on.
 //!
 //! After a read, the newest request each counterparty wrote to an identity is tracked as its
 //! contact request (`key_exchange_contacts`), also when the read ended early: what was kept
@@ -67,6 +69,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::{DataContract, Identifier};
 use platform_encryption::{key_exchange_column, private_document_exchange_entry_salt};
 
+use super::bucket_pages::{FirstPages, MAX_BUCKET_PAGES_IN_FLIGHT};
 use super::key_exchange_contacts::KeyExchangeContacts;
 use super::key_exchanges::{identity_buckets, KeyExchangeSource, KeyExchangeSyncReport};
 use super::{dashpay_contract, ContactCryptoProvider, IdentityWallet, KeyExchangeCryptoProvider};
@@ -201,6 +204,16 @@ impl Reader {
     }
 }
 
+/// Where the first page of `bucket` starts: at the cursor of the reader furthest behind. `None`
+/// when none reads it.
+fn first_position(readers: &[Reader], bucket: u16) -> Option<u64> {
+    readers
+        .iter()
+        .filter(|reader| reader.reads(bucket))
+        .map(|reader| reader.next_position(bucket))
+        .min()
+}
+
 /// An identity the read starts from: its id, its identity index, and what reading needs of its
 /// book (not the requests it already keeps).
 struct Owner {
@@ -232,7 +245,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Refused with [`PlatformWalletError::SeedMismatch`] before any bucket is read when
     /// `crypto` does not resolve this wallet's seed. A page that cannot be read, or a store that
     /// fails, ends the read with its error, and every cursor stays where the last processed
-    /// page left it. Each processed page is persisted before the next is read.
+    /// page left it. Each processed page is persisted before the next is processed.
     ///
     /// One at a time with [`Self::sync_key_exchanges`] and with itself: each waits for the
     /// other to finish, and nothing runs between the two reads.
@@ -260,14 +273,40 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
+        self.sync_private_contact_requests_v2_in_groups(
+            source,
+            exchange_source,
+            crypto,
+            MAX_BUCKET_PAGES_IN_FLIGHT,
+        )
+        .await
+    }
+
+    /// [`Self::sync_private_contact_requests_v2_from`], asking for the pages of `pages_in_flight`
+    /// buckets at once: what it finds and keeps is the same for any number, one included.
+    async fn sync_private_contact_requests_v2_in_groups<C>(
+        &self,
+        source: &dyn PrivateContactRequestV2Source,
+        exchange_source: &dyn KeyExchangeSource,
+        crypto: &C,
+        pages_in_flight: usize,
+    ) -> Result<PrivateContactRequestV2SyncReport, PlatformWalletError>
+    where
+        C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
+    {
         let _reads = self.core.generation().lock_key_exchange_reads().await;
         let exchanges = self
-            .sync_key_exchanges_unlocked(exchange_source, crypto)
+            .sync_key_exchanges_unlocked(exchange_source, crypto, pages_in_flight)
             .await;
         // Also when that failed: the requests up to the height the exchanges were read to before
         // do not wait for it
         let read = self
-            .sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
+            .sync_private_contact_requests_v2_unlocked(
+                source,
+                exchange_source,
+                crypto,
+                pages_in_flight,
+            )
             .await;
         let tracked = self.track_requests_through_key_exchanges(crypto).await;
         if let (Ok(exchanges), Ok((_, read_for)), Ok(tracked)) = (&exchanges, &read, &tracked) {
@@ -301,6 +340,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         source: &dyn PrivateContactRequestV2Source,
         exchange_source: &dyn KeyExchangeSource,
         crypto: &C,
+        pages_in_flight: usize,
     ) -> Result<(PrivateContactRequestV2SyncReport, Vec<ReadFor>), PlatformWalletError>
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
@@ -378,15 +418,19 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             )?);
         }
 
-        let buckets: BTreeSet<u16> = readers
+        let buckets: Vec<u16> = readers
             .iter()
             .flat_map(|reader| reader.buckets.iter().copied())
+            .collect::<BTreeSet<u16>>()
+            .into_iter()
             .collect();
-        for bucket in buckets {
-            // An identity removed since, or loaded again, is read no further
+        let mut first_pages = FirstPages::none();
+        for (turn, bucket) in buckets.iter().copied().enumerate() {
+            // An identity removed since, or loaded again, is read no further, in this bucket and
+            // in those asked for with it
             let read_by: Vec<(Identifier, BookIncarnation)> = readers
                 .iter()
-                .filter(|reader| reader.reads(bucket))
+                .filter(|reader| !reader.replaced)
                 .map(|reader| (reader.owner_id, reader.book.clone()))
                 .collect();
             let gone = self.books_gone(&read_by).await?;
@@ -395,14 +439,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     reader.replaced = true;
                 }
             }
+            if turn.is_multiple_of(pages_in_flight) {
+                let group = buckets.iter().skip(turn).take(pages_in_flight);
+                let reads = group
+                    .filter_map(|bucket| {
+                        let position = first_position(&readers, *bucket)?;
+                        let page = source.page(contract.id(), *bucket, position);
+                        Some((*bucket, position, page))
+                    })
+                    .collect();
+                first_pages = FirstPages::ask(reads).await;
+            }
             let reading: Vec<usize> = (0..readers.len())
                 .filter(|index| readers[*index].reads(bucket))
                 .collect();
-            let Some(mut position) = reading
-                .iter()
-                .map(|index| readers[*index].next_position(bucket))
-                .min()
-            else {
+            let Some(mut position) = first_position(&readers, bucket) else {
                 continue;
             };
             report.buckets_read.push(bucket);
@@ -414,7 +465,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // The identities that stopped at an entry whose exchange's secret was not had
             let mut unopened: BTreeSet<usize> = BTreeSet::new();
             loop {
-                let (page, page_proved_at) = source.page(contract.id(), bucket, position).await?;
+                let (page, page_proved_at) = match first_pages.take(bucket, position) {
+                    Some(page) => page?,
+                    None => source.page(contract.id(), bucket, position).await?,
+                };
                 proved_at = proved_at.max(page_proved_at);
                 proved_count = proved_count.max(page.total_count);
                 if page.entries.is_empty() {
