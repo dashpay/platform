@@ -51,7 +51,7 @@ struct TokenPurchaseActionView: View {
 
     @State private var amountText: String = ""
     @State private var isSubmitting: Bool = false
-    @State private var submitError: AlertMessage?
+    @State private var formAlert: FormAlert?
     /// Generation counter so a late `MainActor.run` from a previous
     /// `submit()` Task can't write back to a re-entered view instance
     /// after the user pops + repushes mid-broadcast.
@@ -92,14 +92,6 @@ struct TokenPurchaseActionView: View {
     }
 
     @State private var shieldedAvailability: ShieldedAvailabilityState = .loading
-    /// Message shown after a shielded purchase returns; dismissing it closes
-    /// the form.
-    @State private var shieldedOutcome: AlertMessage?
-
-    private struct AlertMessage: Identifiable {
-        let id = UUID()
-        let message: String
-    }
 
     var body: some View {
         Form {
@@ -200,20 +192,7 @@ struct TokenPurchaseActionView: View {
         // with the initial run's result forever).
         .task(id: appState.sdk == nil) { await loadPrice() }
         .task { await loadShieldedAvailability() }
-        .alert(item: $submitError) { msg in
-            Alert(
-                title: Text("Purchase failed"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK"))
-            )
-        }
-        .alert(item: $shieldedOutcome) { msg in
-            Alert(
-                title: Text("Shielded purchase"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK")) { dismiss() }
-            )
-        }
+        .formAlert($formAlert) { dismiss() }
     }
 
     // MARK: - Shielded availability
@@ -490,20 +469,20 @@ struct TokenPurchaseActionView: View {
             return
         }
         guard let wallet = managedWallet else {
-            submitError = .init(message: "The wallet that owns this identity isn't loaded.")
+            formAlert = FormAlert(title: "Purchase failed", message: "The wallet that owns this identity isn't loaded.")
             return
         }
         guard let amount = parsedAmount, amount > 0 else {
-            submitError = .init(message: "Amount must be greater than zero.")
+            formAlert = FormAlert(title: "Purchase failed", message: "Amount must be greater than zero.")
             return
         }
         guard let totalCost = expectedTotalCost else {
-            submitError = .init(message: "This amount can't be purchased at the configured price.")
+            formAlert = FormAlert(title: "Purchase failed", message: "This amount can't be purchased at the configured price.")
             return
         }
 
         guard let position = UInt16(exactly: token.position) else {
-            submitError = .init(message: "Invalid token position.")
+            formAlert = FormAlert(title: "Purchase failed", message: "Invalid token position.")
             return
         }
 
@@ -535,7 +514,7 @@ struct TokenPurchaseActionView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Purchase failed", message: error.localizedDescription)
                     self.isSubmitting = false
                 }
             }
@@ -547,19 +526,19 @@ struct TokenPurchaseActionView: View {
     /// proves, broadcasts and records the activity.
     private func submitShielded() {
         guard let walletId = identity.wallet?.walletId else {
-            submitError = .init(message: "This identity is not linked to a loaded wallet.")
+            formAlert = FormAlert(title: "Purchase failed", message: "This identity is not linked to a loaded wallet.")
             return
         }
         guard let amount = parsedAmount, amount > 0 else {
-            submitError = .init(message: "Amount must be greater than zero.")
+            formAlert = FormAlert(title: "Purchase failed", message: "Amount must be greater than zero.")
             return
         }
         guard let totalCost = expectedTotalCost else {
-            submitError = .init(message: "This amount can't be purchased at the configured price.")
+            formAlert = FormAlert(title: "Purchase failed", message: "This amount can't be purchased at the configured price.")
             return
         }
         guard let position = UInt16(exactly: token.position) else {
-            submitError = .init(message: "Invalid token position.")
+            formAlert = FormAlert(title: "Purchase failed", message: "Invalid token position.")
             return
         }
 
@@ -585,7 +564,7 @@ struct TokenPurchaseActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.shieldedOutcome = .init(message: "Purchase submitted. Platform accepted it; a shielded sync confirms it once it lands, and it shows as pending in Shielded Activity until then. Do not retry. The tokens go to this wallet's shielded token pool; Wallet > Shielded Tokens shows them after a shielded sync.")
+                    self.formAlert = FormAlert(title: "Shielded purchase", message: "Purchase submitted. Platform accepted it; a shielded sync confirms it once it lands, and it shows as pending in Shielded Activity until then. Do not retry. The tokens go to this wallet's shielded token pool; Wallet > Shielded Tokens shows them after a shielded sync.", closesForm: true)
                 }
             } catch let unconfirmed as PlatformWalletError
                 where SendViewModel.mayHaveGoneThrough(unconfirmed) {
@@ -595,12 +574,12 @@ struct TokenPurchaseActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.shieldedOutcome = .init(message: "The purchase may have gone through; a shielded sync confirms it once it lands. Do not retry.")
+                    self.formAlert = FormAlert(title: "Shielded purchase", message: "The purchase may have gone through; a shielded sync confirms it once it lands. Do not retry.", closesForm: true)
                 }
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Purchase failed", message: error.localizedDescription)
                     self.isSubmitting = false
                 }
             }
@@ -613,19 +592,19 @@ struct TokenPurchaseActionView: View {
     /// checks the credits, proves, broadcasts and requests the shielded sync.
     private func submitToPool() {
         guard let walletId = identity.wallet?.walletId else {
-            submitError = .init(message: "This identity is not linked to a loaded wallet.")
+            formAlert = FormAlert(title: "Purchase failed", message: "This identity is not linked to a loaded wallet.")
             return
         }
         guard let amount = parsedAmount, amount > 0 else {
-            submitError = .init(message: "Amount must be greater than zero.")
+            formAlert = FormAlert(title: "Purchase failed", message: "Amount must be greater than zero.")
             return
         }
         guard let totalCost = expectedTotalCost else {
-            submitError = .init(message: "This amount can't be purchased at the configured price.")
+            formAlert = FormAlert(title: "Purchase failed", message: "This amount can't be purchased at the configured price.")
             return
         }
         guard let position = UInt16(exactly: token.position) else {
-            submitError = .init(message: "Invalid token position.")
+            formAlert = FormAlert(title: "Purchase failed", message: "Invalid token position.")
             return
         }
 
@@ -652,7 +631,7 @@ struct TokenPurchaseActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.shieldedOutcome = .init(message: "Purchase submitted. The tokens go to this wallet's shielded token pool; Wallet > Shielded Tokens shows them after a shielded sync.")
+                    self.formAlert = FormAlert(title: "Shielded purchase", message: "Purchase submitted. The tokens go to this wallet's shielded token pool; Wallet > Shielded Tokens shows them after a shielded sync.", closesForm: true)
                 }
             } catch let unconfirmed as PlatformWalletError
                 where SendViewModel.mayHaveGoneThrough(unconfirmed) {
@@ -662,14 +641,14 @@ struct TokenPurchaseActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.shieldedOutcome = .init(message: "The purchase may have gone through. Run a shielded sync and check the price, this identity's credits and Wallet > Shielded Tokens before buying again.\n\n\(unconfirmed.localizedDescription)")
+                    self.formAlert = FormAlert(title: "Shielded purchase", message: "The purchase may have gone through. Run a shielded sync and check the price, this identity's credits and Wallet > Shielded Tokens before buying again.\n\n\(unconfirmed.localizedDescription)", closesForm: true)
                 }
             } catch {
                 // Every other refusal, an earlier deposit still unsettled
                 // included, carries Rust's reason.
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Purchase failed", message: error.localizedDescription)
                     self.isSubmitting = false
                 }
             }
