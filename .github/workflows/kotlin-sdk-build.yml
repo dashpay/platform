@@ -22,9 +22,10 @@ permissions:
   contents: read
 
 # Not named after the calling workflow, so that the build full-ci.yml starts
-# replaces the one already running for the pull request.
+# replaces the one already running for the pull request. The ref, not the branch
+# name, which forks and pull requests into other bases share.
 concurrency:
-  group: kotlin-sdk-build-${{ github.head_ref || github.ref }}
+  group: kotlin-sdk-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -232,7 +233,7 @@ jobs:
 
   # The evidence release.yml asks for; see `record-full-ci` in tests.yml.
   record-full-ci:
-    name: Record a full CI pass
+    name: Record a full Kotlin SDK pass
     needs:
       - changes
       - select-runner
@@ -256,6 +257,7 @@ jobs:
         with:
           name: ${{ steps.record.outputs.name }}
           path: ${{ steps.record.outputs.path }}
+          if-no-files-found: error
           retention-days: 90
           overwrite: true
 

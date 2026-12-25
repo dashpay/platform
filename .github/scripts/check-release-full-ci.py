@@ -5,19 +5,23 @@
 needs passed, it names an artifact after the git tree that was checked out.
 
 `verify` runs first in release.yml. It looks for those artifacts under the tree
-being released, and checks the run that uploaded each. Trees, not commits: a
-pull request run tests a merge commit that no branch holds, and a squash merge
-of an up to date branch gives a commit nothing ran on, but both have the tree of
-what is released.
+being released. The name only says where to look: the run that uploaded it has to
+have checked out that tree, as GitHub tells it, and its record job has to have
+succeeded. Trees, not commits: a pull request run tests a merge commit that no
+branch holds, and a squash merge gives a commit nothing ran on, but both have the
+tree of what is released.
 
 A `-dev` release is only warned about. Every other one fails without both passes.
 """
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import time
 import urllib.request
 
 
@@ -28,6 +32,9 @@ WORKFLOWS = {
     "kotlin": ("Build and test Kotlin SDK",
                (".github/workflows/kotlin-sdk-build.yml", ".github/workflows/full-ci.yml")),
 }
+# The name of the job that records each kind of pass. A workflow that calls another
+# one lists it as `<calling job> / <name>`.
+RECORD_JOBS = {"tests": "Record a full Tests pass", "kotlin": "Record a full Kotlin SDK pass"}
 # A run after a merge tests only what changed, so it records nothing.
 EVENTS = ("pull_request", "schedule", "workflow_dispatch")
 # The jobs of tests.yml that a full run skips: the ARM64 check runs only when its
@@ -50,24 +57,73 @@ def record(kind, needs, tree):
         if need["result"] != "success" and not (job in SKIPPABLE and need["result"] == "skipped")
     )
     if unmet or not needs:
-        print(f"::notice::Not recording a full CI pass: {', '.join(unmet) or 'no job ran'}")
+        # The run stays green, on a fork for one, so say that it proves nothing.
+        print(f"::warning::Not recording a full CI pass: {', '.join(unmet) or 'no job ran'}")
         return ""
     return artifact_name(kind, tree)
 
 
+def checked_out(api, repository, run):
+    """Return the commit the run checked out, or None when GitHub does not say.
+
+    The `head_sha` of a pull request run is the branch head, but the run checks
+    out its merge with the base branch. Only the reusable workflows the run
+    refers to carry that commit.
+    """
+    if run["event"] != "pull_request":
+        return run["head_sha"]
+    commits = {
+        called["sha"] for called in run.get("referenced_workflows") or []
+        if called["path"].startswith(f"{repository}/.github/workflows/")
+        and re.fullmatch(r"refs/pull/\d+/merge", called.get("ref") or "")
+    }
+    return commits.pop() if len(commits) == 1 else None
+
+
+def recorded(api, run, kind):
+    """Whether the record job of this kind succeeded in any attempt of the run."""
+    page = 1
+    while True:
+        jobs = api(f"actions/runs/{run['id']}/jobs?filter=all&per_page=100&page={page}")["jobs"]
+        if any(job["conclusion"] == "success" and job["name"].split(" / ")[-1] == RECORD_JOBS[kind] for job in jobs):
+            return True
+        if len(jobs) < 100:
+            return False
+        page += 1
+
+
+def proves(api, repository, kind, tree, run):
+    """Whether the run is a full pass of this kind on this tree.
+
+    The conclusion of the whole run is not asked for: a later attempt, or the
+    other workflow that full-ci.yml calls, can fail without undoing the pass.
+    """
+    # A fork's run can upload an artifact of any name.
+    if (run["event"] not in EVENTS
+            or run["path"].partition("@")[0] not in WORKFLOWS[kind][1]
+            or (run["head_repository"] or {}).get("full_name") != repository):
+        return False
+    commit = checked_out(api, repository, run)
+    return (commit is not None
+            and api(f"git/commits/{commit}")["tree"]["sha"] == tree
+            and recorded(api, run, kind))
+
+
 def passed_run(api, repository, kind, tree):
-    """Return the URL of a passed run that recorded this tree, or None."""
+    """Return the URL of a run that passed on this tree, or None."""
     listed = api(f"actions/artifacts?name={artifact_name(kind, tree)}&per_page=100")
+    unreadable = None
     for artifact in listed["artifacts"]:
         if artifact["expired"]:
             continue
-        run = api(f"actions/runs/{artifact['workflow_run']['id']}")
-        # A fork's run can upload an artifact of any name.
-        if (run["conclusion"] == "success"
-                and run["event"] in EVENTS
-                and run["path"].partition("@")[0] in WORKFLOWS[kind][1]
-                and (run["head_repository"] or {}).get("full_name") == repository):
-            return run["html_url"]
+        try:
+            run = api(f"actions/runs/{artifact['workflow_run']['id']}")
+            if proves(api, repository, kind, tree, run):
+                return run["html_url"]
+        except Exception as error:  # Another run may still be readable and prove it.
+            unreadable = error
+    if unreadable:
+        raise unreadable
     return None
 
 
@@ -95,6 +151,8 @@ def verify(env, api, tree):
             return 0
 
     lines, problems = [], []
+    # Whatever goes wrong, the pass is not proven: a dev release still goes ahead,
+    # and any other one stops.
     try:
         released = tree()
         for kind, (workflow, _) in WORKFLOWS.items():
@@ -103,8 +161,8 @@ def verify(env, api, tree):
                 lines.append(f"- {workflow}: {url}")
             else:
                 problems.append(f"No full CI pass of {workflow} for tree {released}")
-    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
-        problems.append(f"Could not check for a full CI pass: {error}")
+    except Exception as error:
+        problems.append(f"Could not check for a full CI pass: {type(error).__name__}: {error}")
 
     if not problems:
         print(f"Full CI passed on the tree of {tag}")
@@ -133,8 +191,14 @@ def github_api(path):
         "Accept": "application/vnd.github+json",
         "Authorization": "Bearer " + os.environ["GH_TOKEN"],
     })
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except (OSError, ValueError, http.client.HTTPException):
+            if attempt == 3:
+                raise
+            time.sleep(2 * attempt)
 
 
 def main():

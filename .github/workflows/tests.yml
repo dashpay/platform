@@ -679,7 +679,7 @@ jobs:
   # The evidence release.yml asks for: an artifact named after the tree this run
   # tested, uploaded only when every job of a full run passed.
   record-full-ci:
-    name: Record a full CI pass
+    name: Record a full Tests pass
     needs:
       - check-secrets
       - changes
@@ -723,6 +723,7 @@ jobs:
         with:
           name: ${{ steps.record.outputs.name }}
           path: ${{ steps.record.outputs.path }}
+          if-no-files-found: error
           retention-days: 90
           overwrite: true
 

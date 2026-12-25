@@ -44,6 +44,9 @@ SDK**. A `-dev` release only warns.
 
 A full run whose jobs all passed uploads an artifact named after the git tree it
 tested, kept for 90 days, and the gate looks for the tree of the released commit.
+A run can be green and record nothing: a pull request from a fork gets no
+secrets, so it skips the image builds and the tests that need them. Its record
+job says so in a warning.
 The run of a release pull request therefore counts when nothing landed on the
 base branch between that run and the merge. If something did, or the released
 commit is not the merge itself, start both workflows on the release tag and

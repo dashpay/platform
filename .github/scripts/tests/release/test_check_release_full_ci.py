@@ -3,6 +3,7 @@
 check-release-full-ci.py records a pass at the end of a full run and looks it up
 when release.yml starts.
 """
+import http.client
 import importlib.util
 import io
 import json
@@ -25,29 +26,59 @@ KOTLIN = ".github/workflows/kotlin-sdk-build.yml"
 FULL = ".github/workflows/full-ci.yml"
 
 
-def run(workflow, **changes):
+RECORD = {"tests": "Record a full Tests pass", "kotlin": "Record a full Kotlin SDK pass"}
+OTHER_TREE = "b" * 40
+
+
+def run(workflow, tested=TREE, recorded="success", **changes):
+    """A run of `workflow` that checked out `tested`; `recorded` is its record job's conclusion."""
     values = {"path": workflow, "event": "pull_request", "conclusion": "success",
-              "html_url": f"https://github.com/{REPO}/actions/runs/1", "head_repository": {"full_name": REPO}}
+              "head_repository": {"full_name": REPO}, "tested": tested, "recorded": recorded}
     return {**values, **changes}
 
 
-class Api:
-    """Answers the two API reads the gate makes, from the runs that recorded a pass."""
+def reference(sha, ref="refs/pull/7/merge", repository=REPO):
+    return {"path": f"{repository}/.github/workflows/tests-build-js.yml@{ref}", "ref": ref, "sha": sha}
 
-    def __init__(self, tests=(), kotlin=(), expired=False):
-        self.runs, self.artifacts = {}, {}
+
+class Api:
+    """Answers the API reads the gate makes, from the runs that recorded a pass.
+
+    A pull request run checks out a merge commit that only `referenced_workflows`
+    names; its `head_sha` is the branch head, here always of another tree. A
+    scheduled or manual run checks out its `head_sha`.
+    """
+
+    def __init__(self, tests=(), kotlin=(), expired=False, filler_jobs=0):
+        self.runs, self.artifacts, self.jobs, self.trees = {}, {}, {}, {}
         for kind, runs in (("tests", tests), ("kotlin", kotlin)):
             listed = []
             for item in runs:
                 number = len(self.runs) + 1
-                self.runs[number] = item
+                head, merge = f"head{number}", f"merge{number}"
+                pull = item["event"] == "pull_request"
+                self.trees[head] = OTHER_TREE if pull else item["tested"]
+                self.trees[merge] = item["tested"]
+                self.runs[number] = {
+                    "id": number, "head_sha": head, "html_url": f"https://github.com/{REPO}/actions/runs/{number}",
+                    "referenced_workflows": [reference(merge)] if pull else [], **item,
+                }
+                name = f"Tests / {RECORD[kind]}" if "full-ci" in item["path"] else RECORD[kind]
+                jobs = [{"name": f"filler {index}", "conclusion": "success"} for index in range(filler_jobs)]
+                if item["recorded"]:
+                    jobs.append({"name": name, "conclusion": item["recorded"]})
+                self.jobs[number] = jobs
                 listed.append({"expired": expired, "workflow_run": {"id": number}})
             self.artifacts[f"full-ci-{kind}-{TREE}"] = listed
 
     def __call__(self, path):
-        artifact = re.fullmatch(r"actions/artifacts\?name=([\w-]+)&per_page=100", path)
-        if artifact:
-            return {"artifacts": self.artifacts.get(artifact.group(1), [])}
+        if found := re.fullmatch(r"actions/artifacts\?name=([\w-]+)&per_page=100", path):
+            return {"artifacts": self.artifacts.get(found.group(1), [])}
+        if found := re.fullmatch(r"git/commits/(\w+)", path):
+            return {"tree": {"sha": self.trees[found.group(1)]}}
+        if found := re.fullmatch(r"actions/runs/(\d+)/jobs\?filter=all&per_page=100&page=(\d+)", path):
+            number, page = map(int, found.groups())
+            return {"jobs": self.jobs[number][100 * (page - 1):100 * page]}
         return self.runs[int(re.fullmatch(r"actions/runs/(\d+)", path).group(1))]
 
 
@@ -56,6 +87,10 @@ GREEN = {"tests": [run(TESTS)], "kotlin": [run(KOTLIN)]}
 
 def unreachable(path):
     raise OSError("HTTP 503")
+
+
+def truncated(path):
+    raise http.client.IncompleteRead(b"")
 
 
 class VerifyTest(unittest.TestCase):
@@ -67,6 +102,10 @@ class VerifyTest(unittest.TestCase):
             with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                 code = gate.verify(env, api or Api(**GREEN), lambda: tree)
             return code, out.getvalue(), summary.read_text() if summary.exists() else ""
+
+    def verdict_for(self, item):
+        """The verdict when `item` is the only Tests run and Kotlin passed."""
+        return self.verify(api=Api(tests=[item], kotlin=[run(KOTLIN)]))[0]
 
     def test_should_pass_a_release_whose_tree_passed_both_workflows(self):
         code, out, summary = self.verify()
@@ -82,7 +121,33 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(self.verify(api=Api(tests=[run(FULL)], kotlin=[run(FULL)]))[0], 0)
 
     def test_should_accept_a_run_path_that_names_its_ref(self):
-        api = Api(tests=[run(TESTS + "@refs/heads/v5.2-dev")], kotlin=[run(KOTLIN)])
+        self.assertEqual(self.verdict_for(run(TESTS + "@refs/heads/v5.2-dev")), 0)
+
+    def test_should_check_the_tree_the_run_checked_out_not_the_name_it_recorded(self):
+        for event in ("schedule", "workflow_dispatch", "pull_request"):
+            with self.subTest(event=event):
+                self.assertEqual(self.verdict_for(run(TESTS, tested=OTHER_TREE, event=event)), 1)
+
+    def test_should_not_trust_a_pull_request_run_without_its_merge_commit(self):
+        for name, references in (("none", []),
+                                 ("another repository", [reference("merge1", repository="someone/platform")]),
+                                 ("not a merge ref", [reference("merge1", ref="refs/heads/main")]),
+                                 ("two commits", [reference("merge1"), reference("head1")])):
+            with self.subTest(name):
+                self.assertEqual(self.verdict_for(run(TESTS, referenced_workflows=references)), 1)
+
+    def test_should_keep_a_pass_when_a_later_attempt_or_another_leg_failed(self):
+        for conclusion in ("failure", "cancelled", None):
+            with self.subTest(conclusion=conclusion):
+                self.assertEqual(self.verdict_for(run(FULL, conclusion=conclusion)), 0)
+
+    def test_should_require_a_successful_record_job(self):
+        for recorded in ("skipped", "failure", None):
+            with self.subTest(recorded=recorded):
+                self.assertEqual(self.verdict_for(run(TESTS, recorded=recorded)), 1)
+
+    def test_should_read_every_page_of_jobs(self):
+        api = Api(tests=[run(TESTS)], kotlin=[run(KOTLIN)], filler_jobs=150)
         self.assertEqual(self.verify(api=api)[0], 0)
 
     def test_should_block_a_release_that_misses_either_workflow(self):
@@ -109,16 +174,13 @@ class VerifyTest(unittest.TestCase):
                 self.assertIn("No full CI pass", summary)
 
     def test_should_not_count_a_run_that_proves_nothing(self):
-        for name, changes in (("failed", {"conclusion": "failure"}),
-                              ("unfinished", {"conclusion": None}),
-                              ("another workflow", {"path": ".github/workflows/other.yml"}),
+        for name, changes in (("another workflow", {"path": ".github/workflows/other.yml"}),
                               ("after a merge", {"event": "push"}),
                               ("another trigger", {"event": "pull_request_target"}),
                               ("a fork", {"head_repository": {"full_name": "someone/platform"}}),
                               ("a deleted fork", {"head_repository": None})):
             with self.subTest(name):
-                api = Api(tests=[run(TESTS, **changes)], kotlin=[run(KOTLIN)])
-                self.assertEqual(self.verify(api=api)[0], 1)
+                self.assertEqual(self.verdict_for({**run(TESTS), **changes}), 1)
 
     def test_should_not_count_a_tests_run_as_a_kotlin_one(self):
         self.assertEqual(self.verify(api=Api(tests=[run(TESTS)], kotlin=[run(TESTS)]))[0], 1)
@@ -127,17 +189,24 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(self.verify(api=Api(**GREEN, expired=True))[0], 1)
 
     def test_should_take_any_run_that_passed(self):
-        api = Api(tests=[run(TESTS, conclusion="failure"), run(TESTS)], kotlin=[run(KOTLIN)])
+        api = Api(tests=[run(TESTS, tested=OTHER_TREE), run(TESTS)], kotlin=[run(KOTLIN)])
+        self.assertEqual(self.verify(api=api)[0], 0)
+
+    def test_should_not_let_one_unreadable_run_hide_a_good_one(self):
+        api = Api(tests=[run(TESTS), run(TESTS)], kotlin=[run(KOTLIN)])
+        del api.runs[1]
         self.assertEqual(self.verify(api=api)[0], 0)
 
     def test_should_look_up_the_tree_that_is_released(self):
-        self.assertEqual(self.verify(tree="b" * 40)[0], 1)
+        self.assertEqual(self.verify(tree=OTHER_TREE)[0], 1)
 
     def test_should_fail_closed_when_the_runs_cannot_be_read(self):
-        code, out, _ = self.verify(api=unreachable)
-        self.assertEqual(code, 1)
-        self.assertIn("HTTP 503", out)
-        self.assertEqual(self.verify("v5.2.0-dev.2", unreachable)[0], 0)
+        for api, reason in ((unreachable, "HTTP 503"), (truncated, "IncompleteRead")):
+            with self.subTest(reason=reason):
+                code, out, _ = self.verify(api=api)
+                self.assertEqual(code, 1)
+                self.assertIn(reason, out)
+                self.assertEqual(self.verify("v5.2.0-dev.2", api)[0], 0)
 
     def test_should_skip_an_npm_dry_run(self):
         code, out, _ = self.verify("npm-test:v5.2.0", unreachable, event="workflow_dispatch")
@@ -153,6 +222,23 @@ class VerifyTest(unittest.TestCase):
     def test_should_not_let_a_published_release_skip(self):
         self.assertEqual(self.verify(api=Api(), skip="true")[0], 1)
         self.assertEqual(self.verify(api=Api(), event="workflow_dispatch", skip="false")[0], 1)
+
+
+class GitHubApiTest(unittest.TestCase):
+    ENV = {"GITHUB_API_URL": "https://api.github.invalid", "GITHUB_REPOSITORY": REPO, "GH_TOKEN": "token"}
+
+    def call(self, *answers):
+        with mock.patch.dict("os.environ", self.ENV), mock.patch.object(gate.time, "sleep"), \
+                mock.patch.object(gate.urllib.request, "urlopen", side_effect=answers) as opened:
+            return gate.github_api("x"), opened.call_count
+
+    def test_should_retry_a_read_that_fails(self):
+        self.assertEqual(self.call(OSError("reset"), http.client.IncompleteRead(b""), io.BytesIO(b'{"a": 1}')),
+                         ({"a": 1}, 3))
+
+    def test_should_give_up_after_three_reads(self):
+        with self.assertRaises(OSError):
+            self.call(OSError("1"), OSError("2"), OSError("3"), io.BytesIO(b"{}"))
 
 
 class RecordTest(unittest.TestCase):
@@ -172,6 +258,12 @@ class RecordTest(unittest.TestCase):
                         {"a-new-job": "skipped"}, {"rs-wallet-tests": "failure"}):
             with self.subTest(results=results), mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(gate.record("tests", self.needs("changes", **results), TREE), "")
+
+    def test_should_warn_when_a_full_run_records_nothing(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            gate.record("tests", self.needs("changes", **{"build-images": "skipped"}), TREE)
+        self.assertIn("::warning::", out.getvalue())
+        self.assertIn("build-images", out.getvalue())
 
     def test_should_record_nothing_without_any_job(self):
         with mock.patch("sys.stdout", new_callable=io.StringIO):
@@ -256,7 +348,15 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 self.assertIn("name: ${{ steps.record.outputs.name }}", record)
                 self.assertIn("path: ${{ steps.record.outputs.path }}", record)
                 self.assertIn("if: steps.record.outputs.name != ''", record)
+                self.assertIn("if-no-files-found: error", record)
                 self.assertIn(workflow, gate.WORKFLOWS[kind][1])
+                self.assertIn(f"    name: {gate.RECORD_JOBS[kind]}\n", record)
+
+    def test_should_keep_a_reusable_call_in_every_recording_workflow(self):
+        """Without one, GitHub does not say which merge commit a pull request run checked out."""
+        for workflow in (TESTS, KOTLIN):
+            with self.subTest(workflow=workflow):
+                self.assertRegex((ROOT / workflow).read_text(), r"\n    uses: \./\.github/workflows/")
 
 
 if __name__ == "__main__":

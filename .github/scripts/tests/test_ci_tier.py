@@ -105,6 +105,10 @@ class FullCiRequestTest(unittest.TestCase):
     def test_should_run_everything_for_a_labelled_pull_request(self):
         self.assertTrue(self.requested({"PR_LABELS": '["bug","full-ci"]'}, broken_git))
 
+    def test_should_ignore_the_case_of_the_label_like_the_workflow_does(self):
+        self.assertTrue(self.requested({"PR_LABELS": '["Full-CI"]'}))
+        self.assertTrue(self.requested(labels=lambda number: ["FULL-CI"]))
+
     def test_should_read_a_label_the_event_does_not_carry(self):
         """A re-run replays the old event, and `opened` may run after `labeled`."""
         self.assertTrue(self.requested(labels=lambda number: ["full-ci"]))
@@ -260,6 +264,10 @@ class FullCiWorkflowTest(unittest.TestCase):
         self.assertEqual(needed(self.kotlin, "select-runner"), ["changes"])
         self.assertIn("if: needs.changes.outputs.build == 'true'", block(self.kotlin, "select-runner"))
         self.assertIn("changes", needed(self.kotlin, "report-nightly-failure"))
+
+    def test_should_cancel_only_the_kotlin_build_of_the_same_pull_request(self):
+        """A branch name is shared by forks and by pull requests into other bases."""
+        self.assertIn("group: kotlin-sdk-build-${{ github.ref }}\n", self.kotlin)
 
     def test_should_record_a_full_pass_only_after_every_job(self):
         jobs = set(job_names(WORKFLOW))

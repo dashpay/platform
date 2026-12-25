@@ -113,10 +113,11 @@ def full_ci_requested(env, git=subprocess.check_output, labels=pull_request_labe
     The labels are also read from the API: a re-run replays the event it started
     with, and the run for `opened` can start after the one for `labeled`.
     """
-    names = set(json.loads(env.get("PR_LABELS") or "[]"))
+    # Without regard to case, as the `==` of full-ci.yml compares it.
+    names = {name.lower() for name in json.loads(env.get("PR_LABELS") or "[]")}
     if FULL_CI_LABEL not in names:
         try:
-            names |= set(labels(env["PR_NUMBER"]))
+            names |= {name.lower() for name in labels(env["PR_NUMBER"])}
         except (OSError, ValueError, KeyError) as error:
             print(f"::warning::Could not read the pull request's labels: {error}")
     return FULL_CI_LABEL in names or new_version(env["BASE_SHA"], git)
