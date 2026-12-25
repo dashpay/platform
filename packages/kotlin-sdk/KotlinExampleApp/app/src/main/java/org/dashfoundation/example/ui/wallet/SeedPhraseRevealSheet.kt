@@ -1,8 +1,5 @@
 package org.dashfoundation.example.ui.wallet
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,41 +13,30 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineScope
 import org.dashfoundation.example.ui.components.HoldSecureWindow
+import org.dashfoundation.example.ui.components.rememberSecretCopier
 
 /**
  * Read-only recovery-phrase reveal, gated by biometric auth on the caller
  * side — port of `SeedPhraseRevealSheet` (WalletDetailView.swift): warning
- * banner, numbered word grid, copy-to-clipboard. Holds FLAG_SECURE while
- * presented.
+ * banner, numbered word grid, copy-to-clipboard (marked sensitive, cleared
+ * after about 60 s on [clipboardScope], which must outlive the sheet). Holds
+ * FLAG_SECURE while presented.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SeedPhraseRevealSheet(
     mnemonic: String,
+    clipboardScope: CoroutineScope,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
     HoldSecureWindow()
-
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(2_000)
-            copied = false
-        }
-    }
 
     val words = remember(mnemonic) { mnemonic.trim().split(Regex("\\s+")) }
 
@@ -77,17 +63,13 @@ fun SeedPhraseRevealSheet(
 
             WordGrid(words)
 
+            val copier = rememberSecretCopier(clipboardScope)
             OutlinedButton(
-                onClick = {
-                    val clipboard =
-                        context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Recovery phrase", mnemonic))
-                    copied = true
-                },
+                onClick = { copier.copy(mnemonic) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("seedReveal.copyButton"),
-            ) { Text(if (copied) "Copied!" else "Copy to Clipboard") }
+            ) { Text(if (copier.justCopied) "Copied!" else "Copy to Clipboard") }
         }
     }
 }
