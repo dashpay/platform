@@ -131,8 +131,7 @@ pub(crate) enum LockReconciliation {
     /// Platform proved that the lock still holds value: it can be resumed.
     Unconsumed,
     /// The lock is used up. `identity` is the one it registered, now held by this wallet; `None`
-    /// when it registered none, one this wallet could not take in, or one that could not be read
-    /// (the row then stays unconsumed, so the next reconciliation asks for it again).
+    /// when it registered none, or one this wallet could not take in.
     Consumed { identity: Option<RegisteredAtSlot> },
     /// Nothing was established: the read failed. The row is as it was.
     ReadFailed,
@@ -220,7 +219,7 @@ enum RegisteredIdentity {
     Found(Identity, BlockTime),
     /// Proved absent, no earlier than the block asked for.
     Absent,
-    Unknown,
+    Unknown(dash_sdk::Error),
 }
 
 /// The id of the identity a registration paid by the lock at `out_point` creates.
@@ -253,6 +252,10 @@ impl IdentityWallet {
     /// wallet, is an error that changes nothing. An identity the wallet does not hold yet is taken
     /// in only when the seed derives one of its keys at the lock's slot: a registration lock
     /// rebuilt from the chain records slot 0 whatever slot it paid for.
+    ///
+    /// A registration lock proved used whose identity could not be read is
+    /// [`PlatformWalletError::IdentityLookupFailed`] and its row stays as it is, so the next
+    /// reconciliation asks for the identity again.
     pub(crate) async fn reconcile_unfinished_lock(
         &self,
         out_point: &OutPoint,
@@ -317,13 +320,16 @@ impl IdentityWallet {
                     Adoption::NotThisSlots => None,
                 }
             }
-            RegisteredIdentity::Absent | RegisteredIdentity::Unknown if not_served => {
+            RegisteredIdentity::Absent | RegisteredIdentity::Unknown(_) if not_served => {
                 return Ok(LockReconciliation::NotServed)
             }
             RegisteredIdentity::Absent => None,
             // Known to be used, so not to be sent; the row waits for the identity.
-            RegisteredIdentity::Unknown => {
-                return Ok(LockReconciliation::Consumed { identity: None })
+            RegisteredIdentity::Unknown(source) => {
+                return Err(PlatformWalletError::IdentityLookupFailed {
+                    identity_id: identity_id_of(out_point),
+                    source,
+                })
             }
         };
         // The identity's existence proves as much as the outpoint read: a registration uses its
@@ -366,11 +372,13 @@ impl IdentityWallet {
                         %error,
                         "could not read the identity an asset lock may have registered"
                     );
-                    return RegisteredIdentity::Unknown;
+                    return RegisteredIdentity::Unknown(error);
                 }
             }
         }
-        RegisteredIdentity::Unknown
+        RegisteredIdentity::Unknown(dash_sdk::Error::Generic(
+            "the nodes asked are behind the block that proved the asset lock used".to_string(),
+        ))
     }
 
     /// Take `identity`, proved to be registered by this wallet's lock at `out_point`, into the

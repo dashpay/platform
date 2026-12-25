@@ -85,8 +85,11 @@ impl IdentityWallet {
     ///    identity is taken into the wallet and returned, with nothing signed or
     ///    sent (its keys are the ones registered then, not `keys_map`), and a
     ///    lock used up otherwise is
-    ///    [`PlatformWalletError::AssetLockAlreadyConsumed`]. A read that fails,
-    ///    or that the network does not serve, changes nothing.
+    ///    [`PlatformWalletError::AssetLockAlreadyConsumed`]. When the lock is
+    ///    proved used but its identity could not be read, the resume ends with
+    ///    [`PlatformWalletError::IdentityLookupFailed`] and holds the lock, so
+    ///    resuming it again asks for the identity again. A read of the lock that
+    ///    fails, or that the network does not serve, changes nothing.
     /// 2. Resolve the [`AssetLockFunding`] to an asset-lock proof +
     ///    derivation path.
     /// 3. Switch to a ChainLock proof first if its estimate fits the lock

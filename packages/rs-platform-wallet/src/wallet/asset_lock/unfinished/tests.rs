@@ -181,12 +181,15 @@ impl Tracking {
         wallets.info(&self.wallet.wallet_id()).tracked_asset_locks[&out_point()].clone()
     }
 
-    async fn reconcile(&self) -> LockReconciliation {
+    async fn try_reconcile(&self) -> WalletResult<LockReconciliation> {
         self.wallet
             .identity()
             .reconcile_unfinished_lock(&out_point(), &wallet_seed)
             .await
-            .unwrap()
+    }
+
+    async fn reconcile(&self) -> LockReconciliation {
+        self.try_reconcile().await.unwrap()
     }
 
     /// [`Self::reconcile`] of a registration lock whose outpoint read gave `read`.
@@ -603,12 +606,15 @@ async fn should_consume_a_registration_lock_used_without_an_identity_only_from_a
     assert_eq!(current.row().await.status, Consumed);
 
     let behind = Tracking::lock(used_at(99), IdentityRegistration, ChainLocked).await;
-    assert_eq!(behind.reconcile().await, USED_BY_NO_IDENTITY);
+    assert_matches!(
+        behind.try_reconcile().await,
+        Err(PlatformWalletError::IdentityLookupFailed { .. })
+    );
     assert_eq!(behind.row().await.status, ChainLocked);
 }
 
 #[tokio::test]
-async fn should_report_a_used_lock_but_leave_its_row_when_the_read_of_its_identity_fails() {
+async fn should_leave_the_row_of_a_used_lock_when_the_read_of_its_identity_fails() {
     let tracking = Tracking::lock(
         Platform::proving(StoredAssetLockInfo::FullyConsumed),
         IdentityRegistration,
@@ -616,7 +622,11 @@ async fn should_report_a_used_lock_but_leave_its_row_when_the_read_of_its_identi
     )
     .await;
 
-    assert_eq!(tracking.reconcile().await, USED_BY_NO_IDENTITY);
+    assert_matches!(
+        tracking.try_reconcile().await,
+        Err(PlatformWalletError::IdentityLookupFailed { identity_id, .. })
+            if identity_id == registered_identity().id()
+    );
     assert_eq!(tracking.row().await.status, ChainLocked);
 }
 
@@ -825,7 +835,7 @@ async fn refused_registration(
 }
 
 #[tokio::test]
-async fn should_not_send_a_lock_proved_used_whose_identity_could_not_be_read() {
+async fn should_hold_a_lock_proved_used_for_another_resume_when_its_identity_could_not_be_read() {
     let tracking = Tracking::lock(
         Platform::proving(StoredAssetLockInfo::FullyConsumed),
         IdentityRegistration,
@@ -837,8 +847,10 @@ async fn should_not_send_a_lock_proved_used_whose_identity_could_not_be_read() {
 
     assert_matches!(
         error.dispatched_source(),
-        PlatformWalletError::AssetLockAlreadyConsumed(used) if *used == out_point()
+        PlatformWalletError::IdentityLookupFailed { .. }
     );
+    // A host offers the resume of a held lock again, and only that.
+    assert_eq!(error.held_asset_lock(), Some(out_point()));
     assert_eq!(tracking.row().await.status, ChainLocked);
 }
 
