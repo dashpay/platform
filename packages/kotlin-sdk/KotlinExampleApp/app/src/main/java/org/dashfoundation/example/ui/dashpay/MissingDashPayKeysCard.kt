@@ -64,6 +64,40 @@ internal fun missingDashPayKeysToOffer(
 )
 
 /**
+ * The additions of keys running or failed, by identity (its id in hex), kept
+ * while the tab shows another identity: one update runs at a time for each.
+ */
+internal class DashPayKeyAdditions {
+    private var running by mutableStateOf(emptyMap<String, MissingDashPayKeys>())
+    private var errors by mutableStateOf(emptyMap<Pair<String, MissingDashPayKeys>, String>())
+
+    /** How many additions succeeded: after each one the wallet is asked again. */
+    var completed by mutableIntStateOf(0)
+        private set
+
+    /** The kind being added to [identity] now, or null. */
+    fun running(identity: String): MissingDashPayKeys? = running[identity]
+
+    /** Why the last addition of [keys] to [identity] failed, or null. */
+    fun error(identity: String, keys: MissingDashPayKeys): String? = errors[identity to keys]
+
+    /** Starts adding [keys] to [identity]; false while an update for it runs. */
+    fun start(identity: String, keys: MissingDashPayKeys): Boolean {
+        if (identity in running) return false
+        running = running + (identity to keys)
+        errors = errors - (identity to keys)
+        return true
+    }
+
+    /** Ends the addition of [keys] to [identity], with why it failed if it did. */
+    fun finish(identity: String, keys: MissingDashPayKeys, succeeded: Boolean, error: String? = null) {
+        running = running - identity
+        if (succeeded) completed++
+        if (error != null) errors = errors + ((identity to keys) to error)
+    }
+}
+
+/**
  * Offers to add each kind of keys [identityId] lacks for contact requests
  * ([missingDashPayKeysToOffer]), shown only once the wallet said it lacks them
  * (`IdentityRegistration.identityNeedsClassicalDashPayKeys`,
@@ -83,11 +117,10 @@ fun MissingDashPayKeysCards(
     val scope = rememberCoroutineScope()
     val identityHex = identityId.toHex()
     var offered by remember(manager, wallet, identityHex) { mutableStateOf(emptyList<MissingDashPayKeys>()) }
-    var additions by remember(manager, wallet, identityHex) { mutableIntStateOf(0) }
-    var adding by remember(manager, wallet, identityHex) { mutableStateOf<MissingDashPayKeys?>(null) }
-    var errors by remember(manager, wallet, identityHex) { mutableStateOf(emptyMap<MissingDashPayKeys, String>()) }
+    // Not keyed by the identity: an update goes on while another one is shown.
+    val additions = remember(manager) { DashPayKeyAdditions() }
 
-    LaunchedEffect(manager, wallet, identityHex, additions) {
+    LaunchedEffect(manager, wallet, identityHex, additions.completed) {
         val registration = manager.identityRegistration
         offered = missingDashPayKeysToOffer(
             needsClassicalKeys = answerOrNull {
@@ -100,10 +133,10 @@ fun MissingDashPayKeysCards(
     }
 
     fun add(missing: MissingDashPayKeys) {
-        if (adding != null) return
-        adding = missing
-        errors = errors - missing
+        if (!additions.start(identityHex, missing)) return
         scope.launch {
+            var succeeded = false
+            var error: String? = null
             try {
                 val registration = manager.identityRegistration
                 AddedIdentityKeysSetup.add(
@@ -133,13 +166,13 @@ fun MissingDashPayKeysCards(
                     },
                 )
                 offered = offered - missing
-                additions++
+                succeeded = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                errors = errors + (missing to (e.message ?: "The keys could not be added"))
+                error = e.message ?: "The keys could not be added"
             } finally {
-                adding = null
+                additions.finish(identityHex, missing, succeeded, error)
             }
         }
     }
@@ -147,9 +180,9 @@ fun MissingDashPayKeysCards(
     offered.forEach { missing ->
         MissingDashPayKeysCard(
             missing = missing,
-            error = errors[missing],
-            isAdding = adding == missing,
-            canAdd = adding == null,
+            error = additions.error(identityHex, missing),
+            isAdding = additions.running(identityHex) == missing,
+            canAdd = additions.running(identityHex) == null,
             onAdd = { add(missing) },
         )
     }
