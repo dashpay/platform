@@ -130,11 +130,6 @@ dashmate:
   - *wallet-lib
   - *dapi-client
 
-'@dashevo/platform-test-suite':
-  - .github/workflows/tests*
-  - packages/platform-test-suite/**
-  - *dash
-
 '@dashevo/wasm-sdk': &wasm-sdk
   - .github/workflows/tests*
   - packages/wasm-sdk/**

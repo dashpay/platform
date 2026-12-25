@@ -5,7 +5,7 @@ Guidance for AI coding agents (Claude Code, Codex, etc.) working in this reposit
 ## Project Structure & Module Organization
 - Monorepo using Yarn workspaces and a Rust Cargo workspace.
 - Source packages live in `packages/*` (JS/TS and Rust crates). Examples: `packages/js-dash-sdk`, `packages/rs-drive`, `packages/rs-dpp`.
-- End-to-end tests and helpers: `packages/platform-test-suite`.
+- End-to-end tests and helpers: `packages/rs-platform-e2e`.
 - Docs in `docs/`, scripts in `scripts/`, Docker config at repo root, local fixtures in `db/`.
 
 ## Architecture
@@ -21,7 +21,7 @@ Guidance for AI coding agents (Claude Code, Codex, etc.) working in this reposit
 - **Drive** (`packages/rs-drive`): Platform's decentralized storage component, implementing a replicated state machine for storing and retrieving application data.
 - **DAPI** (`packages/dapi`): Decentralized API server that provides a unified interface for interacting with the Dash network and Platform.
 - **DPP** (`packages/rs-dpp`, `packages/wasm-dpp`): Dash Platform Protocol implementation that defines data structures and validation rules.
-- **SDK** (`packages/js-evo-sdk`, `packages/rs-sdk`): Client libraries providing high-level interfaces for building applications on Dash Platform. `js-evo-sdk` is the recommended JavaScript SDK, built on the Rust/WASM layer with proof verification support. `packages/js-dash-sdk` is a legacy SDK used internally by the platform test suite and is not recommended for new projects. See [packages/rs-sdk/README.md](packages/rs-sdk/README.md) for the Rust SDK checklist for implementing new `Fetch`/`FetchMany` queries.
+- **SDK** (`packages/js-evo-sdk`, `packages/rs-sdk`): Client libraries providing high-level interfaces for building applications on Dash Platform. `js-evo-sdk` is the recommended JavaScript SDK, built on the Rust/WASM layer with proof verification support. `packages/js-dash-sdk` is a legacy SDK and is not recommended for new projects. See [packages/rs-sdk/README.md](packages/rs-sdk/README.md) for the Rust SDK checklist for implementing new `Fetch`/`FetchMany` queries.
 - **WASM SDK** (`packages/wasm-sdk`): WebAssembly bindings for browser-based applications.
 - **Dashmate** (`packages/dashmate`): Node management tool for setting up and managing Dash Platform nodes.
 
@@ -60,8 +60,8 @@ Platform uses data contracts to define application data schemas:
 - Test net config: `yarn configure:tests:network`
 
 ### Testing
-- Run full test suite (requires running node from `yarn start`): `yarn test`
-- Test specific suites: `yarn test:suite` (platform test suite), `yarn test:dapi` (DAPI components), `yarn test:sdk` (JavaScript SDK), `yarn test:dpp` (Dash Platform Protocol), `yarn test:drive` (Drive storage layer), `yarn test:wallet-lib` (wallet library), `yarn test:dapi-client` (DAPI client)
+- Run recursive JavaScript package tests with `yarn test`. This runs no live Platform suite.
+- Test specific suites: `yarn test:suite` (live Rust suite in `packages/rs-platform-e2e`, requires a running network), `yarn test:dapi` (DAPI components), `yarn test:sdk` (JavaScript SDK), `yarn test:dpp` (Dash Platform Protocol), `yarn test:drive` (Drive storage layer), `yarn test:wallet-lib` (wallet library), `yarn test:dapi-client` (DAPI client)
 - Test specific workspace: `yarn workspace <package_name> test`
 
 ### Rust Development
@@ -85,7 +85,7 @@ Platform uses data contracts to define application data schemas:
 - When a protocol version counts as shipped: once it is released as a **stable** version or activated on **testnet or mainnet**, whichever comes first. Alpha, beta and RC releases alone do not ship it. Until then, the generations that only the unreleased protocol version selects, and its version tables, may be changed in place; a prerelease that contains the previous behaviour is not by itself a reason for a new protocol number or a new `vN`. A generation that a shipped protocol version also selects is a shipped `vN`, and the rule above still decides whether it may be edited in place. Check the actual release and activation status instead of assuming it. Allowing in-place changes does not make different development binaries compatible with each other, so do not promise that compatibility. The book states this in [book/src/contributing/coding-conventions.md](book/src/contributing/coding-conventions.md#when-a-protocol-version-counts-as-shipped).
 
 ## Testing Guidelines
-- Unit/integration tests live alongside each package (e.g., `packages/<name>/tests`). E2E lives in `packages/platform-test-suite`.
+- Unit/integration tests live alongside each package (e.g., `packages/<name>/tests`). E2E lives in `packages/rs-platform-e2e`.
 - Name tests descriptively, starting with "should …".
 - Unit/integration tests should not perform network calls; mock dependencies.
 - Run targeted suites during development (examples above) and full `yarn test`/`cargo test --workspace` in CI.

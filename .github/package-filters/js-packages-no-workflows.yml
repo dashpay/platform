@@ -71,7 +71,7 @@
   # virtually every file in the repo — which trips this filter on
   # Swift-only / Rust-only changes and cascades through every other
   # filter that aliases `*wasm-dpp` (dapi, dapi-client, wallet-lib,
-  # dash, dashmate, platform-test-suite, …). Cheaper to over-trigger
+  # dash, dashmate, …). Cheaper to over-trigger
   # the WASM tests on rs-dpp test-only edits than to mis-trigger
   # half the JS test matrix on every PR.
 
@@ -118,10 +118,6 @@ dashmate:
   - *token-history-contract
   - *wallet-lib
   - *dapi-client
-
-'@dashevo/platform-test-suite':
-  - packages/platform-test-suite/**
-  - *dash
 
 '@dashevo/wasm-sdk': &wasm-sdk
   - packages/wasm-sdk/**

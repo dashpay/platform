@@ -143,6 +143,7 @@
 
 - [Unit Tests](testing/unit-tests.md)
 - [Strategy Tests](testing/strategy-tests.md)
+- [End-to-End Tests](testing/e2e-tests.md)
 - [Test Configuration](testing/test-configuration.md)
 
 # DashPay

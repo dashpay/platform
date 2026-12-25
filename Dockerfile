@@ -10,7 +10,7 @@
 # - deps - all deps, including wasm-bindgen-cli; built on top of either deps-base or deps-sccache
 # - build-planner - image used to prepare build plan for rs-drive-abci
 # - build-* - actual build process of given image
-# - drive-abci, dashmate-helper, test-suite, rs-dapi - final images
+# - drive-abci, dashmate-helper, platform-e2e, rs-dapi - final images
 #
 # The following build arguments can be provided using --build-arg:
 # - CARGO_BUILD_PROFILE - set to `release` to build final binary, without debugging information
@@ -713,7 +713,7 @@ COPY --parents \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/rs-json-schema-compatibility-validator \
-    # rs-sdk stack (needed to build wasm-sdk / evo-sdk for the test suite)
+    # rs-sdk stack
     packages/rs-context-provider \
     packages/rs-core-proof \
     packages/rs-dapi-client \
@@ -774,26 +774,6 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
     # Remove target directory to save space
     rm -rf target
-
-#
-# STAGE: BUILD EVO SDK
-#
-# Apart from build-js: the release build of wasm-sdk takes longer than all the
-# rest, and the dashmate helper does not use it.
-FROM build-js AS build-evo-sdk
-
-RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOME}/registry/index \
-    --mount=type=cache,sharing=shared,id=cargo_registry_cache,target=${CARGO_HOME}/registry/cache \
-    --mount=type=cache,sharing=locked,id=cargo_git,target=${CARGO_HOME}/git/db \
-    --mount=type=secret,id=AWS \
-    source /root/env && \
-    unset CFLAGS CXXFLAGS && \
-    export SKIP_GRPC_PROTO_BUILD=1 && \
-    # Build Evo SDK (and wasm-sdk) — the platform test suite's proof verifier
-    yarn run ultra -r --filter '+@dashevo/evo-sdk' --build && \
-    if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
-    # Remove target directory and rust packages to save space
-    rm -rf target packages/rs-*
 
 #
 # STAGE: FINAL DRIVE-ABCI IMAGE
@@ -868,7 +848,7 @@ FROM build-js AS build-dashmate-helper
 COPY packages/dashmate packages/dashmate
 RUN node -e 'const fs = require("node:fs"); const file = "packages/dashmate/image-lock.json"; const lock = JSON.parse(fs.readFileSync(file)); lock.flavor = "helper"; fs.writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");'
 
-# Install Test Suite specific dependencies using previous
+# Install dashmate dependencies using previous
 # node_modules directory to reuse built binaries
 RUN yarn workspaces focus --production dashmate
 
@@ -918,39 +898,6 @@ ENV DASHMATE_HOME_DIR=/home/dashmate/.dashmate
 ENV DASHMATE_HELPER=1
 
 ENTRYPOINT ["/platform/packages/dashmate/docker/entrypoint.sh"]
-
-#
-# STAGE: TEST SUITE BUILD
-#
-FROM build-evo-sdk AS build-test-suite
-
-COPY packages/platform-test-suite packages/platform-test-suite
-
-# Install Test Suite specific dependencies using previous
-# node_modules directory to reuse built binaries
-RUN yarn workspaces focus --production @dashevo/platform-test-suite
-
-#
-#  STAGE: FINAL TEST SUITE IMAGE
-#
-FROM node:22-alpine${ALPINE_VERSION} AS test-suite
-
-RUN apk add --no-cache bash
-
-LABEL maintainer="Dash Developers <dev@dash.org>"
-LABEL description="Dash Platform test suite"
-
-WORKDIR /platform
-
-COPY --from=build-test-suite /platform /platform
-COPY --from=build-test-suite /platform/packages/platform-test-suite/.env.example /platform/packages/platform-test-suite/.env
-
-EXPOSE 2500 2501 2510
-USER node
-ENTRYPOINT ["/platform/packages/platform-test-suite/bin/test.sh"]
-
-EXPOSE 2500 2501 2510
-USER node
 
 #
 # STAGE: BUILD PLATFORM E2E

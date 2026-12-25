@@ -22,7 +22,6 @@ rust-inputs:
   - Cargo.toml
   - rust-toolchain.toml
   - .cargo/**
-  - packages/platform-test-suite/test/**
   - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/ContractModeration/**
   - packages/swift-sdk/SwiftTests/SwiftDashSDKTests/Fixtures/StateTransitions/**
   - .github/workflows/tests-rs-workspace.yml
@@ -88,7 +87,6 @@ js:
   - packages/dapi-grpc/**
   - packages/dash-spv/**
   - packages/dashmate/**
-  - packages/platform-test-suite/**
   - packages/wallet-lib/**
   - packages/*-contract/**
 
@@ -109,19 +107,6 @@ js-dependencies:
   - .yarnrc.yml
   - .yarn/**
   - yarn.config.cjs
-
-# What the end-to-end test suite drives the network with.
-legacy-js-sdk:
-  - packages/js-dapi-client/**
-  - packages/js-dash-sdk/**
-  - packages/js-grpc-common/**
-  - packages/dash-spv/**
-  - packages/wallet-lib/**
-  - packages/wasm-dpp/**
-
-test-suite:
-  - packages/platform-test-suite/**
-  - .github/workflows/tests-test-suite.yml
 
 platform-e2e:
   - packages/rs-platform-e2e/**
@@ -146,7 +131,7 @@ e2e:
   - scripts/get_local_seed.sh
   - packages/dashmate/scripts/resolve-local-core.js
   - scripts/setup_local_network.sh
-  - scripts/configure_test_suite.sh
+  - scripts/configure_legacy_js_faucet.sh
   - scripts/configure_e2e.sh
   - scripts/configure_dotenv.sh
   - scripts/dashmate/volumes/**

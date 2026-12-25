@@ -69,7 +69,7 @@ Testing
 
 The code must be accompanied by tests to check the functionality. Tests for
 individual components are stored inside `packages/<component_name>/tests`, while
-e2e test are inside `packages/platform-test-suite`.
+[end-to-end tests](book/src/testing/e2e-tests.md) live in `packages/rs-platform-e2e`.
 
 Test case names should start with a lowercase "should", i.e. "should do x". Unit
 and integration tests should mirror the file structure of `/src` or `/lib`

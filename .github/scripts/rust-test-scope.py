@@ -30,7 +30,7 @@ INERT = re.compile(
     r"""
     (?: book | docs | \.claude | \.agents | \.codex | \.yarn | \.vscode ) /
     | packages/ (?: swift-sdk | kotlin-sdk | react-native-sdk | dashmate | bench-suite
-                  | dash-spv | wallet-lib | platform-test-suite | js-[^/]+ ) /
+                  | dash-spv | wallet-lib | js-[^/]+ ) /
     | \.github/ (?! workflows/tests(-rs-workspace)?\.yml $ | actions/rust/ | runner-requirements
                     | scripts/(runner-image|rust-test-scope)\.py $ )
     | [^/]+\.md $

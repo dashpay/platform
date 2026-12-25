@@ -26,8 +26,6 @@ packages/*/lib/wasm
 packages/*/node_modules
 packages/*/.env
 
-!packages/platform-test-suite/test
-
 # Yarn
 .yarn/build-state.yml
 .yarn/install-state.gz

@@ -60,7 +60,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "documents::should_prove_a_single_item_batch_with_its_receipt",
                 Full,
-                ["AtomicBatch#1"],
                 singleton
             )
         },
@@ -71,7 +70,6 @@ pub fn cases() -> Vec<Case> {
             ..case!(
                 "documents::should_enforce_the_batch_cap_or_apply_a_batch_atomically",
                 Full,
-                ["AtomicBatch#2"],
                 probe
             )
         },

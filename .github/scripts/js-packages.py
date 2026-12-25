@@ -51,7 +51,6 @@ GROUPS = (
         "@dashevo/grpc-common",
         "@dashevo/dapi-grpc",
         "@dashevo/dash-spv",
-        "@dashevo/platform-test-suite",
         "wasm-drive-verify",
     )),
     ("Evo SDK packages", (
@@ -71,9 +70,6 @@ TEST_COMMANDS = {
     # The default command also runs the E2E tests. The integration tests need
     # Docker, which the GitHub-hosted runner has, but not a live network.
     "dashmate": "test:ci",
-    # The default command drives a live network, so it runs from the E2E jobs.
-    # The unit tests need nothing.
-    "@dashevo/platform-test-suite": "test:unit",
 }
 
 
