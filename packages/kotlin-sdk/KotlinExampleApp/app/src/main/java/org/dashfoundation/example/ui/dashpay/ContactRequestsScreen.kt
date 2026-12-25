@@ -63,7 +63,8 @@ import org.dashfoundation.example.util.toHex
  *
  * Accept asks Rust how the contact is reached ([readContactRequestRoute]) and
  * follows it. A reply through a key exchange is private and paid for from the
- * shielded balance, so the user is asked first. While one that may have been
+ * shielded balance, so the user is asked first, unless the read before the
+ * route found the request answered already: then the row just leaves. While one that may have been
  * sent holds the row, the user can have the wallet look at it again
  * ([HeldRequestRetryButton]).
  *
@@ -257,33 +258,32 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         retryAnswers = retryAnswers - hex
         inFlightIds = inFlightIds + hex
         scope.launch {
-            // The route the accept takes, once it is one
+            // The route the accept was called on, once it was
             var acceptingOn: Dashpay.ContactRequestRoute? = null
             try {
-                when (val step = readContactRequestRoute(w, m, idBytes, contactId).nextStep(agreedTo)) {
-                    is ContactRequestStep.Stop -> rowErrors = rowErrors + (hex to step.message)
-                    ContactRequestStep.AskFirst -> keyExchangeAccept = contactId
-                    is ContactRequestStep.Go -> {
-                        acceptingOn = step.route
-                        val accepted = acceptIncomingContactRequest(
-                            wallet = w,
-                            manager = m,
-                            ourIdentityId = idBytes,
-                            senderId = contactId,
-                            accept = CollisionAccept.of(step.route, sendPrivately = false),
-                        )
-                        if (accepted == AcceptedRequest.NOT_FOUND) {
-                            rowErrors = rowErrors + (hex to "Request not in local state — pull to refresh")
-                        } else {
-                            removedOverlayIds = removedOverlayIds + hex
-                            kickDashPaySync(scope, m)
-                        }
+                val result = acceptOnRoute(
+                    route = readContactRequestRoute(w, m, idBytes, contactId),
+                    agreedTo = agreedTo,
+                    find = { requestToAccept(w, idBytes, contactId) },
+                    accept = { request, route ->
+                        acceptingOn = route
+                        acceptContactRequest(w, m, request, CollisionAccept.of(route, sendPrivately = false))
+                    },
+                )
+                when (result) {
+                    is AcceptResult.Stopped -> rowErrors = rowErrors + (hex to result.message)
+                    AcceptResult.AskFirst -> keyExchangeAccept = contactId
+                    AcceptResult.Missing ->
+                        rowErrors = rowErrors + (hex to "Request not in local state — pull to refresh")
+                    AcceptResult.Accepted, AcceptResult.AlreadyAnswered -> {
+                        removedOverlayIds = removedOverlayIds + hex
+                        kickDashPaySync(scope, m)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.of(e, acceptingOn)
+                val outcome = ContactRequestSubmissionOutcome.ofAttempt(e, acceptingOn)
                 walletPending = walletPending.withOutcome(outcome, hex)
                 refusals = refusals + (hex to outcome)
                 if (isRetry) retryAnswers = retryAnswers + (hex to outcome.text(e))

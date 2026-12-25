@@ -14,6 +14,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.tokens.ContactRequestRef
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
@@ -162,6 +163,96 @@ internal suspend fun readContactRequestRoute(
     },
     route = { wallet.dashpay.contactRequestRoute(identityId, contactId) },
 )
+
+/**
+ * What the wallet has of a request the user accepts, looked up after the read
+ * that comes before every route. That read can find a reply this identity sent
+ * before, for one that was held or before a restart. The two are contacts from
+ * then on, and the request is no longer among the incoming ones.
+ * ← Swift `RequestToAccept`.
+ */
+internal sealed interface RequestToAccept<out R> {
+    /** It waits for an answer. */
+    data class Waiting<R>(val request: R) : RequestToAccept<R>
+
+    /** It is answered: the wallet has its sender as a contact. Nothing is left to send. */
+    data object Answered : RequestToAccept<Nothing>
+
+    /** The wallet has neither. */
+    data object Missing : RequestToAccept<Nothing>
+
+    companion object {
+        /** [isContact] is asked only where there is no [incoming] request. */
+        suspend fun <R : Any> find(
+            incoming: suspend () -> R?,
+            isContact: suspend () -> Boolean,
+        ): RequestToAccept<R> {
+            incoming()?.let { return Waiting(it) }
+            return if (isContact()) Answered else Missing
+        }
+    }
+}
+
+/**
+ * The request from [senderId] that [identityId] accepts ([RequestToAccept]).
+ * Ask for the route first, as that is what reads the requests. Close the one
+ * that waits.
+ */
+internal suspend fun requestToAccept(
+    wallet: ManagedPlatformWallet,
+    identityId: ByteArray,
+    senderId: ByteArray,
+): RequestToAccept<ContactRequestRef> = RequestToAccept.find(
+    incoming = { wallet.dashpay.incomingContactRequest(identityId, senderId) },
+    isContact = { wallet.dashpay.contacts(identityId).established.any { it.contentEquals(senderId) } },
+)
+
+/** What became of an accept ([acceptOnRoute]). */
+internal sealed interface AcceptResult {
+    /** The wallet replied, or took a reply it had sent before. It does not say which. */
+    data object Accepted : AcceptResult
+
+    /** It was answered before. Nothing was sent. */
+    data object AlreadyAnswered : AcceptResult
+
+    /** The request is not in local state. */
+    data object Missing : AcceptResult
+
+    /** The reply is paid for, and the user was not told yet: ask first. */
+    data object AskFirst : AcceptResult
+
+    /** Nothing was sent; the message says why. */
+    data class Stopped(val message: String) : AcceptResult
+}
+
+/**
+ * Accepts the request [find] gives on the route Rust gave. It looks at the
+ * request before it asks the user anything: one that is answered already is not
+ * paid for. [agreedTo] as in [nextStep]. [accept] sends the reply, and is the
+ * only step that can.
+ */
+internal suspend fun <R : AutoCloseable> acceptOnRoute(
+    route: ContactRequestRouteState.Read,
+    agreedTo: Dashpay.ContactRequestRoute?,
+    find: suspend () -> RequestToAccept<R>,
+    accept: suspend (R, Dashpay.ContactRequestRoute) -> Unit,
+): AcceptResult {
+    if (route is ContactRequestRouteState.Failed) return AcceptResult.Stopped(route.message)
+    return when (val found = find()) {
+        RequestToAccept.Answered -> AcceptResult.AlreadyAnswered
+        RequestToAccept.Missing -> AcceptResult.Missing
+        is RequestToAccept.Waiting -> found.request.use { request ->
+            when (val step = route.nextStep(agreedTo)) {
+                ContactRequestStep.AskFirst -> AcceptResult.AskFirst
+                is ContactRequestStep.Stop -> AcceptResult.Stopped(step.message)
+                is ContactRequestStep.Go -> {
+                    accept(request, step.route)
+                    AcceptResult.Accepted
+                }
+            }
+        }
+    }
+}
 
 /**
  * Says beside a send how the contact is reached: that it is being found out,

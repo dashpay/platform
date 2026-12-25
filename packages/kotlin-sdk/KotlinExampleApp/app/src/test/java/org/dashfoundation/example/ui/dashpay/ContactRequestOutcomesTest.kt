@@ -1147,25 +1147,39 @@ class ContactRequestOutcomesTest {
     }
 
     /**
-     * The read before every route can find our own reply, which answers the
-     * request: it is then missing among the incoming ones, and accepted.
+     * Only a send that was called can be possibly sent. A read that comes first
+     * and fails carries a class too: Rust's for a failed name lookup is maybe
+     * sent, and a failed look at the request carries none.
      */
     @Test
-    fun shouldTellAnAnsweredRequestFromOneThatIsNotInLocalState() = runTest {
-        var closed = 0
-        var accepts = 0
-        suspend fun accept(found: Boolean, isContact: Boolean) = acceptFoundRequest(
-            find = { if (found) AutoCloseable { closed++ } else null },
-            isContact = { isContact },
-            accept = { accepts++ },
-        )
-        assertEquals(AcceptedRequest.ALREADY_ANSWERED, accept(found = false, isContact = true))
-        assertEquals(AcceptedRequest.NOT_FOUND, accept(found = false, isContact = false))
-        assertEquals("nothing was accepted, so nothing was paid", 0, accepts)
+    fun shouldNotTakeAFailedReadForAPossiblySentRequest() = runTest {
+        for (error in listOf(
+            DashSdkError.PlatformWallet.WalletOperation("read failed", classed(PaymentDelivery.MAYBE_SENT)),
+            DashSdkError.PlatformWallet.WalletOperation("read failed", DashSDKException(1006, "read failed")),
+            DashSdkError.StateTransitionResultUnconfirmed("read failed"),
+        )) {
+            val before = ContactRequestSubmissionOutcome.ofAttempt(error, sentOn = null)
+            assertEquals(ContactRequestSubmissionOutcome.Failed("read failed"), before)
+            assertNull("the screen stays open", ContactRequestClosingNotice.after(before, error, "may have gone"))
+            assertEquals(
+                FailedKeyExchangeRequest("read failed", unsettled = false),
+                failedKeyExchangeRequest(error, sentOn = null, contactId = "01") { ContactRequestHolds() },
+            )
 
-        assertEquals(AcceptedRequest.ACCEPTED, accept(found = true, isContact = false))
-        assertEquals(1, accepts)
-        assertEquals("the handle is released", 1, closed)
+            assertEquals(
+                "the same failure of the send itself",
+                ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+                ContactRequestSubmissionOutcome.ofAttempt(error, sentOn = KEY_EXCHANGE),
+            )
+        }
+        assertEquals(
+            "a refusal before the send keeps its own text",
+            ContactRequestSubmissionOutcome.PrivateStoreNotRead,
+            ContactRequestSubmissionOutcome.ofAttempt(
+                DashSdkError.PlatformWallet.PrivateContactStoreNotRead("74", classed(PaymentDelivery.NOT_SENT)),
+                sentOn = null,
+            ),
+        )
     }
 }
 

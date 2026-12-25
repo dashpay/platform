@@ -122,6 +122,104 @@ class ContactRequestRoutesTest {
         assertNull("the older requests go out as before", CLASSICAL.note)
     }
 
+    /**
+     * The read before the route can find our own reply. The request is then
+     * gone because it is answered, not because the wallet lost it.
+     */
+    @Test
+    fun `should take a request that is gone as answered only for a contact`() = runTest {
+        assertEquals(RequestToAccept.Answered, RequestToAccept.find<String>({ null }, { true }))
+        assertEquals(RequestToAccept.Missing, RequestToAccept.find<String>({ null }, { false }))
+        // One that waits is accepted, also from a contact who sent a new one.
+        assertEquals(
+            RequestToAccept.Waiting("theirs"),
+            RequestToAccept.find({ "theirs" }, { throw AssertionError("asked only without a request") }),
+        )
+    }
+
+    @Test
+    fun `should not take a failed read for an answer`() = runTest {
+        val failed = DashSdkError.PlatformWallet.WalletOperation("read failed")
+        for (find in listOf<suspend () -> RequestToAccept<String>>(
+            { RequestToAccept.find({ throw failed }, { true }) },
+            { RequestToAccept.find({ null }, { throw failed }) },
+        )) {
+            assertEquals("read failed", runCatching { find() }.exceptionOrNull()?.message)
+        }
+    }
+
+    /** On a first tap after a restart too: nobody is asked to pay for what is done. */
+    @Test
+    fun `should look whether a request is answered before it asks the user to pay`() = runTest {
+        val theirs = Request()
+        assertEquals(AcceptResult.AlreadyAnswered, theirs.accept(KEY_EXCHANGE, RequestToAccept.Answered))
+        // Nor is it stopped by keys that are missing for a reply nobody needs.
+        assertEquals(AcceptResult.AlreadyAnswered, theirs.accept(KEY_EXCHANGE_KEYS_MISSING, RequestToAccept.Answered))
+        assertEquals(AcceptResult.Missing, theirs.accept(KEY_EXCHANGE, RequestToAccept.Missing))
+        assertEquals(emptyList<ContactRequestRoute>(), theirs.acceptedOn)
+
+        assertEquals(AcceptResult.AskFirst, theirs.accept(KEY_EXCHANGE, RequestToAccept.Waiting(theirs)))
+        assertEquals(
+            AcceptResult.Stopped(ROUTE_CHANGED_MESSAGE),
+            theirs.accept(CLASSICAL, RequestToAccept.Waiting(theirs), agreedTo = KEY_EXCHANGE),
+        )
+        assertEquals("nothing is sent without an answer", emptyList<ContactRequestRoute>(), theirs.acceptedOn)
+        assertEquals("the handle is released each time", 2, theirs.closed)
+    }
+
+    @Test
+    fun `should accept a request that waits on the route the user agreed to`() = runTest {
+        val theirs = Request()
+        assertEquals(
+            AcceptResult.Accepted,
+            theirs.accept(KEY_EXCHANGE, RequestToAccept.Waiting(theirs), agreedTo = KEY_EXCHANGE),
+        )
+        assertEquals("a public one asks nothing", AcceptResult.Accepted, theirs.accept(CLASSICAL, RequestToAccept.Waiting(theirs)))
+        assertEquals(listOf(KEY_EXCHANGE, CLASSICAL), theirs.acceptedOn)
+        assertEquals(2, theirs.closed)
+    }
+
+    /** A route that could not be read, or a look that failed, sends nothing. */
+    @Test
+    fun `should send nothing when a read before the accept failed`() = runTest {
+        val theirs = Request()
+        assertEquals(
+            AcceptResult.Stopped("no node answered"),
+            acceptOnRoute(
+                route = ContactRequestRouteState.Failed("no node answered"),
+                agreedTo = KEY_EXCHANGE,
+                find = { throw AssertionError("there is no route to look it up for") },
+                accept = { _: Request, route -> theirs.acceptedOn += route },
+            ),
+        )
+        val failed = runCatching {
+            acceptOnRoute(
+                route = Loaded(KEY_EXCHANGE),
+                agreedTo = KEY_EXCHANGE,
+                find = { throw DashSdkError.PlatformWallet.WalletOperation("read failed") },
+                accept = { _: Request, route -> theirs.acceptedOn += route },
+            )
+        }
+        assertEquals("read failed", failed.exceptionOrNull()?.message)
+        assertEquals("the screens note the route only here", emptyList<ContactRequestRoute>(), theirs.acceptedOn)
+    }
+
+    /** Stands in for the native request, which has to be closed. */
+    private class Request : AutoCloseable {
+        val acceptedOn = mutableListOf<ContactRequestRoute>()
+        var closed = 0
+
+        override fun close() {
+            closed++
+        }
+
+        suspend fun accept(
+            route: ContactRequestRoute,
+            found: RequestToAccept<Request>,
+            agreedTo: ContactRequestRoute? = null,
+        ) = acceptOnRoute(ContactRequestRouteState.Loaded(route), agreedTo, { found }, { _, on -> acceptedOn += on })
+    }
+
     /** As Rust's `parse_dashpay_contact_uri` reads it: the last `du`, taken as it stands. */
     @Test
     fun `should read the username of a contact QR code as Rust does`() {

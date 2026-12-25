@@ -298,7 +298,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.of(e, sendingOn)
+                val outcome = ContactRequestSubmissionOutcome.ofAttempt(e, sendingOn)
                 val mayHaveGoneThrough = if (sendingOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
                     ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
                 } else {
@@ -531,7 +531,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.of(e, sendingOn)
+                val outcome = ContactRequestSubmissionOutcome.ofAttempt(e, sendingOn)
                 recipientPending = recipientPending.withOutcome(outcome, recipient.toHex())
                 refusal = recipient.toHex() to outcome
                 closingNotice =
@@ -626,32 +626,36 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         errorMessage = null
         refusal = null
         scope.launch {
-            // The route the accept takes, once it is one
+            // The route the accept was called on, once it was
             var acceptingOn: Dashpay.ContactRequestRoute? = null
             try {
                 if (!confirmRoute(recipient, agreedTo = submission.route)) return@launch
-                acceptingOn = submission.route
-                val accepted = acceptIncomingContactRequest(
-                    wallet = w,
-                    manager = m,
-                    ourIdentityId = idBytes,
-                    senderId = recipient,
-                    accept = accept,
+                val result = acceptOnRoute(
+                    route = ContactRequestRouteState.Loaded(submission.route),
+                    agreedTo = submission.route,
+                    find = { requestToAccept(w, idBytes, recipient) },
+                    accept = { request, route ->
+                        acceptingOn = route
+                        acceptContactRequest(w, m, request, accept)
+                    },
                 )
-                when (accepted) {
-                    AcceptedRequest.ACCEPTED -> {
+                when (result) {
+                    AcceptResult.Accepted -> {
                         kickDashPaySync(scope, m)
                         navController.popBackStack()
                     }
-                    AcceptedRequest.ALREADY_ANSWERED -> closingNotice = ContactRequestClosingNotice.ALREADY_SENT
-                    AcceptedRequest.NOT_FOUND ->
+                    AcceptResult.AlreadyAnswered -> closingNotice = ContactRequestClosingNotice.ALREADY_SENT
+                    AcceptResult.Missing ->
                         errorMessage = "Their request isn't in local state — pull to refresh and " +
                             "accept it from Requests."
+                    is AcceptResult.Stopped -> errorMessage = result.message
+                    // The dialog told the user, and the route is the one it showed.
+                    AcceptResult.AskFirst -> Unit
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.of(e, acceptingOn)
+                val outcome = ContactRequestSubmissionOutcome.ofAttempt(e, acceptingOn)
                 recipientPending = recipientPending.withOutcome(outcome, recipient.toHex())
                 refusal = recipient.toHex() to outcome
                 closingNotice =
