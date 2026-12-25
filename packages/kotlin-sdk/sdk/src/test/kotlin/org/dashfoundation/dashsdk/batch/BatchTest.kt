@@ -11,6 +11,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.DocumentActionNotPermitted
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.junit.Assert.assertArrayEquals
@@ -397,15 +398,38 @@ class BatchTest {
 
     @Test
     fun should_read_a_refusal_with_consensus_detail() {
-        val text = """
-            {"error":{"type":"refused","tag":1,"consensus_code":40156,"consensus_kind":"state",
-                      "consensus_detail":{"type":"documentActionNotPermitted","documentId":"11111111111111111111111111111111",
-                        "documentTypeName":"page","action":"replace","actorId":"4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
-                        "reason":"FieldsNotGranted"},
-                      "message":"node hint","item_index":3,"receipt":null,"proved_included_paid":false},"intent":null}
+        val actor = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi"
+        fun detail(reason: String) = """
+            {"type":"documentActionNotPermitted","documentId":"$id","documentTypeName":"page",
+             "action":"replace","actorId":"$actor","reason":"$reason"}
         """
-        val error = BatchJson.failure(text, "native") as BatchError.Refused
-        assertEquals(BatchRefusal.Hints(40156u, "state", "node hint", 3u), error.refusal.hints)
+        fun hints(detail: String, code: UInt = 40156u): BatchRefusal.Hints {
+            val text = """
+                {"error":{"type":"refused","tag":1,"consensus_code":$code,"consensus_kind":"state",
+                          "consensus_detail":$detail,"message":"node hint","item_index":3,
+                          "receipt":null,"proved_included_paid":false},"intent":null}
+            """
+            val error = BatchJson.failure(text, "native") as BatchError.Refused
+            return error.refusal.hints.also {
+                assertEquals(code, it.consensusCode)
+                assertEquals("state", it.consensusKind)
+                assertEquals("node hint", it.message)
+                assertEquals(3u, it.itemIndex)
+            }
+        }
+        for ((name, reason) in listOf(
+            "FieldsNotGranted" to DocumentActionNotPermitted.Reason.FIELDS_NOT_GRANTED,
+            "NotPermitted" to DocumentActionNotPermitted.Reason.NOT_PERMITTED,
+        )) {
+            assertEquals(
+                DocumentActionNotPermitted(id, "page", "replace", actor, reason),
+                hints(detail(name)).documentActionNotPermitted,
+            )
+        }
+        for (invalid in listOf("null", "[]", "{}", detail("future"))) {
+            assertNull(hints(invalid).documentActionNotPermitted)
+        }
+        assertNull(hints(detail("NotPermitted"), 40001u).documentActionNotPermitted)
     }
 
     @Test

@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.errors
 
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -16,13 +17,19 @@ data class DocumentActionNotPermitted(
     enum class Reason { FIELDS_NOT_GRANTED, NOT_PERMITTED }
 
     internal companion object {
+        const val CONSENSUS_CODE = 40156
+
         fun decode(detail: String?): DocumentActionNotPermitted? {
             if (detail == null) return null
-            val fields = try {
-                Json.parseToJsonElement(detail) as? JsonObject ?: return null
+            return try {
+                decode(Json.parseToJsonElement(detail))
             } catch (_: SerializationException) {
-                return null
+                null
             }
+        }
+
+        fun decode(fields: JsonElement?): DocumentActionNotPermitted? {
+            if (fields !is JsonObject) return null
             fun string(key: String) = (fields[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
             if (string("type") != "documentActionNotPermitted") return null
             return DocumentActionNotPermitted(

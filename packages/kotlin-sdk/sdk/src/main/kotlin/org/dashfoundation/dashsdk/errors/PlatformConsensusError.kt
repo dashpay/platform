@@ -19,14 +19,12 @@ data class PlatformConsensusError(
     val documentActionNotPermitted: DocumentActionNotPermitted? = null,
 ) {
     internal companion object {
-        private const val DOCUMENT_ACTION_NOT_PERMITTED = 40156
-
         fun fromNative(code: Int, kind: Int, detail: String?): PlatformConsensusError? {
             if (code == 0) return null
             return PlatformConsensusError(
                 code,
                 ConsensusErrorKind.fromNative(kind),
-                if (code == DOCUMENT_ACTION_NOT_PERMITTED) DocumentActionNotPermitted.decode(detail) else null,
+                if (code == DocumentActionNotPermitted.CONSENSUS_CODE) DocumentActionNotPermitted.decode(detail) else null,
             )
         }
     }
