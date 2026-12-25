@@ -247,6 +247,7 @@ struct TransferCreditsView: View {
     // MARK: - Submit
 
     private func submit() {
+        Keyboard.close()
         // Re-validate at submit time — the balance could have moved
         // (a concurrent sync) and the recipient/amount could have been
         // cleared between render and tap. Same shape as

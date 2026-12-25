@@ -118,7 +118,9 @@ public final class PersistentAssetLock {
 
     /// Discriminant of [`AssetLockStatus`]:
     /// 0 = Built, 1 = Broadcast, 2 = InstantSendLocked, 3 = ChainLocked,
-    /// 4 = Consumed, 5 = RecoveredFromChain, 6 = DrainCompleted (proven owned output).
+    /// 4 = Consumed, 5 = RecoveredFromChain, 6 = DrainCompleted (proven owned output),
+    /// 7 = Refunded (the recorded Platform-address recipients were not paid and
+    /// the value went back to this wallet).
     /// Stored as `Int` so
     /// `#Predicate` can match raw values directly (the progress bar
     /// compares against 0/1/2/3 and the resumable-locks filter against

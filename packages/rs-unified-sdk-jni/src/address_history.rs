@@ -3,8 +3,8 @@
 //!
 //! Each export marshals ONE C function:
 //!
-//! * `balanceHistory` -> `platform_address_wallet_balance_history` (Swift
-//!   `ManagedPlatformAddressWallet.balanceHistory(includeCompacted:minProvedHeight:)`),
+//! * `balanceHistory` -> `platform_address_wallet_balance_history_typed`
+//!   (Swift `ManagedPlatformAddressWallet.balanceHistory(includeCompacted:minProvedHeight:)`),
 //!   on the wallet's transient platform-address handle, which it resolves with
 //!   `platform_wallet_get_platform` and destroys before returning, as
 //!   `walletAddressesWithBalances` does;
@@ -34,9 +34,9 @@ use jni::JNIEnv;
 use platform_wallet_ffi::error::platform_wallet_ffi_result_free;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
-    platform_address_wallet_balance_history, platform_address_wallet_destroy,
-    platform_address_wallet_free_balance_history, platform_wallet_get_platform,
-    AddressBalanceChangeEntryFFI, CompactedAddressBalanceChangeEntryFFI,
+    platform_address_wallet_balance_history_typed, platform_address_wallet_destroy,
+    platform_address_wallet_free_balance_history_typed, platform_wallet_get_platform,
+    TypedAddressBalanceChangeEntryFFI, TypedCompactedAddressBalanceChangeEntryFFI,
 };
 use rs_sdk_ffi::{
     dash_sdk_address_branch_query_depth, dash_sdk_address_fetch_branch_state,
@@ -126,18 +126,20 @@ fn non_negative(env: &mut JNIEnv, value: jlong, field: &str) -> Option<u64> {
 
 // ── Wallet balance history ───────────────────────────────────────────────
 
-/// The balance change history of the wallet's platform addresses, as one
-/// BLOB. Null after throwing: a negative `minProvedHeight` (code 1), or the
-/// platform-wallet error of the read shifted by `PWFFI_CODE_OFFSET` (for
-/// example 1083, `ErrorBalanceHistoryInconsistentHeights`, which is safe to
-/// retry).
+/// The balance change history of the wallet's platform addresses, the
+/// post-quantum ones included, as one BLOB. Null after throwing: a negative
+/// `minProvedHeight` (code 1), or the platform-wallet error of the read
+/// shifted by `PWFFI_CODE_OFFSET` (for example 1083,
+/// `ErrorBalanceHistoryInconsistentHeights`, which is safe to retry).
 ///
 /// BLOB layout: `u64 provedHeight`, `u32 recentCount`, per recent entry
-/// `u64 blockHeight, u8 addressType, u8[20] hash, str address, u8 kind
-/// (0 set, 1 added), u64 credits`, then `u32 compactedCount`, per compacted
-/// entry `u64 startBlockHeight, u64 endBlockHeight, u8 addressType,
-/// u8[20] hash, str address, u8 kind (0 set final, 1 additions), u64 credits,
-/// u32 additionCount` and per addition `u64 blockHeight, u64 credits`.
+/// `u64 blockHeight, bytes storage, str address, u8 kind (0 set, 1 added),
+/// u64 credits`, then `u32 compactedCount`, per compacted entry
+/// `u64 startBlockHeight, u64 endBlockHeight, bytes storage, str address,
+/// u8 kind (0 set final, 1 additions), u64 credits, u32 additionCount` and
+/// per addition `u64 blockHeight, u64 credits`. `storage` is the address's
+/// storage form: the type byte (0 = P2PKH, 1 = P2SH, 2 = P2PQKH, 3 = P2PQSH),
+/// then the hash, 20 bytes for the first two types and 32 for the others.
 /// `address` is Rust's bech32m form on the wallet's network, empty only if
 /// Rust gave none (the decoder refuses that, as Swift's does).
 #[no_mangle]
@@ -160,13 +162,13 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_AddressHistoryNative_
             return ptr::null_mut();
         }
 
-        let mut recent: *mut AddressBalanceChangeEntryFFI = ptr::null_mut();
+        let mut recent: *mut TypedAddressBalanceChangeEntryFFI = ptr::null_mut();
         let mut recent_count: usize = 0;
-        let mut compacted: *mut CompactedAddressBalanceChangeEntryFFI = ptr::null_mut();
+        let mut compacted: *mut TypedCompactedAddressBalanceChangeEntryFFI = ptr::null_mut();
         let mut compacted_count: usize = 0;
         let mut proved_height: u64 = 0;
         let result = unsafe {
-            platform_address_wallet_balance_history(
+            platform_address_wallet_balance_history_typed(
                 addr_handle,
                 include_compacted != JNI_FALSE,
                 min_proved_height,
@@ -191,7 +193,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_AddressHistoryNative_
         };
         // Null with 0 on error, so this is safe on every path.
         unsafe {
-            platform_address_wallet_free_balance_history(
+            platform_address_wallet_free_balance_history_typed(
                 recent,
                 recent_count,
                 compacted,
@@ -209,6 +211,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_AddressHistoryNative_
     })
 }
 
+/// The storage form of an entry's address: the first `len` bytes of `address`.
+fn storage_bytes(address: &[u8; 33], len: u8) -> &[u8] {
+    &address[..usize::from(len).min(address.len())]
+}
+
 /// Copy a balance history into the BLOB [`Java_org_dashfoundation_dashsdk_ffi_AddressHistoryNative_balanceHistory`]
 /// documents, in the given order.
 ///
@@ -217,16 +224,15 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_AddressHistoryNative_
 /// every compacted entry's `additions` null or `additions_count` elements.
 unsafe fn encode_balance_history(
     proved_height: u64,
-    recent: &[AddressBalanceChangeEntryFFI],
-    compacted: &[CompactedAddressBalanceChangeEntryFFI],
+    recent: &[TypedAddressBalanceChangeEntryFFI],
+    compacted: &[TypedCompactedAddressBalanceChangeEntryFFI],
 ) -> Vec<u8> {
-    let mut out = Vec::with_capacity(16 + recent.len() * 96 + compacted.len() * 120);
+    let mut out = Vec::with_capacity(16 + recent.len() * 128 + compacted.len() * 152);
     put_u64(&mut out, proved_height);
     put_u32(&mut out, recent.len() as u32);
     for entry in recent {
         put_u64(&mut out, entry.block_height);
-        out.push(entry.address.address_type);
-        out.extend_from_slice(&entry.address.hash);
+        put_bytes(&mut out, storage_bytes(&entry.address, entry.address_len));
         put_bytes(&mut out, unsafe { c_bytes(entry.address_bech32m) });
         out.push(entry.kind as u8);
         put_u64(&mut out, entry.credits);
@@ -235,8 +241,7 @@ unsafe fn encode_balance_history(
     for entry in compacted {
         put_u64(&mut out, entry.start_block_height);
         put_u64(&mut out, entry.end_block_height);
-        out.push(entry.address.address_type);
-        out.extend_from_slice(&entry.address.hash);
+        put_bytes(&mut out, storage_bytes(&entry.address, entry.address_len));
         put_bytes(&mut out, unsafe { c_bytes(entry.address_bech32m) });
         out.push(entry.kind as u8);
         put_u64(&mut out, entry.credits);
@@ -551,7 +556,6 @@ mod tests {
     use super::*;
     use platform_wallet_ffi::{
         AddressBalanceChangeKindFFI, BlockCreditsFFI, CompactedAddressBalanceChangeKindFFI,
-        PlatformAddressFFI,
     };
     use rs_sdk_ffi::{
         DashSDKAddressBalanceChange, DashSDKBlockAwareCreditOperationType,
@@ -563,9 +567,10 @@ mod tests {
     // Each golden is mirrored by the constant of the same name in
     // `AddressHistoryDecodingTest` in the Kotlin SDK; change both together.
 
-    /// One recent addition, then a compacted range of two additions and a
-    /// compacted set on a P2SH address.
-    pub(crate) const BALANCE_HISTORY_GOLDEN_HEX: &str = "000000000000000c00000001000000000000000c0007070707070707070707070707070707070707070000000374623101000000000000019000000002000000000000000600000000000000090003030303030303030303030303030303030303030000000374623301000000000000001e00000002000000000000000800000000000000140000000000000006000000000000000a000000000000000100000000000000050101010101010101010101010101010101010101010000000374623200000000000000003200000000";
+    /// A recent addition on a P2PKH address and a recent set on a P2PQKH one,
+    /// then a compacted range of two additions on a P2PQKH address and a
+    /// compacted set on a P2SH one.
+    pub(crate) const BALANCE_HISTORY_GOLDEN_HEX: &str = "000000000000000c00000002000000000000000c0000001500070707070707070707070707070707070707070700000003746231010000000000000190000000000000000b00000021020909090909090909090909090909090909090909090909090909090909090909000000037462340000000000000000460000000200000000000000060000000000000009000000210203030303030303030303030303030303030303030303030303030303030303030000000374623301000000000000001e00000002000000000000000800000000000000140000000000000006000000000000000a00000000000000010000000000000005000000150101010101010101010101010101010101010101010000000374623200000000000000003200000000";
     /// Block 100 with one add of 5 credits, then block 101 with no changes.
     pub(crate) const RECENT_CHANGES_GOLDEN_HEX: &str = "0000000200000000000000640000000100000015000909090909090909090909090909090909090909010000000000000005000000000000006500000000";
     /// Range 1..10: a set of 77, then additions with one entry (block 3, 33).
@@ -577,11 +582,13 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn address(address_type: u8, byte: u8) -> PlatformAddressFFI {
-        PlatformAddressFFI {
-            address_type,
-            hash: [byte; 20],
-        }
+    /// The `address` and `address_len` of an entry: `address_type`, then
+    /// `hash_len` times `byte`, zero after that.
+    fn address(address_type: u8, byte: u8, hash_len: u8) -> ([u8; 33], u8) {
+        let mut address = [0u8; 33];
+        address[0] = address_type;
+        address[1..=usize::from(hash_len)].fill(byte);
+        (address, hash_len + 1)
     }
 
     #[test]
@@ -589,6 +596,11 @@ mod tests {
         let tb1 = CString::new("tb1").expect("no NUL");
         let tb3 = CString::new("tb3").expect("no NUL");
         let tb2 = CString::new("tb2").expect("no NUL");
+        let tb4 = CString::new("tb4").expect("no NUL");
+        let (p2pkh, p2pkh_len) = address(0, 7, 20);
+        let (recent_p2pqkh, recent_p2pqkh_len) = address(2, 9, 32);
+        let (compacted_p2pqkh, compacted_p2pqkh_len) = address(2, 3, 32);
+        let (p2sh, p2sh_len) = address(1, 1, 20);
         let mut additions = [
             BlockCreditsFFI {
                 block_height: 8,
@@ -599,28 +611,41 @@ mod tests {
                 credits: 10,
             },
         ];
-        let recent = [AddressBalanceChangeEntryFFI {
-            block_height: 12,
-            address: address(0, 7),
-            address_bech32m: tb1.as_ptr().cast_mut(),
-            kind: AddressBalanceChangeKindFFI::Added,
-            credits: 400,
-        }];
+        let recent = [
+            TypedAddressBalanceChangeEntryFFI {
+                block_height: 12,
+                address: p2pkh,
+                address_len: p2pkh_len,
+                address_bech32m: tb1.as_ptr().cast_mut(),
+                kind: AddressBalanceChangeKindFFI::Added,
+                credits: 400,
+            },
+            TypedAddressBalanceChangeEntryFFI {
+                block_height: 11,
+                address: recent_p2pqkh,
+                address_len: recent_p2pqkh_len,
+                address_bech32m: tb4.as_ptr().cast_mut(),
+                kind: AddressBalanceChangeKindFFI::Set,
+                credits: 70,
+            },
+        ];
         let compacted = [
-            CompactedAddressBalanceChangeEntryFFI {
+            TypedCompactedAddressBalanceChangeEntryFFI {
                 start_block_height: 6,
                 end_block_height: 9,
-                address: address(0, 3),
+                address: compacted_p2pqkh,
+                address_len: compacted_p2pqkh_len,
                 address_bech32m: tb3.as_ptr().cast_mut(),
                 kind: CompactedAddressBalanceChangeKindFFI::Additions,
                 credits: 30,
                 additions: additions.as_mut_ptr(),
                 additions_count: additions.len(),
             },
-            CompactedAddressBalanceChangeEntryFFI {
+            TypedCompactedAddressBalanceChangeEntryFFI {
                 start_block_height: 1,
                 end_block_height: 5,
-                address: address(1, 1),
+                address: p2sh,
+                address_len: p2sh_len,
                 address_bech32m: tb2.as_ptr().cast_mut(),
                 kind: CompactedAddressBalanceChangeKindFFI::SetFinal,
                 credits: 50,

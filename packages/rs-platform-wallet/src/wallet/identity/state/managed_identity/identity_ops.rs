@@ -4,8 +4,9 @@ use super::key_storage::{DpnsFetch, DpnsNameInfo, IdentityStatus};
 use super::ManagedIdentity;
 use crate::changeset::{
     IdentityChangeSet, IdentityEntry, IdentityKeyEntry, IdentityKeysChangeSet, KeyWithBreadcrumb,
-    PersistenceError,
+    PersistenceError, PlatformWalletChangeSet,
 };
+use crate::wallet::identity::crypto::identity_key_derivation;
 use crate::wallet::persister::WalletPersister;
 use crate::BlockTime;
 use dash_sdk::platform::dpns_usernames::convert_to_homograph_safe_chars;
@@ -69,6 +70,7 @@ impl ManagedIdentity {
             dpns_names: Vec::new(),
             contested_dpns_names: Vec::new(),
             wallet_id: None,
+            seed_checked_keys: Default::default(),
             dashpay: Default::default(),
             key_exchanges: Default::default(),
         }
@@ -90,6 +92,7 @@ impl ManagedIdentity {
             dpns_names: Vec::new(),
             contested_dpns_names: Vec::new(),
             wallet_id: None,
+            seed_checked_keys: Default::default(),
             dashpay: Default::default(),
             key_exchanges: Default::default(),
         }
@@ -412,6 +415,25 @@ impl ManagedIdentity {
         self.store_keys_and_balance(keys_cs, persister)
     }
 
+    /// The fold of [`Self::store_fetched_identity_keys`] in memory only: the changeset it would
+    /// store, for a caller that has to know it reached the disk
+    /// ([`WalletPersister::store_durably`]).
+    pub(crate) fn fold_fetched_identity_keys(
+        &mut self,
+        fetched: &Identity,
+        decisions: Vec<KeyWithBreadcrumb>,
+        block_time: BlockTime,
+    ) -> PlatformWalletChangeSet {
+        let decisions = self.key_decisions_for_fetch(fetched, decisions);
+        self.take_fetched_identity(fetched, block_time);
+        let keys_cs = self.layer_keys(decisions);
+        PlatformWalletChangeSet {
+            identities: Some(self.snapshot_changeset()),
+            identity_keys: Some(keys_cs),
+            ..Default::default()
+        }
+    }
+
     /// The key decisions to store for `decisions` built from `fetched`, each key folded as
     /// [`Self::take_fetched_identity`] folds it, so storing its breadcrumb (a key's derivation
     /// never changes) stores what the fold holds: never a raised limit taken back, nor a disable an
@@ -434,6 +456,49 @@ impl ManagedIdentity {
                 Some(decision)
             })
             .collect()
+    }
+
+    /// The keys of a type the wallet derives that [`Self::store_seed_checked_keys`] has not taken
+    /// yet: one a fetch added is stored without a derivation breadcrumb, and only the seed shows
+    /// whether the wallet derives it.
+    pub(crate) fn keys_not_checked_against_seed(&self) -> Vec<IdentityPublicKey> {
+        self.identity
+            .public_keys()
+            .values()
+            .filter(|key| {
+                identity_key_derivation(key.key_type()).is_some()
+                    && !self.seed_checked_keys.contains(&key.id())
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Store the `checked` keys with the breadcrumb of their slot at `identity_index` of
+    /// `wallet_id`, except the ones in `not_derived`: the seed does not derive those there, and
+    /// their rows stay as they are. A row takes the key as it is held now, since it may have been
+    /// disabled or had a limit raised after the check read it; the key data under an id never
+    /// changes. When the store fails, none counts as checked, so the next refresh checks them again.
+    pub(crate) fn store_seed_checked_keys(
+        &mut self,
+        wallet_id: [u8; 32],
+        identity_index: u32,
+        checked: &[IdentityPublicKey],
+        not_derived: &[KeyID],
+        persister: &WalletPersister,
+    ) -> Result<(), PersistenceError> {
+        let derived = checked
+            .iter()
+            .filter(|key| !not_derived.contains(&key.id()))
+            .filter_map(|key| self.identity.public_keys().get(&key.id()))
+            .map(|held| KeyWithBreadcrumb {
+                key: held.clone(),
+                breadcrumb: Some((wallet_id, identity_index, held.id())),
+            })
+            .collect();
+        self.add_keys(derived, persister)?;
+        self.seed_checked_keys
+            .extend(checked.iter().map(|key| key.id()));
+        Ok(())
     }
 
     /// Layer an `IdentityPublicKey` onto this identity's `public_keys` map and emit a single-key

@@ -1,5 +1,6 @@
 use super::*;
 use dash_sdk::platform::identity_keys::master_key_hash_of_type;
+use key_wallet::Seed;
 
 /// Test [`ContactCryptoProvider`] that derives from a resident test seed via `key_wallet` — the
 /// seedless-test stand-in for the production Keychain signer. It derives at exactly the Rust-built
@@ -19,7 +20,7 @@ impl SeedCryptoProvider {
         use key_wallet::wallet::initialization::WalletAccountCreationOptions;
         use key_wallet::wallet::Wallet;
         Self {
-            wallet: Wallet::from_seed_bytes(seed, network, WalletAccountCreationOptions::None)
+            wallet: Wallet::from_seed(Seed::new(seed), network, WalletAccountCreationOptions::None)
                 .unwrap(),
             seed: zeroize::Zeroizing::new(seed),
             scan_key_derivations: std::sync::atomic::AtomicUsize::new(0),

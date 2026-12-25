@@ -19,8 +19,11 @@ import kotlinx.coroutines.launch
  * clipboard, so it cannot tell whether its copy is still there. A clear that
  * falls due while the app is unfocused is kept pending and retried when a
  * window of the app gains focus again ([MainActivity][org.dashfoundation.example.MainActivity]
- * calls [onFocusGained]). The clip is cleared only while it still carries this
- * copy's label, so a newer copy by anyone survives.
+ * calls [onFocusGained], and so does a sheet that copies a secret, being a
+ * window of its own: [rememberSecretCopier][org.dashfoundation.example.ui.components.rememberSecretCopier]).
+ * One clear is pending at a time: a second copy replaces the first on the
+ * clipboard, so only the newest is left to clear. The clip is cleared only
+ * while it still carries this copy's label, so a newer copy by anyone survives.
  */
 internal object SensitiveClipboard {
 
@@ -37,9 +40,13 @@ internal object SensitiveClipboard {
      * Copy [value] marked sensitive and schedule its clear on [scope], which
      * must outlive the calling screen (the application scope).
      */
-    fun copy(context: Context, scope: CoroutineScope, value: CharArray) {
-        val label = "private-key-${SystemClock.elapsedRealtimeNanos()}"
-        val clip = ClipData.newPlainText(label, String(value))
+    fun copy(context: Context, scope: CoroutineScope, value: CharArray) = copy(context, scope, String(value))
+
+    /** [copy] for a secret that is held as text. */
+    fun copy(context: Context, scope: CoroutineScope, value: String) {
+        // Any app may read the label, so it does not say what was copied.
+        val label = "sensitive-${SystemClock.elapsedRealtimeNanos()}"
+        val clip = ClipData.newPlainText(label, value)
         clip.description.extras = PersistableBundle().apply {
             putBoolean(EXTRA_IS_SENSITIVE, true)
         }

@@ -55,6 +55,7 @@ use crate::events::{build_event_extension, build_event_vtable, KotlinEventCtx};
 use crate::persistence::{
     build_extension, build_vtable, restrict_account_writers, slice_or_empty, KotlinPersistenceCtx,
 };
+use crate::platform_address_amounts::with_address_wallet;
 use crate::support::{
     guard, paid_byte_array, paid_jstring, read_jcstring, read_jcstring_zeroizing, read_jstring,
     take_pwffi_error, throw_handback_failure, throw_pwffi_result, throw_sdk_exception,
@@ -3161,6 +3162,82 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
             platform_wallet_ffi::platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer(
                 addr_handle,
                 &out_point as *const platform_wallet_ffi::OutPointFFI,
+                signer_handle as *mut rs_sdk_ffi::SignerHandle,
+                core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
+                changeset,
+            )
+        })
+    })
+}
+
+/// Whether the interrupted external Platform-address funding tracked at the
+/// outpoint can no longer be paid
+/// (`platform_address_wallet_external_funding_is_unpayable`). Asks the network
+/// for its protocol version, so it blocks; submits nothing.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletExternalFundingIsUnpayable(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    out_point_txid: JByteArray,
+    out_point_vout: jni::sys::jint,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        let Some(out_point) = read_out_point(env, &out_point_txid, out_point_vout) else {
+            return JNI_FALSE;
+        };
+        with_address_wallet(env, wallet_handle, JNI_FALSE, |env, addr_handle| {
+            bool_read(env, |unpayable| unsafe {
+                platform_wallet_ffi::platform_address_wallet_external_funding_is_unpayable(
+                    addr_handle,
+                    &out_point as *const platform_wallet_ffi::OutPointFFI,
+                    unpayable,
+                )
+            })
+        })
+    })
+}
+
+/// Take back an external Platform-address funding the network can no longer
+/// pay (`platform_address_wallet_refund_unpayable_external_funding_signer`,
+/// which decides whether it may be). `confirmed_recipients_blob` holds the
+/// recorded recipients the user confirmed will not be paid, the remainder
+/// included, in the layout of [`walletFundFromAssetLockTyped`]; Rust checks
+/// them against the lock. Returns the changeset blob of
+/// [`walletResumeFundFromAssetLock`], empty after a refund: it lists P2PKH
+/// addresses only.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_walletRefundUnpayableExternalFunding(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    out_point_txid: JByteArray,
+    out_point_vout: jni::sys::jint,
+    confirmed_recipients_blob: JByteArray,
+    signer_handle: jlong,
+    core_signer_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(out_point) = read_out_point(env, &out_point_txid, out_point_vout) else {
+            return ptr::null_mut();
+        };
+        let Some(rows) = decode_rows(
+            env,
+            &confirmed_recipients_blob,
+            "confirmed recipients blob",
+            parse_destination_funding_rows,
+        ) else {
+            return ptr::null_mut();
+        };
+        // Borrows `rows`, which outlive the blocking call below.
+        let confirmed = funding_destinations(&rows);
+        run_address_funding(env, wallet_handle, |addr_handle, changeset| unsafe {
+            platform_wallet_ffi::platform_address_wallet_refund_unpayable_external_funding_signer(
+                addr_handle,
+                &out_point as *const platform_wallet_ffi::OutPointFFI,
+                confirmed.as_ptr(),
+                confirmed.len(),
                 signer_handle as *mut rs_sdk_ffi::SignerHandle,
                 core_signer_handle as *mut rs_sdk_ffi::MnemonicResolverHandle,
                 changeset,
@@ -6760,6 +6837,20 @@ mod tests {
             ),
             (
                 types(&["Long", "ByteArray", "Int", "Long", "Long"]),
+                "ByteArray".to_string()
+            )
+        );
+        assert_eq!(
+            kotlin_signature_in(WALLET_MANAGER_NATIVE_KT, "walletExternalFundingIsUnpayable"),
+            (types(&["Long", "ByteArray", "Int"]), "Boolean".to_string())
+        );
+        assert_eq!(
+            kotlin_signature_in(
+                WALLET_MANAGER_NATIVE_KT,
+                "walletRefundUnpayableExternalFunding"
+            ),
+            (
+                types(&["Long", "ByteArray", "Int", "ByteArray", "Long", "Long"]),
                 "ByteArray".to_string()
             )
         );

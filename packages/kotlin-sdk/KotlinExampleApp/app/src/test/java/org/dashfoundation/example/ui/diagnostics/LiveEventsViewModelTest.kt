@@ -18,7 +18,9 @@ import org.dashfoundation.dashsdk.subscriptions.SubscriptionFilter
 import org.dashfoundation.example.ui.diagnostics.LiveEventsViewModel.Status
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -186,5 +188,108 @@ class LiveEventsViewModelTest {
         state.start(subscriber, documents, "testnet", fromSaved = false)
 
         assertEquals(1, subscriber.subscriptions.size)
+    }
+
+    /** From protocol version 16 only a post-quantum address can be credited. */
+    @Test
+    fun shouldWatchThePostQuantumAddressesFirstAndSayWhatIsLeftOut() {
+        val all = WatchedAddresses.of(postQuantum = listOf("q2", "q1"), classical = listOf("p1"))
+        assertEquals("in the order given", listOf("q2", "q1", "p1"), all.all)
+        assertEquals("3 (2 post-quantum, 1 P2PKH)", all.summary)
+        assertEquals(0, all.leftOut)
+
+        val cut = WatchedAddresses.of(listOf("q1", "q2"), listOf("p1", "p2"), limit = 3)
+        assertEquals(listOf("q1", "q2", "p1"), cut.all)
+        assertEquals(1, cut.leftOut)
+        assertEquals(3, WatchedAddresses.of(listOf("q1", "q2", "q3", "q4"), listOf("p1"), limit = 2).leftOut)
+    }
+
+    /** A node takes 256 addresses in a filter and 16 filters, and refuses more. */
+    @Test
+    fun shouldSplitALongListIntoFiltersANodeTakes() {
+        fun watched(count: Int) = WatchedAddresses.of(List(count) { "q%05d".format(it) }, emptyList()).all
+        fun sizes(count: Int) = LiveFilterChoice.WalletAddresses("aa", watched(count)).filters()
+            .map { it.addresses.size }
+
+        assertEquals(listOf(256), sizes(256))
+        assertEquals(listOf(256, 1), sizes(257))
+        assertEquals(List(16) { 256 }, sizes(5_000))
+        val split = LiveFilterChoice.WalletAddresses("aa", watched(600)).filters().flatMap { it.addresses }
+        assertEquals("every address, once", watched(600), split)
+    }
+
+    /** A height saved for one list says nothing about an address that was not on it. */
+    @Test
+    fun shouldNotResumeAChangedAddressListFromTheOldHeight() = runTest(dispatcher) {
+        val wallet = "aa".repeat(32)
+        val before = LiveFilterChoice.WalletAddresses(wallet, listOf("p1", "p2"))
+        val grown = LiveFilterChoice.WalletAddresses(wallet, listOf("p1", "p2", "q1"))
+        val store = MapStore()
+        store.heights[before.storeKey("devnet")] = 50uL
+        // What versions before this list was part of the key saved.
+        store.heights["devnet.addresses.$wallet"] = 40uL
+        val state = LiveEventsViewModel(store)
+
+        state.showSaved(before, "devnet")
+        advanceUntilIdle()
+        assertEquals(50uL, state.savedHeight)
+        state.showSaved(grown, "devnet")
+        advanceUntilIdle()
+        assertNull(state.savedHeight)
+
+        assertEquals(
+            "the order does not matter",
+            before.storeKey("devnet"),
+            LiveFilterChoice.WalletAddresses(wallet, listOf("p2", "p1")).storeKey("devnet"),
+        )
+        assertNotEquals(before.storeKey("devnet"), LiveFilterChoice.WalletAddresses("bb", listOf("p1", "p2")).storeKey("devnet"))
+    }
+
+    @Test
+    fun shouldKeepWhatTheSubscriptionWasStartedWith() = runTest(dispatcher) {
+        val started = LiveFilterChoice.WalletAddresses("aa", listOf("p1"))
+        val state = LiveEventsViewModel(MapStore())
+        assertNull(state.watching)
+        state.start(FakeSubscriber(), started, "devnet", fromSaved = false)
+        assertEquals(started, state.watching)
+        state.stop()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun shouldSayWhatIsNotWatched() {
+        val both = WatchedAddresses.of(listOf("q1"), listOf("p1"))
+        assertEquals(emptyList<String>(), walletAddressNotes(both, null, earlierListSize = null))
+        assertEquals(emptyList<String>(), walletAddressNotes(null, null, earlierListSize = null))
+
+        fun only(watched: WatchedAddresses, error: String? = null, earlier: Int? = null) =
+            walletAddressNotes(watched, error, earlier).single()
+        val classical = WatchedAddresses.of(emptyList(), listOf("p1"))
+        assertTrue(only(classical).contains("no post-quantum address"))
+        assertTrue(only(classical, error = "wallet closed").contains("wallet closed"))
+        assertTrue(only(WatchedAddresses.of(listOf("q1"), listOf("p1", "p2"), limit = 1)).startsWith("2 more"))
+        assertTrue(only(both, earlier = 20).endsWith("the earlier list of 20."))
+    }
+
+    /** The wallet stores a derived address before its own list has it. */
+    @Test
+    fun shouldReadTheAddressesAgainUntilTheStoredOnesAreThere() = runTest(dispatcher) {
+        val answers = ArrayDeque(listOf(listOf("h1" to "q1"), listOf("h1" to "q1"), listOf("h1" to "q1", "h2" to "q2")))
+        val shown = mutableListOf<List<String>?>()
+        readUntilComplete(setOf("h1", "h2"), { answers.removeFirst() }) { shown += it?.getOrThrow() }
+        assertEquals("neither an earlier nor an incomplete list is offered", listOf(null, listOf("q1", "q2")), shown)
+        assertEquals(2 * ADDRESS_READ_INTERVAL_MILLIS, testScheduler.currentTime)
+
+        var reads = 0
+        readUntilComplete(setOf("h1"), { reads++; listOf("h1" to "q1", "h9" to "q9") }) {}
+        assertEquals("one read is enough when nothing is missing", 1, reads)
+        reads = 0
+        var failed: Result<List<String>>? = null
+        readUntilComplete(setOf("gone"), { reads++; listOf("h1" to "q1") }) { failed = it }
+        assertEquals("it gives up", ADDRESS_READ_ATTEMPTS, reads)
+        assertTrue("and says so", failed!!.isFailure)
+
+        readUntilComplete(setOf("h1"), { throw IllegalStateException("closed") }) { failed = it }
+        assertEquals("closed", failed?.exceptionOrNull()?.message)
     }
 }

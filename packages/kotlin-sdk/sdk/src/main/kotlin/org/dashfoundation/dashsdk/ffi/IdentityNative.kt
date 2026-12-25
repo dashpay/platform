@@ -301,6 +301,49 @@ internal object IdentityNative {
     external fun identityNeedsKeyExchangeKeys(walletHandle: Long, identityId: ByteArray): Boolean
 
     /**
+     * The classical DashPay keys the identity [identityId] (32 bytes) of the
+     * wallet lacks, with their private keys: the secp256k1 ENCRYPTION and
+     * DECRYPTION keys a `contactRequest` and a `privateContactRequest` are
+     * encrypted with and to. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_classicalDashPayKeys`;
+     * descriptor `(JJ[B)[B`. Thin marshaler over
+     * `platform_wallet_classical_dashpay_keys_with_private_keys`: Rust decides
+     * whether a key is needed, picks the key ids and derives the keys from the
+     * wallet's seed, resolved through [resolverHandle] only when a key is
+     * needed. Blocks on the network, so it is called off the main thread.
+     *
+     * Returns the blob [keyExchangeKeys] does, decoded by
+     * [org.dashfoundation.dashsdk.identity.ClassicalDashPayKeySet.decode]:
+     * each private key is 32 bytes and each key is bound to DashPay's
+     * `contactRequest` type. The caller zeroes the array once it has stored
+     * the keys.
+     *
+     * Throws [DashSDKException] with the codes of [keyExchangeKeys], and 1119
+     * where Platform would refuse the keys in an identity update.
+     */
+    external fun classicalDashPayKeys(
+        walletHandle: Long,
+        resolverHandle: Long,
+        identityId: ByteArray,
+    ): ByteArray
+
+    /**
+     * Whether the identity [identityId] (32 bytes) of the wallet has yet to
+     * add a classical DashPay key. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_identityNeedsClassicalDashPayKeys`;
+     * descriptor `(J[B)Z`. Thin marshaler over
+     * `platform_wallet_identity_needs_classical_dashpay_keys`: true where the
+     * identity, as the network holds it, has no enabled key it can send a
+     * `contactRequest` or a `privateContactRequest` with, or none such a
+     * request can be encrypted to, at any protocol version. Reads no seed.
+     * Blocks on the network, so it is called off the main thread.
+     *
+     * Throws [DashSDKException] with the codes of
+     * [identityNeedsKeyExchangeKeys].
+     */
+    external fun identityNeedsClassicalDashPayKeys(walletHandle: Long, identityId: ByteArray): Boolean
+
+    /**
      * Resolver-keyed derive of the identity key of [keyType] at
      * ([identityIndex], [keyIndex]), as the wallet derives that key type:
      * the ECDSA identity path for `ECDSA_SECP256K1`, `ECDSA_HASH160` and

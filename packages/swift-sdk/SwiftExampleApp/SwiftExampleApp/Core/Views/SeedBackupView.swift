@@ -32,7 +32,6 @@ struct SeedBackupView: View {
                             .frame(width: 28, alignment: .trailing)
                         Text(word)
                             .font(.body)
-                            .textSelection(.enabled)
                         Spacer()
                     }
                     .padding(8)

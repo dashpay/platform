@@ -362,6 +362,15 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         supportingText = { Text("An https:// link to a PNG, JPEG or GIF image of at most 1 MiB") },
                         singleLine = true,
                     )
+                    if (editSnapshot != null) {
+                        Text(
+                            "A published text can be replaced, but not removed: a field you empty keeps " +
+                                "what is published.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("dashpay.profile.textsNotRemovable"),
+                        )
+                    }
                 }
                 addressEditor?.let { model ->
                     DashPayPaymentAddressEditorSection(
@@ -394,13 +403,13 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                     saveError?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
-                    // An update with nothing changed would still be a paid
-                    // document replacement, so Save needs a change.
-                    val hasChanges = !profileExists ||
-                        profileTextFieldUpdate(displayNameField, editSnapshot, editSnapshot?.displayName) != null ||
-                        profileTextFieldUpdate(publicMessageField, editSnapshot, editSnapshot?.publicMessage) != null ||
-                        profileTextFieldUpdate(avatarUrlField, editSnapshot, editSnapshot?.avatarUrl) != null ||
-                        addressEditor?.hasChanges == true
+                    val hasChanges = profileSaveHasChanges(
+                        snapshot = editSnapshot,
+                        displayName = displayNameField,
+                        publicMessage = publicMessageField,
+                        avatarUrl = avatarUrlField,
+                        addressesChanged = addressEditor?.hasChanges == true,
+                    )
                     SubmitButton(
                         text = if (profileExists) "Save" else "Create",
                         isLoading = isSaving,
@@ -713,13 +722,30 @@ internal const val PROFILE_UNREADABLE_MESSAGE =
  * text only when it differs from [before], the field in the profile Edit
  * started from, and null otherwise, which keeps the published value: an
  * update that left the field alone cannot write back text another device
- * changed since. An emptied field also sends null, as before.
+ * changed since. An emptied field also sends null: the SDK cannot remove a
+ * published text, and the form says so.
  */
 internal fun profileTextFieldUpdate(value: String, snapshot: DashPayProfile?, before: String?): String? {
     val typed = value.trim().ifEmpty { null }
     if (snapshot == null) return typed
     return if (typed != before?.trim()?.ifEmpty { null }) typed else null
 }
+
+/**
+ * Whether a save would send anything. An update that changes nothing would
+ * still be a paid document replacement, and a create ([snapshot] null) with
+ * no field filled in is a profile Platform refuses.
+ */
+internal fun profileSaveHasChanges(
+    snapshot: DashPayProfile?,
+    displayName: String,
+    publicMessage: String,
+    avatarUrl: String,
+    addressesChanged: Boolean,
+): Boolean = addressesChanged ||
+    profileTextFieldUpdate(displayName, snapshot, snapshot?.displayName) != null ||
+    profileTextFieldUpdate(publicMessage, snapshot, snapshot?.publicMessage) != null ||
+    profileTextFieldUpdate(avatarUrl, snapshot, snapshot?.avatarUrl) != null
 
 /**
  * Whether Edit may open a new draft. It waits for the wallet's check (until

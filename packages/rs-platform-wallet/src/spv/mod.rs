@@ -7,6 +7,7 @@ pub use runtime::{SpvQuorumPublicKey, SpvRuntime};
 
 pub use dash_spv::{
     BlockHeadersProgress, ClientConfig, DevnetConfig, FilterHeadersProgress, FiltersProgress,
-    MasternodesProgress, ProgressPercentage, SyncProgress, SyncState,
+    MasternodeListNotCurrentError, MasternodesProgress, ProgressPercentage, SyncProgress,
+    SyncState,
 };
 pub use tokio_util::sync::CancellationToken;

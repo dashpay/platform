@@ -10,7 +10,7 @@ use crate::{
     identity::{
         accessors::IdentityGettersV0,
         identity_public_key::accessors::v0::IdentityPublicKeyGettersV0, signer::Signer, Identity,
-        IdentityPublicKey, KeyType, Purpose, SecurityLevel,
+        IdentityPublicKey, SecurityLevel,
     },
     prelude::{IdentityNonce, UserFeeIncrease},
     state_transition::StateTransition,
@@ -19,6 +19,8 @@ use crate::{
 
 use crate::state_transition::identity_credit_transfer_to_addresses_transition::methods::IdentityCreditTransferToAddressesTransitionMethodsV0;
 use crate::state_transition::identity_credit_transfer_to_addresses_transition::v0::IdentityCreditTransferToAddressesTransitionV0;
+#[cfg(feature = "state-transition-signing")]
+use crate::state_transition::state_transitions::identity::credit_signing_key::transfer_signing_key;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::GetDataContractSecurityLevelRequirementFn;
 #[cfg(feature = "state-transition-signing")]
@@ -35,7 +37,7 @@ impl IdentityCreditTransferToAddressesTransitionMethodsV0
         signer: &S,
         signing_withdrawal_key_to_use: Option<&IdentityPublicKey>,
         nonce: IdentityNonce,
-        _platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
         _version: Option<FeatureVersion>,
     ) -> Result<StateTransition, ProtocolError> {
         tracing::debug!("try_from_identity: Started");
@@ -52,51 +54,13 @@ impl IdentityCreditTransferToAddressesTransitionMethodsV0
         }
         .into();
 
-        let identity_public_key = match signing_withdrawal_key_to_use {
-            Some(key) => {
-                if signer.can_sign_with(key) {
-                    key
-                } else {
-                    tracing::error!(
-                        key_id = key.id(),
-                        "try_from_identity: specified transfer key cannot be used for signing"
-                    );
-                    return Err(
-                        ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
-                            "specified transfer public key cannot be used for signing".to_string(),
-                        ),
-                    );
-                }
-            }
-            None => {
-                tracing::debug!("try_from_identity: No signing key specified, searching for an enabled TRANSFER key (full_range, all_key_types)");
-
-                // Disabled keys are never offered: Platform refuses a transfer signed with one
-                // at every protocol version (`PublicKeyIsDisabledError`), and `sign_external`
-                // refuses one before the signer is asked.
-                let key_result = identity.get_first_public_key_matching(
-                    Purpose::TRANSFER,
-                    SecurityLevel::full_range().into(),
-                    KeyType::all_key_types().into(),
-                    false,
-                );
-
-                tracing::debug!(
-                    found = key_result.is_some(),
-                    "try_from_identity: get_first_public_key_matching result"
-                );
-
-                key_result.ok_or_else(|| {
-                    tracing::error!(total_keys = identity.public_keys().len(), "try_from_identity: No transfer public key found in identity");
-                    for (key_id, key) in identity.public_keys() {
-                        tracing::debug!(key_id, key_purpose = ?key.purpose(), "try_from_identity: identity key");
-                    }
-                    ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
-                        "no transfer public key".to_string(),
-                    )
-                })?
-            }
-        };
+        let identity_public_key = transfer_signing_key(
+            identity,
+            signer,
+            signing_withdrawal_key_to_use,
+            &SecurityLevel::full_range(),
+            platform_version,
+        )?;
 
         tracing::debug!(
             key_id = identity_public_key.id(),

@@ -139,8 +139,7 @@ struct CreateWalletView: View {
                         .frame(width: 100, alignment: .leading)
                     SecureField("4-6 digits", text: $walletPin)
                         .keyboardType(.numberPad)
-                        .textContentType(.oneTimeCode)
-                        .autocorrectionDisabled()
+                        .secretTextEntry()
                         .focused($focusedField, equals: .pin)
                         .accessibilityIdentifier("createWallet.pinField")
                 }
@@ -150,8 +149,7 @@ struct CreateWalletView: View {
                         .frame(width: 100, alignment: .leading)
                     SecureField("4-6 digits", text: $confirmPin)
                         .keyboardType(.numberPad)
-                        .textContentType(.oneTimeCode)
-                        .autocorrectionDisabled()
+                        .secretTextEntry()
                         .focused($focusedField, equals: .confirmPin)
                         .accessibilityIdentifier("createWallet.confirmPinField")
                 }
@@ -187,8 +185,7 @@ struct CreateWalletView: View {
             if showImportOption {
                 Section {
                     TextField("Enter recovery phrase (12–24 words)", text: $importMnemonic, axis: .vertical)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                        .secretTextEntry()
                         .lineLimit(3...6)
                         .focused($focusedField, equals: .mnemonic)
                 } header: {

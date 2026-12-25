@@ -9,6 +9,9 @@
 //! of [`ResumePolicy`]. It never gives up on an operation: only the user
 //! does ([`PlatformWalletManager::abandon_pending_operation`]).
 //!
+//! Each pass then settles the asset locks a chain scan rebuilt, whose use on
+//! Platform is as unknown ([`RecoveredLockReads`]).
+//!
 //! Started by the manager itself, once it holds a wallet: when it loads the
 //! persisted wallets and when one is created. The first pass runs at once,
 //! which is what resumes the operations an earlier process left. A registry
@@ -23,6 +26,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use dash_async::ThreadRegistry;
 use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::time::Instant;
 
 use crate::changeset::PlatformWalletPersistence;
 use crate::error::PlatformWalletError;
@@ -35,11 +39,15 @@ use crate::outbox::record::OperationId;
 use crate::outbox::resolve::OutcomeSource;
 use crate::outbox::store::OutboxStoreError;
 use crate::outbox::view::{PendingOperationInfo, PendingOperationStoreStatus};
+use crate::wallet::asset_lock::recovered::RecoveredLockReads;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
 /// The stack of the loop thread: a pass verifies proofs, as a sync pass does.
 const RESUME_STACK_BYTES: usize = 8 * 1024 * 1024;
+
+/// How often a pass that reads the asset locks looks whether a drain waits for it.
+const DRAIN_CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The operations a pass found still open, wallet by wallet, and whether
 /// every wallet could be listed.
@@ -77,6 +85,7 @@ pub struct PendingOperationsManager {
     sync: SyncLoop,
     policy: ResumePolicy,
     schedule: ResumeSchedule,
+    recovered_locks: RecoveredLockReads,
 }
 
 impl PendingOperationsManager {
@@ -90,6 +99,7 @@ impl PendingOperationsManager {
             sync: SyncLoop::new(WalletWorker::PendingOperations, registry, policy.check_base),
             policy,
             schedule: ResumeSchedule::default(),
+            recovered_locks: RecoveredLockReads::default(),
         }
     }
 
@@ -99,7 +109,10 @@ impl PendingOperationsManager {
     }
 
     /// Start the loop, unless it runs already. The first pass runs at once.
+    /// Called whenever a wallet is loaded or created, so the asset locks an
+    /// earlier pass gave up on are asked about again.
     pub(crate) fn start(self: Arc<Self>) {
+        self.recovered_locks.start_over();
         if self.is_running() {
             return;
         }
@@ -130,7 +143,8 @@ impl PendingOperationsManager {
         self.sync.drain_sealed(|| self.stop(), budget).await
     }
 
-    /// Run one pass now: look at every operation that is due.
+    /// Run one pass now: look at every operation that is due, then at the
+    /// asset locks a chain scan rebuilt.
     pub async fn settle_now(&self) {
         self.settle_at(now()).await;
     }
@@ -142,6 +156,7 @@ impl PendingOperationsManager {
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return;
         };
+        let began = Instant::now();
         let mut open = OpenOperations::default();
         for wallet in self.snapshot() {
             open.add(
@@ -151,7 +166,28 @@ impl PendingOperationsManager {
             );
         }
         open.prune(&self.schedule);
+        self.settle_recovered_locks(|| now.saturating_add(began.elapsed().as_secs()))
+            .await;
         self.sync.record_completed(SyncLoop::unix_now());
+    }
+
+    async fn settle_recovered_locks(&self, clock: impl Fn() -> u64) {
+        let asset_locks: Vec<_> = self
+            .snapshot()
+            .iter()
+            .map(|wallet| Arc::clone(wallet.asset_locks()))
+            .collect();
+        // A drain waits for this pass for less time than a read of an unreachable network takes.
+        tokio::select! {
+            () = self.recovered_locks.settle(&asset_locks, &self.policy, clock) => {}
+            () = self.drain_begins() => {}
+        }
+    }
+
+    async fn drain_begins(&self) {
+        while !self.sync.admission_closed() {
+            tokio::time::sleep(DRAIN_CHECK_INTERVAL).await;
+        }
     }
 
     fn snapshot(&self) -> Vec<Arc<PlatformWallet>> {
@@ -175,6 +211,16 @@ impl PendingOperationsManager {
         }
         open.prune(&self.schedule);
         true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recovered_locks(&self) -> &RecoveredLockReads {
+        &self.recovered_locks
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_settling(&self) -> bool {
+        self.sync.is_syncing()
     }
 
     /// Stop the loop and join its thread, leaving admission open: a test

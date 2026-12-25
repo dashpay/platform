@@ -35,6 +35,7 @@ use crate::util::now_ms;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::crypto::{identity_key_derivation, takes_a_derivation_breadcrumb};
 
+use super::contact_requests::{select_own_encryption_key, select_recipient_key_index};
 use super::identity_handle::{
     derive_ecdsa_identity_auth_keypair_from_master, derive_identity_key_from_seed_for_key,
     identity_key_derivation_path, master_key_from_seed, IdentityWallet,
@@ -43,6 +44,7 @@ use super::key_admission::{
     identity_create_keys_refusal, network_has_key_exchanges_at, refuse_keys_the_network_refuses,
     refuse_keys_the_sdk_cannot_build, DASHPAY_KEYS_DOCUMENT_TYPE,
 };
+use super::update::refuse_added_keys_the_network_refuses;
 
 /// How many keys the classical set of a new identity holds ([`classical_new_identity_keys`]).
 pub const CLASSICAL_NEW_IDENTITY_KEY_COUNT: u32 = 4;
@@ -131,8 +133,11 @@ const DERIVABLE_KEY_IDS: KeyID = 1 << 31;
 
 /// The key ids `count` keys added to `identity` take, in order: each the one after the highest
 /// taken so far, where the wallet can derive a key there, and otherwise the lowest id below
-/// [`DERIVABLE_KEY_IDS`] not taken. `None` when fewer than `count` are free.
-fn key_exchange_key_ids(identity: &Identity, count: usize) -> Option<Vec<KeyID>> {
+/// [`DERIVABLE_KEY_IDS`] not taken. `None` when fewer than `count` are free. The one picker for
+/// the keys the wallet adds to an identity it holds: the keys for key exchanges
+/// ([`IdentityWallet::key_exchange_key_slot`]) and the classical DashPay pair
+/// ([`IdentityWallet::classical_dashpay_key_slot`]).
+fn added_key_ids(identity: &Identity, count: usize) -> Option<Vec<KeyID>> {
     let mut taken: BTreeSet<KeyID> = identity.public_keys().keys().copied().collect();
     (0..count)
         .map(|_| {
@@ -228,6 +233,61 @@ impl PartialEq for KeyExchangeKeySlot {
 
 impl Eq for KeyExchangeKeySlot {}
 
+/// Where an identity of the wallet adds the classical DashPay keys it lacks
+/// ([`IdentityWallet::classical_dashpay_key_slot`]): the key it encrypts the contact requests it
+/// sends with, the key requests are encrypted to, or both, in one identity update. At least one
+/// is lacking. They are the pair an identity created before protocol version 16 registers at
+/// creation ([`classical_dashpay_key`]). From 16 the keys of a new identity fill its create
+/// (`max_public_keys_in_creation`), so the pair comes by identity update, which Platform still
+/// admits.
+///
+/// Only the wallet that gave a slot derives keys at it
+/// ([`IdentityWallet::classical_dashpay_keys_at`]), as for a [`KeyExchangeKeySlot`].
+#[derive(Debug, Clone)]
+pub struct ClassicalDashPayKeySlot {
+    /// The identity.
+    pub identity_id: Identifier,
+    /// Its identity index, the index of the keys' derivation paths.
+    pub identity_index: u32,
+    /// The key id the ENCRYPTION key is registered under, when the identity lacks one: the one
+    /// after the identity's highest.
+    pub encryption_key_id: Option<KeyID>,
+    /// The key id the DECRYPTION key is registered under, when the identity lacks one: the one
+    /// after the ENCRYPTION key's, or after the identity's highest.
+    pub decryption_key_id: Option<KeyID>,
+    /// The protocol version the network proved when the slot was taken.
+    pub network_version: u32,
+    /// The generation of the wallet that gave the slot. Held weakly: a slot keeps no wallet
+    /// alive, and the pointer stays unique while the slot lives.
+    pub(crate) issuer: Weak<WalletGeneration>,
+}
+
+impl ClassicalDashPayKeySlot {
+    /// The purposes and key ids of the keys the slot adds, in key id order.
+    fn purposes(&self) -> impl Iterator<Item = (Purpose, KeyID)> {
+        self.encryption_key_id
+            .map(|key_id| (Purpose::ENCRYPTION, key_id))
+            .into_iter()
+            .chain(
+                self.decryption_key_id
+                    .map(|key_id| (Purpose::DECRYPTION, key_id)),
+            )
+    }
+}
+
+impl PartialEq for ClassicalDashPayKeySlot {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity_id == other.identity_id
+            && self.identity_index == other.identity_index
+            && self.encryption_key_id == other.encryption_key_id
+            && self.decryption_key_id == other.decryption_key_id
+            && self.network_version == other.network_version
+            && Weak::ptr_eq(&self.issuer, &other.issuer)
+    }
+}
+
+impl Eq for ClassicalDashPayKeySlot {}
+
 /// The keys a new identity registers and what registering them needs.
 #[derive(Debug)]
 pub struct NewIdentityKeys {
@@ -254,7 +314,8 @@ impl NewIdentityKeys {
 /// may register the classical DashPay pair (an ENCRYPTION and a DECRYPTION secp256k1 key bound
 /// to DashPay's `contactRequest` documents) after its keys: `true` where the network has no key
 /// exchange contract, `false` where it has, as every create refuses the pair there
-/// ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]). The one rule, decided here and by
+/// ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]): the identity adds it after the
+/// create, by identity update ([`IdentityWallet::classical_dashpay_key_slot`]). The one rule, decided here and by
 /// the refusal alike ([`network_has_key_exchanges_at`]): a host asks this, through
 /// [`IdentityWallet::new_identity_takes_classical_dashpay_keys_now`] or
 /// [`NewIdentityKeys::takes_classical_dashpay_keys`], and never infers it from the keys or the
@@ -284,6 +345,53 @@ fn classical_new_identity_key_role(key_id: KeyID) -> (Purpose, SecurityLevel) {
         3 => (Purpose::TRANSFER, SecurityLevel::CRITICAL),
         _ => (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
     }
+}
+
+/// One of the classical DashPay pair as an identity registers it, at `key_id` with `data`: an
+/// `ECDSA_SECP256K1` key of `purpose` (ENCRYPTION or DECRYPTION) and MEDIUM security level,
+/// bound to the DashPay contract's `contactRequest` documents
+/// ([`DASHPAY_KEYS_DOCUMENT_TYPE`]). The one shape of the pair, whether a new identity registers
+/// it ([`append_classical_dashpay_keys`]) or an identity adds it later
+/// ([`IdentityWallet::classical_dashpay_keys_at`]).
+fn classical_dashpay_public_key(
+    key_id: KeyID,
+    purpose: Purpose,
+    data: Vec<u8>,
+) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id: key_id,
+        purpose,
+        security_level: SecurityLevel::MEDIUM,
+        contract_bounds: Some(ContractBounds::SingleContractDocumentType {
+            id: SystemDataContract::Dashpay.id(),
+            document_type_name: DASHPAY_KEYS_DOCUMENT_TYPE.to_string(),
+        }),
+        key_type: KeyType::ECDSA_SECP256K1,
+        read_only: false,
+        data: data.into(),
+        disabled_at: None,
+    }
+    .into()
+}
+
+/// One of the classical DashPay pair of the identity at `identity_index`
+/// ([`classical_dashpay_public_key`]), at `key_id`, with its private key and path: derived from
+/// `master` at DIP-9's ECDSA identity path `m/9'/coin'/5'/0'/0'/identity_index'/key_id'`, the
+/// path the wallet derives a contact request's key agreement at for that key id.
+fn classical_dashpay_key(
+    master: &ExtendedPrivKey,
+    network: Network,
+    identity_index: u32,
+    key_id: KeyID,
+    purpose: Purpose,
+) -> WalletResult<NewIdentityKey> {
+    let derived =
+        derive_ecdsa_identity_auth_keypair_from_master(master, network, identity_index, key_id)?;
+    Ok(NewIdentityKey {
+        key: classical_dashpay_public_key(key_id, purpose, derived.public_key.to_vec()),
+        private_key: Zeroizing::new(derived.private_key.to_vec()),
+        derivation_path: derived.derivation_path,
+    })
 }
 
 /// The secp256k1 key at `key_id` of the identity at `identity_index`, derived from `master` at
@@ -403,7 +511,8 @@ fn sdk_new_identity_keys(
 /// needs more: [`new_identity_funding_minimum`] prices that pair, and the registration checks
 /// the amount against the keys it is given. Where it has the contract, a new identity
 /// registers no pair: every create refuses it
-/// (`key_admission::refuse_classical_dashpay_keys`).
+/// (`key_admission::refuse_classical_dashpay_keys`), and the identity adds the pair afterwards
+/// by identity update ([`IdentityWallet::classical_dashpay_key_slot`]).
 ///
 /// Any other refusal, a version this build has no tables for included
 /// ([`PlatformWalletError::NetworkProtocolVersionUnsupported`]), is returned as the error, as is a
@@ -594,25 +703,13 @@ pub(crate) fn append_classical_dashpay_keys(
         .max()
         .map_or(0, |last| last.saturating_add(1));
     let master = master_key_from_seed(network, seed).map_err(|e| e.before_dispatch())?;
-    let bounds = ContractBounds::SingleContractDocumentType {
-        id: SystemDataContract::Dashpay.id(),
-        document_type_name: DASHPAY_KEYS_DOCUMENT_TYPE.to_string(),
-    };
     for (purpose, key_id) in [Purpose::ENCRYPTION, Purpose::DECRYPTION]
         .into_iter()
         .zip(first_key_id..)
     {
         all.push(
-            ecdsa_new_identity_key(
-                &master,
-                network,
-                identity_index,
-                key_id,
-                purpose,
-                SecurityLevel::MEDIUM,
-                Some(bounds.clone()),
-            )
-            .map_err(|e| e.before_dispatch())?,
+            classical_dashpay_key(&master, network, identity_index, key_id, purpose)
+                .map_err(|e| e.before_dispatch())?,
         );
     }
     check_identity_create_keys(network_version, all.iter().map(|key| &key.key))
@@ -670,7 +767,7 @@ impl IdentityWallet {
     /// refuses after the fee is charged.
     ///
     /// The keys take the key ids after the identity's highest, the recipient key first, where
-    /// the wallet can derive a key there, at its identity index ([`key_exchange_key_ids`]).
+    /// the wallet can derive a key there, at its identity index ([`added_key_ids`]).
     /// They are added with one identity update and must be registered under those ids, since
     /// the wallet opens an exchange with the key at the slot of the id the exchange names.
     ///
@@ -710,7 +807,7 @@ impl IdentityWallet {
             return Ok(None);
         }
         let identity = self
-            .refresh_identity(identity_id)
+            .refresh_identity(identity_id, None)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         // Judged at this device's clock: a provisioning decision, not a check of an entry,
@@ -725,7 +822,7 @@ impl IdentityWallet {
         let identity_index = identity_index.ok_or_else(|| {
             PlatformWalletError::IdentityIndexNotSet(*identity_id).before_dispatch()
         })?;
-        let mut key_ids = key_exchange_key_ids(&identity, lacking)
+        let mut key_ids = added_key_ids(&identity, lacking)
             .ok_or_else(|| {
                 PlatformWalletError::KeyDerivation(format!(
                     "identity {identity_id} has no key ids left the wallet can derive its keys for \
@@ -793,37 +890,8 @@ impl IdentityWallet {
         seed: &[u8; 64],
         slot: &KeyExchangeKeySlot,
     ) -> Result<Vec<NewIdentityKey>, PlatformWalletError> {
-        if !Weak::ptr_eq(&slot.issuer, &Arc::downgrade(self.core.generation())) {
-            return Err(PlatformWalletError::KeyDerivation(format!(
-                "the slot for identity {} was given by another wallet: only the wallet that \
-                 gave it derives the keys there",
-                slot.identity_id
-            ))
-            .before_dispatch());
-        }
-        {
-            let info = self
-                .core
-                .ledger()
-                .read()
-                .await
-                .map_err(PlatformWalletError::before_dispatch)?;
-            let held_index = info
-                .identity_manager
-                .managed_identity(&slot.identity_id)
-                .ok_or_else(|| {
-                    PlatformWalletError::IdentityNotFound(slot.identity_id).before_dispatch()
-                })?
-                .identity_index;
-            if held_index != Some(slot.identity_index) {
-                return Err(PlatformWalletError::KeyDerivation(format!(
-                    "the slot is for identity {} at identity index {}, which this wallet holds \
-                     at {held_index:?}: it was taken from another wallet",
-                    slot.identity_id, slot.identity_index
-                ))
-                .before_dispatch());
-            }
-        }
+        self.refuse_a_slot_of_another_wallet(&slot.issuer, &slot.identity_id, slot.identity_index)
+            .await?;
         self.refuse_if_sdk_cannot_add_key_exchange_keys(slot)?;
         self.refuse_a_seed_of_another_wallet(seed)
             .await
@@ -859,6 +927,229 @@ impl IdentityWallet {
         identity_id: &Identifier,
     ) -> Result<bool, PlatformWalletError> {
         Ok(self.key_exchange_key_slot(identity_id).await?.is_some())
+    }
+
+    /// Where the identity `identity_id` of this wallet adds the classical DashPay keys it lacks
+    /// ([`ClassicalDashPayKeySlot`]), `None` when it lacks none. Reads no seed.
+    ///
+    /// What it lacks is judged by the rules a contact request is sent by, on the identity as
+    /// the network holds it now:
+    /// - an ENCRYPTION key, when it holds no key it can encrypt the requests it sends with
+    ///   (`select_own_encryption_key`): it can send neither a `contactRequest` nor a
+    ///   `privateContactRequest`;
+    /// - a DECRYPTION key, when it holds no key a request can be encrypted to
+    ///   (`select_recipient_key_index`, which takes an ENCRYPTION key where there is no
+    ///   DECRYPTION key): nobody can send it either.
+    ///
+    /// So an identity created from protocol version 16, whose six keys are post-quantum and for
+    /// key exchanges, lacks both, as does one created by an invitation reclaim before; an
+    /// identity that holds only a DECRYPTION key lacks the ENCRYPTION key; and one that holds an
+    /// ENCRYPTION key lacks nothing, with or without a DECRYPTION key, since requests reach it
+    /// at that key. A key bound to anything but DashPay as a whole or its contact requests
+    /// is no key a request can use, so it counts as absent. The answer is the same at every protocol version: the keys are not tied to
+    /// one, and Platform admits them by identity update at each
+    /// ([`Self::refuse_if_classical_dashpay_keys_cannot_be_added`] asks it).
+    ///
+    /// The identity is read from the network and folded into the wallet's cache
+    /// ([`Self::refresh_identity`]) before the slot is chosen, as
+    /// [`Self::key_exchange_key_slot`] does and for the same reason. The keys take the key ids
+    /// after the identity's highest, the ENCRYPTION key first ([`added_key_ids`]), the order a
+    /// create registers the pair in. An identity that also lacks its keys for key exchanges is
+    /// given the same ids by [`Self::key_exchange_key_slot`] until one of the two updates has
+    /// landed: a host sends one update, then asks for the other slot.
+    ///
+    /// Errors, each marked as made before anything was dispatched, as
+    /// [`Self::key_exchange_key_slot`] gives them: [`PlatformWalletError::WalletNotFound`],
+    /// [`PlatformWalletError::IdentityNotFound`], [`PlatformWalletError::IdentityIndexNotSet`]
+    /// (where a key is needed), the refresh's error and the SDK's error when the network's
+    /// version cannot be proved.
+    pub async fn classical_dashpay_key_slot(
+        &self,
+        identity_id: &Identifier,
+    ) -> Result<Option<ClassicalDashPayKeySlot>, PlatformWalletError> {
+        let network_version = network_protocol_version_now(&self.core.sdk).await?;
+        let identity_index = {
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            info.identity_manager
+                .managed_identity(identity_id)
+                .ok_or_else(|| {
+                    PlatformWalletError::IdentityNotFound(*identity_id).before_dispatch()
+                })?
+                .identity_index
+        };
+        let identity = self
+            .refresh_identity(identity_id, None)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let lacks_encryption_key = select_own_encryption_key(&identity).is_err();
+        let lacks_decryption_key = select_recipient_key_index(&identity).is_err();
+        let lacking = usize::from(lacks_encryption_key) + usize::from(lacks_decryption_key);
+        if lacking == 0 {
+            return Ok(None);
+        }
+        let identity_index = identity_index.ok_or_else(|| {
+            PlatformWalletError::IdentityIndexNotSet(*identity_id).before_dispatch()
+        })?;
+        let mut key_ids = added_key_ids(&identity, lacking)
+            .ok_or_else(|| {
+                PlatformWalletError::KeyDerivation(format!(
+                    "identity {identity_id} has no key ids left the wallet can derive its \
+                     classical DashPay keys at"
+                ))
+                .before_dispatch()
+            })?
+            .into_iter();
+        Ok(Some(ClassicalDashPayKeySlot {
+            identity_id: *identity_id,
+            identity_index,
+            encryption_key_id: if lacks_encryption_key {
+                key_ids.next()
+            } else {
+                None
+            },
+            decryption_key_id: if lacks_decryption_key {
+                key_ids.next()
+            } else {
+                None
+            },
+            network_version,
+            issuer: Arc::downgrade(self.core.generation()),
+        }))
+    }
+
+    /// Refuses unless the keys at `slot` can be added with an identity update: this SDK can
+    /// build it ([`PlatformWalletError::IdentityKeysNeedNewerSdkVersion`], the rule every new
+    /// key is held to) and Platform, at the protocol version the slot was taken at, admits the
+    /// keys ([`PlatformWalletError::IdentityKeysUpdateRefused`]: dpp's own check of the keys an
+    /// update adds, which is where a later version that ends the classical pair would refuse
+    /// it). Reads no seed, so a host asks this before it unlocks the mnemonic. The keys are
+    /// checked by their types, roles and bounds, with a placeholder for their bytes. Every
+    /// error is marked as made before anything was dispatched.
+    pub fn refuse_if_classical_dashpay_keys_cannot_be_added(
+        &self,
+        slot: &ClassicalDashPayKeySlot,
+    ) -> Result<(), PlatformWalletError> {
+        let platform_version = PlatformVersion::get(slot.network_version).map_err(|_| {
+            PlatformWalletError::NetworkProtocolVersionUnsupported {
+                network: slot.network_version,
+                latest_supported: PlatformVersion::latest().protocol_version,
+            }
+            .before_dispatch()
+        })?;
+        // The key ids stand in for the keys' bytes, so that the check, which also refuses two
+        // keys with the same bytes, reads the roles alone
+        let roles: Vec<IdentityPublicKey> = slot
+            .purposes()
+            .map(|(purpose, key_id)| {
+                classical_dashpay_public_key(key_id, purpose, key_id.to_be_bytes().to_vec())
+            })
+            .collect();
+        refuse_keys_the_sdk_cannot_build(
+            self.core.sdk.version().protocol_version,
+            slot.network_version,
+            &roles,
+        )?;
+        refuse_added_keys_the_network_refuses(&roles, None, platform_version)
+            .map_err(PlatformWalletError::before_dispatch)
+    }
+
+    /// The classical DashPay keys the identity lacks, derived at `slot`
+    /// ([`Self::classical_dashpay_key_slot`]) from the wallet's BIP39 `seed`, in key id order,
+    /// each with its private key, for the host to add to the identity with one identity update:
+    /// the ENCRYPTION and the DECRYPTION key of the pair ([`classical_dashpay_key`]), whichever
+    /// the slot names. The update carries each key's proof of possession, which its private key
+    /// makes.
+    ///
+    /// The slot must be one this wallet gave, for an identity it holds at the slot's index, and
+    /// `seed` must be this wallet's, as for [`Self::key_exchange_keys_at`]. Keys that cannot be
+    /// added are refused before the seed is read
+    /// ([`Self::refuse_if_classical_dashpay_keys_cannot_be_added`]). A wallet removed or
+    /// re-created since the handle was taken is refused as
+    /// [`PlatformWalletError::WalletRemovedBeforeKeysStored`]. Every error is marked as made
+    /// before anything was dispatched.
+    pub async fn classical_dashpay_keys_at(
+        &self,
+        seed: &[u8; 64],
+        slot: &ClassicalDashPayKeySlot,
+    ) -> Result<Vec<NewIdentityKey>, PlatformWalletError> {
+        self.refuse_a_slot_of_another_wallet(&slot.issuer, &slot.identity_id, slot.identity_index)
+            .await?;
+        self.refuse_if_classical_dashpay_keys_cannot_be_added(slot)?;
+        self.refuse_a_seed_of_another_wallet(seed)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let network = self.core.sdk.network;
+        let master =
+            master_key_from_seed(network, seed).map_err(PlatformWalletError::before_dispatch)?;
+        let keys = slot
+            .purposes()
+            .map(|(purpose, key_id)| {
+                classical_dashpay_key(&master, network, slot.identity_index, key_id, purpose)
+                    .map_err(PlatformWalletError::before_dispatch)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        self.refuse_if_wallet_replaced()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        Ok(keys)
+    }
+
+    /// Whether the identity `identity_id` of this wallet has yet to add a classical DashPay
+    /// key: [`Self::classical_dashpay_key_slot`] gives a slot. Without the ENCRYPTION key it
+    /// cannot send a `contactRequest` or a `privateContactRequest`; with neither key, nobody
+    /// can send it one. Contact requests through a key exchange need neither. Errors as
+    /// [`Self::classical_dashpay_key_slot`] does.
+    pub async fn identity_needs_classical_dashpay_keys(
+        &self,
+        identity_id: &Identifier,
+    ) -> Result<bool, PlatformWalletError> {
+        Ok(self
+            .classical_dashpay_key_slot(identity_id)
+            .await?
+            .is_some())
+    }
+
+    /// Refuses a slot for keys an identity adds unless this wallet gave it and still holds
+    /// `identity_id` at `identity_index`: keys derived for another wallet's slot would lie
+    /// where the identity's wallet does not look for them. Marked as made before anything was
+    /// dispatched.
+    async fn refuse_a_slot_of_another_wallet(
+        &self,
+        issuer: &Weak<WalletGeneration>,
+        identity_id: &Identifier,
+        identity_index: u32,
+    ) -> Result<(), PlatformWalletError> {
+        if !Weak::ptr_eq(issuer, &Arc::downgrade(self.core.generation())) {
+            return Err(PlatformWalletError::KeyDerivation(format!(
+                "the slot for identity {identity_id} was given by another wallet: only the \
+                 wallet that gave it derives the keys there"
+            ))
+            .before_dispatch());
+        }
+        let info = self
+            .core
+            .ledger()
+            .read()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let held_index = info
+            .identity_manager
+            .managed_identity(identity_id)
+            .ok_or_else(|| PlatformWalletError::IdentityNotFound(*identity_id).before_dispatch())?
+            .identity_index;
+        if held_index != Some(identity_index) {
+            return Err(PlatformWalletError::KeyDerivation(format!(
+                "the slot is for identity {identity_id} at identity index {identity_index}, \
+                 which this wallet holds at {held_index:?}: it was taken from another wallet"
+            ))
+            .before_dispatch());
+        }
+        Ok(())
     }
 
     /// [`new_identity_takes_classical_dashpay_keys`] at the protocol version the network runs as
@@ -966,7 +1257,8 @@ impl IdentityWallet {
 /// A registration resumed from a tracked lock calls it once, before anything is relayed or
 /// signed, to check that every key is the one the wallet derives at the lock's slot, and is
 /// refused without it or with another wallet's seed. An identity update asks for it as a new lock's
-/// registration does, for the keys it added. The seed is wiped when the caller drops it.
+/// registration does, for the keys it added, and an identity refresh for the keys no refresh has
+/// checked yet ([`IdentityWallet::refresh_identity`]). The seed is wiped when the caller drops it.
 pub type IdentityKeySeedResolver<'a> =
     &'a (dyn Fn() -> WalletResult<Zeroizing<[u8; 64]>> + Send + Sync);
 
@@ -1039,6 +1331,20 @@ impl IdentityWallet {
         {
             return BTreeSet::new();
         }
+        let Some(seed) = self.own_seed(resolve_seed, identity_index, flow).await else {
+            return BTreeSet::new();
+        };
+        seed_verified_key_ids(&seed, self.core.sdk.network, identity_index, keys, flow)
+    }
+
+    /// The seed `resolve_seed` reads, for a check that can be left out: `None`, logged, when it
+    /// cannot be read or is not shown to be this wallet's.
+    async fn own_seed(
+        &self,
+        resolve_seed: IdentityKeySeedResolver<'_>,
+        identity_index: u32,
+        flow: &str,
+    ) -> Option<Zeroizing<[u8; 64]>> {
         let seed = match resolve_seed() {
             Ok(seed) => seed,
             Err(e) => {
@@ -1049,7 +1355,7 @@ impl IdentityWallet {
                     "could not read the wallet's seed to check the identity's keys; the keys \
                      that need the check are stored without a derivation breadcrumb"
                 );
-                return BTreeSet::new();
+                return None;
             }
         };
         if let Err(e) = self.refuse_a_seed_of_another_wallet(&seed).await {
@@ -1061,9 +1367,73 @@ impl IdentityWallet {
                  wallet's; the keys that need the check are stored without a derivation \
                  breadcrumb"
             );
-            return BTreeSet::new();
+            return None;
         }
-        seed_verified_key_ids(&seed, self.core.sdk.network, identity_index, keys, flow)
+        Some(seed)
+    }
+
+    /// Checks the keys of `identity_id` that no refresh has checked yet against the wallet's seed,
+    /// and stores each one the seed derives at the identity's index and the key's id with the
+    /// breadcrumb of that slot. A key the seed does not derive there is left as it is stored.
+    ///
+    /// The seed is read once, and only when there is such a key and the wallet holds the identity
+    /// at an index. One that cannot be read, or is another wallet's, checks nothing: the next
+    /// refresh asks again.
+    pub(super) async fn link_keys_the_seed_derives(
+        &self,
+        identity_id: &Identifier,
+        resolve_seed: IdentityKeySeedResolver<'_>,
+    ) -> WalletResult<()> {
+        let wallet_id = self.core.wallet_id;
+        let (network, identity_index, keys) = {
+            let state = self.core.ledger().read().await?;
+            let (wallet, info) = state.wallet_and_info();
+            let Some(managed) = info
+                .identity_manager
+                .wallet_identity(&wallet_id, identity_id)
+            else {
+                return Ok(());
+            };
+            let Some(identity_index) = managed.identity_index else {
+                return Ok(());
+            };
+            (
+                wallet.network,
+                identity_index,
+                managed.keys_not_checked_against_seed(),
+            )
+        };
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let not_derived = {
+            let Some(seed) = self
+                .own_seed(resolve_seed, identity_index, "refresh_identity")
+                .await
+            else {
+                return Ok(());
+            };
+            keys_not_derived_at_slot(&seed, network, identity_index, &keys)
+        };
+
+        let mut info = self.core.ledger().write().await?;
+        // The identity may have been removed while its keys were derived.
+        let Some(managed) = info
+            .identity_manager
+            .managed_identity_mut(identity_id)
+            .filter(|managed| managed.identity_index == Some(identity_index))
+        else {
+            return Ok(());
+        };
+        managed
+            .store_seed_checked_keys(
+                wallet_id,
+                identity_index,
+                &keys,
+                &not_derived,
+                &self.persister,
+            )
+            .map_err(|e| self.persister.classify_store_failure(e))
     }
 
     /// Refuses an identity registration resumed from the tracked lock at `out_point` unless
@@ -1072,27 +1442,19 @@ impl IdentityWallet {
     /// slot or key id, of a type the wallet does not derive, or that cannot be checked) is
     /// [`PlatformWalletError::IdentityKeysNotDerivedAtSlot`], naming every such key. The seed is
     /// read once, through `key_seed`, and must be this wallet's
-    /// ([`Self::refuse_a_seed_of_another_wallet`]); a resume given no way to read it is refused
-    /// ([`PlatformWalletError::InvalidParameter`]), since its keys cannot be checked.
+    /// ([`Self::refuse_a_seed_of_another_wallet`]).
     ///
     /// Returns the ids of the keys that take a derivation breadcrumb only once checked against
     /// the seed (the ones [`Self::seed_verified_key_ids_from`] would return after Platform
     /// accepted), so the accepted registration need not read the seed again.
     pub(crate) async fn refuse_keys_not_derived_at_slot<'a>(
         &self,
-        key_seed: Option<IdentityKeySeedResolver<'_>>,
+        key_seed: IdentityKeySeedResolver<'_>,
         out_point: OutPoint,
         identity_index: u32,
         keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,
     ) -> WalletResult<BTreeSet<KeyID>> {
-        let resolve_seed = key_seed.ok_or_else(|| {
-            PlatformWalletError::InvalidParameter(
-                "a registration resumed from a tracked asset lock needs the wallet's seed, to \
-                 check that its keys are derived at the lock's identity slot"
-                    .to_string(),
-            )
-        })?;
-        let seed = resolve_seed()?;
+        let seed = key_seed()?;
         self.refuse_a_seed_of_another_wallet(&seed).await?;
         let not_derived =
             keys_not_derived_at_slot(&seed, self.core.sdk.network, identity_index, keys.clone());

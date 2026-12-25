@@ -198,6 +198,18 @@ class DashSdkDashPayModule(reactContext: ReactApplicationContext) : NativeDashSd
         }
 
     /**
+     * `PlatformWalletManager.syncKeyExchangeContactRequests(walletId)`. The
+     * exchanges' wrapping key is kept in the manager's own `WalletStorage`,
+     * where `removeWallet` deletes it.
+     */
+    override fun syncKeyExchangeContactRequests(managerId: String?, walletId: String?, promise: Promise) =
+        calls.run(promise) {
+            val entry = entry(managerId)
+            val wallet = entry.wallet(walletIdBytes(walletId))
+            map(DashPayMarshal.keyExchangeSync(entry.manager.syncKeyExchangeContactRequests(wallet.walletId)))
+        }
+
+    /**
      * `dashpay.incomingContactRequest(ourIdentityId, senderId)`, then
      * `PlatformWalletManager.acceptPrivateContactRequest(walletId, request, account)`.
      * No such request in local state is a `bridge` rejection, as for

@@ -44,9 +44,6 @@ struct MasternodeDetailView: View {
     @State private var votingKeyMasternodesError: String?
     @State private var loadingVotingKeyMasternodes = false
 
-    /// ~0.005 DASH fee headroom kept back from a max claim, in credits.
-    private static let claimFeeHeadroomCredits: UInt64 = 500_000_000
-
     /// Core payout coinbase TXOs paid to this node's payout address, if
     /// that address belongs to this wallet. Sourced from persisted
     /// `PersistentTxo` (not a Rust in-memory scan): coinbase payout txs
@@ -361,10 +358,7 @@ struct MasternodeDetailView: View {
 
     /// Default claim amount = full balance minus the fee headroom.
     private var defaultClaimCredits: UInt64 {
-        let credits = claimableCredits ?? 0
-        return credits > Self.claimFeeHeadroomCredits
-            ? credits - Self.claimFeeHeadroomCredits
-            : 0
+        MasternodeCredits.defaultWithdrawal(ofBalance: claimableCredits ?? 0)
     }
 
     private func prepareClaim() {
@@ -499,37 +493,26 @@ struct MasternodeDetailView: View {
             // Reflect the new (reduced) balance.
             await fetchClaimableBalance()
         } catch let error where PaymentFailure.holdsSubmission(after: error) {
-            let detail = PlatformRefusalText.detail(for: error)
             // Ambiguous: the claim may have executed and its nonce may have
             // been taken, so never re-submit blindly. Confirm stays disabled
             // until the balance is refreshed.
             claiming = false
             claimHoldGeneration += 1
             claimOutcomeUnconfirmed = true
-            claimError = "The withdrawal may have reached the network, but its result couldn't be "
-                + "confirmed: it may have gone through. Refresh the balance before trying again.\n\n\(detail)"
+            claimError = MasternodeCredits.unconfirmedText(for: error)
         } catch {
             claiming = false
             claimError = PlatformRefusalText.describe(error)
         }
     }
 
-    /// Fetch the masternode identity's credit balance. The identity id IS
-    /// the proTxHash, but in **display (reversed) byte order** — the same
-    /// orientation `proTxHashHex` decodes to and that dash-evo-tool feeds
-    /// `Identifier::from_string` from the pasted block-explorer hex. Our
-    /// stored `proTxHash` is raw wire order (`Txid::as_ref()`), so we
-    /// reverse it before keying the balance fetch. The FFI call is
-    /// blocking, so it runs off the main actor (matching `loadPreviewKeys`).
+    /// Fetch the masternode identity's credit balance.
     @MainActor
     private func fetchClaimableBalance() async {
         guard let sdk = platformState.sdk else {
             balanceError = "Platform SDK not ready"
             return
         }
-        // Identity id = display-order proTxHash (reverse of the stored wire
-        // bytes).
-        let identityId = Data(masternode.proTxHash.reversed())
         balanceLoading = true
         balanceError = nil
         // Only a read that starts after a claim went unconfirmed can release
@@ -537,10 +520,8 @@ struct MasternodeDetailView: View {
         // hold was set may return the balance from before its withdrawal.
         let heldGeneration: Int? = claimOutcomeUnconfirmed ? claimHoldGeneration : nil
         do {
-            let credits = try await Task.detached(priority: .userInitiated) {
-                try sdk.identities.getBalance(id: identityId)
-            }.value
-            claimableCredits = credits
+            claimableCredits = try await MasternodeCredits.claimable(
+                proTxHash: masternode.proTxHash, sdk: sdk)
             // A balance read that succeeded is the reconciliation an
             // ambiguous claim waits for; a started or failed one is not.
             if let heldGeneration, claimHoldGeneration == heldGeneration {
@@ -548,16 +529,7 @@ struct MasternodeDetailView: View {
             }
         } catch {
             claimableCredits = nil
-            // Distinguish "no identity registered" from a transport failure
-            // so the copy isn't misleading on a transient network error.
-            let message = error.localizedDescription.lowercased()
-            if message.contains("not found") || message.contains("no identity")
-                || message.contains("does not exist")
-            {
-                balanceError = "This masternode has no Platform identity yet."
-            } else {
-                balanceError = "Couldn't fetch balance (network error). Try Refresh."
-            }
+            balanceError = MasternodeCredits.balanceErrorText(for: error)
         }
         balanceLoading = false
     }

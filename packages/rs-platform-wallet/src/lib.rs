@@ -35,7 +35,8 @@ pub use manager::pending_operations::PendingOperationsManager;
 pub use outbox::conformance::check_operation_row_store;
 pub use outbox::row::{host_outbox_store, OperationRow, OperationRowStore, RowInsert};
 pub use outbox::view::{
-    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStoreStatus,
+    FailedAttempt, PendingOperationInfo, PendingOperationKind, PendingOperationStatus,
+    PendingOperationStoreStatus,
 };
 
 pub use error::{
@@ -82,8 +83,8 @@ pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
     check_signing_key, contract_fee_claim_eligibility, contract_moderation_offer,
     derive_identity_auth_keypair, fetch_dashpay_profile, fetch_identity_public_keys,
-    usable_signing_key, AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened,
-    ContactInfoPublishOutcome, ContactInfoSealed, ContractDocumentDeletion,
+    usable_signing_key, AddableKeyType, AutoAcceptProofSource, ContactCryptoProvider,
+    ContactInfoOpened, ContactInfoPublishOutcome, ContactInfoSealed, ContractDocumentDeletion,
     ContractDocumentRestore, ContractFeeClaimEligibility, ContractModerationOffer,
     ContractModeratorRole, ContractUserModerationKind, DocumentTypeModerationOffer,
     FetchedIdentityPublicKeys, IdentityKeyLimitsUpdatePreview, IdentityModerationOffer,
@@ -97,9 +98,10 @@ pub use wallet::identity::network::{
     classical_new_identity_keys, invitation_amount_check, invitation_minimum_duffs,
     key_exchange_key, key_exchange_signing_key, new_identity_funding_minimum,
     new_identity_funding_minimum_now, new_identity_keys, new_identity_keys_now,
-    new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver, InvitationAmountCheck,
-    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
-    ProvisionedIdentity, ProvisionedIdentityKeys, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    new_identity_takes_classical_dashpay_keys, ClassicalDashPayKeySlot, IdentityKeySeedResolver,
+    InvitationAmountCheck, KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys,
+    PersistedNewIdentityKey, ProvisionedIdentity, ProvisionedIdentityKeys, RegisteredAtSlot,
+    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,
