@@ -2123,6 +2123,38 @@ mod tests {
     }
 
     #[test]
+    fn should_count_an_output_to_a_replaced_contact_key_as_sent() {
+        use key_wallet::managed_account::transaction_record::{OutputDetail, OutputRole};
+        let wallet_id = [0xB1u8; 32];
+        let mut conn = wallet_db(&wallet_id);
+        let mut record = transaction_record(TransactionContext::Mempool);
+        let mut output = sample_utxo(record.txid, 0, false);
+        record.transaction.output = vec![output.txout.clone()];
+        record.txid = record.transaction.txid();
+        output.outpoint.txid = record.txid;
+        record.output_details = vec![OutputDetail {
+            index: 0,
+            role: OutputRole::Received,
+            address: Some(output.address.clone()),
+            value: output.value(),
+        }];
+        record.net_amount = output.value() as i64;
+        conn.execute(
+            "INSERT INTO core_address_pool_retired \
+             (wallet_id, account_type, account_index, account_xpub, pool_type, address_index, \
+              script) \
+             VALUES (?1, 'dashpay_external', 0, X'01', 2, 0, ?2)",
+            params![&wallet_id[..], output.txout.script_pubkey.as_bytes()],
+        )
+        .unwrap();
+        let tx = conn.transaction().unwrap();
+        apply(&tx, &wallet_id, &round(vec![record.clone()], vec![output])).unwrap();
+        let stored = stored_record(&tx, &wallet_id, &record.txid);
+        assert_eq!(stored.net_amount, 0);
+        assert_eq!(stored.output_details[0].role, OutputRole::Sent);
+    }
+
+    #[test]
     fn should_preserve_known_inputs_when_replay_has_no_historical_txo() {
         use key_wallet::managed_account::transaction_record::InputDetail;
         let wallet_id = [0xB0u8; 32];
