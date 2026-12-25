@@ -13,7 +13,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use dash_sdk::{
-    dapi_client::{mock::MockResult, transport::TransportRequest, DumpData, ExecutionResponse},
+    dapi_client::{
+        mock::MockResult,
+        transport::{TransportError, TransportRequest},
+        DapiClientError, DumpData, ExecutionError, ExecutionResponse, TenderdashErrorCode,
+    },
     dapi_grpc::platform::v0::{
         wait_for_state_transition_result_request::Version as WaitRequestVersion,
         wait_for_state_transition_result_response::{
@@ -25,6 +29,7 @@ use dash_sdk::{
         BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof, ResponseMetadata,
         WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
     },
+    dapi_grpc::tonic::Status,
     platform::transition::{
         asset_lock_submission::as_state_transition_max_size_exceeded,
         broadcast::default_wait_request,
@@ -86,12 +91,17 @@ const BALANCE: u64 = 123_000;
 const OWN_IDENTITY: [u8; 32] = [3; 32];
 
 #[derive(Debug, Default)]
-struct AddressSigner(AtomicUsize);
+struct AddressSigner {
+    calls: AtomicUsize,
+    refuse_second: bool,
+}
 
 #[async_trait::async_trait]
 impl Signer<PlatformAddress> for AddressSigner {
     async fn sign(&self, _: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 1 && self.refuse_second {
+            return Err(ProtocolError::Generic("legacy signature refused".into()));
+        }
         Ok(signer::sign(data, &SECRET)?.to_vec().into())
     }
 
@@ -174,6 +184,7 @@ impl Fixture {
             address_balance,
             version,
             Arc::new(InMemoryOutboxStore::new()),
+            Ok(response(BroadcastStateTransitionResponse {})),
         )
         .await
     }
@@ -190,6 +201,7 @@ impl Fixture {
             address_balance,
             PlatformVersion::latest(),
             pending_operations,
+            Ok(response(BroadcastStateTransitionResponse {})),
         )
         .await
     }
@@ -199,6 +211,7 @@ impl Fixture {
         address_balance: u64,
         version: &'static PlatformVersion,
         pending_operations: Arc<dyn OutboxStore>,
+        broadcast_result: MockResult<BroadcastStateTransitionRequest>,
     ) -> Self {
         let mut sdk = SdkBuilder::new_mock()
             .with_version(version)
@@ -235,11 +248,7 @@ impl Fixture {
             }),
         };
         let directory = tempfile::tempdir().unwrap();
-        save(
-            &directory,
-            &broadcast,
-            &Ok(response(BroadcastStateTransitionResponse {})),
-        );
+        save(&directory, &broadcast, &broadcast_result);
         save(
             &directory,
             &wait,
@@ -343,13 +352,31 @@ impl Fixture {
     async fn submissions(&mut self) -> (usize, usize, usize) {
         let broadcasts = self.sdk.mock().request_count(&self.broadcast).await;
         let waits = self.sdk.mock().request_count(&self.wait).await;
-        (broadcasts, waits, self.signer.0.load(Ordering::SeqCst))
+        (broadcasts, waits, self.signer.calls.load(Ordering::SeqCst))
     }
 
     async fn expected_top_up(target: &Identity, version: &PlatformVersion) -> RawStateTransition {
+        Self::expected_form(target, version.consensus.segregated_witness_active, version).await
+    }
+
+    async fn expected_form(
+        target: &Identity,
+        split: bool,
+        version: &PlatformVersion,
+    ) -> RawStateTransition {
+        Self::form_with_input(target, split, version, 1, AMOUNT).await
+    }
+
+    async fn form_with_input(
+        target: &Identity,
+        split: bool,
+        version: &PlatformVersion,
+        nonce: u32,
+        amount: u64,
+    ) -> RawStateTransition {
         let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
             target,
-            BTreeMap::from([(ADDRESS, (1, AMOUNT))]),
+            BTreeMap::from([(ADDRESS, (nonce, amount))]),
             &AddressSigner::default(),
             0,
             version,
@@ -357,7 +384,7 @@ impl Fixture {
         )
         .await
         .unwrap();
-        if version.consensus.segregated_witness_active {
+        if split {
             transition
                 .sign_address_inputs_split(
                     &BTreeMap::from([(ADDRESS, AddressInput::P2pkh(SECRET.as_slice()))]),
@@ -1216,6 +1243,343 @@ async fn should_keep_an_unconfirmed_legacy_top_up_recorded_with_its_bytes() {
     assert!(fixture.address_is_held());
 }
 
+fn refusal(
+    code: TenderdashErrorCode,
+    possibly_accepted: bool,
+) -> MockResult<BroadcastStateTransitionRequest> {
+    let mut status = Status::new(code.grpc_code(), "node refusal");
+    status
+        .metadata_mut()
+        .insert("code", (code as i32).to_string().parse().unwrap());
+    Err(ExecutionError {
+        inner: DapiClientError::Transport(TransportError::Grpc(status)),
+        possibly_accepted,
+        retries: 0,
+        address: None,
+    })
+}
+
+async fn refused_split(code: TenderdashErrorCode, uncertain: bool) -> Fixture {
+    Fixture::build_with(
+        Some(true),
+        AMOUNT,
+        split_version(),
+        Arc::new(InMemoryOutboxStore::new()),
+        refusal(code, uncertain),
+    )
+    .await
+}
+
+async fn refused_split_with_rows(rows: Arc<MemoryRows>) -> Fixture {
+    Fixture::build_with(
+        Some(true),
+        AMOUNT,
+        split_version(),
+        Arc::new(HostOutboxStore::new(rows)),
+        refusal(TenderdashErrorCode::WitnessesForbidden, false),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn should_retry_a_split_top_up_once_after_witnesses_forbidden() {
+    for admitted in [true, false] {
+        let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+        let legacy = Fixture::expected_form(&identity([9; 32]), false, split_version()).await;
+        let request = legacy.broadcast_request_for_state_transition().unwrap();
+        let wait = default_wait_request(legacy.id(), split_version());
+        let directory = tempfile::tempdir().unwrap();
+        let result = if admitted {
+            Ok(response(BroadcastStateTransitionResponse {}))
+        } else {
+            refusal(TenderdashErrorCode::WitnessesForbidden, false)
+        };
+        save(&directory, &request, &result);
+        fixture
+            .sdk
+            .mock()
+            .load_expectations_sync(directory.path())
+            .unwrap();
+
+        let store = Arc::clone(fixture.wallet.outbox().store());
+        let wallet_id = fixture.wallet.wallet_id();
+        let original = Arc::new(Mutex::new(None));
+        let first = Arc::clone(&original);
+        fixture.wallet.outbox().on_stage(move |stage| {
+            if stage == Stage::Dispatched {
+                let record = &store.open_operations(wallet_id).unwrap()[0];
+                first.lock().unwrap().get_or_insert(record.id);
+            }
+        });
+        // The mock cannot prove the result in the initial wait.
+        let record = fixture.unconfirmed_top_up().await;
+        assert_eq!(fixture.submissions().await, (1, 0, 2));
+        assert_eq!(fixture.sdk.mock().request_count(&request).await, 1);
+        assert_eq!(fixture.sdk.mock().request_count(&wait).await, 1);
+        assert_eq!(Some(record.id), *original.lock().unwrap());
+        assert_eq!(record.attempts.len(), 2);
+        assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+        assert_eq!(
+            record.attempts[0].witness.as_ref(),
+            Some(&fixture.broadcast.witness)
+        );
+        let attempt = &record.attempts[1];
+        assert_eq!(attempt.bytes, legacy.transaction);
+        assert_eq!(attempt.witness, None);
+        assert_eq!(
+            attempt.dispatch,
+            if admitted {
+                DispatchState::Admitted
+            } else {
+                DispatchState::MaybeSent
+            }
+        );
+        assert!(fixture.address_is_held());
+        if admitted {
+            // Supply the proved state to the same confirmation path as a successful wait.
+            let balance =
+                confirm_top_up_of(&fixture.wallet, fixture.target, ADDRESS, record.id).await;
+            assert_eq!(balance, NEW_BALANCE);
+            let closed = fixture.wallet.stored_operation(record.id);
+            assert!(matches!(closed.state, OperationState::Landed { .. }));
+            assert_eq!(closed.attempts, record.attempts);
+            assert!(fixture.wallet.open_operations().is_empty());
+            assert!(!fixture.address_is_held());
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_keep_the_split_top_up_when_the_legacy_signer_refuses() {
+    let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+    fixture.signer.refuse_second = true;
+
+    let error = fixture.top_up().await.unwrap_err();
+    assert_eq!(fixture.submissions().await, (1, 0, 2));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(record.attempts.len(), 1);
+    assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+    assert_eq!(
+        record.attempts[0].witness.as_ref(),
+        Some(&fixture.broadcast.witness)
+    );
+    assert!(fixture.address_is_held());
+}
+
+#[tokio::test]
+async fn should_report_a_split_top_up_as_maybe_sent_when_legacy_cannot_dispatch() {
+    let rows = Arc::new(MemoryRows::default());
+    let mut fixture = refused_split_with_rows(Arc::clone(&rows)).await;
+    // Capture what a restart between storing the latest bytes and sending them sees.
+    let saved = Arc::new(Mutex::new(None));
+    let snapshot = Arc::clone(&saved);
+    fixture.wallet.outbox().on_stage(move |stage| {
+        if stage == Stage::BytesStored {
+            *snapshot.lock().unwrap() = Some(rows.snapshot());
+        }
+    });
+    let legacy = Fixture::expected_form(&identity([9; 32]), false, split_version()).await;
+    let request = legacy.broadcast_request_for_state_transition().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    save(
+        &directory,
+        &request,
+        &Err(ExecutionError {
+            inner: DapiClientError::NoAvailableAddresses,
+            possibly_accepted: false,
+            retries: 0,
+            address: None,
+        }),
+    );
+    fixture
+        .sdk
+        .mock()
+        .load_expectations_sync(directory.path())
+        .unwrap();
+
+    let error = fixture.top_up().await.unwrap_err();
+    assert_eq!(fixture.submissions().await, (1, 0, 2));
+    assert_eq!(fixture.sdk.mock().request_count(&request).await, 1);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(
+        fixture
+            .sdk
+            .mock()
+            .request_count(&default_wait_request(legacy.id(), split_version()))
+            .await,
+        0
+    );
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(record.attempts.len(), 2);
+    assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+    assert_eq!(record.attempts[1].bytes, legacy.transaction);
+    assert!(record.attempts[1].witness.is_none());
+    assert!(fixture.address_is_held());
+
+    let restarted = saved.lock().unwrap().take().unwrap();
+    let mut resumed = refused_split_with_rows(Arc::new(restarted)).await;
+    resumed
+        .sdk
+        .mock()
+        .load_expectations_sync(directory.path())
+        .unwrap();
+    let pending = resumed.wallet.pending_operation();
+    assert_eq!(pending.id, record.id);
+    assert_eq!(pending.attempts.len(), 2);
+    assert_eq!(pending.attempts[1].dispatch, DispatchState::NotYet);
+    assert!(resumed.address_is_held());
+    resumed
+        .wallet
+        .settle_due_operations_from(
+            &ScriptedReads::answering(still_possible()),
+            &ResumePolicy::DEFAULT,
+            &ResumeSchedule::default(),
+            now() + ResumePolicy::DEFAULT.rebroadcast_base,
+        )
+        .await;
+    assert_eq!(resumed.sdk.mock().request_count(&request).await, 1);
+    assert_eq!(resumed.submissions().await, (0, 0, 0));
+}
+
+#[tokio::test]
+async fn should_resolve_a_split_top_up_by_either_attempt_hash() {
+    for split_landed in [true, false] {
+        let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+        let legacy = Fixture::expected_form(&identity([9; 32]), false, split_version()).await;
+        let directory = tempfile::tempdir().unwrap();
+        save(
+            &directory,
+            &legacy.broadcast_request_for_state_transition().unwrap(),
+            &Ok(response(BroadcastStateTransitionResponse {})),
+        );
+        fixture
+            .sdk
+            .mock()
+            .load_expectations_sync(directory.path())
+            .unwrap();
+        let record = fixture.unconfirmed_top_up().await;
+        assert_eq!(record.attempts.len(), 2);
+        let landed =
+            Fixture::expected_form(&identity([9; 32]), split_landed, split_version()).await;
+        // The mock proves the identity balance and address at height zero.
+        fixture.expect_balance_on_platform(BALANCE + AMOUNT).await;
+        expect_inclusion(&fixture.sdk, &landed, 0, 0);
+        fixture.wallet.settle_open_operations().await;
+        let settled = fixture.wallet.stored_operation(record.id);
+        assert_eq!(
+            settled.state,
+            OperationState::Landed {
+                height: 0,
+                by: LandedBy::Hash
+            }
+        );
+        assert!(settled.applied);
+        assert!(!fixture.address_is_held());
+    }
+}
+
+#[tokio::test]
+async fn should_keep_the_split_top_up_when_the_further_attempt_store_fails() {
+    let rows = Arc::new(MemoryRows::default());
+    let mut fixture = refused_split_with_rows(Arc::clone(&rows)).await;
+    let failing = Arc::clone(&rows);
+    fixture.wallet.outbox().on_stage(move |stage| {
+        if stage == Stage::Dispatched {
+            failing.fail_with(Some("the host could not save"));
+        }
+    });
+    let error = fixture.top_up().await.unwrap_err();
+    rows.fail_with(None);
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::PendingOperationStore(_)
+    );
+    assert_eq!(fixture.submissions().await, (1, 0, 2));
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert_eq!(record.attempts.len(), 1);
+    assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+    assert!(fixture.address_is_held());
+}
+
+#[tokio::test]
+async fn should_record_only_one_legacy_attempt_for_the_same_split_top_up() {
+    let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+    fixture.signer.refuse_second = true;
+    let error = fixture.top_up().await.unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    let mut record = fixture.wallet.pending_operation();
+    let attempt = |raw: RawStateTransition| Attempt {
+        hash: raw.id(),
+        bytes: raw.transaction,
+        witness: raw.witness,
+        protocol_version: split_version().protocol_version,
+        dispatch: DispatchState::NotYet,
+    };
+    let target = identity([9; 32]);
+    for invalid in [
+        Fixture::expected_form(&identity([8; 32]), false, split_version()).await,
+        Fixture::form_with_input(&target, false, split_version(), 2, AMOUNT).await,
+        Fixture::form_with_input(&target, true, split_version(), 1, AMOUNT + 1).await,
+    ] {
+        assert!(record.record_attempt(attempt(invalid)).is_err());
+    }
+    let legacy = Fixture::expected_form(&target, false, split_version()).await;
+    let mut admitted = record.clone();
+    admitted.note_delivery(DispatchState::Admitted).unwrap();
+    assert!(admitted.record_attempt(attempt(legacy.clone())).is_err());
+    record.record_attempt(attempt(legacy)).unwrap();
+    let third = Fixture::form_with_input(&target, false, split_version(), 1, AMOUNT + 1).await;
+    assert!(record.record_attempt(attempt(third)).is_err());
+    assert_eq!(record.attempts.len(), 2);
+}
+
+#[tokio::test]
+async fn should_not_retry_a_split_top_up_after_a_concurrent_rebroadcast() {
+    let mut fixture = refused_split(TenderdashErrorCode::WitnessesForbidden, false).await;
+    let store = Arc::clone(fixture.wallet.outbox().store());
+    let wallet_id = fixture.wallet.wallet_id();
+    fixture.wallet.outbox().on_stage(move |stage| {
+        if stage == Stage::Dispatched {
+            let record = &store.open_operations(wallet_id).unwrap()[0];
+            store.note_rebroadcast(record.id, now()).unwrap();
+        }
+    });
+    let error = fixture.top_up().await.unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    let record = fixture.wallet.pending_operation();
+    assert_eq!(fixture.submissions().await, (1, 0, 2));
+    let legacy = Fixture::expected_form(&identity([9; 32]), false, split_version()).await;
+    let request = legacy.broadcast_request_for_state_transition().unwrap();
+    assert_eq!(fixture.sdk.mock().request_count(&request).await, 0);
+    assert_eq!(record.attempts.len(), 1);
+    assert_eq!(record.attempts[0].bytes, fixture.broadcast.state_transition);
+    assert_eq!(record.rebroadcasts, 1);
+    assert!(fixture.address_is_held());
+}
+
+#[tokio::test]
+async fn should_not_retry_a_split_top_up_after_ambiguous_or_other_refusals() {
+    for (code, uncertain) in [
+        (TenderdashErrorCode::WitnessesForbidden, true),
+        (TenderdashErrorCode::Timeout, true),
+        (TenderdashErrorCode::TxMalformed, false),
+    ] {
+        let mut fixture = refused_split(code, uncertain).await;
+        let record = fixture.unconfirmed_top_up().await;
+        assert_eq!(fixture.submissions().await, (1, 1, 1));
+        assert_eq!(
+            record.attempts[0].witness.as_ref(),
+            Some(&fixture.broadcast.witness)
+        );
+        assert!(fixture.address_is_held());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn should_wait_for_and_replay_the_exact_split_top_up() {
     let mut fixture = Fixture::in_version(Some(true), AMOUNT, split_version()).await;
@@ -1736,7 +2100,7 @@ async fn should_refuse_a_spend_from_an_address_a_pending_top_up_holds() {
         "{transfer:?}"
     );
     assert_eq!(transfer.payment_delivery(), PaymentDelivery::NotSent);
-    assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+    assert_eq!(signer.calls.load(Ordering::SeqCst), 0);
     wallet
         .platform()
         .ensure_no_pending_spend([&other])
@@ -1910,7 +2274,7 @@ async fn should_reach_the_stages_of_a_send_in_order() {
             (Stage::Dispatched, 1),
         ]
     );
-    assert_eq!(fixture.signer.0.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.signer.calls.load(Ordering::SeqCst), 1);
 }
 
 /// A confirmed top-up reaches the two stages after its send in order: its

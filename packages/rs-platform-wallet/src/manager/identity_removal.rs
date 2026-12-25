@@ -42,6 +42,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 if let Some(info) = wm.get_wallet_info_mut(wallet_id) {
                     info.identity_manager
                         .remove_identity(identity_id, wallet.persister())?;
+                    info.forget_dpns_names_of(identity_id);
                 }
             }
             !holders.is_empty()

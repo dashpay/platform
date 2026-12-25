@@ -8,7 +8,7 @@ use dpp::consensus::ConsensusError;
 use dpp::state_transition::public_key_in_creation::accessors::{
     IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV1Getters,
 };
-use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::state_transition::public_key_in_creation::{IdentityPublicKeyInCreation, TemporaryClassicalKeyBounds};
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 
@@ -28,13 +28,12 @@ pub(super) fn validate_identity_public_keys_limits_v1(
         return Ok(result);
     }
 
-    let max_lifetime_ms = platform_version
-        .system_limits
-        .max_temporary_classical_key_lifetime_ms
+    // The shared bound uses the same saturating addition for every block time.
+    let latest_expiry = TemporaryClassicalKeyBounds::at(platform_version)
+        .latest_expiry(block_info.time_ms)
         .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
             "validate_identity_public_keys_limits 1 needs max_temporary_classical_key_lifetime_ms",
         )))?;
-    let latest_expiry = block_info.time_ms.saturating_add(max_lifetime_ms);
 
     let mut validation_errors: Vec<ConsensusError> = Vec::new();
     for identity_public_key in identity_public_keys_with_witness {

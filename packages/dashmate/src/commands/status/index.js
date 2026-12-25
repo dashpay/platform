@@ -4,12 +4,12 @@ import colors from '../../status/colors.js';
 import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import { MasternodeStateEnum } from '../../status/enums/masternodeState.js';
 import { ServiceStatusEnum } from '../../status/enums/serviceStatus.js';
-import { getAutoUpdateActivation } from '../../update/autoUpdateScheduler.js';
 import printObject from '../../printers/printObject.js';
 import { emergencySwitchStatusRows } from '../../status/emergencySwitches.js';
 
 export function describeAutoUpdate({
-  mode, lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState, recoveryMessage, message,
+  mode, isDefault, inactive, lockIn, chainNextEpoch, version, installedVersion, reason, blocker, approved,
+  lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState, recoveryMessage, message,
 }) {
   const elapsed = Date.now() - Date.parse(lastTickAt);
   const check = Number.isFinite(elapsed)
@@ -19,9 +19,36 @@ export function describeAutoUpdate({
   const shared = packageOutcome && (packageOutcome !== outcome || packageState)
     ? ` · package ${packageOutcome.replaceAll('-', ' ')}${packageState ? ` (${packageState})` : ''}` : '';
   const outside = newerOutsidePolicy ? ` · ${newerOutsidePolicy} is outside this policy` : '';
-  const interrupted = recoveryMessage ? ` · ${recoveryMessage}` : '';
+  const label = `${mode}${isDefault ? ' (default)' : ''}`;
+  if (recoveryMessage) { return `${recoveryMessage} · ${label}`; }
+  if (inactive) { return `${label} · inactive: ${inactive}`; }
   const deferral = message ? ` · ${message}` : '';
-  return `${mode} · ${check}${status}${shared}${outside}${deferral}${interrupted}`;
+  const summary = `${label} · ${check}${status}${shared}${outside}${deferral}`;
+  if (['failed', 'deferred', 'unknown'].includes(outcome) || packageState) { return summary; }
+  const next = chainNextEpoch ?? lockIn?.nextEpoch;
+  const locked = lockIn?.latest < next ? `protocol ${next} is locked in, ` : '';
+  const prefix = `${label} · ${check} · `;
+  if (outcome === 'drive-outdated') {
+    return `${prefix}Dashmate ${installedVersion} is running, but Drive still supports only protocol ${lockIn?.latest}. Check its image`;
+  }
+  if (outcome === 'manual-only') {
+    return `${prefix}Dashmate ${installedVersion} is installed and must be applied by hand. Read its release notes, then run dashmate update --apply`;
+  }
+  if (outcome === 'lock-in-unknown') {
+    return prefix + (reason === 'other-chain'
+      ? 'Drive still runs with an earlier network or chain setting. Restart the node to apply the saved one'
+      : 'Drive did not answer, will ask again at the next check. If the node is down, upgrade it by hand');
+  }
+  if (packageOutcome === 'awaiting-signatures') {
+    return `${prefix}${locked}Dashmate ${version} has ${approved} of 2 signatures. To update now, run dashmate update`;
+  }
+  if (packageOutcome === 'manual-only') {
+    return `${prefix}${locked}Dashmate ${version} must be installed by hand. Read its release notes, then run dashmate update`;
+  }
+  if (locked && blocker && blocker !== lockIn.project) { return `${prefix}${locked}but ${blocker} on this host holds the package back`; }
+  if (packageOutcome === 'soaking') { return `${prefix}${locked}Dashmate ${version} installs after its waiting period`; }
+  if (outcome === 'not-locked-in') { return `${prefix}protocol ${lockIn?.latest}, no newer version is locked in`; }
+  return summary;
 }
 
 export default class StatusCommand extends ConfigBaseCommand {
@@ -50,7 +77,6 @@ export default class StatusCommand extends ConfigBaseCommand {
     dockerCompose,
     getOverviewScope,
     config,
-    homeDir,
   ) {
     const plain = {
       Network: 'n/a',
@@ -146,13 +172,6 @@ export default class StatusCommand extends ConfigBaseCommand {
 
       if (autoUpdate) {
         plain['Auto-update'] = describeAutoUpdate(autoUpdate);
-        if (autoUpdate.mode !== 'off' && autoUpdate.lastTickAt === null) {
-          try {
-            plain['Auto-update'] += ` · ${await getAutoUpdateActivation(homeDir)}`;
-          } catch (error) {
-            plain['Auto-update'] += ` · ${error.message}`;
-          }
-        }
       }
       return printObject(plain, flags.format);
     }

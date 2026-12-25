@@ -22,9 +22,10 @@
 //
 // The Shielded Balance pass differs from the others: it spends a FIXED
 // protocol denomination (not a free-form amount) from the bound
-// shielded (Orchard) pool, takes tens of seconds for the Halo 2 proof,
-// and so routes through the RegistrationCoordinator-hosted controller
-// (survives sheet dismissal, visible under Pending Registrations).
+// shielded (Orchard) pool and takes tens of seconds for the Halo 2 proof.
+//
+// Every path runs in a controller the RegistrationCoordinator hosts, so it
+// survives sheet dismissal and shows under Pending Registrations.
 
 import SwiftUI
 import SwiftDashSDK
@@ -273,35 +274,26 @@ struct CreateIdentityView: View {
 
     // MARK: - Submit state
 
-    /// True while the FFI `registerIdentityFromAccountAddresses` call is in
-    /// flight. Used to swap the submit button for a progress
+    /// True while the keys are derived and while the registration this form
+    /// started is in flight. Used to swap the submit button for a progress
     /// indicator and block input.
     @State private var isCreating: Bool = false
 
     /// User-facing error surfaced via the `.alert` modifier.
     @State private var submitError: SubmitError? = nil
 
-    /// The last Platform-payment registration's failure. While it holds its
-    /// slot (the identity may exist, or no class) no registration starts
-    /// from this form (`PaymentFailure.permitsFreshPayment`). It clears on a
-    /// success, a later `.notSent` failure or the user's confirmed release.
-    @State private var platformPaymentFailure: PaymentFailure? = nil
+    /// Why the last submission started nothing: an earlier registration holds
+    /// its identity slot (`RegistrationCoordinator.holdAgainst`). It keeps
+    /// Create Identity off until its release or another selection.
+    @State private var registrationHold: RegistrationHold? = nil
 
     /// The selected wallet's P2PQKH address records as Rust last held them,
     /// for the Platform Payment accounts' balances.
     @State private var postQuantumRecords: [ManagedPlatformAddressWallet.P2pqkhAddressRecord] = []
 
-    /// Success payload, set as soon as the registration succeeds: the form
-    /// gives way to the success section, so it cannot be submitted again.
-    @State private var createdIdentityId: Data? = nil
-
-    /// The identity index the created identity registered at, the slot the
-    /// wallet picked for it, shown in the success section.
-    @State private var createdIdentityIndex: UInt32? = nil
-
-    /// Active registration controller for the Core-funded path.
-    /// Stored only so `submitCoreFunded` has a local reference
-    /// after spawning it; the canonical lifetime owner is
+    /// The registration this form started, whatever funds it. Stored
+    /// only so the form can show its progress; the canonical lifetime
+    /// owner is
     /// `walletManager.registrationCoordinator`, which keeps the
     /// controller available to the "Pending Registrations" row
     /// on the Identities tab after this sheet dismisses.
@@ -358,8 +350,6 @@ struct CreateIdentityView: View {
                     identitySlotSection(controller.identityIndex)
                     RegistrationProgressSection(controller: controller)
                     terminalSection(for: controller)
-                } else if let createdIdentityId {
-                    createdSection(createdIdentityId, identityIndex: createdIdentityIndex)
                 } else if let lock = preselectedAssetLock {
                     // Path B (Resumable Registrations → Resume):
                     // wallet + lock + slot are all pinned by the
@@ -369,7 +359,7 @@ struct CreateIdentityView: View {
                     // user already chose the lock on the Identities
                     // tab; re-prompting would be noise.
                     resumeSummarySection(for: lock)
-                    platformPaymentHoldSection
+                    registrationHoldSection
                     if canSubmit {
                         submitSection
                     }
@@ -378,7 +368,7 @@ struct CreateIdentityView: View {
                     fundingSection
                     amountSection
                     dashpayKeysSection
-                    platformPaymentHoldSection
+                    registrationHoldSection
                     if canSubmit {
                         submitSection
                     }
@@ -409,6 +399,7 @@ struct CreateIdentityView: View {
                 await loadClassicalDashPayKeys(for: classicalDashPayKeysRequest)
             }
             .task(id: selectedWalletId) { loadPostQuantumRecords() }
+            .onChange(of: selectedAssetLockId) { registrationHold = nil }
             .onReceive(walletManager.$lastPlatformAddressSyncEvent) { event in
                 // A sync may have brought credits to a post-quantum address.
                 guard let walletId = selectedWalletId,
@@ -610,6 +601,7 @@ struct CreateIdentityView: View {
             }
             .accessibleFormPicker("createIdentity.sourceWalletPicker")
             .onChange(of: walletSelection) { _, _ in
+                registrationHold = nil
                 // Reset downstream selection whenever the wallet
                 // changes so a stale account / proof / denomination
                 // can't leak through.
@@ -737,6 +729,7 @@ struct CreateIdentityView: View {
             }
             .accessibleFormPicker("createIdentity.fundingSourcePicker")
             .onChange(of: fundingSelection) { _, newValue in
+                registrationHold = nil
                 // A Platform Payment account's amount starts empty. A Core
                 // account's amount comes from Rust's minimum, filled in
                 // once it is known. The shielded path uses a fixed
@@ -1017,23 +1010,6 @@ struct CreateIdentityView: View {
         }
     }
 
-    /// A completed registration with no controller (Platform payment).
-    private func createdSection(_ identityId: Data, identityIndex: UInt32?) -> some View {
-        Section {
-            Label("Identity created", systemImage: "checkmark.seal.fill")
-                .foregroundColor(.green)
-                .font(.headline)
-            Text(identityId.toBase58String())
-                .font(.system(.caption, design: .monospaced))
-                .foregroundColor(.secondary)
-                .textSelection(.enabled)
-            if let identityIndex {
-                identitySlotRow(identityIndex)
-            }
-            Button("Done") { dismiss() }
-        }
-    }
-
     /// The slot a registration in progress registers at: the one the wallet
     /// picked for a new identity, or a resumed lock's own.
     private func identitySlotSection(_ identityIndex: UInt32) -> some View {
@@ -1048,19 +1024,25 @@ struct CreateIdentityView: View {
             .accessibilityIdentifier("createIdentity.identitySlot")
     }
 
-    /// A held Platform-payment failure: what it says, and the confirmed
-    /// release when it has no lock to resume.
+    /// An earlier registration that holds the slot this submission asked
+    /// for: why nothing started, and its confirmed release when it has no
+    /// lock to resume.
     @ViewBuilder
-    private var platformPaymentHoldSection: some View {
-        if let failure = platformPaymentFailure, failure.holdsSlot {
+    private var registrationHoldSection: some View {
+        if let hold = registrationHold, let walletId = selectedWalletId {
             Section("Registration on hold") {
-                Text(failure.title)
+                Text(hold.failure.title)
                     .font(.headline)
-                Text(failure.message)
+                Text(hold.message)
                     .font(.caption)
                     .foregroundColor(.secondary)
-                ReleasePaymentHoldButton(failure: failure) {
-                    platformPaymentFailure = nil
+                    .accessibilityIdentifier("createIdentity.hold")
+                ReleasePaymentHoldButton(failure: hold.failure) {
+                    walletManager.registrationCoordinator.release(
+                        walletId: walletId,
+                        identityIndex: hold.identityIndex
+                    )
+                    registrationHold = nil
                 }
             }
         }
@@ -1091,7 +1073,7 @@ struct CreateIdentityView: View {
             .buttonStyle(.borderedProminent)
             .disabled(
                 !canSubmit || isCreating
-                    || !PaymentFailure.permitsFreshPayment(after: platformPaymentFailure)
+                    || registrationHold != nil
             )
         }
     }
@@ -1180,13 +1162,7 @@ struct CreateIdentityView: View {
     /// The walletless raw-proof branch stays disabled via `canSubmit`
     /// until its FFI entry point lands.
     private func submit() {
-        // A held Platform-payment failure refuses every new registration
-        // from this form, checked before any key is persisted.
-        if let failure = platformPaymentFailure,
-           !PaymentFailure.permitsFreshPayment(after: failure) {
-            submitError = .init(title: failure.title, message: failure.message)
-            return
-        }
+        Keyboard.close()
         // A rebuild counts every in-flight registration, whatever funds it,
         // before it stops SPV, so none may start once the rebuild has
         // reserved its slot. Checked before any key is persisted.
@@ -1336,12 +1312,23 @@ struct CreateIdentityView: View {
             // starts.
             isCreating = false
 
+            // An attempt may have failed on this slot while the keys were
+            // derived. A slot provisioned here is not given back, so the
+            // next Create takes another one.
+            registrationHold = walletManager.registrationCoordinator.holdAgainst(
+                walletId: walletId,
+                identityIndex: identityIndex,
+                resuming: plan.resuming
+            )
+            guard registrationHold == nil else { return }
+
             // Dispatch by funding source.
             switch plan {
             case .platformPayment(let accountIndex, let amountCredits):
                 submitPlatformPayment(
                     accountIndex: accountIndex,
                     amountCredits: amountCredits,
+                    walletId: walletId,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
                     signer: signer,
@@ -1421,11 +1408,19 @@ struct CreateIdentityView: View {
                 )
                 return nil
             }
-            return .resumed(
+            let plan = SubmissionPlan.resumed(
                 identityIndex: UInt32(bitPattern: lock.identityIndexRaw),
                 txid: outPoint.0,
                 vout: outPoint.1
             )
+            // The lock fixes the slot, so one an earlier registration holds
+            // is refused here, before any key is derived.
+            registrationHold = walletManager.registrationCoordinator.holdAgainst(
+                walletId: walletId,
+                identityIndex: UInt32(bitPattern: lock.identityIndexRaw),
+                resuming: plan.resuming
+            )
+            return registrationHold == nil ? plan : nil
         }
         if fundingSelection == .shieldedBalance {
             guard let denomination = selectedDenomination else {
@@ -1533,11 +1528,7 @@ struct CreateIdentityView: View {
         )
 
         self.activeController = controller
-        observeController(
-            controller,
-            identityIndex: identityIndex,
-            network: network
-        )
+        observeController(controller, network: network)
     }
 
     /// Shielded-pool funded registration (Type-20
@@ -1605,11 +1596,7 @@ struct CreateIdentityView: View {
         )
 
         self.activeController = controller
-        observeController(
-            controller,
-            identityIndex: identityIndex,
-            network: network
-        )
+        observeController(controller, network: network)
     }
 
     /// Platform-Payment funded registration. The wallet selects the
@@ -1617,9 +1604,14 @@ struct CreateIdentityView: View {
     /// give the new identity the amount and keep the registration fee on the address that pays it.
     /// `amountCredits` is the positive amount `submissionPlan` read before
     /// anything was awaited.
+    ///
+    /// Hosted by the coordinator like the other sources, so the call outlives
+    /// this sheet, and one whose outcome is unknown stays under Pending
+    /// Registrations until the user releases it.
     private func submitPlatformPayment(
         accountIndex: UInt32,
-        amountCredits targetCredits: UInt64,
+        amountCredits: UInt64,
+        walletId: Data,
         identityIndex: UInt32,
         identityPubkeys: [ManagedPlatformWallet.IdentityPubkey],
         signer: KeychainSigner,
@@ -1628,45 +1620,27 @@ struct CreateIdentityView: View {
     ) {
         isCreating = true
 
-        Task {
-            do {
+        let coordinator = walletManager.registrationCoordinator
+        let controller = coordinator.startRegistration(
+            walletId: walletId,
+            identityIndex: identityIndex,
+            fundingKind: .platformAddresses,
+            body: {
                 // Rust selects the inputs among the account's P2PKH and
                 // P2PQKH addresses.
-                let created = try await managedWallet.registerIdentityFromAccountAddresses(
+                try await managedWallet.registerIdentityFromAccountAddresses(
                     accountIndex: accountIndex,
-                    amountCredits: targetCredits,
+                    amountCredits: amountCredits,
                     identityIndex: identityIndex,
                     identityPubkeys: identityPubkeys,
                     identitySigner: signer,
                     addressSigner: signer
-                )
-
-                await MainActor.run {
-                    self.platformPaymentFailure = nil
-                    recordCreatedIdentity(
-                        identityId: created.identityId,
-                        identityIndex: identityIndex,
-                        network: network
-                    )
-                    self.isCreating = false
-                }
-            } catch {
-                // A failed registration reads by Rust's payment class and
-                // is kept, so a holding one refuses the next submit; an
-                // error that is not an SDK error shows as its own message
-                // and keeps any hold.
-                let failure = PaymentFailure.ofPayment(error)
-                await MainActor.run {
-                    self.platformPaymentFailure = PaymentFailure.keptAfter(
-                        self.platformPaymentFailure,
-                        error: error
-                    )
-                    self.submitError = failure.map { SubmitError(title: $0.title, message: $0.message) }
-                        ?? SubmitError(message: error.localizedDescription)
-                    self.isCreating = false
-                }
+                ).identityId
             }
-        }
+        )
+
+        self.activeController = controller
+        observeController(controller, network: network)
     }
 
     /// Core BIP44-standard funded registration. Rust builds an
@@ -1739,32 +1713,23 @@ struct CreateIdentityView: View {
         // coordinator independently of this view's lifetime, so
         // the same flow remains reachable from
         // `RegistrationProgressView` after dismissal.
-        observeController(
-            controller,
-            identityIndex: identityIndex,
-            network: network
-        )
+        observeController(controller, network: network)
     }
 
     /// Bridge a controller's phase transitions to this view's
-    /// `createdIdentityId` / `submitError` / `isCreating` state.
+    /// `submitError` / `isCreating` state.
     /// The observer task auto-cancels when this view deallocates
     /// (Swift task lifecycle on the captured `self`), but the
     /// controller itself outlives the view.
     private func observeController(
         _ controller: IdentityRegistrationController,
-        identityIndex: UInt32,
         network: Network
     ) {
         Task {
             for await phase in phaseStream(controller: controller) {
                 switch phase {
                 case .completed(let identityId):
-                    recordCreatedIdentity(
-                        identityId: identityId,
-                        identityIndex: identityIndex,
-                        network: network
-                    )
+                    recordCreatedIdentity(identityId: identityId, network: network)
                     self.isCreating = false
                     // Do NOT clear `activeController` here — the
                     // pushed `RegistrationProgressView` destination
@@ -1891,15 +1856,12 @@ struct CreateIdentityView: View {
     }
 
     /// Records a registration that succeeded. A local save that fails is
-    /// reported as that, never as a failed registration, and the form stays
-    /// closed (`createdIdentityId`): the payment went through.
+    /// reported as that, never as a failed registration: the payment went
+    /// through.
     private func recordCreatedIdentity(
         identityId: Data,
-        identityIndex: UInt32,
         network: Network
     ) {
-        createdIdentityId = identityId
-        createdIdentityIndex = identityIndex
         do {
             try persistCreatedIdentity(identityId: identityId, network: network)
             try modelContext.save()
@@ -2435,6 +2397,12 @@ private enum SubmissionPlan {
     /// The shielded pool spends this denomination, with the REQUIRED
     /// Type-20 creation-failure fallback address.
     case shieldedPool(denomination: UInt64, fallbackAddressBytes: Data)
+
+    /// The lock this submission resumes, `nil` for a fresh registration.
+    var resuming: AssetLockBuiltOutPoint? {
+        guard case .resumed(_, let txid, let vout) = self else { return nil }
+        return .resuming(txid: txid, vout: vout)
+    }
 }
 
 /// What the Core-funded amount's minimum is asked for: the wallet whose

@@ -29,6 +29,7 @@ mod fetch;
 pub mod fetch_current_no_parameters;
 mod fetch_many;
 mod fetch_unproved;
+pub mod filtered_identity_keys;
 pub mod group_actions;
 pub mod identities_contract_keys_query;
 pub mod identity_keys;

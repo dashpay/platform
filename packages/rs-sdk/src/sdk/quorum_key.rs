@@ -40,8 +40,10 @@ pub(crate) enum KeyFetchFailure {
 ///
 /// What the provider's source said decides the result:
 /// * the key: the result of the next verification;
-/// * the quorum is absent: the original, retryable error, so the node that named the
-///   quorum is banned and the request moves on;
+/// * the quorum is absent: the original, retryable error, so the request moves on. The
+///   node that named the quorum is banned while it alone names it; once another node names
+///   the same quorum, the source is behind the network and neither is banned
+///   ([`crate::sync::ban_unless_quorum_is_shared`]);
 /// * no answer: [`ContextProviderError::QuorumSourceUnavailable`]. It is not retryable,
 ///   so the node is not banned for the source's failure; [`crate::sync::retry`] only
 ///   steps over it briefly to ask another one;
@@ -262,6 +264,7 @@ mod tests {
     use crate::platform::transition::put_settings::PutSettings;
     use crate::platform::ContextProvider;
     use crate::sdk::SdkInstance;
+    use crate::sync::retry;
     use crate::{Error, Sdk, SdkBuilder};
     use dapi_grpc::platform::v0::get_epochs_info_response::{
         get_epochs_info_response_v0::Result as EpochsResult, Version as EpochsVersion,
@@ -296,8 +299,8 @@ mod tests {
     use drive_proof_verifier::block_proof::fixtures as block_fixtures;
     use rs_dapi_client::mock::MockDapiClient;
     use rs_dapi_client::{
-        Address, AddressBanInfo, AddressList, CanRetry, DumpData, ExecutionResponse,
-        RequestSettings,
+        Address, AddressBanInfo, AddressList, CanRetry, DumpData, ExecutionError,
+        ExecutionResponse, RequestSettings,
     };
     use rs_sdk_trusted_context_provider::TrustedHttpContextProvider;
     use std::io::{BufRead, BufReader, Write};
@@ -1404,6 +1407,82 @@ mod tests {
             ["/previous", "/quorums"],
             "the node is held to account only after the trusted service was asked"
         );
+    }
+
+    /// The whole path as a mobile or browser SDK takes it. Platform has moved to a quorum
+    /// the trusted service does not list yet, so the proof of every node names a quorum
+    /// the service, asked afresh for each answer, does not know. The first node is held
+    /// to account as before. The second names the same quorum: the service is behind,
+    /// neither node stays banned, and the request ends as a failure of the quorum source.
+    #[tokio::test]
+    async fn should_not_ban_two_nodes_that_name_a_quorum_the_trusted_service_lacks() {
+        let listed = "99".repeat(32);
+        let lists = || {
+            [
+                (
+                    "/quorums",
+                    200,
+                    current_list(&listed, &signing_quorum_key()),
+                ),
+                ("/previous", 200, empty_previous_list()),
+            ]
+        };
+        let (base_url, service) = quorum_service(lists().into_iter().chain(lists()).collect());
+        let provider = Counting::new(trusted_provider(base_url));
+        let sdk = network_sdk(Arc::clone(&provider));
+        let (request, response) = recorded_epoch_fetch();
+        let nodes: Vec<Address> = ["http://127.0.0.1:3001", "http://127.0.0.1:3002"]
+            .into_iter()
+            .map(|uri| uri.parse().expect("address"))
+            .collect();
+        let mut addresses = AddressList::new();
+        for node in &nodes {
+            addresses.add(node.clone());
+        }
+        let attempts = AtomicUsize::new(0);
+        let settings = RequestSettings {
+            retries: Some(1),
+            ..Default::default()
+        };
+
+        let error = retry(&addresses, settings, |_| {
+            let address = nodes[attempts.fetch_add(1, Ordering::SeqCst)].clone();
+            let (sdk, response) = (&sdk, response.clone());
+            async move {
+                match verify(sdk, request, response).await {
+                    Ok(inner) => Ok(ExecutionResponse {
+                        inner,
+                        address,
+                        retries: 0,
+                    }),
+                    Err(inner) => Err(ExecutionError {
+                        possibly_accepted: false,
+                        inner,
+                        retries: 0,
+                        address: Some(address),
+                    }),
+                }
+            }
+        })
+        .await
+        .expect_err("no key, so no answer verifies");
+
+        assert!(
+            matches!(
+                &error.inner,
+                Error::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(reason))
+                    if reason.contains(SIGNING_QUORUM_HASH)
+            ),
+            "got {:?}",
+            error.inner
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(provider.fetches.load(Ordering::SeqCst), 2);
+        for node in &nodes {
+            assert!(!addresses.is_banned(node), "{node} is not banned");
+        }
+        assert_eq!(addresses.get_live_addresses().len(), 2);
+        assert_eq!(service.join().expect("quorum service").len(), 4);
     }
 
     /// When the trusted service cannot answer, the client cannot tell

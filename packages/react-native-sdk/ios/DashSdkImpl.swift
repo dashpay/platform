@@ -49,8 +49,10 @@ public final class DashSdkImpl: NSObject, Sendable {
             let given = try DashSdkArguments.object(options, "options")
             // Android only; checked for its type, not used on iOS.
             _ = try given.optionalString("androidKeySecurityPolicy")
+            let network = try DashSdkMarshal.network(try given.string("network"), "options.network")
             return (
-                network: try DashSdkMarshal.network(try given.string("network"), "options.network"),
+                network: network,
+                devnet: try DashSdkMarshal.devnet(given, network: network),
                 provider: try DashSdkMarshal.contextProvider(
                     try given.optionalString("contextProvider"), "options.contextProvider"),
                 storePath: try given.optionalString("iosStorePath"),
@@ -58,7 +60,8 @@ public final class DashSdkImpl: NSObject, Sendable {
         }) else { return }
         run(resolve, reject) { registry in
             try await registry.open(
-                network: input.network, contextProvider: input.provider, storePath: input.storePath,
+                network: input.network, devnet: input.devnet,
+                contextProvider: input.provider, storePath: input.storePath,
                 storesPostQuantumAddresses: input.storesPostQuantumAddresses)
         }
     }
@@ -595,7 +598,7 @@ public final class DashSdkImpl: NSObject, Sendable {
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
-            try await entry.manager.shieldedShield(
+            try await entry.manager.shieldedShieldWithP2pqkh(
                 walletId: input.wallet,
                 shieldedAccount: input.shieldedAccount,
                 paymentAccount: input.paymentAccount,

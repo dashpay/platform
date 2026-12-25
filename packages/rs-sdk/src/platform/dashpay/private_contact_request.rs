@@ -42,6 +42,7 @@ use dpp::data_contract::document_type::{
     decode_private_document_payload, encode_private_document_payload, DocumentTypeRef,
 };
 use dpp::data_contract::DataContract;
+use dpp::data_contracts::SystemDataContract;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
@@ -574,6 +575,23 @@ fn disabled_problem(key: &IdentityPublicKey, role: &str, at_ms: Option<u64>) -> 
 /// same keys, and DashPay asks for those keys to be bound to `contactRequest`.
 const PRIVATE_CONTACT_REQUEST_ENCRYPTION_KEY_DOCUMENT_TYPES: [&str; 2] =
     ["contactRequest", PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME];
+
+/// Whether the contract bounds of `key` let a contact request be encrypted with it or to it: an
+/// unbound key, or one bound to DashPay as a whole or to its contact requests
+/// (`contactRequest`, `privateContactRequest`). The one rule for which ENCRYPTION and DECRYPTION
+/// keys a request may use: a private request is sealed and read by it, and a wallet that chooses
+/// the keys of a request asks it, so that it never chooses one the seal refuses. A key bound to a
+/// contract group is refused, as a client does not read the group's members. It says nothing
+/// about the key's type, purpose or disabled state.
+pub fn contact_request_key_bounds_are_valid(key: &IdentityPublicKey) -> bool {
+    bounds_problem(
+        key,
+        "contact request",
+        SystemDataContract::Dashpay.id(),
+        &PRIVATE_CONTACT_REQUEST_ENCRYPTION_KEY_DOCUMENT_TYPES,
+    )
+    .is_none()
+}
 
 /// Why the `role` key `key` may not be used for a private contact request of the DashPay
 /// contract `dashpay_id`, if its contract bounds keep it from one: a bound key is used only for

@@ -75,12 +75,22 @@ export interface DashSdkSubscription {
  * reload, the call waits for the shutdown to end, which has no upper bound
  * (see {@link closeManager}).
  *
- * iOS: `SDK(network:contextProvider:)`, the SwiftData container
+ * A devnet is opened with `network: 'devnet'` and its name:
+ *
+ * ```ts
+ * await openManager({ network: 'devnet', devnet: { name: 'mezcal' } });
+ * ```
+ *
+ * All devnets are one network here, so only one of them is open at a time.
+ *
+ * iOS: `SDK(network:contextProvider:)`, on a devnet with the `quorumURL` of
+ * `SDK.devnetQuorumBaseURL(name:)` or the one given, the SwiftData container
  * (`DashModelContainer.create(url:)` or `create()`), then
  * `PlatformWalletManager()` and `configure(sdk:modelContainer:)`, or
  * `configure(sdk:modelContainer:storesP2pqkhAddresses:)` when
  * `storesPostQuantumAddresses` is given.
- * Android: `Sdk.create(config, contextProvider)`, `DashDatabase.create(context)`,
+ * Android: `Sdk.create(config, contextProvider)`, on a devnet with the
+ * `quorumUrl` of `Sdk.devnetQuorumBaseUrl(name)` or the one given, `DashDatabase.create(context)`,
  * `WalletStorage(context, policy)`, then `PlatformWalletManager(...)`, with
  * `storesP2pqkhAddresses` when `storesPostQuantumAddresses` is given.
  */
@@ -528,9 +538,17 @@ export function shieldedTransfer(managerId: ManagerId, args: ShieldedTransferArg
 
 /**
  * Moves credits from the wallet's Platform addresses of `paymentAccount`
- * into the shielded account `shieldedAccount`.
- * iOS: `shieldedShield(walletId:shieldedAccount:paymentAccount:amount:addressSigner:)`.
- * Android: `shieldedShield(walletId, amount, shieldedAccount, paymentAccount)`.
+ * into the shielded account `shieldedAccount`. Rust chooses the inputs among
+ * the account's P2PKH and post-quantum addresses from the balances the last
+ * Platform address sync left, so run `syncPlatformAddressNow` before it, and
+ * again after it to see the new balances. The wallet has post-quantum
+ * addresses only on a manager opened with `storesPostQuantumAddresses: true`;
+ * on any other, credits received at one are not found. It reads the wallet's
+ * mnemonic when a post-quantum address may pay: without it (a `hostHeld`
+ * wallet before {@link unlockWalletWithMnemonic}) the call rejects with
+ * `domain` `wallet`, `code` 6, and nothing is sent.
+ * iOS: `shieldedShieldWithP2pqkh(walletId:shieldedAccount:paymentAccount:amount:addressSigner:)`.
+ * Android: `shieldedShieldWithP2pqkh(walletId, amount, shieldedAccount, paymentAccount)`.
  */
 export function shieldFromPlatformAddress(managerId: ManagerId, args: ShieldFromPlatformAddressArgs): Promise<void> {
   return call(() => NativeDashSdk.shieldFromPlatformAddress(managerId, args));

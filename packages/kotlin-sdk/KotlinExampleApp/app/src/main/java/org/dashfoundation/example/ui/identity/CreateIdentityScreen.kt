@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
@@ -45,8 +46,15 @@ import org.dashfoundation.example.services.assetlock.IdentityAssetLockRecovery
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
-import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.credits.PostQuantumPart
+import org.dashfoundation.example.ui.credits.rememberPlatformAccountFunds
 import org.dashfoundation.example.ui.wallet.toHexString
+import org.dashfoundation.example.util.OwnFundingRecipient
+import org.dashfoundation.example.util.PaymentFailure
+import org.dashfoundation.example.ui.wallet.formatCreditsExact
+import org.dashfoundation.example.util.PlatformAccountFunds
+import org.dashfoundation.example.util.ShieldedCreationFallback
 import org.dashfoundation.example.util.formatDuffs
 
 /**
@@ -185,6 +193,11 @@ fun CreateIdentityScreen(navController: NavHostController) {
         selectedRecoveryLock = recoveryLocks.firstOrNull()
     }
 
+    // The slot the wallet picked for a fresh registration that an earlier one
+    // holds: shown on hold until its release or another selection.
+    var refusedSlot by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(selectedWallet, fundingSource) { refusedSlot = null }
+
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     Scaffold(
@@ -226,7 +239,10 @@ fun CreateIdentityScreen(navController: NavHostController) {
                 }
             }
 
+            val platformFunds = rememberPlatformAccountFunds(selectedWallet?.walletId)
+                .firstOrNull { it.accountIndex == PLATFORM_FUNDING_ACCOUNT }
             FundingSection(
+                platformFunds = platformFunds,
                 source = fundingSource,
                 onSourceChange = { newSource ->
                     fundingSource = newSource
@@ -259,10 +275,15 @@ fun CreateIdentityScreen(navController: NavHostController) {
                     ?.registrationIndex,
             )
 
-            SubmitButton(
-                text = "Create Identity",
-                isLoading = isSubmitting,
-                enabled = selectedWallet != null &&
+            val resumeLock = selectedRecoveryLock
+                ?.takeIf { fundingSource == CreateIdentityFundingSource.AssetLockResume }
+            CreateIdentitySubmitArea(
+                coordinator = coordinator,
+                walletId = selectedWallet?.walletId,
+                identityIndex = resumeLock?.registrationIndex ?: refusedSlot,
+                resuming = resumeLock?.let { PaymentFailure.outPoint(it.outpointTxid, it.outpointVout) },
+                isSubmitting = isSubmitting,
+                canSubmit = selectedWallet != null &&
                     isCreateIdentityFundingAmountValid(
                         fundingSource,
                         amountText.toLongOrNull(),
@@ -270,20 +291,19 @@ fun CreateIdentityScreen(navController: NavHostController) {
                     ) &&
                     (fundingSource != CreateIdentityFundingSource.AssetLockResume ||
                         selectedRecoveryLock != null),
-                modifier = Modifier.fillMaxWidth().testTag("createIdentity.submit"),
             ) {
-                val wallet = selectedWallet ?: return@SubmitButton
+                val wallet = selectedWallet ?: return@CreateIdentitySubmitArea
                 val submission = createIdentitySubmissionSnapshot(
                     fundingSource = fundingSource,
                     amountText = amountText,
                     selectedRecoveryLock = selectedRecoveryLock,
-                ) ?: return@SubmitButton
+                ) ?: return@CreateIdentitySubmitArea
                 val amount = submission.amount
                 if (!isCreateIdentityFundingAmountValid(submission.fundingSource, amount)) {
                     error = "Funding amount must be positive."
-                    return@SubmitButton
+                    return@CreateIdentitySubmitArea
                 }
-                val mgr = manager ?: return@SubmitButton
+                val mgr = manager ?: return@CreateIdentitySubmitArea
                 isSubmitting = true
                 scope.launch {
                     try {
@@ -295,15 +315,20 @@ fun CreateIdentityScreen(navController: NavHostController) {
                         val shieldedFallbackAddress = if (
                             submission.fundingSource == CreateIdentityFundingSource.ShieldedBalance
                         ) {
-                            val fallbackInput = wallet.addressesWithBalances().firstOrNull()
-                            if (fallbackInput == null) {
-                                error = "This wallet has no Platform-payment address for " +
-                                    "the required Type-20 creation-failure fallback. Fund " +
-                                    "a Platform address first (Wallet → Platform Balance → " +
-                                    "Top Up from Core)."
-                                return@launch
+                            // Rust names the address type the network credits:
+                            // a post-quantum one from protocol version 16,
+                            // where a P2PKH fallback is refused.
+                            val fallback = ShieldedCreationFallback.of(
+                                OwnFundingRecipient.ask(wallet),
+                                container.database.platformAddressDao().observeByWallet(wallet.walletId).first(),
+                            )
+                            when (fallback) {
+                                is ShieldedCreationFallback.Use -> fallback.destination.storageBytes
+                                is ShieldedCreationFallback.Refuse -> {
+                                    error = fallback.reason
+                                    return@launch
+                                }
                             }
-                            byteArrayOf(fallbackInput.addressType.toByte()) + fallbackInput.hash
                         } else {
                             null
                         }
@@ -357,6 +382,19 @@ fun CreateIdentityScreen(navController: NavHostController) {
                         }
                         val identityIndex = keySet.identityIndex
                         val keys = keySet.rows
+                        // The form is off while the lock's slot is on hold, but an
+                        // attempt may have failed on the slot while the keys were
+                        // derived. Starting would only show that old failure again.
+                        // A slot provisioned here is not given back, so the next
+                        // create takes another one.
+                        val resuming = resumedLock?.let {
+                            PaymentFailure.outPoint(it.outpointTxid, it.outpointVout)
+                        }
+                        coordinator.holdAgainst(wallet.walletId, identityIndex, resuming)?.let { hold ->
+                            if (resumedLock == null) refusedSlot = identityIndex
+                            error = hold.message
+                            return@launch
+                        }
                         // Step 2: hand the single registration FFI entry point to
                         // the coordinator as the body — no orchestration here. The
                         // funding source picks which registration FFI runs (ID-01
@@ -396,12 +434,13 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                     fundingKind =
                                         IdentityRegistrationController.FundingKind.PlatformAddresses,
                                     body = {
-                                        mgr.identityRegistration.registerFromAddressesAuto(
+                                        // From P2PKH and post-quantum
+                                        // addresses alike; Rust picks.
+                                        mgr.identityRegistration.registerFromAccountAddresses(
                                             walletHandle = wallet.handle,
                                             identityIndex = identityIndex,
                                             keys = keys,
-                                            signerHandle = mgr.signerHandle,
-                                            accountIndex = 0,
+                                            accountIndex = PLATFORM_FUNDING_ACCOUNT,
                                             amountCredits = amountCredits,
                                         )
                                     },
@@ -411,10 +450,8 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                 // Type-20: spend a fixed-denomination note from
                                 // the bound shielded pool. `amount` holds the
                                 // chosen denomination (credits) from the picker.
-                                // The 21-byte fallback failure address is REQUIRED
-                                // — build it from the wallet's first Platform-
-                                // payment address (1 variant tag + 20-byte hash),
-                                // the same (addressType, hash) pairing ID-08 feeds.
+                                // The fallback failure address is REQUIRED; it was
+                                // resolved above, before any key was derived.
                                 val fallbackAddress = shieldedFallbackAddress
                                     ?: error("Shielded fallback address was not prepared")
                                 coordinator.startRegistration(
@@ -450,10 +487,7 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                     fundingKind = IdentityRegistrationController.FundingKind.AssetLock,
                                     // Names the lock this body resumes, so a slot whose
                                     // failure holds that lock may restart through it.
-                                    resuming = org.dashfoundation.example.util.PaymentFailure.outPoint(
-                                        lock.outpointTxid,
-                                        lock.outpointVout,
-                                    ),
+                                    resuming = resuming,
                                     body = {
                                         IdentityAssetLockRecovery.submitRegistrationResume(lock) {
                                             mgr.identityRegistration.resumeWithExistingAssetLock(
@@ -487,10 +521,14 @@ fun CreateIdentityScreen(navController: NavHostController) {
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
 
+/** The Platform payment account that funds a new identity. */
+private const val PLATFORM_FUNDING_ACCOUNT = 0
+
 /**
  * The funding sources `CreateIdentityView` offers. [CoreBalance] (ID-01,
  * `platform_wallet_register_identity_with_funding_signer`) and
- * [PlatformAddress] (ID-08, `platform_wallet_register_identity_with_signer_auto`)
+ * [PlatformAddress] (ID-08,
+ * `platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver`)
  * both execute; [AssetLockResume] reuses the selected Rust-tracked outpoint
  * through `platform_wallet_resume_identity_with_existing_asset_lock_signer`.
  *
@@ -715,6 +753,7 @@ private fun shieldedIdentityDenominations(protocolVersion: Int?): List<Pair<Long
  */
 @Composable
 private fun FundingSection(
+    platformFunds: PlatformAccountFunds?,
     source: CreateIdentityFundingSource,
     onSourceChange: (CreateIdentityFundingSource) -> Unit,
     amountText: String,
@@ -802,6 +841,14 @@ private fun FundingSection(
                 ),
                 modifier = Modifier.fillMaxWidth().testTag("createIdentity.amount"),
             )
+            if (source == CreateIdentityFundingSource.PlatformAddress) {
+                LabeledContent(
+                    "Available on account $PLATFORM_FUNDING_ACCOUNT",
+                    formatCreditsExact(platformFunds?.total ?: 0L),
+                    modifier = Modifier.testTag("createIdentity.platformAvailable"),
+                )
+                PostQuantumPart(platformFunds, "createIdentity")
+            }
             if (source == CreateIdentityFundingSource.CoreBalance) {
                 when (coreFundingMinimum) {
                     null -> Unit

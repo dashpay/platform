@@ -1,7 +1,9 @@
 package org.dashfoundation.example.testing
 
+import org.dashfoundation.dashsdk.errors.ConsensusErrorKind
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.errors.PlatformConsensusError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 
 /**
@@ -13,17 +15,38 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 internal fun nativeWalletError(
     code: Int,
     message: String,
-    delivery: PaymentDelivery,
+    delivery: PaymentDelivery?,
     retryable: Boolean = false,
+    consensusError: PlatformConsensusError? = null,
+    platformRefusal: Boolean = false,
 ): DashSdkError = DashSdkError.fromNative(
     DashSDKException(
         code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code,
         message = message,
-        consensusError = null,
+        consensusError = consensusError,
         paymentDelivery = delivery,
         retryable = retryable,
+        platformRefusal = platformRefusal,
     ),
 )
+
+/**
+ * A refusal that carries Platform's consensus [code], under the class Rust gave it, and Rust's
+ * Platform refusal marker when [platformRefusal] (Rust sets it only beside MAYBE_SENT).
+ */
+internal fun consensusRefusal(
+    message: String,
+    code: Int,
+    delivery: PaymentDelivery?,
+    platformRefusal: Boolean = false,
+): DashSdkError =
+    nativeWalletError(
+        99,
+        message,
+        delivery,
+        consensusError = PlatformConsensusError(code, ConsensusErrorKind.BASIC),
+        platformRefusal = platformRefusal,
+    )
 
 /** `ErrorShieldedSpendUnconfirmed` (18): a shielded spend that may have left. */
 internal fun spendUnconfirmed(message: String): DashSdkError =

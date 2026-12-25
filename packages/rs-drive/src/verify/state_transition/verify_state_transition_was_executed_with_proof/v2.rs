@@ -24,7 +24,7 @@ use crate::util::common::batch_proof::{
     check_wire_bounds, merged_batch, merged_query, BatchQuery, Terminal,
 };
 use crate::verify::grovedb_proof_envelope::require_supported_grovedb_proof_envelope;
-use crate::verify::{with_proved_root_on_budget_exceeded, RootHash};
+use crate::verify::{with_proved_root_on_client_refusal, RootHash};
 use bincode::de::{read::SliceReader, DecodeUntrusted, Decoder, DecoderImpl};
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -241,7 +241,7 @@ struct Snapshot<'a> {
 impl Snapshot<'_> {
     fn decode_document(&self, element: &Element, ty: DocumentTypeRef) -> Result<StateValue, Error> {
         let doc = Document::from_bytes_bounded(element.as_item_bytes()?, ty, self.platform_version)
-            .map_err(|e| with_proved_root_on_budget_exceeded(self.root, e.into()))?;
+            .map_err(|e| with_proved_root_on_client_refusal(self.root, e.into()))?;
         Ok(StateValue::Document(Box::new(doc)))
     }
 

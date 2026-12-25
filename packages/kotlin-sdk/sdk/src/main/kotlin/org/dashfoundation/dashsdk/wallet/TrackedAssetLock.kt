@@ -41,9 +41,10 @@ import org.dashfoundation.dashsdk.ffi.TrackedAssetLocksNativeResult
  *   [AssetLockConsumptionUnknown][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockConsumptionUnknown]
  *   without it. Rust decides the flag; this model only carries it.
  *
- * The shielded recipient a type-5 lock records is not carried: this model
- * admits identity locks only, and the entry it is copied from has no such
- * field.
+ * Neither the shielded recipient a type-5 lock records nor the
+ * Platform-address recipients of a type-4 one are carried: this model admits
+ * identity locks only. [TrackedAssetLockSnapshot.hasPlatformAddressRecipients]
+ * flags the latter.
  */
 data class TrackedAssetLock(
     val outpointTxid: ByteArray,
@@ -67,8 +68,9 @@ data class TrackedAssetLock(
         BROADCAST(1),
         INSTANT_SEND_LOCKED(2),
         CHAIN_LOCKED(3),
-        // 4 (CONSUMED) and 6 (DRAIN_COMPLETED) stay deliberately unmapped:
-        // both are terminal (native's status field documents 0-6), and a
+        // 4 (CONSUMED), 6 (DRAIN_COMPLETED) and 7 (REFUNDED) stay
+        // deliberately unmapped: all are terminal (native's status field
+        // documents 0-7), and a
         // terminal row must never surface as recoverable, so
         // `eligibleFromNative` drops it.
 

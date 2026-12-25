@@ -15,11 +15,13 @@ use dash_sdk::platform::transition::broadcast_request::decode_submission;
 use dpp::address_funds::PlatformAddress;
 use dpp::dashcore::OutPoint;
 use dpp::identity::state_transition::OptionallyAssetLockProved;
+use dpp::state_transition::identity_topup_from_addresses_transition::accessors::IdentityTopUpFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::split_form::RawStateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::util::hash::hash_single;
 use dpp::version::PlatformVersion;
 
-use super::kind::OperationKind;
+use super::kind::{AddressTopUp, OperationKind};
 use super::policy::MAX_ATTEMPTS;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -161,18 +163,30 @@ pub struct Attempt {
 }
 
 impl Attempt {
-    /// The asset lock outpoint the attempt's transition spends, or `None`
-    /// when its bytes do not decode or the transition spends none.
-    fn asset_lock_out_point(&self) -> Option<OutPoint> {
+    fn transition(&self) -> Option<StateTransition> {
         let version = PlatformVersion::get(self.protocol_version).ok()?;
         let raw = RawStateTransition {
             transaction: self.bytes.clone(),
             witness: self.witness.clone(),
         };
-        decode_submission(&raw, version)
-            .ok()?
-            .optional_asset_lock_proof()?
-            .out_point()
+        decode_submission(&raw, version).ok()
+    }
+
+    fn asset_lock_out_point(&self) -> Option<OutPoint> {
+        self.transition()?.optional_asset_lock_proof()?.out_point()
+    }
+
+    fn matches_top_up(&self, intent: &AddressTopUp) -> bool {
+        let Some(StateTransition::IdentityTopUpFromAddresses(top_up)) = self.transition() else {
+            return false;
+        };
+        top_up.identity_id() == &intent.identity_id
+            && !intent.submitted.is_empty()
+            && top_up
+                .inputs()
+                .iter()
+                .map(|(address, (nonce, _))| (address, nonce))
+                .eq(intent.submitted.iter())
     }
 }
 
@@ -496,15 +510,9 @@ impl PendingOperation {
     /// what was never claimed, so an attempt that is already out cannot be
     /// recorded as one that is not.
     ///
-    /// A dispatched operation takes a further attempt only when its kind
-    /// allows one ([`OperationKind::allows_further_attempts`]). The earlier
-    /// attempts may still execute, so every attempt of such an operation,
-    /// the first included, must spend the one asset lock outpoint the
-    /// operation holds: Platform consumes it for one transition, so of all
-    /// the attempts at most one executes. An attempt that spends anything
-    /// else is refused, as is one whose bytes are already recorded, and one
-    /// past [`MAX_ATTEMPTS`]. A further attempt starts the count of sends
-    /// over: the sends counted so far were of other bytes.
+    /// An earlier attempt may still execute. A further attempt must spend
+    /// the same address nonces or the same asset lock outpoint, so at most
+    /// one can execute. A new attempt resets the count of rebroadcasts.
     pub fn record_attempt(&mut self, attempt: Attempt) -> Result<(), NotAllowed> {
         let further_allowed = self.kind.allows_further_attempts();
         let further = match self.state {
@@ -542,7 +550,24 @@ impl PendingOperation {
         if self.attempts.len() >= MAX_ATTEMPTS {
             return Err(self.refuse("recording more attempts than an operation may hold"));
         }
-        if further_allowed {
+        if let OperationKind::IdentityTopUpFromAddresses(intent) = &self.kind {
+            if further {
+                // A rebroadcast may have reached a different node. The initial
+                // refusal says nothing about that send.
+                let [split] = self.attempts.as_slice() else {
+                    return Err(self.refuse("recording more than one top-up fallback"));
+                };
+                if self.rebroadcasts != 0
+                    || split.dispatch != DispatchState::MaybeSent
+                    || split.witness.is_none()
+                    || attempt.witness.is_some()
+                    || !split.matches_top_up(intent)
+                    || !attempt.matches_top_up(intent)
+                {
+                    return Err(self.refuse("recording an invalid legacy top-up fallback"));
+                }
+            }
+        } else if further_allowed {
             let Some(held) = self.asset_lock_out_point() else {
                 return Err(self.refuse(
                     "recording an attempt of an operation that holds no single asset lock \

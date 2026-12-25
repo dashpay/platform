@@ -625,7 +625,18 @@ public class WalletStorage {
     // of them to shut down, lock or delete the wallet forgets it for all;
     // the others then need `unlockWallet` again. A wallet id is tied to its
     // network and a host runs one manager per network, so in practice one
-    // manager holds a given wallet's phrase.
+    // manager holds a given wallet's phrase. On deinit, a manager forgets
+    // only the holds it made that are still current.
+
+    /// Identifies one hold in its original storage namespace.
+    struct HeldMnemonicToken: Sendable {
+        fileprivate let key: String
+        fileprivate let stamp: String
+
+        func forgetIfCurrent() {
+            WalletStorage.held.forget(key, matching: stamp)
+        }
+    }
 
     /// The key of `walletId`'s held phrase for this instance's service.
     private func heldKey(for walletId: Data) -> String {
@@ -633,8 +644,9 @@ public class WalletStorage {
         return "\(keychainService)\n\(hex)"
     }
 
-    /// Hold `mnemonic` in memory as the mnemonic of `walletId`, for a wallet
-    /// without a BIP-39 passphrase, replacing (and wiping) one already held.
+    /// Hold `mnemonic` and its BIP-39 `passphrase` in memory for `walletId`,
+    /// replacing and wiping the previous entry. An empty passphrase means
+    /// no passphrase. Returns a token for this specific hold.
     /// No Keychain item is written; a stored mnemonic is untouched, and the
     /// held one is read before it until `forgetHeldMnemonic(for:)`.
     ///
@@ -651,21 +663,15 @@ public class WalletStorage {
     /// it with the wallet's BIP44 account 0: a wallet created without default
     /// accounts can never be unlocked that way, so a host-held wallet needs
     /// its BIP44 account 0.
-    func holdMnemonic(_ mnemonic: String, for walletId: Data) {
-        Self.held.hold(heldKey(for: walletId), mnemonic: Array(mnemonic.utf8), passphrase: nil)
-    }
-
-    /// `holdMnemonic(_:for:)` for a wallet created with a BIP-39 passphrase:
-    /// the two are held as one entry, so the passphrase read for the wallet
-    /// is always the one held with this phrase. An empty passphrase is no
-    /// passphrase, as in `storeMnemonic(_:passphrase:for:)`. Internal for the
-    /// same reason.
-    func holdMnemonic(_ mnemonic: String, passphrase: String, for walletId: Data) {
-        Self.held.hold(
-            heldKey(for: walletId),
+    @discardableResult
+    func holdMnemonic(_ mnemonic: String, passphrase: String = "", for walletId: Data) -> HeldMnemonicToken {
+        let key = heldKey(for: walletId)
+        let stamp = Self.held.hold(
+            key,
             mnemonic: Array(mnemonic.utf8),
             passphrase: passphrase.isEmpty ? nil : Array(passphrase.utf8)
         )
+        return HeldMnemonicToken(key: key, stamp: stamp)
     }
 
     /// Wipe and drop the mnemonic (and passphrase) held for `walletId`. A
@@ -701,12 +707,13 @@ public class WalletStorage {
     /// mnemonic gets a refusal and never that wallet's keys under this
     /// wallet's id. Separate from the manager so a test pins it without a
     /// native wallet.
+    @discardableResult
     func holdMnemonicOnceVerified(
         _ mnemonic: String,
         passphrase: String?,
         for walletId: Data,
         verify: (WalletStorage) throws -> Void
-    ) throws {
+    ) throws -> HeldMnemonicToken {
         let candidate = WalletStorage(
             keychainService: "\(keychainService).candidate.\(UUID().uuidString)",
             heldOnly: true
@@ -714,7 +721,7 @@ public class WalletStorage {
         candidate.holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: walletId)
         defer { candidate.forgetHeldMnemonic(for: walletId) }
         try verify(candidate)
-        holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: walletId)
+        return holdMnemonic(mnemonic, passphrase: passphrase ?? "", for: walletId)
     }
 
     /// The process-wide held phrases.
@@ -955,6 +962,16 @@ private final class HeldMnemonicStore: @unchecked Sendable {
         /// Drawn on every hold: the seed-binding cache binds its marker to
         /// it, so it must never repeat, in this process or a later one.
         let stamp: String
+
+        mutating func wipe() {
+            mnemonic.withUnsafeMutableBufferPointer(Self.wipeBytes)
+            passphrase?.withUnsafeMutableBufferPointer(Self.wipeBytes)
+        }
+
+        private static func wipeBytes(_ buffer: inout UnsafeMutableBufferPointer<UInt8>) {
+            guard let base = buffer.baseAddress else { return }
+            memset_s(base, buffer.count, 0, buffer.count)
+        }
     }
 
     /// What a held entry says about the wallet's passphrase: `passphrase` is
@@ -966,22 +983,25 @@ private final class HeldMnemonicStore: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
 
-    func hold(_ key: String, mnemonic: [UInt8], passphrase: [UInt8]?) {
-        let entry = Entry(
-            mnemonic: mnemonic,
-            passphrase: passphrase,
-            stamp: "held-\(UUID().uuidString)"
-        )
+    func hold(_ key: String, mnemonic: [UInt8], passphrase: [UInt8]?) -> String {
+        let stamp = "held-\(UUID().uuidString)"
+        let entry = Entry(mnemonic: mnemonic, passphrase: passphrase, stamp: stamp)
         var replaced = lock.withLock { entries.updateValue(entry, forKey: key) }
         // Wiped outside the lock: the dictionary no longer shares the arrays.
-        if replaced != nil { Self.wipe(&replaced!) }
+        replaced?.wipe()
+        return stamp
     }
 
     @discardableResult
-    func forget(_ key: String) -> Bool {
-        var removed = lock.withLock { entries.removeValue(forKey: key) }
+    func forget(_ key: String, matching stamp: String? = nil) -> Bool {
+        // Match and remove in one critical section so a replacement cannot
+        // be inserted between the two.
+        var removed = lock.withLock { () -> Entry? in
+            guard stamp == nil || entries[key]?.stamp == stamp else { return nil }
+            return entries.removeValue(forKey: key)
+        }
         guard removed != nil else { return false }
-        Self.wipe(&removed!)
+        removed?.wipe()
         return true
     }
 
@@ -999,18 +1019,6 @@ private final class HeldMnemonicStore: @unchecked Sendable {
 
     func stamp(_ key: String) -> String? {
         lock.withLock { entries[key]?.stamp }
-    }
-
-    private static func wipe(_ entry: inout Entry) {
-        wipe(&entry.mnemonic)
-        if entry.passphrase != nil { wipe(&entry.passphrase!) }
-    }
-
-    private static func wipe(_ bytes: inout [UInt8]) {
-        bytes.withUnsafeMutableBufferPointer { buffer in
-            guard let base = buffer.baseAddress else { return }
-            memset_s(base, buffer.count, 0, buffer.count)
-        }
     }
 }
 

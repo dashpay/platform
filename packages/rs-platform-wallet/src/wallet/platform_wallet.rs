@@ -69,7 +69,7 @@ use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
-use crate::error::PlatformWalletError;
+use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::outbox::crash_point::Stage;
 use crate::outbox::record::Gate;
 use crate::outbox::Outbox;
@@ -489,9 +489,10 @@ pub struct PlatformWalletInfo {
     /// Outpoints of this wallet's coins that a ChainLocked transaction
     /// spent, kept for the records the ChainLock dropped.
     pub finalized_spends: std::collections::HashSet<OutPoint>,
-    /// DPNS name states with sale price (username marketplace), keyed by
-    /// domain document id.
-    pub dpns_name_states: BTreeMap<Identifier, crate::changeset::DpnsNameStateEntry>,
+    /// DPNS name states with sale price (username marketplace), one per
+    /// wallet identity and domain document.
+    pub dpns_name_states:
+        BTreeMap<crate::changeset::DpnsNameStateKey, crate::changeset::DpnsNameStateEntry>,
     /// Durable half of the DashPay coreHeight backfill guard: which receival contacts the
     /// historical rescan already covers, from which height each, and how far the rescan reached.
     pub dashpay_backfill: crate::changeset::DashPayBackfillRecord,
@@ -830,10 +831,9 @@ impl PlatformWallet {
     ///
     /// With segregated witnesses active, a top-up funded entirely by P2PKH inputs signs
     /// the split form. Other inputs use the legacy form because the signer supplies
-    /// their script or key details only when it signs. Retries preserve both fields
-    /// of the original submission and waits use the transaction ID in either form.
-    /// The outbox holds one signed attempt per dispatched operation, so the wallet
-    /// does not automatically re-sign a split top-up in legacy form on `WitnessesForbidden`.
+    /// their script or key details only when it signs. A definite `WitnessesForbidden`
+    /// refusal of the split form allows one legacy signature with the same inputs
+    /// and nonces. An uncertain delivery keeps the original bytes for reconciliation.
     ///
     /// The wallet keeps a record of a top-up from before it is signed until its outcome is in the
     /// wallet's state: the exact bytes that were broadcast, the identity, and the input addresses
@@ -1003,11 +1003,20 @@ impl PlatformWallet {
                         )
                         .await
                 },
-                async |signed| self.identity().send_signed_top_up(self, signed).await,
+                async |signed| {
+                    self.identity()
+                        .send_signed_top_up(self, signed, &address_signer)
+                        .await
+                },
             )
             .await;
         match topped_up {
-            Err(_) if address_signer.refused_a_stored_key() => Err(stored_input_key_refusal()),
+            Err(error)
+                if address_signer.refused_a_stored_key()
+                    && error.payment_delivery() == PaymentDelivery::NotSent =>
+            {
+                Err(stored_input_key_refusal())
+            }
             topped_up => topped_up,
         }
     }
@@ -1104,7 +1113,11 @@ impl PlatformWallet {
                 settings,
                 scope,
             ),
-            async |signed| self.identity().send_signed_top_up(self, signed).await,
+            async |signed| {
+                self.identity()
+                    .send_signed_top_up(self, signed, address_signer)
+                    .await
+            },
         )
         .await
     }

@@ -1467,7 +1467,7 @@ export default {
         autoUpdate: {
           type: 'object',
           properties: {
-            mode: { type: 'string', enum: AUTO_UPDATE_MODES, default: 'off' },
+            mode: { type: ['string', 'null'], enum: [null, ...AUTO_UPDATE_MODES], default: null },
           },
           required: ['mode'],
           additionalProperties: false,

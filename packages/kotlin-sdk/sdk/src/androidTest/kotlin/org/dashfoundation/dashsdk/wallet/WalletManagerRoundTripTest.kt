@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.wallet
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -10,6 +11,7 @@ import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.config.SdkConfig
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.VerdictRoundTestHook
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.WalletTransaction
@@ -124,6 +126,54 @@ class WalletManagerRoundTripTest {
     }
 
     /**
+     * A [WalletManagerStore] told to store post-quantum addresses: a new
+     * wallet derives them, their rows reach Room, and a store opened over the
+     * same database hands them back to Rust with none left to derive. One
+     * without the option holds none.
+     */
+    @Test
+    fun postQuantumAddressesRoundTripThroughAStoreThatKeepsThem() = runBlocking {
+        val storing = WalletManagerStore(db, walletStorage, biometricGate = null, storesP2pqkhAddresses = true)
+        val walletId: ByteArray
+        val derived: List<P2pqkhAddress>
+        try {
+            val wallet = storing.activate(Network.TESTNET, sdk).createWallet(
+                mnemonic = testMnemonic,
+                name = "post-quantum-round-trip",
+                createDefaultAccounts = true,
+            )
+            walletId = wallet.walletId
+            derived = wallet.p2pqkhAddresses().map { it.address }
+            assertTrue("a new wallet derives its addresses", derived.isNotEmpty())
+            assertEquals(0L, wallet.p2pqkhAddressesToDerive())
+            val stored = db.platformP2pqkhAddressDao().byWallet(walletId).map { it.addressHash.toList() }
+            assertEquals(derived.map { it.hash.toList() }.toSet(), stored.toSet())
+        } finally {
+            storing.closeAll()
+        }
+
+        val reopened = WalletManagerStore(db, walletStorage, biometricGate = null, storesP2pqkhAddresses = true)
+        try {
+            val manager = reopened.activate(Network.TESTNET, sdk)
+            manager.loadPersistedWallets()
+            val restored = manager.wallet(forWalletId = walletId)!!
+            assertEquals(derived.toSet(), restored.p2pqkhAddresses().map { it.address }.toSet())
+            assertEquals(0L, restored.p2pqkhAddressesToDerive())
+        } finally {
+            reopened.closeAll()
+        }
+
+        val plain = WalletManagerStore(db, walletStorage)
+        try {
+            val manager = plain.activate(Network.TESTNET, sdk)
+            manager.loadPersistedWallets()
+            assertTrue(manager.wallet(forWalletId = walletId)!!.p2pqkhAddresses().isEmpty())
+        } finally {
+            plain.closeAll()
+        }
+    }
+
+    /**
      * The asset-lock sidecars through the REAL native load path: a manager
      * over the Room handler attests bits 13, 14 and 18, and a reload hands
      * each stored row's operation UUID and identity recipient to Rust through
@@ -177,6 +227,95 @@ class WalletManagerRoundTripTest {
     }
 
     /**
+     * The recipients of an external Platform-address funding through the REAL
+     * native load path: a reload hands the stored record to Rust, which names
+     * the payee and the remainder it holds, a 21- and a 33-byte address
+     * alike, and flags the lock. A lock without a record names none. A row
+     * the store cannot hand back fails the load instead of restoring the
+     * wallet without that payment.
+     */
+    @Test
+    fun platformAddressRecipientsRoundTripThroughAReload() = runBlocking {
+        val walletId: ByteArray
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            walletId = manager.createWallet(
+                mnemonic = testMnemonic,
+                name = "recipients-round-trip",
+                createDefaultAccounts = true,
+            ).walletId
+            assertTrue(
+                manager.persistenceCapabilities.contains(
+                    PlatformWalletPersistenceCapabilities.ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
+                ),
+            )
+        }
+
+        val lockTxid = ByteArray(32) { 0x55 }
+        val remainder = byteArrayOf(0x00) + ByteArray(20) { 0x11 }
+        val payee = byteArrayOf(0x02) + ByteArray(32) { 0x22 }
+        // `PlatformAddressRecipients::to_bytes`: the format byte, a u16 count,
+        // then each address, its amount flag and, after 1, its credits.
+        val record = byteArrayOf(1, 0, 2) + remainder + 0 + payee + 1 +
+            ByteBuffer.allocate(8).putLong(700).array()
+        fun row(vout: Int, recipients: ByteArray?) = AssetLockEntity(
+            outPointHex = encodeOutPointHex(makeOutpoint(lockTxid, vout)),
+            walletId = walletId,
+            transactionBytes = MINIMAL_TRANSACTION,
+            fundingTypeRaw = 4,
+            identityIndexRaw = 0,
+            amountDuffs = 100_000,
+            statusRaw = 1,
+            platformAddressRecipients = recipients,
+        )
+        db.assetLockDao().upsert(row(0, record))
+        db.assetLockDao().upsert(row(1, null))
+        db.assetLockDao().upsert(row(3, record).copy(statusRaw = 7))
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            reloaded.loadPersistedWallets()
+            val wallet = requireNotNull(reloaded.wallet(forWalletId = walletId))
+            assertEquals(
+                listOf(
+                    PlatformAddressDestinationFunding(PlatformAddressDestination(remainder), null),
+                    PlatformAddressDestinationFunding(PlatformAddressDestination(payee), 700),
+                ),
+                wallet.assetLockPlatformAddressRecipients(lockTxid, 0),
+            )
+            assertNull(wallet.assetLockPlatformAddressRecipients(lockTxid, 1))
+            assertNull("an untracked lock", wallet.assetLockPlatformAddressRecipients(lockTxid, 2))
+            // A refunded lock comes back final, with the recipients it did not
+            // pay. The network is never asked about any of these locks.
+            val unpaid = requireNotNull(wallet.assetLockPlatformAddressRecipients(lockTxid, 3))
+            assertEquals(2, unpaid.size)
+            suspend fun checkFailure(vout: Int) =
+                runCatching { wallet.externalFundingIsUnpayable(lockTxid, vout) }.exceptionOrNull()
+            suspend fun refundFailure(vout: Int) = runCatching {
+                wallet.refundUnpayableExternalFunding(
+                    lockTxid, vout, unpaid, reloaded.signerHandle, reloaded.mnemonicResolverHandle,
+                )
+            }.exceptionOrNull()
+            for (failure in listOf(checkFailure(3), refundFailure(3))) {
+                assertTrue("$failure", failure is DashSdkError.PlatformWallet.AssetLockAlreadyConsumed)
+            }
+            for (failure in listOf(checkFailure(2), refundFailure(2))) {
+                assertTrue("$failure", failure is DashSdkError.PlatformWallet.AssetLockNotTracked)
+            }
+            assertTrue("records no recipients", checkFailure(1) is DashSdkError)
+            assertEquals(
+                mapOf(0L to true, 1L to false, 3L to true),
+                reloaded.trackedAssetLocksSnapshot(walletId)
+                    .filter { it.outpointTxid.contentEquals(lockTxid) }
+                    .associate { it.outpointVout to it.hasPlatformAddressRecipients },
+            )
+        }
+
+        db.assetLockDao().upsert(row(0, record).copy(transactionBytes = ByteArray(0)))
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            assertTrue(runCatching { reloaded.loadPersistedWallets() }.isFailure)
+        }
+    }
+
+    /**
      * DashPay persist→wipe→restore→re-read round-trip through the REAL
      * native marshaling (the staging/seal/free pipeline in
      * `rs-unified-sdk-jni/src/persistence.rs` that JVM/Robolectric tests
@@ -224,6 +363,17 @@ class WalletManagerRoundTripTest {
                     identityIndex = 0,
                 ),
             )
+            // Owned names ride the restore row as strings of their own.
+            for (label in listOf("alice", "bob")) {
+                db.dpnsNameDao().upsert(
+                    org.dashfoundation.dashsdk.persistence.entities.DpnsNameEntity(
+                        networkRaw = Network.TESTNET.ffiValue,
+                        label = label,
+                        normalizedLabel = label,
+                        identityId = identityId,
+                    ),
+                )
+            }
             db.dashpayDao().upsertPayments(
                 listOf(
                     org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity(

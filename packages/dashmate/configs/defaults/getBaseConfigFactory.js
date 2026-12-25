@@ -489,7 +489,7 @@ export default function getBaseConfigFactory() {
         enable: true,
       },
       dashmate: {
-        autoUpdate: { mode: 'off' },
+        autoUpdate: { mode: null },
         helper: {
           docker: {
             build: {

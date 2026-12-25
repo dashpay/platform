@@ -19,7 +19,8 @@ pub enum DashSDKErrorCode {
     /// Invalid parameter passed to function, including a query no node can answer as the
     /// requested result
     InvalidParameter = 1,
-    /// SDK not initialized or in invalid state
+    /// SDK not initialized or in invalid state, including a data contract it holds that is out
+    /// of date and has to be fetched again
     InvalidState = 2,
     /// Network error occurred
     NetworkError = 3,
@@ -256,7 +257,9 @@ impl From<FFIError> for DashSDKError {
                     DashSDKErrorCode::StateTransitionResultUnconfirmed
                 } else if source.is_quorum_source_unavailable() {
                     DashSDKErrorCode::NetworkError
-                } else if is_context_provider_misconfigured(source) {
+                } else if is_context_provider_misconfigured(source)
+                    || matches!(source, dash_sdk::Error::StaleDataContract { .. })
+                {
                     DashSDKErrorCode::InvalidState
                 } else {
                     DashSDKErrorCode::InternalError
@@ -321,6 +324,10 @@ fn sdk_error_code_and_message(sdk_err: &dash_sdk::Error) -> (DashSDKErrorCode, S
         // The caller's request has to change: no node answers it as the
         // requested result type, whatever words its message holds.
         (DashSDKErrorCode::InvalidParameter, reason.clone())
+    } else if matches!(sdk_err, dash_sdk::Error::StaleDataContract { .. }) {
+        // The contract the client holds is out of date, whatever words the
+        // message holds: the host has to fetch it again. No node is at fault.
+        (DashSDKErrorCode::InvalidState, error_str)
     } else if matches!(sdk_err, dash_sdk::Error::ProtocolVersionNotActive { .. }) {
         // The SDK refused a request the network cannot serve yet, without
         // sending it, and retrying sooner does not help. Unless the query for
@@ -912,6 +919,18 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    /// A contract the client holds that is out of date is not a protocol error, although the
+    /// message speaks of a contract version: the host fetches the contract again.
+    #[test]
+    fn should_map_an_outdated_contract_to_invalid_state() {
+        let outdated = || dash_sdk::Error::StaleDataContract {
+            contract_id: dash_sdk::platform::Identifier::new([5; 32]),
+        };
+        assert_eq!(classify(outdated()), DashSDKErrorCode::InvalidState);
+        let error = DashSDKError::from(FFIError::sdk_call_failed("Failed to fetch", outdated()));
+        assert_eq!(error.code, DashSDKErrorCode::InvalidState);
     }
 
     /// A node behind the network answered a request with stale metadata: another node

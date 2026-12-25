@@ -60,6 +60,7 @@ import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.LenientJson
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.prettyPrintJson
 import org.dashfoundation.example.util.toHex
@@ -343,7 +344,7 @@ fun CreateDocumentScreen(
                         createdJson = json
                         createdDocId = parseDocumentId(json) ?: "(id in JSON)"
                     } catch (e: Exception) {
-                        error = e.message ?: "Create failed"
+                        error = errorMessageWithCode(e) ?: "Create failed"
                     } finally {
                         isSubmitting = false
                     }

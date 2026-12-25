@@ -31,6 +31,17 @@ impl IdentityManager {
             .get(&registration_index)
     }
 
+    /// A claim belongs to this wallet only when both the registration slot
+    /// and the managed identity identify the wallet. Observed contacts do not count.
+    pub(crate) fn holds_invitation_identity(
+        &self,
+        wallet_id: &WalletId,
+        identity_id: &Identifier,
+    ) -> bool {
+        self.wallet_identity(wallet_id, identity_id)
+            .is_some_and(|managed| managed.wallet_id == Some(*wallet_id))
+    }
+
     /// Whether `wallet_id` still holds `identity_id` with the key exchange book `book`, the one a
     /// reader or a call started from: neither removed nor removed and loaded again since, which
     /// gives the identity a new book. The one rule every key exchange reader, the keep step and

@@ -1292,7 +1292,7 @@ struct DocumentTypeStorageDetailView: View {
                 // stored schema; rows appear only when the type declares it,
                 // so a pre-v14 type renders as before.
                 let immutability = record.immutability
-                if !immutability.isEmpty {
+                if !immutability.immutableProperties.isEmpty {
                     FieldRow(
                         label: "Immutable",
                         value: immutability.immutableProperties.joined(separator: ", ")
@@ -1303,6 +1303,13 @@ struct DocumentTypeStorageDetailView: View {
                             value: immutability.immutableAllowSetting.joined(separator: ", ")
                         )
                     }
+                }
+                if !immutability.conditionallyImmutable.isEmpty {
+                    FieldRow(
+                        label: "Immutable Under a Condition",
+                        value: immutability.conditionallyImmutable
+                            .map(\.summary).joined(separator: ", ")
+                    )
                 }
                 FieldRow(label: "Can Be Deleted", value: record.documentsCanBeDeleted ? "Yes" : "No")
                 FieldRow(label: "Transferable", value: record.documentsTransferable ? "Yes" : "No")
@@ -2017,7 +2024,6 @@ struct CoreAddressDetailView: View {
             }
             Text(value)
                 .font(.system(.footnote, design: .monospaced))
-                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .privacySensitive()
         }
@@ -2094,20 +2100,9 @@ struct CoreAddressDetailView: View {
     }
 
     private func copy(_ value: String, label: String) {
-        // This copies a raw private key / WIF to the system-wide
-        // pasteboard, which other apps and clipboard managers can read.
-        // Keep it local-only (no Universal Clipboard sync to other
-        // devices) and set a short expiry so the secret doesn't linger
-        // there indefinitely. Fine for this demo app; a production wallet
-        // should avoid clipboard export of secrets (or gate it far more
-        // tightly).
-        UIPasteboard.general.setItems(
-            [["public.utf8-plain-text": value]],
-            options: [
-                .localOnly: true,
-                .expirationDate: Date().addingTimeInterval(60),
-            ]
-        )
+        // Fine for this demo app; a production wallet should avoid
+        // clipboard export of secrets (or gate it far more tightly).
+        UIPasteboard.general.setSecret(value)
         copiedLabel = label
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             if copiedLabel == label { copiedLabel = nil }
@@ -2979,7 +2974,13 @@ struct AssetLockStorageDetailView: View {
                 // explicitly so the explorer entry is self-
                 // describing.
                 Section("Recipient Platform Address") {
-                    if let hash = record.recipientPlatformAddressHash {
+                    if let recorded = record.platformAddressRecipients {
+                        FieldRow(
+                            label: "Recipient",
+                            value: PersistentAssetLock.recordedRecipientLabel(statusRaw: record.statusRaw)
+                        )
+                        FieldRow(label: "Recorded Recipients", value: "\(recorded.count) bytes")
+                    } else if let hash = record.recipientPlatformAddressHash {
                         FieldRow(label: "Hash", value: hexString(hash))
                         FieldRow(
                             label: "Address Type",

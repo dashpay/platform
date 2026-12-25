@@ -80,13 +80,18 @@ class TypedPaymentCompletedResultLintTest {
         /** Source file (under the SDK root) to its fund-moving methods. */
         val TYPED_PAYMENTS = mapOf(
             "tokens/Dashpay.kt" to listOf("sendPayment"),
-            "credits/IdentityCredits.kt" to listOf("transferToDestinations"),
-            "identity/IdentityRegistration.kt" to listOf("registerFromAddressesAuto"),
+            "credits/IdentityCredits.kt" to listOf("transferToDestinations", "topUpIdentityFromAccountAddresses"),
+            "identity/IdentityRegistration.kt" to listOf(
+                "registerFromAddressesAuto",
+                "registerFromAccountAddresses",
+            ),
             "wallet/ManagedPlatformWallet.kt" to listOf(
                 "fundFromAssetLockToDestinations",
                 "resumeFundFromAssetLockToDestinations",
                 "fundFromAssetLockExternalToDestinations",
                 "resumeFundFromAssetLockExternalToDestinations",
+                "resumeFundFromAssetLockToRecordedRecipients",
+                "refundUnpayableExternalFunding",
                 "transferCreditsToDestinations",
             ),
         )

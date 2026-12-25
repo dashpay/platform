@@ -52,12 +52,12 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.credits.FundingInput
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedActivityEntity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
+import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
@@ -69,7 +69,6 @@ import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
 import org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator
 import org.dashfoundation.example.util.PaymentFailure
-import org.dashfoundation.example.util.PaymentRecovery
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.parseDashToCredits
@@ -94,12 +93,10 @@ private const val SHIELDED_TOP_UP_ACCOUNT = 0
  * Top up an identity's credit balance: port of `TopUpIdentityView.swift`
  * (packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/Views/). Two sources:
  *
- * - **Platform Addresses**: enumerates the wallet's balance-carrying
- *   Platform-payment addresses
- *   ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.addressesWithBalances]),
- *   greedily packs them up to the requested amount (largest-balance-first,
- *   matching Swift's `buildInputs`), then credits the identity through
- *   [org.dashfoundation.dashsdk.credits.IdentityCredits.topUpIdentityFromAddresses].
+ * - **Platform Addresses**: one Platform payment account of the wallet, its
+ *   post-quantum (P2PQKH) addresses as well as its P2PKH ones, through
+ *   [org.dashfoundation.dashsdk.credits.IdentityCredits.topUpIdentityFromAccountAddresses].
+ *   Rust chooses the inputs and pays the fee from them on top of the amount.
  * - **Shielded Balance** (Type 22, SH-22): spends notes of the identity's
  *   wallet's shielded account 0 through
  *   [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.shieldedIdentityTopUpFromPool].
@@ -131,14 +128,19 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
 
     var funding by rememberSaveable { mutableStateOf(TopUpFunding.PLATFORM_ADDRESSES) }
     var amountText by rememberSaveable { mutableStateOf("") }
+    val platformAccounts = rememberPlatformAccountFunds(identityWalletId)
+    var pickedAccountIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    val platformAccount = platformAccounts.firstOrNull { it.accountIndex == pickedAccountIndex }
+        ?: platformAccounts.firstOrNull()
     var shieldedAmountText by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
-    var done by remember { mutableStateOf(false) }
-    // The last failed top-up, presented by its payment class; the button
-    // stays off for either source while it holds its slot
-    // (topUpPermittedAfter).
-    var failure by remember { mutableStateOf<PaymentFailure?>(null) }
+    // The top-up from Platform addresses, kept over a rotation, a tab switch
+    // and a restart. While its last failure holds its slot the button stays
+    // off for either source (topUpPermittedAfter).
+    val payment = paymentFormViewModel()
+    val failure = payment.failure
+    val done = payment.isDone
     // The top-up may have been broadcast and its outcome is not confirmed
     // (Rust classes it MAYBE_SENT, or gave it no class): shown as pending
     // for as long as it holds its slot, so the disabled button keeps its
@@ -202,7 +204,7 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
     LaunchedEffect(topUpRunning) {
         if (topUpRunning) funding = TopUpFunding.SHIELDED
     }
-    val isBusy = isSubmitting || topUpRunning
+    val isBusy = isSubmitting || payment.isSubmitting || topUpRunning
 
     // A shielded selection the wallet cannot fund right now stays selected
     // with submission off; the user switches source explicitly, so an amount
@@ -213,7 +215,7 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
     val shieldedAmount = parseDashToCredits(shieldedAmountText)
     val canSubmit = topUpPermittedAfter(failure) && when (funding) {
         TopUpFunding.PLATFORM_ADDRESSES ->
-            wallet != null && manager != null && amount != null && amount > 0
+            wallet != null && manager != null && platformAccount != null && amount != null && amount > 0
         TopUpFunding.SHIELDED ->
             identityWalletId != null && manager != null && offersShielded &&
                 shieldedAmount != null && shieldedTopUpFee != null
@@ -341,7 +343,7 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                 Text(
                     when (funding) {
                         TopUpFunding.PLATFORM_ADDRESSES ->
-                            "Funded from the wallet's Platform-payment addresses."
+                            "Funded from the Platform payment account below; its addresses also pay the fee."
                         TopUpFunding.SHIELDED ->
                             "Shielded Balance spends notes from this wallet's shielded " +
                                 "pool instead; no identity key signs."
@@ -350,14 +352,40 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 when (funding) {
-                    TopUpFunding.PLATFORM_ADDRESSES -> OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { amountText = it.filter(Char::isDigit) },
-                        label = { Text("Amount (credits)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth().testTag("topUpIdentity.amount"),
-                    )
+                    TopUpFunding.PLATFORM_ADDRESSES -> {
+                        if (platformAccounts.isEmpty()) {
+                            Text(
+                                "No platform account with a balance. Sync first.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else if (platformAccounts.size > 1) {
+                            AccessiblePicker(
+                                label = "Platform account",
+                                options = platformAccounts,
+                                selected = platformAccount ?: platformAccounts.first(),
+                                optionLabel = { "Account ${it.accountIndex}: ${formatCreditsExact(it.total)}" },
+                                testTag = "topup.account.picker",
+                                enabled = !isBusy,
+                            ) { pickedAccountIndex = it.accountIndex }
+                        }
+                        platformAccount?.let {
+                            LabeledContent(
+                                "Available",
+                                formatCreditsExact(it.total),
+                                modifier = Modifier.testTag("topup.account.available"),
+                            )
+                        }
+                        PostQuantumPart(platformAccount, "topup.account")
+                        OutlinedTextField(
+                            value = amountText,
+                            onValueChange = { amountText = it.filter(Char::isDigit) },
+                            label = { Text("Amount (credits)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth().testTag("topUpIdentity.amount"),
+                        )
+                    }
                     TopUpFunding.SHIELDED -> {
                         // Free-form, not prefilled with the whole balance: the
                         // fee is spent from the notes on top of it.
@@ -437,38 +465,14 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                     TopUpFunding.PLATFORM_ADDRESSES -> {
                         val w = wallet ?: return@SubmitButton
                         val amt = amount ?: return@SubmitButton
-                        isSubmitting = true
-                        scope.launch {
-                            try {
-                                // Enumerate balance-carrying addresses, then greedily
-                                // pack up to the requested amount (largest first),
-                                // matching TopUpIdentityView.buildInputs.
-                                val candidates = w.addressesWithBalances()
-                                    .sortedByDescending { it.credits }
-                                val inputs = packInputs(candidates, amt)
-                                if (inputs.isEmpty()) {
-                                    error = "Not enough Platform-address balance to fund " +
-                                        "$amt credits."
-                                    return@launch
-                                }
-                                mgr.identityCredits.topUpIdentityFromAddresses(
-                                    walletHandle = w.handle,
-                                    identityId = idBytes,
-                                    inputs = inputs,
-                                    signerHandle = mgr.signerHandle,
-                                )
-                                done = true
-                            } catch (e: Exception) {
-                                // A top-up that may have left (MAYBE_SENT) is pending,
-                                // not a failure: no alert, and the button stays off.
-                                val paymentFailure = PaymentFailure.ofPayment(e)
-                                failure = PaymentFailure.keptAfter(failure, e)
-                                if (paymentFailure?.recovery != PaymentRecovery.Reconcile) {
-                                    error = paymentFailure?.message ?: e.message ?: "Top up failed"
-                                }
-                            } finally {
-                                isSubmitting = false
-                            }
+                        val account = platformAccount ?: return@SubmitButton
+                        payment.submit {
+                            mgr.identityCredits.topUpIdentityFromAccountAddresses(
+                                walletHandle = w.handle,
+                                identityId = idBytes,
+                                accountIndex = account.accountIndex,
+                                amountCredits = amt,
+                            )
                         }
                     }
                     TopUpFunding.SHIELDED -> {
@@ -523,9 +527,12 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
     }
 
     ErrorAlertDialog(
-        message = error,
+        message = error ?: payment.error,
         title = "Could not top up identity",
-        onDismiss = { error = null },
+        onDismiss = {
+            error = null
+            payment.dismissError()
+        },
     )
     // A refused or failed shielded top-up, held by the coordinator until shown.
     val failed = (paymentState as? ShieldedIdentityPaymentCoordinator.State.Done)
@@ -652,23 +659,3 @@ internal fun topUpPermittedAfter(failure: PaymentFailure?): Boolean =
  */
 internal fun topUpPendingAfter(failure: PaymentFailure?): Boolean =
     failure?.holdsSlot == true
-
-/**
- * Greedily select funding inputs from [candidates] (assumed sorted
- * largest-balance-first) until their combined credits cover [target],
- * spending only what's needed from the final address. Returns an empty
- * list when the candidates can't cover [target]. Mirrors Swift's
- * `TopUpIdentityView.buildInputs`.
- */
-private fun packInputs(candidates: List<FundingInput>, target: Long): List<FundingInput> {
-    if (target <= 0) return emptyList()
-    var remaining = target
-    val picked = ArrayList<FundingInput>()
-    for (input in candidates) {
-        if (remaining <= 0) break
-        val spend = minOf(input.credits, remaining)
-        picked.add(input.copy(credits = spend))
-        remaining -= spend
-    }
-    return if (remaining <= 0) picked else emptyList()
-}

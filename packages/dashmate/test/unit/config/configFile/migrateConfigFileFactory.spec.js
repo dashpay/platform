@@ -53,7 +53,7 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
-      if (semver.lt(release, '5.2.0-dev.9')) {
+      if (semver.lt(release, '5.2.0-dev.10')) {
         delete options.platform.drive.tenderdash.engine;
       }
 
@@ -390,7 +390,7 @@ describe('migrateConfigFileFactory', () => {
     expect(migratedMainnet.p2p.witnessArchivePeers).to.deep.equal(peers);
   });
 
-  it('should default platform.drive.tenderdash.engine to tenderdash and preserve operator choice on 5.2.0-dev.9', () => {
+  it('should default platform.drive.tenderdash.engine to tenderdash and preserve operator choice on 5.2.0-dev.10', () => {
     const release = '5.2.0-dev.5';
     const configFileData = getConfigFileDataWrittenBy(release, null);
     expect(configFileData.configs.testnet.platform.drive.tenderdash)
@@ -398,9 +398,9 @@ describe('migrateConfigFileFactory', () => {
 
     configFileData.configs.local.platform.drive.tenderdash.engine = 'embedded';
 
-    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.9');
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.10');
 
-    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.9');
+    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.10');
     expect(migrated.configs.testnet.platform.drive.tenderdash.engine).to.equal('tenderdash');
     expect(migrated.configs.mainnet.platform.drive.tenderdash.engine).to.equal('tenderdash');
     expect(migrated.configs.local.platform.drive.tenderdash.engine).to.equal('embedded');

@@ -474,21 +474,118 @@ final class HostHeldMnemonicTests: XCTestCase {
 
     func testShouldForgetTheHeldMnemonicsOfItsWalletsOnShutdown() async throws {
         let storage = makeStorage()
-        let manager = makeManager(storage: storage) { _, _ in
+        var manager: PlatformWalletManager? = makeManager(storage: storage) { _, _ in
             Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
         }
-        _ = try await manager.createWallet(mnemonic: mnemonic, network: .testnet)
+        _ = try await XCTUnwrap(manager).createWallet(mnemonic: mnemonic, network: .testnet, holdMnemonic: true)
+        // Explicit shutdown also forgets a replacement held elsewhere for a loaded wallet.
         storage.holdMnemonic(mnemonic, for: walletId)
         // A wallet this manager has not loaded keeps its held phrase.
         storage.holdMnemonic(otherMnemonic, for: otherWalletId)
 
-        await manager.shutdown()
+        try await XCTUnwrap(manager).shutdown()
 
         XCTAssertFalse(storage.holdsMnemonic(for: walletId))
         XCTAssertTrue(storage.holdsMnemonic(for: otherWalletId))
+
+        storage.holdMnemonic(otherMnemonic, for: walletId)
+        weak var releasedManager: PlatformWalletManager?
+        releasedManager = manager
+        manager = nil
+        XCTAssertNil(releasedManager)
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), otherMnemonic)
     }
 
     // MARK: - Held phrases and the manager's lifetime
+
+    func testShouldForgetItsHostHeldMnemonicsOnDeinit() async throws {
+        let storage = WalletStorage()
+        defer {
+            storage.forgetHeldMnemonic(for: walletId)
+            storage.forgetHeldMnemonic(for: otherWalletId)
+        }
+        var manager: PlatformWalletManager? = makeManager(storage: storage) { _, _ in
+            Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+        }
+        _ = try await XCTUnwrap(manager).createWallet(
+            mnemonic: mnemonic, passphrase: passphrase, network: .testnet, holdMnemonic: true)
+        let loaded = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: otherWalletId)
+        try XCTUnwrap(manager).setWalletForTesting(loaded)
+        XCTAssertThrowsError(try XCTUnwrap(manager).unlockWallet(loaded, mnemonic: otherMnemonic))
+        XCTAssertTrue(WalletStorage().holdsMnemonic(for: walletId))
+        XCTAssertTrue(WalletStorage().holdsMnemonic(for: otherWalletId))
+
+        weak var releasedManager: PlatformWalletManager?
+        releasedManager = manager
+        manager = nil
+
+        XCTAssertNil(releasedManager)
+        XCTAssertFalse(WalletStorage().holdsMnemonic(for: walletId))
+        XCTAssertFalse(WalletStorage().holdsMnemonic(for: otherWalletId))
+    }
+
+    func testShouldKeepTheSuccessorsHeldMnemonicWhenTheOldManagerDeinitializes() async throws {
+        let storage = makeStorage()
+        var oldManager: PlatformWalletManager? = makeManager(storage: storage, check: Self.checkNotReached)
+        let successor = makeManager(storage: storage, check: Self.checkNotReached)
+        _ = try await XCTUnwrap(oldManager).createWallet(mnemonic: mnemonic, network: .testnet, holdMnemonic: true)
+        _ = try await successor.createWallet(mnemonic: otherMnemonic, network: .testnet, holdMnemonic: true)
+
+        weak var releasedManager: PlatformWalletManager?
+        releasedManager = oldManager
+        oldManager = nil
+
+        XCTAssertNil(releasedManager)
+        XCTAssertTrue(storage.holdsMnemonic(for: walletId))
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), otherMnemonic)
+        await successor.shutdown()
+    }
+
+    func testShouldKeepAHeldMnemonicOnDeinitWhenTheManagerOnlyLoadedTheWallet() async throws {
+        let storage = makeStorage()
+        let holder = makeManager(storage: storage, check: Self.checkNotReached)
+        _ = try await holder.createWallet(mnemonic: mnemonic, network: .testnet, holdMnemonic: true)
+        var reader: PlatformWalletManager? = makeManager(storage: storage, check: Self.checkNotReached)
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        try XCTUnwrap(reader).setWalletForTesting(wallet)
+
+        weak var releasedManager: PlatformWalletManager?
+        releasedManager = reader
+        reader = nil
+
+        XCTAssertNil(releasedManager)
+        XCTAssertEqual(try storage.retrieveMnemonic(for: walletId), mnemonic)
+        await holder.shutdown()
+    }
+
+    func testShouldForgetTheLatestHeldMnemonicOnDeinitAfterReunlocking() async throws {
+        let storage = makeStorage()
+        var manager: PlatformWalletManager? = makeManager(storage: storage) { _, _ in
+            Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS)
+        }
+        let wallet = try await XCTUnwrap(manager).createWallet(mnemonic: mnemonic, network: .testnet)
+
+        // The stub admits the phrase, then the real unlock reports an error
+        // because the stub wallet has no native handle. The verified phrase stays held.
+        XCTAssertThrowsError(try XCTUnwrap(manager).unlockWallet(wallet, mnemonic: mnemonic))
+        let firstStamp = try XCTUnwrap(storage.mnemonicKeychainStamp(for: walletId))
+        XCTAssertTrue(try XCTUnwrap(manager).lockWallet(walletId: walletId))
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+
+        XCTAssertThrowsError(try XCTUnwrap(manager).unlockWallet(wallet, mnemonic: mnemonic))
+        let secondStamp = try XCTUnwrap(storage.mnemonicKeychainStamp(for: walletId))
+        XCTAssertNotEqual(firstStamp, secondStamp)
+        XCTAssertThrowsError(try XCTUnwrap(manager).unlockWallet(wallet, mnemonic: mnemonic))
+        XCTAssertTrue(storage.holdsMnemonic(for: walletId))
+        XCTAssertNotEqual(secondStamp, storage.mnemonicKeychainStamp(for: walletId))
+
+        weak var releasedManager: PlatformWalletManager?
+        releasedManager = manager
+        manager = nil
+
+        XCTAssertNil(releasedManager)
+        XCTAssertFalse(storage.holdsMnemonic(for: walletId))
+    }
 
     func testShouldHoldTheMnemonicOfAHostHeldCreateUntilShutdown() async throws {
         let storage = makeStorage()

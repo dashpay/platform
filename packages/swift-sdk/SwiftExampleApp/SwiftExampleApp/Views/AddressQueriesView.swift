@@ -1,4 +1,5 @@
 import SwiftDashSDK
+import SwiftData
 import SwiftUI
 
 struct AddressQueriesView: View {
@@ -1734,8 +1735,7 @@ struct TransferAddressFundsView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $viewModel.inputPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -1754,10 +1754,10 @@ struct TransferAddressFundsView: View {
             .foregroundColor(.blue)
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Address (hex, 42 chars)")
+            Text("Address (storage bytes, hex)")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("00...(21 bytes = 42 hex chars)", text: $viewModel.outputAddressHex)
+            TextField("00… or 02… (type byte and hash)", text: $viewModel.outputAddressHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .autocapitalization(.none)
               .disableAutocorrection(true)
@@ -1956,8 +1956,7 @@ struct WithdrawAddressFundsView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $viewModel.inputPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -2000,10 +1999,10 @@ struct WithdrawAddressFundsView: View {
 
           if viewModel.useChangeAddress {
             VStack(alignment: .leading, spacing: 4) {
-              Text("Change Address (hex, 42 chars)")
+              Text("Change Address (storage bytes, hex)")
                 .font(.subheadline)
                 .fontWeight(.medium)
-              TextField("00...(21 bytes = 42 hex chars)", text: $viewModel.changeAddressHex)
+              TextField("00… or 02… (type byte and hash)", text: $viewModel.changeAddressHex)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
                 .autocapitalization(.none)
                 .disableAutocorrection(true)
@@ -2293,10 +2292,10 @@ struct TopUpAddressFromAssetLockView: View {
             .foregroundColor(.green)
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Address (hex, 42 chars)")
+            Text("Address (storage bytes, hex)")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("00...(21 bytes = 42 hex chars)", text: $viewModel.outputAddressHex)
+            TextField("00… or 02… (type byte and hash)", text: $viewModel.outputAddressHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .autocapitalization(.none)
               .disableAutocorrection(true)
@@ -2334,8 +2333,7 @@ struct TopUpAddressFromAssetLockView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $viewModel.assetLockPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -2350,6 +2348,7 @@ struct TopUpAddressFromAssetLockView: View {
         // Top Up Button
         Button {
           guard let sdk = appState.sdk else { return }
+          Keyboard.close()
           Task { await viewModel.executeTopUp(sdk: sdk) }
         } label: {
           HStack {
@@ -2538,8 +2537,7 @@ struct TopUpIdentityFromAddressesView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $inputPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -2706,16 +2704,22 @@ struct TopUpIdentityFromAddressesView: View {
 
 struct TransferIdentityToAddressesView: View {
   @EnvironmentObject var appState: AppState
+  @EnvironmentObject var walletManager: PlatformWalletManager
+  @Environment(\.modelContext) private var modelContext
+  @Query private var identities: [PersistentIdentity]
 
   @State private var identityId: String = ""
-  @State private var outputAddressHex: String = ""
+  @State private var outputAddressText: String = ""
   @State private var outputAmount: String = ""
   @State private var identityPrivateKeyHex: String = ""
   @State private var publicKeyId: String = "0"
 
   @State private var isLoading = false
-  @State private var result: (identityBalance: UInt64, addressInfos: PlatformAddressInfosResult)?
+  @State private var result: (identityBalance: UInt64, addressInfos: PlatformAddressInfosResult?)?
   @State private var errorMessage: String?
+  /// The last transfer's failure. While it holds its slot (the transfer may
+  /// have gone through) the form sends no other one.
+  @State private var paymentFailure: PaymentFailure?
   @State private var showResult = false
 
   var body: some View {
@@ -2762,14 +2766,21 @@ struct TransferIdentityToAddressesView: View {
             .foregroundColor(.green)
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Address (hex, 42 chars)")
+            Text("Address (any type)")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("00...(21 bytes = 42 hex chars)", text: $outputAddressHex)
+            TextField("dash1…, tdash1… or storage bytes in hex", text: $outputAddressText)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .autocapitalization(.none)
               .disableAutocorrection(true)
               .monospaced()
+              .accessibilityIdentifier("transferIdentityToAddresses.outputAddress")
+            if !outputAddressText.isEmpty && outputAddress == nil {
+              Text("This is not a Platform address on this network.")
+                .font(.caption)
+                .foregroundColor(.red)
+                .accessibilityIdentifier("transferIdentityToAddresses.addressProblem")
+            }
           }
 
           VStack(alignment: .leading, spacing: 4) {
@@ -2798,26 +2809,31 @@ struct TransferIdentityToAddressesView: View {
             .foregroundColor(.red)
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Private Key (hex, 64 chars)")
+            Text(signingNote)
+              .font(.caption)
+              .foregroundColor(.secondary)
+              .accessibilityIdentifier("transferIdentityToAddresses.signingNote")
+            Text("ECDSA Private Key (hex, 64 chars)")
               .font(.subheadline)
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $identityPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
               .foregroundColor(.red)
           }
 
-          VStack(alignment: .leading, spacing: 4) {
-            Text("Public Key ID (0 = auto-select TRANSFER key)")
-              .font(.subheadline)
-              .fontWeight(.medium)
-            TextField("0", text: $publicKeyId)
-              .textFieldStyle(RoundedBorderTextFieldStyle())
-              .keyboardType(.numberPad)
+          if !walletSigns {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Public Key ID (0 = auto-select TRANSFER key)")
+                .font(.subheadline)
+                .fontWeight(.medium)
+              TextField("0", text: $publicKeyId)
+                .textFieldStyle(RoundedBorderTextFieldStyle())
+                .keyboardType(.numberPad)
+            }
           }
         }
         .padding()
@@ -2839,11 +2855,11 @@ struct TransferIdentityToAddressesView: View {
           }
           .frame(maxWidth: .infinity)
           .padding()
-          .background(isLoading || !isFormValid ? Color.gray : Color.orange)
+          .background(isLoading || !isFormValid || !permitsTransfer ? Color.gray : Color.orange)
           .foregroundColor(.white)
           .cornerRadius(10)
         }
-        .disabled(isLoading || !isFormValid || appState.sdk == nil)
+        .disabled(isLoading || !isFormValid || !permitsTransfer || appState.sdk == nil)
         .padding(.horizontal)
 
         // Result
@@ -2862,6 +2878,13 @@ struct TransferIdentityToAddressesView: View {
               .padding()
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
+              if let paymentFailure {
+                ReleasePaymentHoldButton(failure: paymentFailure) {
+                  self.paymentFailure = nil
+                  errorMessage = nil
+                  showResult = false
+                }
+              }
             } else if let result = result {
               VStack(alignment: .leading, spacing: 12) {
                 Label("Transfer Successful!", systemImage: "checkmark.circle.fill")
@@ -2884,26 +2907,28 @@ struct TransferIdentityToAddressesView: View {
                 .background(Color.green.opacity(0.1))
                 .cornerRadius(6)
 
-                Text("Updated Address Balances:")
-                  .font(.subheadline)
-                  .fontWeight(.medium)
+                if let addressInfos = result.addressInfos {
+                  Text("Updated Address Balances:")
+                    .font(.subheadline)
+                    .fontWeight(.medium)
 
-                ForEach(Array(result.addressInfos.infos.values), id: \.addressHex) { info in
-                  VStack(alignment: .leading, spacing: 4) {
-                    Text(info.addressHex.prefix(20) + "...")
+                  ForEach(Array(addressInfos.infos.values), id: \.addressHex) { info in
+                    VStack(alignment: .leading, spacing: 4) {
+                      Text(info.addressHex.prefix(20) + "...")
+                        .font(.caption)
+                        .monospaced()
+                      HStack {
+                        Text("\(formatCredits(info.balance)) credits")
+                        Text("•")
+                        Text("\(formatDash(info.balance)) DASH")
+                          .foregroundColor(.blue)
+                      }
                       .font(.caption)
-                      .monospaced()
-                    HStack {
-                      Text("\(formatCredits(info.balance)) credits")
-                      Text("•")
-                      Text("\(formatDash(info.balance)) DASH")
-                        .foregroundColor(.blue)
                     }
-                    .font(.caption)
+                    .padding(8)
+                    .background(Color.green.opacity(0.1))
+                    .cornerRadius(6)
                   }
-                  .padding(8)
-                  .background(Color.green.opacity(0.1))
-                  .cornerRadius(6)
                 }
               }
               .padding()
@@ -2919,30 +2944,106 @@ struct TransferIdentityToAddressesView: View {
     }
     .navigationTitle("Transfer Identity → Addresses")
     .navigationBarTitleDisplayMode(.inline)
+    // The transfer's state lives in this view, so a fresh form would offer a
+    // second transfer: there is no way back while one runs, or while its result
+    // is not confirmed. The other tabs stay reachable to check it, and
+    // `ReleasePaymentHoldButton` gives the way back.
+    .navigationBarBackButtonHidden(isLoading || !permitsTransfer)
+  }
+
+  /// The storage bytes of the address to pay, read by Rust.
+  private var outputAddress: Data? {
+    PlatformRecipientInput.storageBytesOfFullAddress(from: outputAddressText, network: appState.currentNetwork)
+  }
+
+  /// The loaded wallet that holds the identity and its keys, if any.
+  private var identityWallet: (id: Identifier, wallet: ManagedPlatformWallet)? {
+    let typed = identityId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let id = Data.identifier(fromBase58: typed),
+      let identity = identities.first(where: {
+        $0.identityId == id && $0.network == appState.currentNetwork
+      }),
+      let walletId = identity.wallet?.walletId,
+      let wallet = walletManager.wallet(for: walletId)
+    else { return nil }
+    return (id, wallet)
+  }
+
+  /// A pasted key signs; without one the wallet that holds the identity does.
+  private var walletSigns: Bool {
+    identityPrivateKeyHex.isEmpty && identityWallet != nil
+  }
+
+  private var signingNote: String {
+    if identityWallet != nil {
+      return "This identity is in a wallet on this device. Leave the key empty and the wallet signs with the identity's own key, of any type."
+    }
+    return "This identity is not in a loaded wallet on this device, so paste its private key. Only a classical ECDSA key can be pasted: for an identity with post-quantum keys, load its wallet on this device first."
   }
 
   private var isFormValid: Bool {
     IdentityTransferToAddressesValidator.validate(
       identityId: identityId,
-      outputAddressHex: outputAddressHex,
-      identityPrivateKeyHex: identityPrivateKeyHex,
+      outputAddressHex: outputAddress?.toHexString() ?? "",
+      identityPrivateKeyHex: walletSigns ? nil : identityPrivateKeyHex,
       amount: outputAmount
     ).isValid
   }
 
-  private func executeTransfer() {
-    guard let sdk = appState.sdk else { return }
+  private var permitsTransfer: Bool {
+    PaymentFailure.permitsFreshPayment(after: paymentFailure)
+  }
 
-    guard let outputAddressData = Data(hexString: outputAddressHex),
+  private func executeTransfer() {
+    guard !isLoading, permitsTransfer else { return }
+    Keyboard.close()
+    guard let outputAddress, let amount = UInt64(outputAmount) else {
+      errorMessage = "Invalid input data"
+      showResult = true
+      return
+    }
+    if walletSigns, let (id, wallet) = identityWallet {
+      let signer = KeychainSigner(
+        modelContainer: modelContext.container, network: appState.currentNetwork)
+      submit {
+        let balance = try await wallet.transferCreditsToAddresses(
+          fromIdentityId: id,
+          destinations: [
+            PlatformAddressDestinationCredit(
+              destination: PlatformAddressDestination(storageBytes: outputAddress),
+              credits: amount
+            )
+          ],
+          signer: signer
+        )
+        return (balance, nil)
+      }
+      return
+    }
+
+    guard let sdk = appState.sdk,
       let privateKeyData = Data(hexString: identityPrivateKeyHex),
-      let amount = UInt64(outputAmount),
       let pkId = UInt32(publicKeyId)
     else {
       errorMessage = "Invalid input data"
       showResult = true
       return
     }
+    let identityId = identityId
+    submit {
+      let result = try await sdk.addresses.transferCreditsToAddresses(
+        identityId: identityId,
+        outputs: [Addresses.AddressTransferOutput(addressBytes: outputAddress, amount: amount)],
+        identityPrivateKey: privateKeyData,
+        publicKeyId: pkId
+      )
+      return (result.identityBalance, result.addressInfos)
+    }
+  }
 
+  private func submit(
+    _ transfer: @escaping @MainActor () async throws -> (UInt64, PlatformAddressInfosResult?)
+  ) {
     isLoading = true
     errorMessage = nil
     result = nil
@@ -2950,28 +3051,16 @@ struct TransferIdentityToAddressesView: View {
 
     Task { @MainActor in
       do {
-        let outputs = [
-          Addresses.AddressTransferOutput(
-            addressBytes: outputAddressData,
-            amount: amount
-          )
-        ]
-
-        let result = try await sdk.addresses.transferCreditsToAddresses(
-          identityId: identityId,
-          outputs: outputs,
-          identityPrivateKey: privateKeyData,
-          publicKeyId: pkId
-        )
-
-        self.result = result
-        showResult = true
-        isLoading = false
+        let (balance, addressInfos) = try await transfer()
+        paymentFailure = nil
+        result = (balance, addressInfos)
       } catch {
-        errorMessage = error.localizedDescription
-        showResult = true
-        isLoading = false
+        paymentFailure = PaymentFailure.keptAfter(paymentFailure, error: error)
+        errorMessage =
+          PaymentFailure.ofPayment(error)?.message ?? PlatformRefusalText.describe(error)
       }
+      showResult = true
+      isLoading = false
     }
   }
 }
@@ -2979,6 +3068,10 @@ struct TransferIdentityToAddressesView: View {
 // MARK: - Create Identity From Addresses View
 
 struct CreateIdentityFromAddressesView: View {
+  /// This form signs with pasted ECDSA keys, and the call under it takes no others.
+  static let classicalKeysNote =
+    "This form takes classical ECDSA keys and P2PKH funding addresses only. From protocol version 16 a new identity needs post-quantum keys, which cannot be pasted here: use Identities → Create Identity and fund it from a Platform account instead."
+
   @EnvironmentObject var appState: AppState
 
   @State private var identityId: String = ""
@@ -2987,7 +3080,7 @@ struct CreateIdentityFromAddressesView: View {
   @State private var inputNonce: String = "0"
   @State private var inputPrivateKeyHex: String = ""
   @State private var useChangeAddress: Bool = false
-  @State private var changeAddressHex: String = ""
+  @State private var changeAddressText: String = ""
   @State private var changeAmount: String = ""
   @State private var identityPrivateKeyHex: String = ""
 
@@ -3009,6 +3102,11 @@ struct CreateIdentityFromAddressesView: View {
           Text("Create a new identity funded by Platform address balances.")
             .font(.body)
             .foregroundColor(.secondary)
+
+          Text(Self.classicalKeysNote)
+            .font(.callout)
+            .foregroundColor(.orange)
+            .accessibilityIdentifier("createIdentityFromAddresses.classicalKeysNote")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
@@ -3044,7 +3142,7 @@ struct CreateIdentityFromAddressesView: View {
             .foregroundColor(.green)
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Address (hex, 42 chars)")
+            Text("P2PKH Address (hex, 42 chars)")
               .font(.subheadline)
               .fontWeight(.medium)
             TextField("00...(21 bytes = 42 hex chars)", text: $inputAddressHex)
@@ -3083,8 +3181,7 @@ struct CreateIdentityFromAddressesView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $inputPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -3103,10 +3200,10 @@ struct CreateIdentityFromAddressesView: View {
 
           if useChangeAddress {
             VStack(alignment: .leading, spacing: 4) {
-              Text("Change Address (hex, 42 chars)")
+              Text("Change Address (any type)")
                 .font(.subheadline)
                 .fontWeight(.medium)
-              TextField("00...(21 bytes = 42 hex chars)", text: $changeAddressHex)
+              TextField("dash1…, tdash1… or storage bytes in hex", text: $changeAddressText)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
                 .autocapitalization(.none)
                 .disableAutocorrection(true)
@@ -3140,8 +3237,7 @@ struct CreateIdentityFromAddressesView: View {
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $identityPrivateKeyHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
-              .autocapitalization(.none)
-              .disableAutocorrection(true)
+              .secretTextEntry()
               .monospaced()
             Text("Keep your private key secure!")
               .font(.caption)
@@ -3237,6 +3333,11 @@ struct CreateIdentityFromAddressesView: View {
     .navigationBarTitleDisplayMode(.inline)
   }
 
+  /// The storage bytes of the change address, read by Rust.
+  private var changeAddress: Data? {
+    PlatformRecipientInput.storageBytesOfFullAddress(from: changeAddressText, network: appState.currentNetwork)
+  }
+
   private var isFormValid: Bool {
     IdentityCreateFromAddressesValidator.validate(
       identityId: identityId,
@@ -3246,7 +3347,7 @@ struct CreateIdentityFromAddressesView: View {
       amount: inputAmount,
       nonce: inputNonce,
       useChangeAddress: useChangeAddress,
-      changeAddressHex: changeAddressHex
+      changeAddressHex: changeAddress?.toHexString() ?? ""
     ).isValid
   }
 
@@ -3281,7 +3382,7 @@ struct CreateIdentityFromAddressesView: View {
         ]
 
         var output: Addresses.AddressTransferOutput? = nil
-        if useChangeAddress, let changeAddressData = Data(hexString: changeAddressHex) {
+        if useChangeAddress, let changeAddressData = changeAddress {
           let changeAmt = UInt64(changeAmount) ?? 0
           output = Addresses.AddressTransferOutput(
             addressBytes: changeAddressData,

@@ -513,8 +513,10 @@ export function isShieldedProverReady(): Promise<boolean> {
 
 /**
  * Builds the Halo 2 proving key in the background, so the first shielded
- * spend does not wait for it, and resolves once it is built. Calling it
- * again resolves at once.
+ * spend does not wait for it, and resolves once it is built. A call made
+ * during the build waits for it; a later one resolves at once. On Android a
+ * build that fails is logged and leaves {@link isShieldedProverReady}
+ * `false`; the next spend builds the key.
  * iOS: `PlatformWalletManager.warmUpShieldedProver()` (static).
  * Android: `ShieldedProver.warmUp()`.
  */
@@ -525,7 +527,12 @@ export function warmUpShieldedProver(): Promise<void> {
 /**
  * The consensus fee, in credits, of a pool-paid shielded transition with
  * `numActions` Orchard actions (a single-note spend with change is 2), at
- * the protocol version the manager's network runs. No network request.
+ * the protocol version the manager's network runs. No network request:
+ * `configureShielded` learns that version in the background, and an
+ * estimate read before that, or offline, is priced at the version the SDK
+ * starts from and can be lower. The fee is the network's when
+ * `verifiedVersion` of `protocolVersionInfo` is not `null` and equals
+ * `effectiveVersion`.
  * iOS: `estimateShieldedFee(kind:numActions:)`.
  * Android: `estimateShieldedFee(kind, numActions)`.
  */
@@ -859,7 +866,9 @@ export function shieldedTokenPoolUnwatch(managerId: ManagerId, walletId: WalletI
 
 /**
  * The notes a token pool spend of `amount` would use and its fee, as Rust
- * picks them now. Nothing is reserved or sent.
+ * picks them now. Nothing is reserved or sent. The fee is that of the
+ * network's protocol version, which one proved read learns first when it is
+ * not known yet.
  * iOS: `shieldedTokenSpendPreview(walletId:account:dataContractId:tokenContractPosition:kind:amount:)`.
  * Android: `shieldedTokenSpendPreview(walletId, contractId, tokenPosition, kind, amount, account)`.
  */

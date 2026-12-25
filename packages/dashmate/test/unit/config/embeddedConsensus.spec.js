@@ -49,7 +49,7 @@ describe('embedded consensus engine configuration and compose wiring', () => {
     getTestnetConfig = getTestnetConfigFactory(homeDir, getBaseConfig);
     getMainnetConfig = getMainnetConfigFactory(homeDir, getBaseConfig);
 
-    const configFile = new ConfigFile([getBaseConfig()], '5.2.0-dev.9', 'abcdef12', 'base', null);
+    const configFile = new ConfigFile([getBaseConfig()], '5.2.0-dev.10', 'abcdef12', 'base', null);
     getConfigProfiles = getConfigProfilesFactory();
     generateEnvs = generateEnvsFactory(configFile, homeDir, getConfigProfiles);
     getServiceList = getServiceListFactory(generateEnvs, getConfigProfiles);
@@ -302,9 +302,9 @@ describe('embedded consensus engine configuration and compose wiring', () => {
     delete configs.mainnet.platform.drive.tenderdash.engine;
     configs.local.platform.drive.tenderdash.engine = CONSENSUS_ENGINE_EMBEDDED;
 
-    const migrated = migrateConfigFile({ configs }, '5.2.0-dev.8', '5.2.0-dev.9');
+    const migrated = migrateConfigFile({ configs }, '5.2.0-dev.9', '5.2.0-dev.10');
 
-    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.9');
+    expect(migrated.configFormatVersion).to.equal('5.2.0-dev.10');
     expect(migrated.configs.testnet.platform.drive.tenderdash.engine)
       .to.equal(CONSENSUS_ENGINE_TENDERDASH);
     expect(migrated.configs.mainnet.platform.drive.tenderdash.engine)

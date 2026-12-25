@@ -637,9 +637,10 @@ final class DashModelMigrationTests: XCTestCase {
         }
     }
 
-    /// V7 adds one optional contact-request column, one optional asset-lock
-    /// column, post-quantum addresses, wallet transaction accounting and
-    /// the two pending operation tables to the published V6.
+    /// V7 adds one optional contact-request column, two optional asset-lock
+    /// columns, post-quantum addresses, wallet transaction accounting and
+    /// the two pending operation tables to the published V6, and makes a DPNS
+    /// name unique per identity.
     func testV7AddsAccountReferenceAndPostQuantumAddressesToPublishedV6() throws {
         let v6 = Schema(versionedSchema: DashSchemaV6.self)
         let v7 = Schema(versionedSchema: DashSchemaV7.self)
@@ -658,8 +659,111 @@ final class DashModelMigrationTests: XCTestCase {
         let addedLock = try XCTUnwrap(v7.entities.first { $0.name == "PersistentAssetLock" })
         XCTAssertEqual(
             Set(addedLock.attributesByName.keys).symmetricDifference(publishedLock.attributesByName.keys),
-            ["identityRecipient"])
+            ["identityRecipient", "platformAddressRecipients"])
         XCTAssertEqual(addedLock.attributesByName["identityRecipient"]?.isOptional, true)
+        XCTAssertEqual(addedLock.attributesByName["platformAddressRecipients"]?.isOptional, true)
+        let publishedName = try XCTUnwrap(v6.entities.first { $0.name == "PersistentDPNSName" })
+        let liveName = try XCTUnwrap(v7.entities.first { $0.name == "PersistentDPNSName" })
+        XCTAssertEqual(Set(liveName.attributesByName.keys), Set(publishedName.attributesByName.keys))
+        let nameKey = ["networkRaw", "normalizedParentDomainName", "normalizedLabel"]
+        XCTAssertEqual(publishedName.uniquenessConstraints, [nameKey])
+        XCTAssertEqual(liveName.uniquenessConstraints, [nameKey + ["identity"]])
+    }
+
+    /// A published V6 store keeps every DPNS name row and value, and then
+    /// takes a second identity's row of a name it already holds.
+    func testPublishedV6KeepsEveryDpnsNameAndThenTakesASecondIdentitysRow() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("v6.store")
+        let seller = Data(repeating: 0x11, count: 32)
+        let buyer = Data(repeating: 0x22, count: 32)
+        let documentId = Data(repeating: 0x33, count: 32).toBase58String()
+        let written = Date(timeIntervalSince1970: 1_000)
+
+        try autoreleasepool {
+            let schema = Schema(versionedSchema: DashSchemaV6.self)
+            let container = try ModelContainer(
+                for: schema,
+                configurations: [ModelConfiguration(
+                    schema: schema, url: url, allowsSave: true, cloudKitDatabase: .none)])
+            let context = ModelContext(container)
+            let sellerRow = DashSchemaSnapshotV6.PersistentIdentity(identityId: seller, network: .testnet)
+            let buyerRow = DashSchemaSnapshotV6.PersistentIdentity(identityId: buyer, network: .testnet)
+            context.insert(sellerRow)
+            context.insert(buyerRow)
+            let sold = DashSchemaSnapshotV6.PersistentDPNSName(
+                identity: sellerRow, label: "Alice", acquiredAt: 7, isOwned: false)
+            sold.documentIdBase58 = documentId
+            sold.priceCredits = 8
+            sold.saleStatusRaw = 1
+            sold.counterpartyIdBase58 = buyer.toBase58String()
+            sold.documentCreatedAtMs = 9
+            sold.documentUpdatedAtMs = 10
+            sold.documentTransferredAtMs = 11
+            sold.marketplaceUpdatedAt = 12
+            let owned = DashSchemaSnapshotV6.PersistentDPNSName(
+                identity: buyerRow, label: "Bob", acquiredAt: 20)
+            let otherNetwork = DashSchemaSnapshotV6.PersistentDPNSName(
+                identity: buyerRow, label: "Alice", acquiredAt: 30)
+            otherNetwork.networkRaw = Network.devnet.rawValue
+            for row in [sold, owned, otherNetwork] {
+                row.createdAt = written
+                row.lastUpdated = written
+                context.insert(row)
+            }
+            try context.save()
+        }
+
+        func describe(_ row: PersistentDPNSName) -> [String] {
+            func text<T>(_ value: T?) -> String { value.map { "\($0)" } ?? "nil" }
+            return [
+                row.network.displayName, row.label, row.normalizedLabel, row.parentDomainName,
+                row.normalizedParentDomainName, text(row.acquiredAt), text(row.isOwned),
+                text(row.documentIdBase58), text(row.priceCredits), text(row.saleStatusRaw),
+                text(row.counterpartyIdBase58), text(row.documentCreatedAtMs),
+                text(row.documentUpdatedAtMs), text(row.documentTransferredAtMs),
+                text(row.marketplaceUpdatedAt), row.identity.identityId.toHexString(),
+                text(row.createdAt.timeIntervalSince1970), text(row.lastUpdated.timeIntervalSince1970),
+            ]
+        }
+        func untracked(_ network: Network, _ label: String, _ normalized: String, _ at: Int) -> [String] {
+            [network.displayName, label, normalized, "dash", "dash", "\(at)", "true",
+             "nil", "nil", "0", "nil", "nil", "nil", "nil", "0", buyer.toHexString(), "1000.0", "1000.0"]
+        }
+        let expected: Set<[String]> = [
+            [Network.testnet.displayName, "Alice", "a11ce", "dash", "dash", "7", "false",
+             documentId, "8", "1", buyer.toBase58String(), "9", "10", "11", "12",
+             seller.toHexString(), "1000.0", "1000.0"],
+            untracked(.testnet, "Bob", "b0b", 20),
+            untracked(.devnet, "Alice", "a11ce", 30),
+        ]
+
+        let container = try DashModelContainer.create(url: url)
+        let context = ModelContext(container)
+        let migrated = try context.fetch(FetchDescriptor<PersistentDPNSName>())
+        XCTAssertEqual(migrated.count, 3)
+        XCTAssertEqual(Set(migrated.map(describe)), expected)
+
+        // The buyer's row fits next to the seller's. A second row of the same
+        // name and identity still replaces the first.
+        let buyerRow = try XCTUnwrap(PersistentIdentity.fetch(in: context, identityId: buyer))
+        context.insert(PersistentDPNSName(identity: buyerRow, label: "Alice", acquiredAt: 40))
+        try context.save()
+        let duplicates = ModelContext(container)
+        let sameBuyer = try XCTUnwrap(PersistentIdentity.fetch(in: duplicates, identityId: buyer))
+        duplicates.insert(PersistentDPNSName(identity: sameBuyer, label: "Alice", acquiredAt: 50))
+        try duplicates.save()
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentDPNSName>())
+        XCTAssertEqual(rows.count, 4)
+        XCTAssertTrue(Set(rows.map(describe)).isSuperset(of: expected))
+        XCTAssertEqual(
+            rows.filter { $0.identity.identityId == buyer && $0.network == .testnet && $0.label == "Alice" }
+                .map(\.acquiredAt),
+            [50])
     }
 
     /// V5 adds the payment-address, locked-outpoint and private-contact

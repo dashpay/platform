@@ -35,18 +35,10 @@ struct TokenShieldActionView: View {
     @State private var poolState: PoolState = .loading
     @State private var amountText: String = ""
     @State private var isSubmitting: Bool = false
-    @State private var submitError: AlertMessage?
-    /// Message shown after a shield returns without a refusal; dismissing
-    /// it closes the form.
-    @State private var outcome: AlertMessage?
+    @State private var formAlert: FormAlert?
     /// Generation counter so a late result from a previous `submit()` can't
     /// write back to a re-entered view instance.
     @State private var submitGeneration: Int = 0
-
-    private struct AlertMessage: Identifiable {
-        let id = UUID()
-        let message: String
-    }
 
     var body: some View {
         Form {
@@ -86,20 +78,7 @@ struct TokenShieldActionView: View {
         .navigationTitle("Shield")
         .navigationBarTitleDisplayMode(.inline)
         .task { await loadPoolState() }
-        .alert(item: $submitError) { msg in
-            Alert(
-                title: Text("Shield failed"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK"))
-            )
-        }
-        .alert(item: $outcome) { msg in
-            Alert(
-                title: Text("Shield"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK")) { dismiss() }
-            )
-        }
+        .formAlert($formAlert) { dismiss() }
     }
 
     @ViewBuilder
@@ -210,15 +189,15 @@ struct TokenShieldActionView: View {
 
     private func submit() {
         guard let walletId = identity.wallet?.walletId else {
-            submitError = .init(message: "This identity is not linked to a loaded wallet.")
+            formAlert = FormAlert(title: "Shield failed", message: "This identity is not linked to a loaded wallet.")
             return
         }
         guard let amount = parsedAmount, isWithinBalance(amount) else {
-            submitError = .init(message: "Amount is invalid or exceeds your balance.")
+            formAlert = FormAlert(title: "Shield failed", message: "Amount is invalid or exceeds your balance.")
             return
         }
         guard let position = UInt16(exactly: token.position) else {
-            submitError = .init(message: "Invalid token position.")
+            formAlert = FormAlert(title: "Shield failed", message: "Invalid token position.")
             return
         }
 
@@ -252,21 +231,21 @@ struct TokenShieldActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.outcome = .init(message: "Shield submitted. Wallet > Shielded Tokens shows the note after a shielded sync.")
+                    self.formAlert = FormAlert(title: "Shield", message: "Shield submitted. Wallet > Shielded Tokens shows the note after a shielded sync.", closesForm: true)
                 }
             } catch let unconfirmed as PlatformWalletError
                 where SendViewModel.mayHaveGoneThrough(unconfirmed) {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.outcome = .init(message: "The shield may have gone through. Run a shielded sync and check the token's balances before shielding again.")
+                    self.formAlert = FormAlert(title: "Shield", message: "The shield may have gone through. Run a shielded sync and check the token's balances before shielding again.", closesForm: true)
                 }
             } catch {
                 // Every other refusal, an earlier shield still unsettled
                 // included, carries Rust's reason.
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Shield failed", message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }

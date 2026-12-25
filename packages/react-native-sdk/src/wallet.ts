@@ -74,9 +74,9 @@ export interface StoredAccountKey {
   registrationIndex: number;
   /** For a Platform payment account: its key class. */
   keyClass: number;
-  /** For a DashPay account: the user's identity id; `null` when empty. */
+  /** For a DashPay account: the user's identity id; `null` for every other account. */
   userIdentityId: IdentityId | null;
-  /** For a DashPay account: the contact's identity id; `null` when empty. */
+  /** For a DashPay account: the contact's identity id; `null` for every other account. */
   friendIdentityId: IdentityId | null;
 }
 

@@ -68,6 +68,9 @@ internal class Args(private val map: ReadableMap, private val path: String) {
         return Args(map.getMap(key) ?: throw missing(key), name(key))
     }
 
+    /** A nested object, or `null` when absent. */
+    fun optObj(key: String): Args? = if (present(key)) obj(key) else null
+
     private fun present(key: String): Boolean = map.hasKey(key) && !map.isNull(key)
 
     private fun name(key: String): String = "$path.$key"

@@ -49,7 +49,7 @@ def checksums_log(*records):
               for asset, sum_ in records]
     return '\n'.join(lines) + '\n'
 
-PACKAGES = ['dashmate-v5.1.0-3a5da22021-arm64.pkg', 'dashmate-v5.1.0-3a5da22021-linux-x64.tar.gz',
+PACKAGES = ['dashmate-release.json', 'dashmate-v5.1.0-3a5da22021-arm64.pkg', 'dashmate-v5.1.0-3a5da22021-linux-x64.tar.gz',
             'dashmate-v5.1.0-3a5da22021-x64.exe', 'dashmate_5.1.0-1_amd64.deb', 'dashmate_5.1.0-1_arm64.deb']
 
 # The release lives in STATE (JSON) and its files in RELEASE_FILES. --jq goes through real jq,
@@ -462,6 +462,8 @@ class ReleaseFixture(unittest.TestCase):
             image_signers.append(dict(id=signer['id'], keys=[dict(pem=pem, file=keyfile.name, primary=primary)]))
         scopes = package / 'src/update/images/scopes.js'
         replace_signers(scopes, 'PLATFORM_COSIGN_SIGNERS', image_signers)
+        cls.first_signer = first
+        cls.first_image_signer = image_signers[0]
         subprocess.run(['node', cls.script.parent / 'lint_release_keys.mjs'], check=True)
         KEY, SECOND_KEY = [signer['openpgp'][0] for signer in signers]
 
@@ -472,6 +474,21 @@ class ReleaseFixture(unittest.TestCase):
         for name, body in [('gh', GH_STUB), ('sha256sum', HASH_STUB), ('shasum', HASH_STUB)]:
             (self.tmp / 'bin' / name).write_text(body)
             (self.tmp / 'bin' / name).chmod(0o755)
+        git = self.tmp / 'bin/git'
+        git.write_text('''#!/bin/sh
+[ "$1" = show ] || exit 1
+[ "${2%%:*}" = "%s" ] || exit 1
+case "${2#*:}" in
+    */version/mod.rs) echo 'pub const LATEST_VERSION: ProtocolVersion = PROTOCOL_VERSION_16;' ;;
+    */version/protocol_version.rs) echo 'pub const PLATFORM_VERSIONS: &[PlatformVersion] = &[PLATFORM_V16,];' ;;
+    */version/v16.rs)
+        echo 'pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;'
+        echo 'pub const PLATFORM_V16: PlatformVersion = PlatformVersion { protocol_version: PROTOCOL_VERSION_16, };' ;;
+    scripts/release/attended_releases.json) echo '[]' ;;
+    *) exit 1 ;;
+esac
+'''.replace('%s', HEAD_SHA))
+        git.chmod(0o755)
         # Record actual private-key operations so pre-signing refusal tests can detect them.
         gpg = self.tmp / 'bin/gpg'
         gpg.write_text('#!/bin/sh\nprintf "gpg %s\\n" "$*" >> "$CALLS"\nexec "' + shutil.which('gpg') + '" "$@"\n')
@@ -480,6 +497,7 @@ class ReleaseFixture(unittest.TestCase):
         self.files = self.tmp / 'release'
         self.files.mkdir()
         self.packages = {name: name.encode() + b' built' for name in PACKAGES}
+        self.packages['dashmate-release.json'] = b'{"version":"5.1.0","protocolVersion":16}\n'
         self.release({name: data for name, data in self.packages.items()})
 
     def release(self, files, sums=None, sums_uploader='github-actions[bot]', extra_assets=(), runs=None, jobs=None,
@@ -579,6 +597,20 @@ class ReleaseFixture(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('jq'), 'needs jq')
 class SignDashmateChecksumsTests(ReleaseFixture):
+    def test_one_enrolled_maintainer_allows_prereleases_but_blocks_final_tags(self):
+        project = self.tmp / 'one-signer'
+        shutil.copytree(self.script.parents[2], project,
+                        ignore=shutil.ignore_patterns('second.gpg', 'second.pub', 'second.pub.asc'))
+        update = project / 'packages/dashmate/src/update'
+        replace_signers(update / 'release/policy.js', 'RELEASE_SIGNERS', [self.first_signer])
+        replace_signers(update / 'images/scopes.js', 'PLATFORM_COSIGN_SIGNERS', [self.first_image_signer])
+        lint = ['node', project / 'scripts/release/lint_release_keys.mjs']
+        subprocess.run(lint, check=True)
+        subprocess.run([*lint, '--release-tag=v5.2.0-dev.9'], check=True)
+        result = subprocess.run([*lint, '--release-tag=v5.2.0'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('A final release requires two enrolled maintainers', result.stderr)
+
     def test_empty_policy_requires_explicit_validation_mode(self):
         script = self.script.parent / 'lint_release_keys.mjs'
         # This checkout has enrolled fixture keys. Test the empty policy independently of production enrollment.
@@ -601,11 +633,16 @@ class SignDashmateChecksumsTests(ReleaseFixture):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(len(self.uploads()), 2)
 
+    def test_should_refuse_metadata_different_from_the_commit(self):
+        self.release({**self.packages, 'dashmate-release.json': b'{"version":"5.1.0","protocolVersion":15}\n'})
+        self.assertRefused(self.sign(), 'metadata')
+
     def test_should_check_and_sign_but_not_upload_without_the_flag(self):
         result = self.sign()
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.uploads(), [])
+        self.assertIn('Dashmate 5.1.0, protocol 16, unattended installation allowed', result.stdout)
         self.assertIn('sha256sum --check --strict SHA256SUMS', self.calls('sha256sum'))
         # SHA256SUMS first, then by name each package it lists, into a directory of their own that
         # is removed afterwards

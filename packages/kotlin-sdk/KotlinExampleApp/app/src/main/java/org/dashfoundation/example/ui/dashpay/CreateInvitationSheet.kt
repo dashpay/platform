@@ -1,12 +1,7 @@
 package org.dashfoundation.example.ui.dashpay
 
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.os.Build
-import android.os.PersistableBundle
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -38,7 +33,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.tokens.Dashpay
@@ -46,8 +40,10 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.ui.components.EmissionKey
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.components.rememberSecretCopier
 import org.dashfoundation.example.util.generateQrBitmap
 import org.dashfoundation.example.util.parseDashToDuffs
 import org.dashfoundation.example.util.toHex
@@ -143,20 +139,16 @@ fun CreateInvitationSheet(
     // checking the history, or leaves the sheet.
     var failure by remember { mutableStateOf<PaymentFailure?>(null) }
     var createdLink by remember { mutableStateOf<String?>(null) }
-    val didCopy = remember { mutableStateOf(false) }
+    val copier = rememberSecretCopier(container.applicationScope)
 
     // The result stage renders the only shareable copy of the bearer link:
     // block screenshots/recents thumbnails while it is visible, and keep
     // the host's dismissal gate held (busy) until the user presses Done —
     // an accidental scrim-tap would otherwise discard the link (the
     // voucher stays reclaimable, but the share opportunity is gone).
-    val setSecureScreen = org.dashfoundation.example.LocalSecureScreen.current
-    androidx.compose.runtime.DisposableEffect(createdLink != null) {
-        if (createdLink != null) {
-            setSecureScreen(true)
-            onBusyChange(true)
-        }
-        onDispose { if (createdLink != null) setSecureScreen(false) }
+    if (createdLink != null) {
+        HoldSecureWindow()
+        LaunchedEffect(Unit) { onBusyChange(true) }
     }
 
     fun create() {
@@ -310,29 +302,9 @@ fun CreateInvitationSheet(
                 modifier = Modifier.fillMaxWidth().testTag("dashpay.invite.create.share"),
             ) { Text("Share link") }
             Button(
-                onClick = {
-                    val label = copyInvitationLinkSensitive(context, link)
-                    didCopy.value = true
-                    // Compare-and-clear after ~60 s (iOS parity window):
-                    // Android has no clipboard expiry, so clear it ourselves.
-                    // Application scope — a composition scope dies with the
-                    // sheet, which would leave the bearer link on the
-                    // clipboard indefinitely. The per-copy label nonce keeps
-                    // the delayed clear from wiping a NEWER copy (this one's
-                    // or any other clip that replaced it).
-                    val appContext = context.applicationContext
-                    container.applicationScope.launch {
-                        delay(60_000)
-                        if (clearClipboardIfLabelMatches(appContext, label)) {
-                            // The link left the clipboard — the button must
-                            // stop claiming otherwise. (Writing to dead
-                            // composition state is harmless.)
-                            didCopy.value = false
-                        }
-                    }
-                },
+                onClick = { copier.copy(link) },
                 modifier = Modifier.fillMaxWidth().testTag("dashpay.invite.create.copy"),
-            ) { Text(if (didCopy.value) "Copied" else "Copy link") }
+            ) { Text(if (copier.justCopied) "Copied" else "Copy link") }
             Text(
                 "The link contains a one-time key. Anyone who has it can claim the " +
                     "funds, so share it privately.",
@@ -394,39 +366,6 @@ private fun shareInvitationLink(context: Context, link: String) {
         putExtra(Intent.EXTRA_TEXT, link)
     }
     context.startActivity(Intent.createChooser(send, "Share invitation"))
-}
-
-/**
- * Copy the bearer link with a unique per-copy label (returned) so the
- * delayed clear can target exactly this copy, plus the API 33+ sensitive
- * flag (masks the system clipboard preview; earlier APIs have no masking).
- */
-private fun copyInvitationLinkSensitive(context: Context, link: String): String {
-    val label = "dashpay-invitation-${android.os.SystemClock.elapsedRealtimeNanos()}"
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    val clip = ClipData.newPlainText(label, link)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        clip.description.extras = PersistableBundle().apply {
-            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-        }
-    }
-    clipboard.setPrimaryClip(clip)
-    return label
-}
-
-/**
- * Clear the clipboard only if OUR exact copy (by label nonce) is still
- * current. Returns whether a clear happened.
- */
-private fun clearClipboardIfLabelMatches(context: Context, label: String): Boolean {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    if (clipboard.primaryClipDescription?.label != label) return false
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        clipboard.clearPrimaryClip()
-    } else {
-        clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
-    }
-    return true
 }
 
 /**

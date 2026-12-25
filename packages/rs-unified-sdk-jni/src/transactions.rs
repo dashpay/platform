@@ -60,7 +60,7 @@ use platform_wallet_ffi::{
     DocumentEraseOutcomeKindFFI as Kind, DocumentLifecycleObservationFFI,
     DocumentLifecycleObservationTagFFI as State,
 };
-use rs_sdk_ffi::SignerHandle;
+use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
@@ -213,7 +213,9 @@ fn key_ids_from_ints(ints: &[jint]) -> Option<Vec<u32>> {
 /// empty). At least one of add / disable must be non-empty for the FFI to
 /// build a transition. `externalKeyIds` is a JVM `int[]` (may be empty) of
 /// the added keys the wallet does not derive at their slot, which are stored
-/// without derivation coordinates. Returns nothing on success (throws on
+/// without derivation coordinates. `mnemonicResolverHandle` (0 for none) lets
+/// Rust check an added post-quantum key against its slot, to store it with the
+/// slot's coordinates. Returns nothing on success (throws on
 /// error); Room learns of the change through the persistence changeset.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -226,6 +228,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
     disable_public_key_ids: jni::objects::JIntArray,
     signer_handle: jlong,
     external_key_ids: jni::objects::JIntArray,
+    mnemonic_resolver_handle: jlong,
 ) {
     guard(&mut env, (), |env| {
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
@@ -282,6 +285,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_up
                 },
                 disable_ids.len(),
                 signer_handle as *mut SignerHandle,
+                mnemonic_resolver_handle as *mut MnemonicResolverHandle,
             )
         };
         // `decoded` / `ffi_rows` / `external_ids` / `disable_ids` own the
@@ -1283,6 +1287,7 @@ mod signer_vote_signature_tests {
                     "IntArray",  // disable_public_key_ids
                     "Long",      // signer_handle
                     "IntArray",  // external_key_ids
+                    "Long",      // mnemonic_resolver_handle
                 ]
                 .map(String::from)
                 .to_vec(),

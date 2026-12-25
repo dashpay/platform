@@ -199,7 +199,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
             )
         }
 
-    /** `identityRegistration.registerFromAddressesAuto(walletHandle, identityIndex, keys, signerHandle, accountIndex, amountCredits)`. */
+    /**
+     * `identityRegistration.registerFromAccountAddresses(walletHandle, identityIndex, keys, accountIndex, amountCredits)`,
+     * which signs with the manager's own signer and mnemonic resolver.
+     */
     override fun registerIdentityFromAddresses(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
             val given = IdentityArgs.of(args, "args")
@@ -210,11 +213,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
             val entry = entry(managerId)
             val wallet = entry.wallet(walletIdBytes(walletId))
             Marshal.hex(
-                entry.manager.identityRegistration.registerFromAddressesAuto(
+                entry.manager.identityRegistration.registerFromAccountAddresses(
                     walletHandle = wallet.handle,
                     identityIndex = identityIndex,
                     keys = keys,
-                    signerHandle = entry.manager.signerHandle,
                     accountIndex = accountIndex,
                     amountCredits = amountCredits,
                 ),
@@ -261,8 +263,9 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     /** The wallet's rows of `DashDatabase.identityDao().observeByWallet(walletId)`, their current value. */
     override fun storedIdentities(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
-        val rows = entry(managerId).database.identityDao().observeByWallet(walletIdBytes(walletId)).first()
-        array(rows.map { map(IdentitiesMarshal.storedIdentity(it)) })
+        val database = entry(managerId).database
+        val rows = database.identityDao().observeByWallet(walletIdBytes(walletId)).first()
+        array(rows.map { map(IdentitiesMarshal.storedIdentity(it, database.dpnsNameDao().ownedMainName(it))) })
     }
 
     /**
@@ -352,6 +355,35 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
                 id,
                 fundingInputs,
                 entry.manager.signerHandle,
+            ),
+        )
+    }
+
+    /**
+     * `identityCredits.topUpIdentityFromAccountAddresses(walletHandle, identityId, accountIndex, amountCredits, feeReserveCredits)`,
+     * which signs with the manager's own signer and mnemonic resolver. An omitted reserve is 0, Rust's own minimum.
+     */
+    override fun topUpIdentityFromAccountAddresses(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        args: ReadableMap?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val id = identityIdBytes(identityId, "identityId")
+        val given = IdentityArgs.of(args, "args")
+        val accountIndex = given.args.count("accountIndex")
+        val amountCredits = given.args.decimal("amountCredits")
+        val feeReserveCredits = given.optDecimal("feeReserveCredits") ?: 0L
+        val entry = entry(managerId)
+        val wallet = entry.wallet(walletIdBytes(walletId))
+        Marshal.decimal(
+            entry.manager.identityCredits.topUpIdentityFromAccountAddresses(
+                walletHandle = wallet.handle,
+                identityId = id,
+                accountIndex = accountIndex,
+                amountCredits = amountCredits,
+                feeReserveCredits = feeReserveCredits,
             ),
         )
     }

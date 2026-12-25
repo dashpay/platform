@@ -116,6 +116,12 @@ enum DashSdkWalletMarshal {
         return DashSdkMarshal.hex(data)
     }
 
+    /// An account's identity id, or `null` when it has none: the Swift SDK
+    /// stores 32 zero bytes for such an account.
+    static func idOrNull(_ id: Data) -> Any {
+        id.contains { $0 != 0 } ? DashSdkMarshal.hex(id) : NSNull()
+    }
+
     static func keychainMetadata(_ metadata: WalletKeychainMetadata) -> [String: Any] {
         [
             "name": DashSdkMarshal.orNull(metadata.name),
@@ -148,8 +154,8 @@ enum DashSdkWalletMarshal {
             "standardTag": NSNumber(value: row.standardTag),
             "registrationIndex": NSNumber(value: row.registrationIndex),
             "keyClass": NSNumber(value: row.keyClass),
-            "userIdentityId": nonEmptyHex(row.userIdentityId),
-            "friendIdentityId": nonEmptyHex(row.friendIdentityId),
+            "userIdentityId": idOrNull(row.userIdentityId),
+            "friendIdentityId": idOrNull(row.friendIdentityId),
         ]
     }
 

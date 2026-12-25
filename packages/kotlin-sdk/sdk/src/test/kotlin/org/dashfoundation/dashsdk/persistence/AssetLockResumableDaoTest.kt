@@ -97,6 +97,8 @@ class AssetLockResumableDaoTest {
         insert("chainlocked:0", statusRaw = 3)
         insert("consumed:0", statusRaw = 4)
         insert("recovered:0", statusRaw = 5)
+        insert("drained:0", statusRaw = 6)
+        insert("refunded:0", statusRaw = 7)
 
         assertEquals(
             listOf("broadcast:0", "chainlocked:0", "islocked:0", "recovered:0"),
@@ -123,6 +125,40 @@ class AssetLockResumableDaoTest {
         insert("built:0", statusRaw = 0)
 
         assertEquals(emptyList<String>(), resumableAddressOutpoints())
+    }
+
+    /**
+     * A payment to someone else whose app stopped before it was sent stays at
+     * Built for good, since no network event advances a transaction nobody
+     * sent. Its recorded recipients tell it from an owned top-up, and both
+     * queries list it; a consumed or refunded one stays out.
+     */
+    @Test
+    fun resumableTopUpsIncludeABuiltLockThatRecordsWhomItPays() = runTest {
+        insert("owned:0", statusRaw = 0)
+        for ((outPoint, status) in listOf("external:0" to 0, "paid:0" to 4, "refunded:0" to 7)) {
+            insert(outPoint, statusRaw = status)
+            db.assetLockDao().setPlatformAddressRecipients(outPoint, byteArrayOf(1, 2, 3))
+        }
+
+        assertEquals(listOf("external:0"), resumableAddressOutpoints())
+        assertEquals(
+            listOf("external:0"),
+            db.assetLockDao().observeResumableTopUpsByFundingType(walletId, fundingAddressTopUp)
+                .first().map { it.outPointHex },
+        )
+    }
+
+    /** The removal guard: only a lock that is not used up can be deleted by its outpoint. */
+    @Test
+    fun deleteByOutPointHexKeepsEveryTerminalLock() = runTest {
+        for (status in 0..7) insert("lock$status:0", statusRaw = status)
+        for (status in 0..7) db.assetLockDao().deleteByOutPointHex("lock$status:0")
+
+        assertEquals(
+            listOf(4, 6, 7),
+            db.assetLockDao().observeByWallet(walletId).first().map { it.statusRaw }.sorted(),
+        )
     }
 
     /** The funding-type and wallet scoping are unchanged by the widening. */

@@ -101,9 +101,25 @@ class WalletResultsTest {
         assertEquals(15, shaped.size)
     }
 
+    /** The SDK stores 32 zero bytes for an account that is no DashPay account. */
+    @Test
+    fun shouldGiveNoIdentityIdForAnAccountStoredWithZeros() {
+        val zeros = account.copy(userIdentityId = ByteArray(32), friendIdentityId = ByteArray(32))
+        val key = WalletResults.accountKey(zeros)
+        assertNull(key["userIdentityId"])
+        assertNull(key["friendIdentityId"])
+        assertNull(WalletResults.storedAccount(zeros)["friendIdentityId"])
+
+        // One byte that is not zero makes an id.
+        val low = ByteArray(32).also { it[31] = 1 }
+        val key1 = WalletResults.accountKey(account.copy(userIdentityId = low))
+        assertEquals("00".repeat(31) + "01", key1["userIdentityId"])
+    }
+
     @Test
     fun shouldGiveACoreAddressItsAccountKeyAndNoKeyType() {
         val row = CoreAddressEntity(
+            walletId = account.walletId,
             address = "yXdUpyNT4QN2ZGHAzK9tGfV8QnGtt2WS9r",
             publicKey = ByteArray(0),
             poolTypeTag = 0,

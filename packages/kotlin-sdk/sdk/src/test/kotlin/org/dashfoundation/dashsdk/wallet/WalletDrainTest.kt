@@ -39,6 +39,7 @@ class WalletDrainTest {
         paymentDelivery: Int = 0,
         retryable: Boolean = false,
         heldAssetLock: ByteArray? = null,
+        platformRefusal: Boolean = false,
         message: String = "",
     ): ByteArray {
         val text = message.toByteArray(Charsets.UTF_8)
@@ -55,6 +56,7 @@ class WalletDrainTest {
             .put(if (retryable) 1 else 0)
             .put(if (heldAssetLock != null) 1 else 0)
             .put(heldAssetLock ?: ByteArray(36))
+            .put(if (platformRefusal) 1 else 0)
             .put(text)
             .array()
     }
@@ -132,12 +134,38 @@ class WalletDrainTest {
         assertEquals(PaymentDelivery.MAYBE_SENT, maybeSent.delivery)
         assertFalse(maybeSent.isRetryable)
         assertNull(maybeSent.heldAssetLock)
+        assertFalse(maybeSent.isPlatformRefusal)
+    }
+
+    /**
+     * A drain Platform refused keeps Rust's marker beside its consensus code
+     * and its MAYBE_SENT class, as a thrown exception would.
+     */
+    @Test
+    fun shouldKeepThePlatformRefusalMarkerOfTheErrorBesideTheOutcome() {
+        val refused = WalletDrainOutcome.decode(
+            packedOutcome(
+                state = 1,
+                hasOutpoint = true,
+                errorCode = 1099,
+                consensusCode = 40706,
+                consensusKind = 4,
+                paymentDelivery = 2,
+                platformRefusal = true,
+                message = "refused",
+            ),
+        ).error!!
+        assertTrue(refused.isPlatformRefusal)
+        assertEquals(40706, refused.consensusError?.code)
+        assertEquals(PaymentDelivery.MAYBE_SENT, refused.delivery)
+        assertTrue(refused.message!!.startsWith("refused"))
     }
 
     /**
      * The packed-outcome layout and the drain's arguments are named by the
-     * JNI entry points: a native library that still packs the 50-byte header,
-     * or whose drain lacks the recipient minimum, exports no `fundFromWalletDrainV4`, so
+     * JNI entry points: a native library that still packs an older header
+     * (the 50-byte one, or the 92-byte one without the Platform refusal
+     * flag), or whose drain lacks the recipient minimum, exports no `fundFromWalletDrainV5`, so
      * this SDK fails to link it before a drain runs instead of misreading its
      * arguments or decoding the old bytes after funds moved. Change the suffix
      * with the layout or the arguments.
@@ -148,12 +176,14 @@ class WalletDrainTest {
             .filter { java.lang.reflect.Modifier.isNative(it.modifiers) }
             .map { it.name }
             .toSet()
-        assertTrue(natives.containsAll(setOf("fundFromWalletDrainV4", "statusV2")))
+        assertTrue(natives.containsAll(setOf("fundFromWalletDrainV5", "statusV3")))
         assertFalse("fundFromWalletDrain" in natives)
+        assertFalse("fundFromWalletDrainV4" in natives)
         assertFalse("fundFromWalletDrainV3" in natives)
         assertFalse("fundFromWalletDrainV2" in natives)
         assertFalse("status" in natives)
-        assertEquals(92, WalletDrainOutcome.HEADER_SIZE)
+        assertFalse("statusV2" in natives)
+        assertEquals(93, WalletDrainOutcome.HEADER_SIZE)
     }
 
     @Test

@@ -561,6 +561,14 @@ async fn should_refuse_what_the_wallets_own_calls_refuse_before_choosing_a_key()
         ),
         (raises(9, Some(2_000), None), "no key 9"),
         (raises(5, Some(2_000), None), "is disabled"),
+        (
+            raises(3, None, None),
+            "needs a budget to add or a new expiry",
+        ),
+        (
+            raises(0, None, None),
+            "needs a budget to add or a new expiry",
+        ),
         (raises(0, Some(2_000), None), "no budget"),
         (raises(0, None, Some(latest)), "no expiry"),
         (raises(3, Some(1_000), Some(latest)), "not raising it"),

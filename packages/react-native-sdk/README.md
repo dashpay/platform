@@ -333,9 +333,53 @@ control or remove those paths by hand.
 
 The Swift SDK reads `useDockerSetup`, `platformDAPIAddresses` and
 `platformQuorumURL` from `UserDefaults.standard` when it is created, to point
-itself at a local network. In a host app those are the app's own defaults: do
+itself at a local network. (A devnet manager does not use them: it takes its
+quorum service from `openManager`.) In a host app those are the app's own defaults: do
 not use these three keys for anything else, or `openManager` connects
 elsewhere than the network it was given.
+
+## Devnets
+
+A devnet is opened by its name:
+
+```ts
+const manager = await openManager({ network: 'devnet', devnet: { name: 'mezcal' } });
+await startSpv(manager, {
+  dataDir: `${documentsDir}/SPV/devnet-mezcal`,
+  peers: [],
+  restrictToConfiguredPeers: false,
+});
+```
+
+- The SDK turns the name into the URL of the devnet's quorum service,
+  `https://quorums.<name>.networks.dash.org`, and takes the quorum keys and
+  the DAPI nodes from there. `devnet.quorumUrl` names another service. The
+  SDK checks the name in either case.
+- `startSpv` announces the devnet's name to its peers. With `peers` empty and
+  `restrictToConfiguredPeers: false` it connects to the active masternodes the
+  quorum service lists, since a devnet has no seeds; it rejects with a
+  `bridge` error when none are listed, or when `stopSpv` is called during the
+  lookup. With `peers` empty and `restrictToConfiguredPeers: true` nothing is
+  looked up and SPV starts offline.
+- `network: 'devnet'` without `devnet`, or `devnet` with another network, is
+  refused with a `bridge` error.
+- The calls that take a network for an address format
+  (`validateCoreAddress`, `paymentAddressString`, `paymentAddressBytes`) take
+  `'devnet'` without a name.
+- **All devnets are one network to the SDKs' stores.** One devnet manager can
+  be open at a time, and the rows stored for one devnet show up when another is
+  opened. Delete the devnet's wallets with `deleteWallet`, then clear the app's
+  data, before opening another devnet.
+- **A separate `iosStorePath` per devnet is not enough.** The Keychain is
+  shared, and a phrase has the same wallet id on every devnet: deleting the
+  wallet on one devnet deletes its mnemonic and keys for the others too. Never
+  use one phrase on two devnets in the same app.
+- Name the shielded store and the SPV folder after the devnet, as above.
+- Opening a devnet looks its nodes up over the network, so `openManager` can
+  take several seconds, and rejects when the quorum service does not answer.
+- A `quorumUrl` with `http://` works only if the app allows cleartext traffic
+  (App Transport Security on iOS, the network security configuration on
+  Android).
 
 ## Where the mnemonic lives
 
@@ -554,7 +598,23 @@ broadcasts the lock through the manager's SPV client: start it with
 
 The post-quantum (P2PQKH) address calls of `addresses.ts` need a manager
 opened with `storesPostQuantumAddresses: true`; without it neither SDK
-stores such addresses.
+stores such addresses. From protocol version 16 they are the only addresses
+of the wallet that can receive credits.
+
+`transferPlatformCreditsToDestinations`, `withdrawPlatformCredits`,
+`withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the
+account's P2PKH and post-quantum addresses alike. To sign for a post-quantum
+address Rust reads the wallet's mnemonic, so a `hostHeld` wallet must be
+unlocked first; otherwise the call rejects as described in
+[Where the mnemonic lives](#where-the-mnemonic-lives), with nothing sent. The
+balances these calls resolve with are those of P2PKH addresses: the list is
+empty when only post-quantum addresses changed, and `postQuantumAddresses`
+has the new balances.
+
+`registerIdentityFromAddresses`, `topUpIdentityFromAccountAddresses`
+(`identities.ts`) and `shieldFromPlatformAddress` (`core.ts`) do the same, and
+need the mnemonic in the same way. `topUpIdentityFromAddresses` is the older
+top-up: its caller names the inputs, which can be P2PKH addresses only.
 
 ## Event subscriptions
 
@@ -660,12 +720,16 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
 | `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in display order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
+| `platformRefusal` | Whether to show the rejection as Platform's refusal, as Rust's wallet marked it: `true` only for a `maybeSent` rejection Platform's consensus rules refused (`consensusCode` names the rule). It stays `maybeSent`, with its hold: show "Platform refused this" with the code and ask the user to check before trying again. `false` for every other error |
 | `message` | For people, not for branching |
 | `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |
 | `batchMayStillExecute` | For a failed batch call: whether the batch may still execute, as the SDK error says (iOS `BatchError.mayStillExecute`, Android `BatchException.mayStillExecute`); `null` for every other error |
 
 A `maybeSent` payment may still execute: show it as pending and never send it
-again. The codes are the SDKs' own; this package does not map them.
+again. One with `platformRefusal` `true` keeps that hold: nothing proves the
+signed transition never reached the network, so show it as Platform's refusal
+and ask the user to check before trying again. The codes are the SDKs' own;
+this package does not map them.
 
 `delivery` is passed on as the SDK error carries it; the module does not clear
 it for calls that do not pay. Rust classifies the wallet errors it raises,
@@ -810,8 +874,8 @@ On iOS:
   `seedShieldedPoolNotes` in `src/shielded.ts`) spend from the Core wallet
   the SDK holds for the wallet id, not from Core funds the host keeps
   elsewhere.
-- **Devnets, regtest and explicit DAPI addresses.** The Swift SDK takes no
-  DAPI configuration at construction yet.
+- **Regtest and explicit DAPI addresses.** A manager opens on mainnet, on
+  testnet or on a named devnet (see [Devnets](#devnets)).
 - **A masternode's owner and payout keys on Android.** The Kotlin SDK has
   no slot for them, so `storeMasternodeKey('owner' | 'payout')` rejects on
   Android and stores them on iOS only. Stored-key votes need only the voting

@@ -12,6 +12,7 @@ import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.security.DeviceLockState
 import org.dashfoundation.dashsdk.security.KeySecurityPolicyUnavailableException
 import org.dashfoundation.dashsdk.security.KeystoreDeviceLockedException
+import org.dashfoundation.dashsdk.voting.MasternodeVotingKeyRefusedException
 import org.dashfoundation.dashsdk.wallet.WalletCreateRollbackException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +21,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ErrorInfoTest {
+    @Test
+    fun shouldReportAStoredVotingKeyRefusalLikeTheKeychainSigner() {
+        val refusal = MasternodeVotingKeyRefusedException("Reload the voting key.")
+        assertEquals(
+            ErrorInfo("keystore", null, null, null, null, false, "Reload the voting key."),
+            ErrorInfo.of(refusal),
+        )
+    }
 
     /**
      * A wallet code crosses as Rust numbers it, with Rust's delivery class
@@ -122,6 +131,32 @@ class ErrorInfoTest {
     }
 
     /**
+     * Platform's refusal crosses as the SDK error marks it, beside its
+     * consensus code and its `maybeSent` class; the module decides nothing
+     * from the code or the class.
+     */
+    @Test
+    fun shouldPassThePlatformRefusalMarkerOnAsTheSdkErrorCarriesIt() {
+        val refused = DashSdkError.fromNative(
+            DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, "refused", 40706, 4, MAYBE_SENT, false, null, true,
+            ),
+        )
+        val info = ErrorInfo.of(refused)
+        assertTrue(info.platformRefusal)
+        assertEquals(true, info.toMap()["platformRefusal"])
+        assertEquals("maybeSent", info.delivery)
+        assertEquals(40706, info.consensusCode)
+
+        val unmarked = DashSdkError.fromNative(
+            DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, "refused", 40706, 4, MAYBE_SENT, false),
+        )
+        assertFalse(ErrorInfo.of(unmarked).platformRefusal)
+        assertFalse(ErrorInfo.of(DashSdkError.fromNative(DashSDKException(5, "refused", 40706, 4))).platformRefusal)
+        assertFalse(ErrorInfo.of(IllegalStateException("bridge")).platformRefusal)
+    }
+
+    /**
      * A native exception the SDK did not map (the manager's constructor
      * throws a native refusal as it is) goes through the SDK's own mapping
      * first.
@@ -221,11 +256,12 @@ class ErrorInfoTest {
         val map = ErrorInfo.of(rollback).toMap()
         assertEquals(
             setOf(
-                "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable", "message",
-                "batchIntent", "batchMayStillExecute",
+                "domain", "code", "consensusCode", "consensusKind", "delivery", "heldAssetLock", "retryable",
+                "platformRefusal", "message", "batchIntent", "batchMayStillExecute",
             ),
             map.keys,
         )
+        assertEquals(false, map["platformRefusal"])
         assertFalse(map.values.any { it.toString().contains("abandon") })
         assertEquals("bridge", map["domain"])
         assertEquals(rollback.message, map["message"])

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{test_support::prelude::*, PaymentAddressUpdate, ProfileUpdate};
+use crate::{test_support::prelude::*, PaymentAddressUpdate, PaymentDelivery, ProfileUpdate};
 use dpp::{document::DocumentV0, system_data_contracts::load_system_data_contract};
 
 async fn wallet_on_network_with(dashpay: DataContract) -> PlatformWallet {
@@ -299,6 +299,7 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
             .unwrap_err();
         if kept {
             assert!(reached_the_broadcast(&error), "{changed_to:?}: {error:?}");
+            assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
             assert_eq!(signer.asked(), vec![1], "{changed_to:?}");
         } else {
             assert!(
@@ -309,6 +310,7 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
                 signer.asked().is_empty(),
                 "{changed_to:?}: nothing is signed"
             );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         }
     }
 
@@ -329,14 +331,41 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
             .unwrap_err();
         if taken {
             assert!(reached_the_broadcast(&error), "{address:?}: {error:?}");
+            assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
         } else {
             assert!(
                 error.to_string().contains("platformPaymentAddressKept"),
                 "{address:?}: {error}"
             );
             assert!(signer.asked().is_empty(), "{address:?}: nothing is signed");
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         }
     }
+}
+
+/// The SDK refuses an empty profile before signing, so the save is known not to
+/// have been sent and the apps keep their form usable.
+#[tokio::test]
+async fn should_report_an_empty_new_profile_as_not_sent() {
+    use crate::test_support::signing::MismatchedStoredKeys;
+
+    let wallet =
+        wallet_with_a_stored_profile_on_a_network_at(PlatformVersion::latest(), Default::default())
+            .await;
+    let signer = MismatchedStoredKeys::new(&[]);
+    let error = wallet
+        .test_dashpay()
+        .create_profile_with_external_signer(
+            &Identifier::default(),
+            ProfileUpdate::default(),
+            &signer,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("too few fields"), "{error}");
+    assert!(signer.asked().is_empty(), "nothing is signed");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
 #[tokio::test]

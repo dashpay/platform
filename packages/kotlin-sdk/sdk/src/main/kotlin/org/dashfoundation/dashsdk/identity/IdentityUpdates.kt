@@ -279,6 +279,7 @@ internal fun interface UpdateIdentityNativeCall {
         disablePublicKeyIds: IntArray,
         signerHandle: Long,
         externalKeyIds: IntArray,
+        mnemonicResolverHandle: Long,
     )
 }
 
@@ -300,6 +301,11 @@ class IdentityUpdates internal constructor(
      * can never borrow a freed signer. Null for a facade without a manager.
      */
     private val managerSignerHandle: (() -> Long)? = null,
+    /**
+     * The owning manager's mnemonic resolver handle, read inside [gate] as
+     * [managerSignerHandle] is. Null for a facade without a manager.
+     */
+    private val managerMnemonicResolverHandle: (() -> Long)? = null,
 ) {
 
     /**
@@ -333,11 +339,12 @@ class IdentityUpdates internal constructor(
      * [externalKeyIds] names the added keys that are not the key the wallet
      * derives at the identity's index and the key's id: a key generated or
      * received outside the wallet, or derived at another path, such as an
-     * app's session key. They are stored without derivation coordinates. Any
-     * other added key of type [KeyType.ECDSA_SECP256K1],
+     * app's session key. They are stored without derivation coordinates. Name
+     * every such key: any other added key of type [KeyType.ECDSA_SECP256K1],
      * [KeyType.ECDSA_HASH160] or [KeyType.EDDSA_25519_HASH160] is stored with
-     * the coordinates of its slot, and a key of another type never is. Rust
-     * cannot tell an external key apart by itself, so name every such key. An
+     * the coordinates of its slot unchecked. A key of another type the wallet
+     * derives, such as [KeyType.ML_DSA_65], gets them only when Rust, reading
+     * the wallet's seed once Platform accepted, derives that very key there. An
      * id that names no added key is refused before anything is signed. Port of
      * the `externalKeyIds` argument of Swift `ManagedPlatformWallet.updateIdentity`.
      *
@@ -370,6 +377,7 @@ class IdentityUpdates internal constructor(
                 disablePublicKeyIds.toIntArray(),
                 signerHandle,
                 externalKeyIds.toIntArray(),
+                managerMnemonicResolverHandle?.invoke() ?: 0L,
             )
         }
     }
@@ -516,6 +524,26 @@ class IdentityUpdates internal constructor(
         val id = identityId.copyOf()
         require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
         gate.op { mapNativeErrors { IdentityKeyLimitsNative.refreshIdentity(walletHandle, id) } }
+    }
+
+    /**
+     * The latest expiry a key limits update may give key [keyId] of [identityId] now, block
+     * time in milliseconds, for a form to start its date picker from; null when the network
+     * does not bound the expiry of such a key: port of Swift's
+     * `ManagedPlatformWallet.latestKeyExpiry(identityId:keyId:)`, bridging
+     * `platform_wallet_latest_key_expiry`.
+     *
+     * Which keys are bounded, by how much and from when is Rust's answer. It bounds the expiry
+     * alone: [previewKeyLimitsUpdate] still judges the change. Asks the network nothing;
+     * [refreshIdentity] moves the time it counts from. Throws when the wallet, the identity or
+     * the key is unknown, or no block time was proved for the identity yet.
+     */
+    suspend fun latestKeyExpiry(walletHandle: Long, identityId: ByteArray, keyId: Int): ULong? {
+        val id = identityId.copyOf()
+        require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
+        return gate.op {
+            mapNativeErrors { IdentityKeyLimitsNative.latestKeyExpiry(walletHandle, id, keyId) }
+        }.firstOrNull()?.toULong()
     }
 
     /** The manager's signer handle; call only inside [gate]. */

@@ -17,17 +17,21 @@ import SwiftDashSDK
 /// with the live `PersistentAssetLock` row (queried via `@Query` on
 /// `(walletId, identityIndex)`, driven by `statusRaw`); shielded-pool
 /// funding has no asset lock and is driven by `phase` + elapsed time
-/// since `lastSubmittedAt` (the Halo 2 proof is the long pole).
+/// since `lastSubmittedAt` (the Halo 2 proof is the long pole);
+/// Platform-address funding has one step, driven by `phase` alone.
 @MainActor
 final class IdentityRegistrationController: ObservableObject {
     /// How this registration is funded. Drives which step set the
     /// progress view renders: the asset-lock funding paths (Core /
-    /// Platform-Payment / resume) emit a `PersistentAssetLock` row and
+    /// resume) emit a `PersistentAssetLock` row and
     /// walk the build → IS/CL → register steps; the shielded-pool path
     /// (Type-20 IdentityCreateFromShieldedPool) has no asset lock — its
-    /// long pole is the Halo 2 proof — so it needs its own step set.
+    /// long pole is the Halo 2 proof — so it needs its own step set; a
+    /// registration paid from the wallet's Platform addresses has no asset
+    /// lock either and is one call, so it shows one step.
     enum FundingKind: Equatable {
         case assetLock
+        case platformAddresses
         case shieldedPool
     }
 
@@ -115,6 +119,14 @@ final class IdentityRegistrationController: ObservableObject {
             case .inFlight, .completed, .unconfirmed:
                 return false
             }
+        }
+
+        /// The failure that keeps an operation resuming `resuming` (`nil`
+        /// for a fresh registration) from starting on this slot, `nil` when
+        /// no failure does.
+        func holdAgainst(resuming: AssetLockBuiltOutPoint?) -> PaymentFailure? {
+            guard case .failed(let failure) = self, !permitsSubmit(resuming: resuming) else { return nil }
+            return failure
         }
     }
 

@@ -7084,6 +7084,7 @@ dependencies = [
  "hex",
  "http",
  "http-serde",
+ "hyper",
  "hyper-util",
  "lru",
  "rand 0.8.8",
