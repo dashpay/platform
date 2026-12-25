@@ -836,22 +836,25 @@ async fn refused_registration(
 
 #[tokio::test]
 async fn should_hold_a_lock_proved_used_for_another_resume_when_its_identity_could_not_be_read() {
-    let tracking = Tracking::lock(
-        Platform::proving(StoredAssetLockInfo::FullyConsumed),
-        IdentityRegistration,
-        ChainLocked,
-    )
-    .await;
+    // A row rebuilt from the chain too, which no other failure names as held.
+    for status in [Broadcast, ChainLocked, RecoveredFromChain] {
+        let tracking = Tracking::lock(
+            Platform::proving(StoredAssetLockInfo::FullyConsumed),
+            IdentityRegistration,
+            status.clone(),
+        )
+        .await;
 
-    let error = refused_registration(&tracking, Some(&wallet_seed)).await;
+        let error = refused_registration(&tracking, Some(&wallet_seed)).await;
 
-    assert_matches!(
-        error.dispatched_source(),
-        PlatformWalletError::IdentityLookupFailed { .. }
-    );
-    // A host offers the resume of a held lock again, and only that.
-    assert_eq!(error.held_asset_lock(), Some(out_point()));
-    assert_eq!(tracking.row().await.status, ChainLocked);
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::IdentityLookupFailed { .. }
+        );
+        // A host offers the resume of a held lock again, and only that.
+        assert_eq!(error.held_asset_lock(), Some(out_point()));
+        assert_eq!(tracking.row().await.status, status);
+    }
 }
 
 #[tokio::test]

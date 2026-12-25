@@ -247,8 +247,8 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// not `identity_index` when the lock was rebuilt from the chain (slot 0 is
 /// recorded then) and the wallet had already found the identity elsewhere. When
 /// the lock is proved used but the identity could not be read, this call fails
-/// with `ErrorIdentityLookupFailed` (80), the lock named as held (`LockHeld`)
-/// while it is resumable: resume it again to take the identity in.
+/// with `ErrorIdentityLookupFailed` (80), the lock named as held (`LockHeld`):
+/// resume it again to take the identity in.
 ///
 /// Before this call relays a lock that has no finality proof (`Built`, or
 /// `Broadcast` after an attempt whose outcome was unknown), Rust checks the

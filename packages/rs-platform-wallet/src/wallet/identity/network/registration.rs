@@ -28,7 +28,7 @@ use dash_sdk::platform::Fetch;
 use crate::changeset::AssetLockRecipient;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::orchestration::{
-    out_point_from_proof, FundingResolution, ResolvedFunding,
+    hold_resumable_lock, out_point_from_proof, FundingResolution, ResolvedFunding,
 };
 use crate::wallet::asset_lock::sync::tracking::not_an_unbound_top_up;
 use crate::wallet::asset_lock::unfinished::LockReconciliation;
@@ -295,6 +295,12 @@ impl IdentityWallet {
                         | LockReconciliation::ReadFailed
                         | LockReconciliation::NotServed,
                     ) => {}
+                    // The lock is proved used and the same resume can still take its identity in,
+                    // so it is named as held whatever its row's status, `RecoveredFromChain`
+                    // included.
+                    Err(error @ PlatformWalletError::IdentityLookupFailed { .. }) => {
+                        return Err(hold_resumable_lock(error, Some(*out_point)))
+                    }
                     Err(error) => {
                         return Err(self
                             .asset_locks
