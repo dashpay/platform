@@ -98,8 +98,9 @@ class ConfigureE2eTest(unittest.TestCase):
 
     def test_should_protect_user_file(self):
         self.default.write_text("untouched")
-        result = self.configure({"local_1": self.node(True, True)})
+        result = self.configure({"local_1": self.node(True, True)}, E2E_ENV_FILE=str(self.default))
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(self.default), result.stderr)
         self.assertEqual(self.default.read_text(), "untouched")
 
     def test_should_keep_mint_output_private(self):
