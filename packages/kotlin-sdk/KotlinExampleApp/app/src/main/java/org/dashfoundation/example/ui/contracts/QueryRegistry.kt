@@ -13,11 +13,9 @@ import org.dashfoundation.example.ui.identity.decode32ByteHex
  * The runnable platform-query registry — the Kotlin counterpart of the
  * `QueryDefinition` lists in `PlatformQueriesView.swift` and the
  * `queriesToTest` catalog in `DiagnosticsView.swift`. Every query the
- * Kotlin SDK's read surface bridges today (Wave-1A/1B/2C) has one entry
- * here; the handful of iOS rows still awaiting their JNI exports
- * (data-contract history/multiple, current/finalized epoch, identity token
- * infos, platform status) stay tracked in `PARITY.md` rather than as dead
- * rows.
+ * app offers has one entry here. A few iOS rows are not ported although the
+ * Kotlin SDK has their read, such as several contracts by id, the finalized
+ * epoch infos, the identity token infos and the platform status.
  *
  * Address queries (`getAddressInfo` / `getAddressesInfos`) live on their
  * own [AddressQueriesScreen] as in iOS, so they are not registry rows.
@@ -236,6 +234,29 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         inputs = listOf(QueryInput("contractId", "Contract ID", required = true)),
         diagnosticInputs = mapOf("contractId" to QueryTestData.DPNS_CONTRACT_ID),
     ) { sdk, inputs -> sdk.contracts.fetchJson(inputs.getValue("contractId")) },
+    // `QueryDetailView.swift`'s getDataContractHistory, with its input names. Its Offset input
+    // is left out: Platform refuses an offset on a proved read, which this is.
+    QueryDefinition(
+        name = "getDataContractHistory",
+        label = "Get Data Contract History",
+        description = "Get the version history of a data contract: its newest stored versions, " +
+            "oldest first. Empty for a contract that does not keep history.",
+        inputs = listOf(
+            QueryInput("id", "Data Contract ID", required = true),
+            QueryInput("limit", "Limit", required = false, placeholder = "1 to 10"),
+            QueryInput(
+                "startAtMs", "Start At (milliseconds)", required = false,
+                placeholder = "Start from specific timestamp",
+            ),
+        ),
+        diagnosticInputs = mapOf("id" to QueryTestData.CONTRACT_WITH_HISTORY, "limit" to "10"),
+    ) { sdk, inputs ->
+        sdk.contracts.fetchHistory(
+            contractId = inputs.getValue("id"),
+            limit = optionalWholeNumber(inputs, "limit", "Limit")?.toIntOrThrow("Limit")?.toUInt(),
+            startAtMs = optionalWholeNumber(inputs, "startAtMs", "Start At")?.toULong(),
+        )
+    },
     QueryDefinition(
         name = "getDataContractWithSerialization",
         label = "Get Data Contract with Serialization",
@@ -1141,6 +1162,10 @@ private val CatalogJson = Json
 private fun requiredWholeNumber(inputs: Map<String, String>, key: String, label: String): Long =
     inputs[key]?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
         ?: throw IllegalArgumentException("$label must be a whole number")
+
+/** The form input [key] as [requiredWholeNumber] reads it, or null when it is left empty. */
+internal fun optionalWholeNumber(inputs: Map<String, String>, key: String, label: String): Long? =
+    if (inputs[key].isNullOrBlank()) null else requiredWholeNumber(inputs, key, label)
 
 /** This whole number as an Int, refused with its [label] when it does not fit. */
 private fun Long.toIntOrThrow(label: String): Int =
