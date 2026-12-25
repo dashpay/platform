@@ -216,6 +216,8 @@ a network at protocol version 16.
 | SeedBackupView.swift | ui/wallet/SeedBackupScreen.kt · `SeedBackup` | ported |
 | SendTransactionView.swift | ui/wallet/SendTransactionScreen.kt · `SendTransaction` | ported — `ManagedPlatformWallet.sendToAddresses` drives the atomic finalized-transaction path (`CoreTransactionBuilder.finalizeAtomic` → `core_wallet_tx_builder_finalize` → `core_wallet_broadcast_signed_transaction`); shared Rust owns selection, reservation, signing, and broadcast classification. The SDK also bridges Swift's `shieldedShieldToRecipient` (Platform credits → a third party's Orchard address) as `PlatformWalletManager.shieldedShieldToRecipient` (JNI `FundingNative.shieldedShieldToRecipient` → `platform_wallet_manager_shielded_shield_to_recipient`); SDK only, no UI: like SwiftExampleApp, the screen does not call it, and its caller is the Android wallet. It also bridges Swift's identity-funded sibling `shieldedShieldFromIdentityToRecipient` (identity balance → a third party's Orchard address) as `PlatformWalletManager.shieldedShieldFromIdentityToRecipient` (JNI `FundingNative.shieldedShieldFromIdentityToRecipient` → `platform_wallet_manager_shielded_shield_from_identity_to_recipient`); also SDK only, no UI, and its caller is the Android wallet |
 | ShieldedActivityView.swift | ui/shielded/ShieldedActivityScreen.kt · `ShieldedActivity` | ported |
+| TrackedMasternodeDetailView.swift | ui/masternodes/TrackedMasternodeDetailScreen.kt · `TrackedMasternodeDetail` | ported: record, refresh (once when opened), rename, stop tracking, and for an evonode the claimable balance and a withdrawal signed with a typed owner or payout address key (`PlatformWalletManager.verifyMasternodeKey` to read the key text, then `trackedMasternodeWithdraw`). The key is held in memory for the one attempt and never stored. The Swift view is in dashpay/platform#7743. Not run on a device yet. |
+| TrackedMasternodesView.swift | ui/masternodes/TrackedMasternodesScreen.kt · `TrackedMasternodes` | ported: masked search (`locateMasternode`), track with a label, the tracked list (stored in Room, table `tracked_masternodes`), opened from the Identities tab (`identities.trackedMasternodes`). The Swift view is in dashpay/platform#7743. Not run on a device yet. |
 | TransactionDetailView.swift | ui/wallet/TransactionDetailScreen.kt · `WalletTransactionDetail` | ported |
 | TransactionListView.swift | ui/wallet/TransactionListScreen.kt · `WalletTransactions` | ported |
 | WalletDetailView.swift | ui/wallet/WalletDetailScreen.kt · `WalletDetail` | ported |
@@ -224,7 +226,7 @@ a network at protocol version 16.
 
 ## Totals
 
-- **ported**: 94
+- **ported**: 96
 - **partial**: 5 (CreateIdentityView, IdentityDetailView,
   TransitionDetailView, WalletMemoryExplorerView, and CoreContentView)
 - **deferred**: 0

@@ -254,6 +254,60 @@ whole. `ShieldedBalanceBusy` means it did not finish in that time (the wallet's
 state or its shielded store was held): it is the only error that means keep the last state and read again later. Any other
 error is a failure to show.
 
+## Tracked masternodes
+
+A tracked masternode is one the user follows without a wallet that owns it.
+Rust finds it, keeps the list and signs; the SDK copies values
+(`wallet/PlatformWalletManagerTrackedMasternodes.kt`).
+
+- `manager.locateMasternode(query, searchPlatform)` finds masternodes by
+  service address, proTxHash or private key. With `searchPlatform` a node is
+  asked about the key's hash, so leave it off unless the user asks for it.
+- `manager.trackMasternode(proTxHash, label)`, `untrackMasternode`,
+  `setTrackedMasternodeLabel`, `trackedMasternodes()` and
+  `refreshTrackedMasternode` manage the list. It is stored per network and is
+  still there after a restart when `manager.trackedMasternodesAreDurable`.
+- `MasternodeCapabilities.holding(roles)` says what a set of key roles can do.
+  Read it instead of deciding from the roles.
+- `manager.trackedMasternodeWithdraw(proTxHash, amountCredits, role, key,
+  destinationAddress)` withdraws the credits of the masternode's owner
+  identity with a key the user supplies, in WIF or as 64 hex characters, and
+  returns the new balance. `MasternodeKeyRole.OWNER` pays the registered
+  payout address and takes no destination; `OWNER_PAYOUT` takes an optional
+  one. Refresh the masternode first: Rust refuses an owner-key withdrawal
+  until it knows the owner key hash.
+
+The key is used for the one call and stored nowhere. The SDK zeroes the copy
+it hands to native code, and the JNI layer zeroes the one it reads. The wallet
+function behind it copies the text once more for the call and does not zero
+that copy, and the `String` passed in cannot be zeroed, so drop it once the
+call returns. The same holds for a key passed to `locateMasternode`.
+
+- `manager.verifyMasternodeKey(proTxHash, role, key)` checks a key against a
+  role of a masternode, locally: `MATCHES`, `DOES_NOT_MATCH`, or
+  `UNVERIFIABLE` when the reference for that role is not known, which is not a
+  pass. It throws for text that is not a key of the role's kind and for a WIF
+  of another network.
+
+`DashSdkError.PlatformWallet.MasternodeWithdrawalUnconfirmed` (code 42) means
+the withdrawal may have executed. Do not send it again: read the identity's
+balance first. Read every error of the withdraw call by its `delivery`, never
+by its type or text. `MAYBE_SENT` and no `delivery` at all read the same way
+as code 42: no class says nothing about whether the withdrawal was sent. Only
+`NOT_SENT` is an ordinary error that can be corrected and sent again. The call
+gives that class to a key that is not the chosen role's, a role that cannot
+withdraw and a destination of another network.
+
+The withdraw call refuses key text it cannot read without a class. To tell the
+user about a mistyped key without holding the form, call `verifyMasternodeKey`
+with the same role and key first and stop when it throws: it is local, so
+nothing was sent. Do not act on its verdict. It reads a loaded wallet's record
+of the masternode before the tracked one, and that record can be out of date;
+the withdraw call checks the key against the tracked record.
+
+Swift's `trackedMasternodeUpdateService` and the update-registrar calls are
+not bridged.
+
 ## Identity-funded shield recovery
 
 An unresolved identity-funded shield blocks another debit from the same identity

@@ -81,6 +81,7 @@ mod token_group_queries;
 mod token_history;
 mod token_price_tiers;
 mod tokens;
+mod tracked_masternodes;
 mod transactions;
 mod transition;
 mod tx_decode;

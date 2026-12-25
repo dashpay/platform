@@ -119,10 +119,13 @@ fun DataManagementScreen(navController: NavHostController) {
                 Text(
                     "This permanently deletes the locally stored records. Data on the network " +
                         "is unaffected." +
-                        if (category == DataManager.Category.IDENTITIES) {
-                            " Imported masternode voting keys are removed from secure storage too."
-                        } else {
-                            ""
+                        when (category) {
+                            DataManager.Category.IDENTITIES ->
+                                " Imported masternode voting keys are removed from secure storage too."
+                            DataManager.Category.TRACKED_MASTERNODES ->
+                                " Restart the app afterwards: until then it still tracks the ones it " +
+                                    "loaded, and stores them again when one of them changes."
+                            else -> ""
                         },
                 )
             },
