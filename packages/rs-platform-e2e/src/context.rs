@@ -128,6 +128,7 @@ impl CaseContext {
                     | WriteKind::CreditTransfer
                     | WriteKind::Withdrawal
                     | WriteKind::ContractUpdate
+                    | WriteKind::DocumentErase
                     | WriteKind::IndexOnlyCreate
                     | WriteKind::IndexOnlyDelete
             )

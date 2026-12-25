@@ -9,6 +9,7 @@ use dash_sdk::{
     platform::transition::broadcast::StateBeforeBlockVerification, ProofVerifierError,
 };
 use dpp::{
+    consensus::basic::state_transition::StateTransitionMaxSizeExceededError,
     consensus::state::document::duplicate_unique_index_error::DuplicateUniqueIndexError,
     prelude::Identifier,
     state_transition::{
@@ -107,6 +108,23 @@ fn context(pv: u32, opts: &RunOptions) -> CaseContext {
         case!("core::should_submit", Full, [], |_| async { Ok(()) }),
         opts,
     )
+}
+
+#[tokio::test]
+async fn should_reject_client_and_transport_errors_during_broadcast() {
+    let ctx = context(16, &RunOptions::default());
+    for error in [
+        Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+        StateTransitionMaxSizeExceededError::new(1025, 1024).into(),
+    ] {
+        let fake = Fake::default();
+        *fake.admission.lock().unwrap() = Some(error);
+        let err = submit(&ctx, &fake, &transfer(), Admission)
+            .await
+            .unwrap_err();
+        assert!(err.is::<Error>());
+        assert!(fake.requested.lock().unwrap().is_none());
+    }
 }
 
 #[tokio::test]

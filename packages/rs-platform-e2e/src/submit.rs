@@ -7,7 +7,7 @@ use dash_sdk::{
 };
 use dpp::consensus::codes::ErrorWithCode;
 use dpp::{
-    consensus::ConsensusError,
+    consensus::{basic::BasicError, ConsensusError},
     state_transition::{proof_result::StateTransitionProofGuarantee, StateTransition},
 };
 use std::time::Duration;
@@ -72,6 +72,13 @@ async fn submit(
         let Some(cause) = error.consensus_error() else {
             return Err(error.into());
         };
+        // The SDK checks the serialized size before dispatching the transition.
+        if matches!(
+            cause,
+            ConsensusError::BasicError(BasicError::StateTransitionMaxSizeExceededError(_))
+        ) {
+            return Err(error.into());
+        }
         let code = cause.code();
         ensure!(
             stage == RefusalStage::Admission,

@@ -426,7 +426,7 @@ async fn should_distinguish_empty_setup_and_skips() {
 }
 
 #[tokio::test]
-async fn should_limit_weak_success_to_six_older_writes() {
+async fn should_limit_weak_success_to_seven_older_writes() {
     for pv in [15, 16] {
         let c = CaseContext::new(offline(pv), pass(), &serial());
         for kind in [
@@ -451,6 +451,7 @@ async fn should_limit_weak_success_to_six_older_writes() {
                         | CreditTransfer
                         | Withdrawal
                         | ContractUpdate
+                        | DocumentErase
                         | IndexOnlyCreate
                         | IndexOnlyDelete
                 );
@@ -469,7 +470,7 @@ async fn should_limit_weak_success_to_six_older_writes() {
                 );
             }
         }
-        assert_eq!(c.weak_writes(), if pv == 15 { 6 } else { 0 });
+        assert_eq!(c.weak_writes(), if pv == 15 { 7 } else { 0 });
     }
 }
 
