@@ -315,6 +315,15 @@ impl CanRetry for dapi_grpc::tonic::Status {
             _ => false,
         }
     }
+
+    /// A status a node sent is read from its response and has no source. A status the client
+    /// built from a failure of its own transport keeps that failure as its source: tonic
+    /// does so for a connection that could not be made or was lost, and this crate for an
+    /// attempt that passed its deadline and, on wasm32, for a request the browser could not
+    /// complete.
+    fn is_unanswered(&self) -> bool {
+        std::error::Error::source(self).is_some()
+    }
 }
 
 /// Macro to implement the `TransportRequest` trait for a given request type, response type, client type, and settings.

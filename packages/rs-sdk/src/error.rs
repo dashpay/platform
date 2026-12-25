@@ -777,6 +777,16 @@ impl CanRetry for Error {
                 | Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(_))
         )
     }
+
+    /// The SDK's own timeout passed while it waited for a node, or the transport got no
+    /// answer from one.
+    fn is_unanswered(&self) -> bool {
+        match self {
+            Error::TimeoutReached(_, _) => true,
+            Error::DapiClientError(error) => error.is_unanswered(),
+            _ => false,
+        }
+    }
 }
 
 /// Server returned stale metadata
@@ -903,6 +913,43 @@ mod tests {
             assert!(!unrelated.is_quorum_source_unavailable());
             let wrapped = Error::NoAvailableAddressesToRetry(Box::new(unrelated));
             assert!(!wrapped.is_quorum_source_unavailable());
+        }
+    }
+
+    /// The SDK's own timeout and a transport failure without an answer cannot tell a node
+    /// that is down from a client that has lost its network. A status a node sent, and a
+    /// failure found in an answer, came from a node the network reached.
+    #[test]
+    fn should_tell_a_request_no_node_answered_from_a_failed_answer() {
+        let lost_connection = dapi_grpc::tonic::Status::from_error(Box::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "Software caused connection abort",
+        )));
+        let unanswered = [
+            Error::TimeoutReached(Duration::from_secs(1), "wait".to_string()),
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                lost_connection,
+            ))),
+        ];
+        for error in unanswered {
+            assert!(error.is_unanswered(), "{error}");
+        }
+
+        let answered = [
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                dapi_grpc::tonic::Status::unavailable("no healthy upstream"),
+            ))),
+            Error::from(drive_proof_verifier::Error::RequestError {
+                error: "does not verify".to_string(),
+            }),
+            Error::StaleNode(StaleNodeError::Height {
+                expected_height: 10,
+                received_height: 3,
+                tolerance_blocks: 1,
+            }),
+        ];
+        for error in answered {
+            assert!(!error.is_unanswered(), "{error}");
         }
     }
 

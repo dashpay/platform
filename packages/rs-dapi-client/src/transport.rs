@@ -56,6 +56,13 @@ pub(crate) fn grpc_web_base_url(uri: &str) -> &str {
     uri.trim_end_matches('/')
 }
 
+/// The source of the status an attempt fails with when it got no complete response within its
+/// deadline ([AppliedRequestSettings::attempt_deadline]). The client raises that status
+/// itself, and the source marks it as one no node answered ([CanRetry::is_unanswered]).
+#[derive(Debug, thiserror::Error)]
+#[error("the attempt's deadline passed without a complete response")]
+pub(crate) struct AttemptDeadlineExceeded;
+
 /// Request-specific disposition of a failed dispatched attempt.
 #[derive(Debug, Clone, Copy)]
 pub struct RequestErrorClassification {
@@ -198,6 +205,12 @@ impl CanRetry for TransportError {
             TransportError::Grpc(status) => status.is_node_busy(),
         }
     }
+
+    fn is_unanswered(&self) -> bool {
+        match self {
+            TransportError::Grpc(status) => status.is_unanswered(),
+        }
+    }
 }
 
 /// Serialization of [TransportError].
@@ -262,7 +275,7 @@ pub trait TransportClient: Send + Sized {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dapi_grpc::tonic::Code;
+    use dapi_grpc::tonic::{Code, Status};
 
     #[test]
     fn test_grpc_web_base_url_joins_request_path_with_one_slash() {
@@ -438,6 +451,35 @@ mod tests {
         let unavailable = TransportError::Grpc(dapi_grpc::tonic::Status::unavailable("down"));
         assert!(unavailable.rate_limit_ban_duration().is_none());
         assert!(unavailable.can_retry());
+    }
+
+    /// A status read from a node's response has no source; one the client built from a
+    /// failure of its own transport keeps the failure as its source.
+    #[test]
+    fn should_tell_an_unanswered_attempt_from_a_status_a_node_sent() {
+        let sent_by_a_node = [
+            Status::unavailable("no healthy upstream"),
+            Status::deadline_exceeded("the node gave up"),
+            Status::internal("failed"),
+            Status::not_found("absent"),
+        ];
+        for status in sent_by_a_node {
+            assert!(!status.is_unanswered(), "{status:?}");
+            assert!(!TransportError::Grpc(status).is_unanswered());
+        }
+
+        let connection_lost = Status::from_error(Box::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset by peer",
+        )));
+        let mut deadline = Status::deadline_exceeded("no complete response within 10s");
+        deadline.set_source(std::sync::Arc::new(AttemptDeadlineExceeded));
+        for status in [connection_lost, deadline] {
+            assert!(status.is_unanswered(), "{status:?}");
+            let error = TransportError::Grpc(status);
+            assert!(error.is_unanswered());
+            assert!(error.clone().is_unanswered(), "a clone keeps the source");
+        }
     }
 
     #[test]
