@@ -664,6 +664,23 @@ test('should drop classical DashPay keys that arrive after the update names anot
   expect(inputValue('updateIdentity-addPublicKeys-input')).toBe('[]');
 });
 
+test('should drop prepared classical DashPay keys once the update names another identity', async () => {
+  nativeModule.prepareClassicalDashPayKeys.mockResolvedValue(CLASSICAL_PAIR);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('prepareClassicalDashPayKeys-button');
+  expect(inputValue('updateIdentity-addPublicKeys-input')).toBe(JSON.stringify(CLASSICAL_PAIR));
+  await type('updateIdentity-identityId-input', 'cc'.repeat(32));
+  expect(inputValue('updateIdentity-addPublicKeys-input')).toBe('[]');
+});
+
+test('should keep keys the user entered when the update names another identity', async () => {
+  const entered = JSON.stringify([KEY]);
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await type('updateIdentity-addPublicKeys-input', entered);
+  await type('updateIdentity-identityId-input', 'cc'.repeat(32));
+  expect(inputValue('updateIdentity-addPublicKeys-input')).toBe(entered);
+});
+
 test('should name the added keys the wallet did not derive in an update', async () => {
   const browserKey = { keyId: 5, keyType: 2, purpose: 0, securityLevel: 2, publicKey: 'ab'.repeat(20), readOnly: false };
   nativeModule.updateIdentity.mockResolvedValue(undefined);

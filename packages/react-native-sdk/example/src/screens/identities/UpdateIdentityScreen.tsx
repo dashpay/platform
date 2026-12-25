@@ -12,7 +12,7 @@
  * contact requests" card does it: ask whether it needs them, prepare them
  * (their rows fill the keys to add), and send the update.
  */
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   identityNeedsClassicalDashPayKeys,
   prepareClassicalDashPayKeys,
@@ -42,11 +42,18 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
   const identityIndex = identities.find(
     entry => entry.row.identityId === identityId && entry.managerId === managerId,
   )?.row.identityIndex;
-  // Whose keys a preparation gives. Its rows are dropped when they arrive
-  // after the screen names another identity, wallet or manager.
+  // Whose keys a preparation gives. Its rows are dropped when the screen
+  // names another identity, wallet or manager, before they arrive or after.
   const target = `${managerId}\n${walletId}\n${identityId}`;
   const currentTarget = useRef(target);
   currentTarget.current = target;
+  const preparedKeys = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const prepared = preparedKeys.current;
+    preparedKeys.current = undefined;
+    // Keys the user typed or took in stay.
+    setAddKeys(current => (current === prepared ? '[]' : current));
+  }, [target]);
 
   return (
     <>
@@ -99,7 +106,8 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
         run={() => prepareClassicalDashPayKeys(managerId, walletId, identityId)}
         onSuccess={rows => {
           if (Array.isArray(rows) && currentTarget.current === target) {
-            setAddKeys(JSON.stringify(rows));
+            preparedKeys.current = JSON.stringify(rows);
+            setAddKeys(preparedKeys.current);
           }
         }}
       />
