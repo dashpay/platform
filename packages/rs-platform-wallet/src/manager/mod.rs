@@ -122,7 +122,8 @@ pub enum WalletWorker {
     ShieldedBalanceEmitter,
     /// The last attempt to store what the persister refused for now. Not clean while a store has
     /// not returned or the persister still refuses: another shutdown tries again, and dropping the
-    /// manager gives the changes up.
+    /// manager gives the changes up. Not clean either once the persister refused one of them for
+    /// good, which no later shutdown changes.
     StoreSettlement,
 }
 
@@ -1207,6 +1208,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Ok(Ok(Settlement::Stored)) => WorkerStatus::Ok,
             Ok(Ok(Settlement::Owed)) => WorkerStatus::Error(
                 "the store still refuses changes, which go with the manager".to_string(),
+            ),
+            Ok(Ok(Settlement::Lost)) => WorkerStatus::Error(
+                "the store refused for good changes it was to take later; they are lost"
+                    .to_string(),
             ),
             Ok(Ok(Settlement::Running)) | Err(_) => WorkerStatus::Timeout,
             Ok(Err(error)) => WorkerStatus::Panicked(error.to_string()),

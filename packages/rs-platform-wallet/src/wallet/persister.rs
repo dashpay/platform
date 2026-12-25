@@ -362,8 +362,8 @@ impl WalletPersister {
                 tracing::warn!(
                     wallet_id = %hex::encode(self.commits.wallet_id()),
                     %error,
-                    "changes of this wallet are not stored yet; the journal records of its \
-                     private payments stay until they are"
+                    "changes of this wallet are not stored; the journal records of its \
+                     private payments stay"
                 )
             })
             .is_ok()

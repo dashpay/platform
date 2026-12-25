@@ -1543,7 +1543,8 @@ impl PlatformWallet {
         }
     }
 
-    /// Store the changesets the backend refused for now again.
+    /// Store the changesets the backend refused for now again. Once it has refused one of them for
+    /// good, every call fails until the wallet is loaded again: that change is lost.
     pub fn flush_persist(&self) -> Result<(), PersistenceError> {
         self.persister().settle()
     }

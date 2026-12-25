@@ -160,6 +160,34 @@ fn should_drop_an_owed_change_that_is_refused_for_good_later() {
     assert_eq!(heights(&backend, &WALLET), [2]);
 }
 
+/// The caller of the lost change was told that it is stored later, so whoever asks whether
+/// everything is stored must hear that it is not.
+#[test]
+fn should_not_call_a_wallet_settled_that_lost_an_owed_change() {
+    for kind in [
+        PersistenceErrorKind::Constraint,
+        PersistenceErrorKind::Fatal,
+    ] {
+        let (backend, queue) = queue();
+        let commits = on(&queue, WALLET);
+        backend.fail_next_store(PersistenceErrorKind::Transient);
+        commits.commit_or_owe(at(1)).unwrap_err();
+        backend.fail_next_store(kind);
+
+        let lost = commits.settle().unwrap_err();
+        assert_eq!(lost.kind(), Some(PersistenceErrorKind::Fatal));
+
+        commits.commit(at(2)).unwrap();
+        commits.settle().unwrap_err();
+        assert_eq!(queue.settle_all(), Settlement::Lost);
+        assert_eq!(heights(&backend, &WALLET), [2], "{kind:?}");
+
+        queue.retire(&WALLET);
+        on(&queue, WALLET).settle().unwrap();
+        assert_eq!(queue.settle_all(), Settlement::Stored);
+    }
+}
+
 #[test]
 fn should_hold_up_only_the_wallet_that_is_owed() {
     let (backend, queue) = queue();

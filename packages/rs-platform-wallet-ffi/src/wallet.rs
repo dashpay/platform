@@ -147,7 +147,8 @@ pub unsafe extern "C" fn platform_wallet_get_core(
     PlatformWalletFFIResult::ok()
 }
 
-/// Store the changesets the storage backend refused for now again.
+/// Store the changesets the storage backend refused for now again. Once it has refused one of them
+/// for good, every call fails until the wallet is loaded again: that change is lost.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_flush_persist(handle: Handle) -> PlatformWalletFFIResult {
     let option = PLATFORM_WALLET_STORAGE.with_item(handle, |wallet| wallet.flush_persist());

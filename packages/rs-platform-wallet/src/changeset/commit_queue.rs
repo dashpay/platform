@@ -44,6 +44,9 @@ pub(crate) struct WalletCommits {
     retired: AtomicBool,
     /// Oldest first. Taken with the turn held.
     owed: Mutex<VecDeque<PlatformWalletChangeSet>>,
+    /// Set when an owed change was refused for good and dropped: memory holds what the disk never
+    /// will, until the wallet is loaded again.
+    lost: AtomicBool,
 }
 
 /// What became of the changes a wallet owed. Ordered from best to worst.
@@ -51,6 +54,8 @@ pub(crate) struct WalletCommits {
 pub(crate) enum Settlement {
     /// Nothing is owed.
     Stored,
+    /// Nothing is owed any more, but a change that was is lost: the backend refused it for good.
+    Lost,
     /// The backend still refuses them.
     Owed,
     /// A store of the wallet has not returned, and may never.
@@ -96,6 +101,7 @@ impl CommitQueue {
             turn: Arc::clone(locked(&self.turns).entry(wallet_id).or_default()),
             retired: AtomicBool::new(false),
             owed: Mutex::default(),
+            lost: AtomicBool::new(false),
         }
     }
 
@@ -190,9 +196,21 @@ impl WalletCommits {
         write(self.backend.as_ref())
     }
 
-    /// Write what is owed: `Ok` once nothing is.
+    /// Write what is owed: `Ok` once nothing is, and nothing that was is lost.
     pub(crate) fn settle(&self) -> Result<(), PersistenceError> {
-        self.in_order(|_| Ok(()))
+        self.in_order(|_| {
+            if self.has_lost_a_change() {
+                return Err(PersistenceError::backend_with_kind(
+                    PersistenceErrorKind::Fatal,
+                    format!(
+                        "a change of wallet {} was refused for good after it was to be stored \
+                         later, and is lost",
+                        hex::encode(self.wallet_id)
+                    ),
+                ));
+            }
+            Ok(())
+        })
     }
 
     /// [`Self::settle`] without waiting for a store that is running, logging what stays owed.
@@ -210,6 +228,7 @@ impl WalletCommits {
         };
         let mut owed = locked(&self.owed);
         match self.write_owed(&mut owed) {
+            Ok(()) if self.has_lost_a_change() => Settlement::Lost,
             Ok(()) => Settlement::Stored,
             Err(error) => {
                 tracing::error!(
@@ -225,6 +244,10 @@ impl WalletCommits {
 
     pub(crate) fn is_retired(&self) -> bool {
         self.retired.load(Ordering::SeqCst)
+    }
+
+    fn has_lost_a_change(&self) -> bool {
+        self.lost.load(Ordering::SeqCst)
     }
 
     /// Not retryable: the registration does not come back.
@@ -257,11 +280,14 @@ impl WalletCommits {
                     owed.push_front(changeset);
                     return Err(error);
                 }
-                Err(error) => tracing::error!(
-                    wallet_id = %hex::encode(self.wallet_id),
-                    %error,
-                    "a change the store refused before is now refused for good, and is dropped"
-                ),
+                Err(error) => {
+                    self.lost.store(true, Ordering::SeqCst);
+                    tracing::error!(
+                        wallet_id = %hex::encode(self.wallet_id),
+                        %error,
+                        "a change the store refused before is now refused for good, and is dropped"
+                    );
+                }
             }
         }
         Ok(())
