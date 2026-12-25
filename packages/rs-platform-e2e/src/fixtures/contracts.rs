@@ -242,3 +242,41 @@ pub fn batch_notes(owner: Identifier, platform_version: &PlatformVersion) -> Res
         .create_with_value_config(owner, 1, docs.into(), None, None)?
         .data_contract_owned())
 }
+
+pub fn contacts(owner: Identifier, platform_version: &PlatformVersion) -> Result<DataContract> {
+    let docs = json!({
+        "profile": {
+            "type": "object",
+            "indices": [{"name": "ownerId", "properties": [{"$ownerId": "asc"}], "unique": true}],
+            "properties": {
+                "avatarUrl": {"type": "string", "format": "uri", "maxLength": 255, "position": 0},
+                "about": {"type": "string", "maxLength": 255, "position": 1}
+            },
+            "required": ["avatarUrl", "about"],
+            "additionalProperties": false
+        },
+        "contact": {
+            "type": "object",
+            "requiresIdentityEncryptionBoundedKey": 2,
+            "requiresIdentityDecryptionBoundedKey": 2,
+            "indices": [{
+                "name": "ownerIdToUserId",
+                "properties": [{"$ownerId": "asc"}, {"toUserId": "asc"}],
+                "unique": true
+            }],
+            "properties": {
+                "toUserId": {
+                    "type": "array", "byteArray": true,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                    "minItems": 32, "maxItems": 32, "position": 0
+                },
+                "publicKey": {"type": "array", "byteArray": true, "maxItems": 1952, "position": 1}
+            },
+            "required": ["toUserId", "publicKey"],
+            "additionalProperties": false
+        }
+    });
+    Ok(DataContractFactory::new(platform_version.protocol_version)?
+        .create_with_value_config(owner, 1, docs.into(), None, None)?
+        .data_contract_owned())
+}
