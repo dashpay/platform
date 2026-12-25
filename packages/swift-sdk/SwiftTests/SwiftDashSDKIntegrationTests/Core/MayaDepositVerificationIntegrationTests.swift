@@ -297,6 +297,7 @@ final class MayaDepositVerificationIntegrationTests: IntegrationTestCase {
 
         return try makeLegacyFeeObservation(
             name: "ordinary-single-recipient-send",
+            feeRateSatPerKb: CoreTransactionBuilder.defaultFeeRateSatPerKb,
             txData: txData,
             actualFee: tx.fee,
             utxosBeforeBuild: utxosBeforeBuild
@@ -328,6 +329,7 @@ final class MayaDepositVerificationIntegrationTests: IntegrationTestCase {
 
         return try makeLegacyFeeObservation(
             name: "multi-recipient-bip70-shape",
+            feeRateSatPerKb: CoreTransactionBuilder.defaultFeeRateSatPerKb,
             txData: txData,
             actualFee: tx.fee,
             utxosBeforeBuild: utxosBeforeBuild
@@ -365,6 +367,7 @@ final class MayaDepositVerificationIntegrationTests: IntegrationTestCase {
 
         return try makeLegacyFeeObservation(
             name: "selected-input-send-shape",
+            feeRateSatPerKb: Constants.feeRateSatPerKb,
             txData: txData,
             actualFee: tx.fee,
             utxosBeforeBuild: selectedUtxos
@@ -402,6 +405,7 @@ final class MayaDepositVerificationIntegrationTests: IntegrationTestCase {
 
         return try makeLegacyFeeObservation(
             name: "drain-shape-coinjoin-sweep-equivalent",
+            feeRateSatPerKb: Constants.feeRateSatPerKb,
             txData: txData,
             actualFee: tx.fee,
             utxosBeforeBuild: utxosBeforeBuild
@@ -437,6 +441,7 @@ final class MayaDepositVerificationIntegrationTests: IntegrationTestCase {
 
         return try makeLegacyFeeObservation(
             name: name,
+            feeRateSatPerKb: CoreTransactionBuilder.defaultFeeRateSatPerKb,
             txData: built.transaction,
             actualFee: actualFee,
             utxosBeforeBuild: utxosBeforeBuild
@@ -445,6 +450,7 @@ final class MayaDepositVerificationIntegrationTests: IntegrationTestCase {
 
     private func makeLegacyFeeObservation(
         name: String,
+        feeRateSatPerKb: UInt64,
         txData: Data,
         actualFee: UInt64,
         utxosBeforeBuild: [PlatformWalletManager.AccountUtxo]
@@ -460,7 +466,7 @@ final class MayaDepositVerificationIntegrationTests: IntegrationTestCase {
         )
 
         let outputsLegacyBytes = layout.outputCount * 34
-        let legacyExpected = 8
+        let legacyExpectedBytes = 8
             + varIntSize(layout.inputCount)
             + layout.inputCount * 148
             + varIntSize(layout.outputCount)
@@ -470,7 +476,7 @@ final class MayaDepositVerificationIntegrationTests: IntegrationTestCase {
         return LegacyFeeObservation(
             name: name,
             actualFeeDuffs: actualFee,
-            legacyExpectedFeeDuffs: UInt64(legacyExpected),
+            legacyExpectedFeeDuffs: (UInt64(legacyExpectedBytes) * feeRateSatPerKb + 999) / 1000,
             serializedSize: txData.count,
             inputCount: layout.inputCount,
             outputCount: layout.outputCount,

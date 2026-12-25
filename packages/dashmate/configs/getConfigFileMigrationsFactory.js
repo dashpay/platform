@@ -4,6 +4,7 @@ import lodash from 'lodash';
 import path from 'path';
 
 import {
+  NETWORK_DEVNET,
   NETWORK_LOCAL,
   NETWORK_MAINNET,
   NETWORK_TESTNET,
@@ -14,11 +15,17 @@ import {
   stockPrereleaseImagePattern,
   historicalStockImagePattern,
 } from '../src/config/stockImages.js';
+import { servicePaths } from '../src/update/images/services.js';
 import generateRandomString from '../src/util/generateRandomString.js';
 
 // The hostnames of Docker Hub. An image named with one of them is pulled from
 // the same Docker Hub repository as the name without it.
 const DOCKER_HUB_HOST = /^(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)\//;
+
+// The Tenderdash images earlier dashmate releases stored by default, from 4.0 on.
+const previousTenderdashImages = [
+  '1.6', '1.6.0', '1.7', '1.8', '1.8.0', '2.0.0-dev.2', '2.0.0-dev.3', '2.0', '2.1',
+].map((tag) => `dashpay/tenderdash:${tag}`);
 
 /**
  * Split a Core image reference into its repository, the Core major version its
@@ -92,9 +99,33 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
      */
     function repinStockImage(docker, repository, image) {
       if (docker && historicalStockImagePattern(repository).test(docker.image)) {
-        // eslint-disable-next-line no-param-reassign
         docker.image = image;
       }
+    }
+
+    // The custom Tenderdash image each config held before this run replaced it.
+    const replacedTenderdashImages = new Map();
+
+    /**
+     * Move Tenderdash to an image, remembering a custom one it replaces.
+     *
+     * Several entries replace every image in turn, so the first of them is the
+     * only one that sees the operator's. The last one reports it.
+     *
+     * @param {string} name - config name
+     * @param {Object} docker - Tenderdash's docker options
+     * @param {string} image - image to move to
+     */
+    function replaceTenderdashImage(name, docker, image) {
+      const stockImages = [
+        ...previousTenderdashImages, base.getStored('platform.drive.tenderdash.docker.image'), image,
+      ];
+
+      if (docker.image && !stockImages.includes(docker.image) && !replacedTenderdashImages.has(name)) {
+        replacedTenderdashImages.set(name, docker.image);
+      }
+
+      docker.image = image;
     }
 
     function getDefaultConfigByNetwork(network) {
@@ -1756,13 +1787,17 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       '4.2.0': (configFile) => {
         Object.entries(configFile.configs)
-          .forEach(([, options]) => {
+          .forEach(([name, options]) => {
             // Repeated from the 4.1.1 migration: a config written by a
             // development build is stamped above that key and skips it.
             delete options.platform?.drive?.tenderdash?.consensus?.unsafeOverride?.commit;
 
             if (options.platform?.drive?.tenderdash?.docker) {
-              options.platform.drive.tenderdash.docker.image = base.get('platform.drive.tenderdash.docker.image');
+              replaceTenderdashImage(
+                name,
+                options.platform.drive.tenderdash.docker,
+                base.get('platform.drive.tenderdash.docker.image'),
+              );
             }
 
             const providerConfigs = options.platform?.gateway?.ssl?.providerConfigs;
@@ -1798,7 +1833,7 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         const stockRsDapiImage = stockImagePattern('dashpay/rs-dapi', 4);
 
         Object.entries(configFile.configs)
-          .forEach(([, options]) => {
+          .forEach(([name, options]) => {
             // Move the Tenderdash image onto the floating minor tag the base
             // config now pins, so a patch release published on that line is
             // picked up without a Dashmate release. Configs written while the
@@ -1809,7 +1844,11 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
             // skips fromVersion===toVersion, so a key equal to an operator's
             // current version never fires.
             if (options.platform?.drive?.tenderdash?.docker) {
-              options.platform.drive.tenderdash.docker.image = base.get('platform.drive.tenderdash.docker.image');
+              replaceTenderdashImage(
+                name,
+                options.platform.drive.tenderdash.docker,
+                base.get('platform.drive.tenderdash.docker.image'),
+              );
             }
 
             // getStored, not get: get resolves the derived default to this
@@ -1931,11 +1970,11 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       // Runs for formats before 5.1.0-dev.2, including configs stamped 5.1.0-dev.1.
       '5.1.0-dev.2': (configFile) => {
         Object.entries(configFile.configs)
-          .forEach(([, options]) => {
+          .forEach(([name, options]) => {
             const tenderdash = options.platform?.drive?.tenderdash;
 
             if (tenderdash?.docker) {
-              tenderdash.docker.image = base.get('platform.drive.tenderdash.docker.image');
+              replaceTenderdashImage(name, tenderdash.docker, base.get('platform.drive.tenderdash.docker.image'));
             }
 
             // Tenderdash 2.0 validates the P2P section on start and refuses to run
@@ -2014,11 +2053,146 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       '5.1.0-rc.3': (configFile) => {
         Object.entries(configFile.configs)
-          .forEach(([, options]) => {
+          .forEach(([name, options]) => {
             const tenderdash = options.platform?.drive?.tenderdash;
 
             if (tenderdash?.docker) {
-              tenderdash.docker.image = 'dashpay/tenderdash:2.0';
+              replaceTenderdashImage(name, tenderdash.docker, 'dashpay/tenderdash:2.0');
+            }
+          });
+
+        return configFile;
+      },
+      // Re-render bootstrap peers even for configurations with current stock seeds.
+      '5.1.1': (configFile) => configFile,
+      // Re-render the Tenderdash config for the larger transactions of protocol version 16.
+      '5.2.0-dev.1': (configFile) => configFile,
+      // The bytes all pending transactions may take together (`maxTxsBytes`) go
+      // from 1 GiB to 100 MiB. 1 GiB was never reached: 5000 transactions of 20480
+      // bytes are 102.4 MB, so the transaction count was the mempool's byte budget
+      // too. With larger transactions the byte budget keeps pending bytes near
+      // the previous maximum. Only the previous default is replaced so any value
+      // an operator chose stays.
+      //
+      // An entry of its own, after the one above: a config a development build
+      // already stamped `5.2.0-dev.1` has run that entry and would never run it
+      // again.
+      '5.2.0-dev.2': (configFile) => {
+        const previousDefaultMaxTxsBytes = 1073741824;
+        const maxTxsBytes = 104857600;
+
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const mempool = options.platform?.drive?.tenderdash?.mempool;
+
+            if (mempool?.maxTxsBytes === previousDefaultMaxTxsBytes) {
+              mempool.maxTxsBytes = maxTxsBytes;
+            }
+          });
+
+        return configFile;
+      },
+      // Re-render max-tx-bytes at 113024 even on nodes already using the new mempool budget.
+      '5.2.0-dev.3': (configFile) => configFile,
+      // Pin the genesis version when upgrading private networks so a later
+      // change to the default cannot silently change their starting state.
+      '5.2.0-dev.4': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (tenderdash && [NETWORK_LOCAL, NETWORK_DEVNET].includes(options.network)) {
+            const legacy = Number(tenderdash.genesis?.consensus_params?.version?.app_version);
+            const legacyVersion = Number.isSafeInteger(legacy) && legacy > 0 ? legacy : undefined;
+            tenderdash.initialProtocolVersion ??= legacyVersion ?? 16;
+          }
+        }
+
+        return configFile;
+      },
+      '5.2.0-dev.5': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (!tenderdash?.p2p) {
+            continue;
+          }
+
+          tenderdash.storage ??= {};
+          tenderdash.storage.sidecarPruning ??= false;
+          tenderdash.storage.sidecarRetention ??= 0;
+          tenderdash.witnessTrustAnchor ??= null;
+          tenderdash.p2p.witnessArchivePeers ??= [];
+        }
+
+        return configFile;
+      },
+      // Seed `dashmate.autoUpdate` with the opt-out mode in every config that has
+      // none. An entry of its own, after the ones above: a config a development
+      // build already stamped `5.2.0-dev.5` would never run an earlier one. A mode
+      // already set is kept.
+      '5.2.0-dev.6': (configFile) => {
+        Object.entries(configFile.configs).forEach(([name, options]) => {
+          configFile.configs[name] = {
+            ...options,
+            dashmate: { ...options.dashmate, autoUpdate: options.dashmate?.autoUpdate ?? { mode: 'off' } },
+          };
+        });
+
+        return configFile;
+      },
+      '5.2.0-dev.7': (configFile) => {
+        const previous = {
+          core: 'dashpay/dashd:24',
+          core_tor: 'osminogin/tor-simple:0.4.9.11@sha256:7aef2e7d957e2236d5fac7fca8e67c15fe65e6349eb90099da1cdc26bc4caa69',
+          core_insight: 'dashpay/insight-api:latest',
+          core_insight_ui: 'dashpay/insight:latest',
+          quorum_list: 'dashpay/quorum-list-server:latest',
+          gateway: 'dashpay/envoy:1.39.0-impr.1',
+          gateway_rate_limiter: 'envoyproxy/ratelimit:3fcc3609',
+          gateway_rate_limiter_metrics: 'prom/statsd-exporter:v0.26.1',
+        };
+        for (const [name, options] of Object.entries(configFile.configs)) {
+          const allowed = [];
+          for (const [key, basePath] of Object.entries(servicePaths)) {
+            // The next entry replaces every Tenderdash image, so none is preserved here.
+            if (key === 'drive_tenderdash') { continue; }
+            const block = lodash.get(options, `${basePath}.docker`);
+            if (!block || !Object.hasOwn(block, 'image')) { continue; }
+            // Store only explicit exceptions. The effective default follows the network.
+            if (block.allowUnverified === ['local', 'devnet'].includes(options.network)) { delete block.allowUnverified; }
+            if (block.image === null) { continue; }
+            const currentDefault = base.getStored(`${basePath}.docker.image`);
+            if (block.image === previous[key] || block.image === currentDefault) {
+              block.image = currentDefault;
+            } else {
+              block.allowUnverified = true;
+              allowed.push(basePath);
+            }
+          }
+          if (allowed.length) { process.stderr.write(`Preserved custom images with allowUnverified on ${name}: ${allowed.join(', ')}\n`); }
+        }
+        return configFile;
+      },
+      // Drive requires ABCI 2.0, so a pinned Tenderdash 2 image cannot start with it.
+      // An operator who loses an image of their own is told so.
+      '5.2.0-dev.8': (configFile) => {
+        const image = 'dashpay/tenderdash:3.0.0-dev.1';
+
+        Object.entries(configFile.configs)
+          .forEach(([name, options]) => {
+            const docker = options.platform?.drive?.tenderdash?.docker;
+
+            if (!docker) {
+              return;
+            }
+
+            replaceTenderdashImage(name, docker, image);
+            delete docker.allowUnverified;
+
+            if (replacedTenderdashImages.has(name)) {
+              process.stderr.write(
+                `Replaced custom Tenderdash image on ${name}: '${replacedTenderdashImages.get(name)}' is now '${image}', `
+                + 'because Drive 5.2 needs Tenderdash 3. To use your own Tenderdash 3 image, '
+                + 'set platform.drive.tenderdash.docker.image again.\n',
+              );
             }
           });
 

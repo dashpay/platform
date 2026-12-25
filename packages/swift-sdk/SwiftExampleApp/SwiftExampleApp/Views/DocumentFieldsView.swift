@@ -98,8 +98,8 @@ struct DocumentFieldsView: View {
                     Text("*")
                         .foregroundColor(.red)
                 }
-                if lock != .editable {
-                    Text(lock == .frozen ? "Immutable" : "Immutable once set")
+                if let badge = lockBadge(lock) {
+                    Text(badge)
                         .font(.caption2)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -132,7 +132,7 @@ struct DocumentFieldsView: View {
                     .textFieldStyle(RoundedBorderTextFieldStyle())
                     .accessibilityIdentifier("createDocument.field.\(property.name)")
 
-            case "number", "integer":
+            case let type where type == "number" || DocumentIntegerType.isInteger(schemaType: type):
                 TextField(placeholderText(for: property), text: binding(for: property.name, in: $numberFields))
                     .keyboardType(.numberPad)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
@@ -192,18 +192,37 @@ struct DocumentFieldsView: View {
                     .foregroundColor(.secondary)
             }
 
-            if lock == .frozen {
-                Text("Frozen at creation: a replace cannot change, add or remove it.")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-            } else if lock == .settableOnce {
-                Text("May be set once while the stored document has no value for it.")
+            if let note = lockNote(lock) {
+                Text(note)
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
         }
         .disabled(lock == .frozen)
         .opacity(lock == .frozen ? 0.6 : 1)
+    }
+
+    private func lockBadge(_ lock: DocumentTypeImmutability.PropertyLock) -> String? {
+        switch lock {
+        case .editable: return nil
+        case .frozen: return "Immutable"
+        case .settableOnce: return "Immutable once set"
+        case .conditional: return "Immutable under a condition"
+        }
+    }
+
+    private func lockNote(_ lock: DocumentTypeImmutability.PropertyLock) -> String? {
+        switch lock {
+        case .editable:
+            return nil
+        case .frozen:
+            return "Frozen at creation: a replace cannot change, add or remove it."
+        case .settableOnce:
+            return "May be set once while the stored document has no value for it."
+        case let .conditional(condition):
+            return "Platform refuses a replace that changes, adds or removes it, and still charges for it, "
+                + "when \(condition) holds. Leaving it blank removes it."
+        }
     }
 
     private func placeholderText(for property: PersistentProperty) -> String {
@@ -258,7 +277,7 @@ struct DocumentFieldsView: View {
                 switch property.type {
                 case "string", "object":
                     textFields[property.name] = ""
-                case "number", "integer":
+                case let type where type == "number" || DocumentIntegerType.isInteger(schemaType: type):
                     numberFields[property.name] = ""
                 case "boolean":
                     boolFields[property.name] = false
@@ -288,9 +307,10 @@ struct DocumentFieldsView: View {
             for (key, value) in textFields {
                 if !value.isEmpty {
                     if let property = propertiesList.first(where: { $0.name == key }) {
-                        let isIdentifier = (property.type == "array" && property.byteArray &&
-                                         property.minItems == 32 && property.maxItems == 32) ||
-                                         property.contentMediaType?.contains("identifier") ?? false
+                        // As `fieldView` decides which input to show. A plain
+                        // 32-byte array is entered as hex, and hex without a
+                        // 0 digit would also decode as base58.
+                        let isIdentifier = property.contentMediaType?.contains("identifier") ?? false
 
                         if isIdentifier {
                             // Convert base58 string to Data for identifier fields
@@ -319,10 +339,21 @@ struct DocumentFieldsView: View {
             }
         }
 
-        // Add number fields
+        // Add number fields. An integer field is read as the SDK reads an
+        // integer element: any whole number from Int64.min to UInt64.max,
+        // sent exactly (a `UInt64` above Int.max). One that is not such a
+        // number is left out, like an invalid number, and is never sent
+        // through `Double`, which would round it.
+        let wholeNumber = DocumentTypedArray.Element.integer(
+            minimum: nil, maximum: nil, allowedValues: nil)
         for (key, value) in numberFields {
             if !value.isEmpty {
-                if let intValue = Int(value) {
+                let type = documentType.propertiesList?.first(where: { $0.name == key })?.type
+                if DocumentIntegerType.isInteger(schemaType: type) {
+                    if case let .success(integer) = wholeNumber.value(fromInput: value) {
+                        values[key] = integer.jsonValue
+                    }
+                } else if let intValue = Int(value) {
                     values[key] = intValue
                 } else if let doubleValue = Double(value) {
                     values[key] = doubleValue
@@ -396,9 +427,10 @@ extension Bool: DefaultInitializable {
 extension DocumentFieldsView {
     @ViewBuilder
     private func byteArrayField(for property: PersistentProperty) -> some View {
-        let expectedBytes = property.minItems ?? property.maxItems ?? 32 // Default to 32 if not specified
-        let expectedHexLength = expectedBytes * 2
+        let element = property.byteArrayElement ?? .byteArray(minSize: nil, maxSize: nil)
         let currentValue = textFields[property.name] ?? ""
+        let result = element.value(fromInput: currentValue)
+        let isValid = (try? result.get()) != nil
 
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -422,41 +454,40 @@ extension DocumentFieldsView {
 
                 // Validation indicator
                 if !currentValue.isEmpty {
-                    Image(systemName: isValidHex(currentValue, expectedLength: expectedHexLength) ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundColor(isValidHex(currentValue, expectedLength: expectedHexLength) ? .green : .red)
+                    Image(systemName: isValid ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .foregroundColor(isValid ? .green : .red)
                 }
             }
 
             // Help text
-            Text("Enter a valid \(expectedBytes) byte array in hex format (\(expectedHexLength) characters)")
+            Text("Enter a \(element.summary)")
                 .font(.caption2)
                 .foregroundColor(.secondary)
+                .accessibilityIdentifier("createDocument.field.\(property.name).size")
 
             // Current status
             if !currentValue.isEmpty {
-                HStack {
-                    Text("\(currentValue.count)/\(expectedHexLength) characters")
-                        .font(.caption2)
-                        .foregroundColor(currentValue.count == expectedHexLength ? .green : .orange)
-
-                    Spacer()
-
-                    if currentValue.count == expectedHexLength {
-                        Text("✓ Valid hex data")
-                            .font(.caption2)
-                            .foregroundColor(.green)
-                    }
-                }
+                Text(byteArrayStatus(result))
+                    .font(.caption2)
+                    .foregroundColor(isValid ? .green : .orange)
+                    .accessibilityIdentifier("createDocument.field.\(property.name).status")
             }
         }
     }
 
-    private func isValidHex(_ string: String, expectedLength: Int) -> Bool {
-        // Check if string contains only hex characters
-        let hexCharacterSet = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
-        let stringCharacterSet = CharacterSet(charactersIn: string)
-
-        return stringCharacterSet.isSubset(of: hexCharacterSet) && string.count == expectedLength
+    /// The verdict on the entered bytes. The allowed size is in the help text
+    /// above it.
+    private func byteArrayStatus(
+        _ result: Result<DocumentTypedArray.ElementValue, DocumentTypedArray.ElementInputError>
+    ) -> String {
+        switch result {
+        case .success:
+            return "✓ Valid hex data"
+        case let .failure(.wrongByteCount(count, _, _)):
+            return count == 1 ? "1 byte entered" : "\(count) bytes entered"
+        case let .failure(error):
+            return error.localizedDescription
+        }
     }
 }
 
@@ -603,7 +634,7 @@ extension DocumentFieldsView {
                 .accessibilityLabel("\(name)[\(index)]")
                 .accessibilityIdentifier(identifier)
 
-            case let .integer(minimum, _, _):
+            case let .integer(minimum, _, _, _):
                 TextField("Whole number", text: text)
                     // The number pad has no minus key: offer it only when
                     // the element cannot be negative
@@ -703,13 +734,17 @@ extension DocumentFieldsView {
 
 extension DocumentTypedArray.Element {
     /// The element kind with its declared bounds and allowed values, for
-    /// captions and schema detail rows: "integer (1 to 10), one of 1, 5, 10".
+    /// captions and schema detail rows: "u8 (1 to 10), one of 1, 5, 10", or
+    /// "integer (1 to 10)" for an element of a contract written before
+    /// protocol version 16.
     var summary: String {
         typealias Value = DocumentTypedArray.ElementValue
         var text: String
         switch self {
-        case let .integer(minimum, maximum, _):
-            text = "integer" + Self.bounds(
+        case let .integer(minimum, maximum, _, integerType):
+            // A named type shows its name and only the declared bounds;
+            // DPP holds the value to the type's range
+            text = (integerType?.name ?? "integer") + Self.bounds(
                 minimum.map { Value.integer($0).inputText },
                 maximum.map { Value.integer($0).inputText },
                 unit: nil)

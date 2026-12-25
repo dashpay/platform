@@ -331,6 +331,7 @@ fn insert_tip_document(
         creator_id: None,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     }
     .into();
 

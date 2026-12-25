@@ -6,6 +6,7 @@ use crate::drive::prefunded_specialized_balances::{
 };
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, StructureNode};
+use platform_version::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
 
 /// Balances set aside to pay for specific later state transitions
 pub(crate) fn structure() -> StructureNode {
@@ -63,7 +64,7 @@ pub(crate) fn structure() -> StructureNode {
             "PREFUNDED_BALANCES_FOR_TOKEN_ORDERS",
         )
         .kind(ElementKind::SumTree)
-        .since(16)
+        .since(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION)
         .source("packages/rs-drive/src/drive/prefunded_specialized_balances/mod.rs")
         .book("data-model/token-marketplace.md")
         .describe(

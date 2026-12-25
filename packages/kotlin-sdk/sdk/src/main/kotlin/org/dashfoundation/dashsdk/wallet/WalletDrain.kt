@@ -22,9 +22,18 @@ data class WalletDrainPreview(
     val poolFeeCredits: Long,
     /** Null when the estimate could not be sized (see [Status.InputLimitMayBeExceeded]). */
     val estimatedL1FeeDuffs: Long?,
-    /** Null when nothing would arrive, or the estimate could not be sized. */
+    /**
+     * Confirm this net amount as `minimumRecipientCredits` alongside the lock minimum.
+     * Null when nothing would arrive or the estimate could not be sized.
+     */
     val estimatedRecipientCredits: Long?,
     val status: Status,
+    /**
+     * The asset-lock value the drain would carry; pass it to
+     * [shieldedFundFromWalletDrain] as `minimumLockDuffs`. Null when the
+     * estimate could not be sized.
+     */
+    val estimatedLockDuffs: Long? = null,
 ) {
     enum class Status(val raw: Int) {
         Ready(0),
@@ -40,7 +49,7 @@ data class WalletDrainPreview(
 
     internal companion object {
         /** Number of longs [WalletDrainNative.preview] returns. */
-        const val PACKED_SIZE = 8
+        const val PACKED_SIZE = 10
 
         /** Decode [WalletDrainNative.preview]'s result. Throws on a malformed one. */
         fun decode(packed: LongArray): WalletDrainPreview {
@@ -67,6 +76,7 @@ data class WalletDrainPreview(
                 estimatedL1FeeDuffs = if (packed[4] != 0L) amount(5, "L1 fee") else null,
                 estimatedRecipientCredits =
                     if (packed[6] != 0L) amount(7, "recipient credits") else null,
+                estimatedLockDuffs = if (packed[8] != 0L) amount(9, "lock value") else null,
                 status = status,
             )
         }
@@ -120,8 +130,13 @@ class WalletDrainOutcome(
     }
 
     internal companion object {
-        /** Bytes of a packed outcome before its error message. */
-        const val HEADER_SIZE = 1 + 1 + 32 + 4 + 4 + 4 + 4
+        /**
+         * Bytes of a packed outcome before its error message: state,
+         * has-outpoint flag, txid, vout, error code, consensus code,
+         * consensus kind, payment delivery, retryable flag, held-lock flag,
+         * held lock (36).
+         */
+        const val HEADER_SIZE = 1 + 1 + 32 + 4 + 4 + 4 + 4 + 4 + 1 + 1 + 36
 
         /**
          * The outcome a failed call leaves when nothing is known about the
@@ -133,8 +148,8 @@ class WalletDrainOutcome(
             WalletDrainOutcome(State.Pending, outpoint = null, error = error)
 
         /**
-         * Decode [WalletDrainNative.fundFromWalletDrain]'s (or
-         * [WalletDrainNative.status]'s) result. Never throws: whatever
+         * Decode [WalletDrainNative.fundFromWalletDrainV4]'s (or
+         * [WalletDrainNative.statusV2]'s) result. Never throws: whatever
          * cannot be decoded becomes a pending outcome with the reason as
          * its error, keeping any outpoint that was readable.
          */
@@ -154,6 +169,10 @@ class WalletDrainOutcome(
             val errorCode = buffer.getInt()
             val consensusCode = buffer.getInt()
             val consensusKind = buffer.getInt()
+            val paymentDelivery = buffer.getInt()
+            val retryable = buffer.get().toInt() != 0
+            val hasHeldAssetLock = buffer.get().toInt() != 0
+            val heldAssetLock = ByteArray(36).also { buffer.get(it) }
             val message = String(packed, HEADER_SIZE, packed.size - HEADER_SIZE, Charsets.UTF_8)
 
             var problem: DashSdkError? = null
@@ -172,12 +191,18 @@ class WalletDrainOutcome(
             val returned: DashSdkError? = if (errorCode == 0) {
                 null
             } else {
+                // Everything a thrown exception carries, the payment class
+                // included, so a failed drain reads as it does on Swift.
                 DashSdkError.fromNative(
-                    if (consensusCode == 0) {
-                        DashSDKException(errorCode, message)
-                    } else {
-                        DashSDKException(errorCode, message, consensusCode, consensusKind)
-                    },
+                    DashSDKException(
+                        errorCode,
+                        message,
+                        consensusCode,
+                        consensusKind,
+                        paymentDelivery,
+                        retryable,
+                        heldAssetLock.takeIf { hasHeldAssetLock },
+                    ),
                 )
             }
             val state = State.entries.firstOrNull { it.raw == stateRaw }

@@ -52,7 +52,7 @@ struct PendingGroupActionsView: View {
                         .foregroundColor(.secondary)
                 }
             } else {
-                Section("Pending proposals") {
+                Section {
                     ForEach(proposals) { entry in
                         NavigationLink {
                             CoSignProposalView(
@@ -69,6 +69,10 @@ struct PendingGroupActionsView: View {
                             )
                         }
                     }
+                } header: {
+                    Text("Pending proposals")
+                } footer: {
+                    Text("Token amounts are in base units, the token's smallest unit, without its decimal places.")
                 }
             }
         }
@@ -118,7 +122,10 @@ struct PendingGroupActionsView: View {
                     startAtActionId: nil,
                     limit: 0
                 )
-                for proposal in page {
+                // The query is per contract and group, so a group shared by
+                // two tokens returns the proposals of both. This list is one
+                // token's.
+                for proposal in page where Int(proposal.tokenContractPosition) == Int(token.position) {
                     collected.append(DiscoveredProposal(
                         groupContractPosition: groupContractPosition,
                         proposal: proposal
@@ -191,6 +198,7 @@ private struct ProposalRow: View {
         case .resume: return "play.circle"
         case .setPrice: return "tag"
         case .directPurchase: return "cart"
+        case .configUpdate: return "gearshape"
         case .other: return "questionmark.circle"
         }
     }
@@ -218,6 +226,8 @@ private struct ProposalRow: View {
             return "Disable direct purchase"
         case .directPurchase(let amount, let totalCost):
             return "Purchase \(amount) for \(totalCost) credits"
+        case .configUpdate(let proposal):
+            return proposal.description
         case .other:
             return proposal.type.displayLabel
         }
@@ -241,12 +251,37 @@ enum TokenGroupRuleResolver {
         var seen = Set<Int>()
         var ordered: [Int] = []
         for rule in groupCapableRules(token) {
-            guard let position = position(of: rule, token: token) else { continue }
-            if seen.insert(position).inserted {
-                ordered.append(position)
+            // A change to who controls a rule is authorised by the rule's
+            // administrators, not by the group allowed to use the rule, so
+            // both groups can hold a pending configuration change.
+            for takers in [rule.authorizedToMakeChange, rule.adminActionTakers] {
+                guard let position = position(of: takers, token: token) else { continue }
+                if seen.insert(position).inserted {
+                    ordered.append(position)
+                }
             }
         }
+        // A configuration change can be authorised by a rule this list
+        // does not read (the main control group, a rule's administrators
+        // on another client's item), so every group the contract defines
+        // is queried too. The rules above only set the order.
+        for position in groupPositions(inContractGroups: token.dataContract?.groups)
+        where seen.insert(position).inserted {
+            ordered.append(position)
+        }
         return ordered
+    }
+
+    /// The positions of the groups a contract defines (its stored
+    /// `groups` map, keyed by position), in
+    /// ascending order. Positions that do not fit the FFI's u16 are left
+    /// out, as for the rules.
+    static func groupPositions(inContractGroups groups: [String: Any]?) -> [Int] {
+        guard let groups else { return [] }
+        return groups.keys
+            .compactMap { Int($0) }
+            .filter { UInt16(exactly: $0) != nil }
+            .sorted()
     }
 
     /// Drop duplicate proposals by `actionId` — when multiple rules
@@ -272,8 +307,14 @@ enum TokenGroupRuleResolver {
         // group proposals worth listing here. Max-supply discovery is
         // included as a temporary host-side compatibility fix until the
         // shared S3a authorization/proposal decision replaces this list.
+        // The other configuration rules the token stores are listed so a
+        // configuration change proposed from another client is found too.
         return [
             token.maxSupplyChangeRules,
+            token.conventionsChangeRules,
+            token.tradeModeChangeRules,
+            token.distributionChangeRules?.newTokensDestinationIdentityRules,
+            token.distributionChangeRules?.mintingAllowChoosingDestinationRules,
             token.manualMintingRules,
             token.manualBurningRules,
             token.freezeRules,
@@ -284,8 +325,7 @@ enum TokenGroupRuleResolver {
         ].compactMap { $0 }
     }
 
-    private static func position(of rule: ChangeControlRules, token: PersistentToken) -> Int? {
-        let authorized = rule.authorizedToMakeChange
+    private static func position(of authorized: String, token: PersistentToken) -> Int? {
         if authorized == AuthorizedActionTakers.mainGroup.rawValue {
             // Group positions are u16 over FFI; drop entries that don't
             // fit so callers can downcast safely.

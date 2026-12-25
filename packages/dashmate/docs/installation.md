@@ -22,7 +22,7 @@ On Debian and Ubuntu, installing it from Dash's apt repository is recommended fo
 
 Dash publishes dashmate in a signed apt repository, `https://apt.services.dash.org/dashmate`, for amd64 and arm64. Its `stable` suite carries final releases.
 
-Add the repository with these commands. They download the repository's signing key to a temporary file and install it only if its sha256 is `08006df56f24e282f19012a29e539dad431654abefefd697832ac61918b01230`, and they stop at the first command that fails. On a system without `sha256sum`, `shasum -a 256 -c -` does the same check.
+Add the repository with these commands. They download the repository's signing key to a temporary file and install it only if its sha256 is `125c88496371e021c9a141662799563263e18b5b169c447bca4f617fe6e75ba0`, and they stop at the first command that fails. On a system without `sha256sum`, `shasum -a 256 -c -` does the same check.
 
 ```bash
 (
@@ -30,7 +30,7 @@ set -e
 keyring=$(mktemp)
 trap 'rm -f "$keyring"' EXIT
 curl --proto '=https' -fsSL https://apt.services.dash.org/dashmate/dashmate-archive-keyring.gpg -o "$keyring"
-echo "08006df56f24e282f19012a29e539dad431654abefefd697832ac61918b01230  $keyring" | sha256sum -c -
+echo "125c88496371e021c9a141662799563263e18b5b169c447bca4f617fe6e75ba0  $keyring" | sha256sum -c -
 sudo install -d -m 0755 /etc/apt/keyrings
 sudo install -m 0644 "$keyring" /etc/apt/keyrings/dashmate-archive-keyring.gpg
 sudo tee /etc/apt/sources.list.d/dashmate.sources > /dev/null <<'EOF'
@@ -59,6 +59,8 @@ The two files these commands write are, byte for byte, the ones the dashmate pac
 
 Instead of adding the repository first, you can download the dashmate package from the [GitHub releases page](https://github.com/dashpay/platform/releases/latest) and verify it with the release's `SHA256SUMS`. Installing it also adds Dash's apt repository, so later releases arrive through apt as above.
 
+Before downloading, obtain a binary OpenPGP keyring containing only the release primary keys whose fingerprints you independently trust. Set `DASHMATE_RELEASE_KEYRING` to its absolute path. Both examples verify the detached compatibility signature before checking the package hash. This first-install procedure checks one OpenPGP approval. Subsequent Dashmate-driven upgrades check an enrolled maintainer's hybrid approval (OpenPGP and SLH-DSA) using the keys shipped in the installed package.
+
 The block below downloads the newest final release: it reads `releases/latest`, which leaves prereleases out.
 For a prerelease, use the [prerelease download](#downloading-a-prerelease-package) below, or the [`testing` suite](#prereleases).
 
@@ -73,6 +75,8 @@ DASHMATE_DEB_DIR="$(mktemp -d)"
 if [ -n "$DASHMATE_DEB_URL" ] && [ -n "$DASHMATE_DEB_DIR" ] && [ -d "$DASHMATE_DEB_DIR" ] \
   && curl -fL -o "$DASHMATE_DEB_DIR/$(basename "$DASHMATE_DEB_URL")" "$DASHMATE_DEB_URL" \
   && curl -fL -o "$DASHMATE_DEB_DIR/SHA256SUMS" "$(dirname "$DASHMATE_DEB_URL")/SHA256SUMS" \
+  && curl -fL -o "$DASHMATE_DEB_DIR/SHA256SUMS.asc" "$(dirname "$DASHMATE_DEB_URL")/SHA256SUMS.asc" \
+  && gpgv --keyring "${DASHMATE_RELEASE_KEYRING:?Set an absolute trusted keyring path}" "$DASHMATE_DEB_DIR/SHA256SUMS.asc" "$DASHMATE_DEB_DIR/SHA256SUMS" \
   && (cd "$DASHMATE_DEB_DIR" && awk -v f="$(basename "$DASHMATE_DEB_URL")" '$2 == f' SHA256SUMS | sha256sum -c -); then
   DASHMATE_DEB="$DASHMATE_DEB_DIR/$(basename "$DASHMATE_DEB_URL")"
   echo "Downloaded $DASHMATE_DEB"
@@ -93,6 +97,8 @@ DASHMATE_DEB_DIR="$(mktemp -d)"
 if [ -n "$DASHMATE_DEB_DIR" ] && [ -d "$DASHMATE_DEB_DIR" ] \
   && curl -fL -o "$DASHMATE_DEB_DIR/$(basename "$DASHMATE_DEB_URL")" "$DASHMATE_DEB_URL" \
   && curl -fL -o "$DASHMATE_DEB_DIR/SHA256SUMS" "$(dirname "$DASHMATE_DEB_URL")/SHA256SUMS" \
+  && curl -fL -o "$DASHMATE_DEB_DIR/SHA256SUMS.asc" "$(dirname "$DASHMATE_DEB_URL")/SHA256SUMS.asc" \
+  && gpgv --keyring "${DASHMATE_RELEASE_KEYRING:?Set an absolute trusted keyring path}" "$DASHMATE_DEB_DIR/SHA256SUMS.asc" "$DASHMATE_DEB_DIR/SHA256SUMS" \
   && (cd "$DASHMATE_DEB_DIR" && awk -v f="$(basename "$DASHMATE_DEB_URL")" '$2 == f' SHA256SUMS | sha256sum -c -); then
   DASHMATE_DEB="$DASHMATE_DEB_DIR/$(basename "$DASHMATE_DEB_URL")"
   echo "Downloaded $DASHMATE_DEB"
@@ -143,7 +149,7 @@ if [ ! -e /etc/apt/keyrings/dashmate-archive-keyring.gpg ]; then
   keyring=$(mktemp)
   trap 'rm -f "$keyring"' EXIT
   curl --proto '=https' -fsSL https://apt.services.dash.org/dashmate/dashmate-archive-keyring.gpg -o "$keyring"
-  echo "08006df56f24e282f19012a29e539dad431654abefefd697832ac61918b01230  $keyring" | sha256sum -c -
+  echo "125c88496371e021c9a141662799563263e18b5b169c447bca4f617fe6e75ba0  $keyring" | sha256sum -c -
   sudo install -d -m 0755 /etc/apt/keyrings
   sudo install -m 0644 "$keyring" /etc/apt/keyrings/dashmate-archive-keyring.gpg
 fi

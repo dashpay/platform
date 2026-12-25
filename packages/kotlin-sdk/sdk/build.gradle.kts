@@ -108,7 +108,8 @@ dependencies {
     // coroutines-core on its own compile classpath.
     api(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.kotlinx.serialization.json)
+    // Batch document properties and unknown result payloads expose JsonObject.
+    api(libs.kotlinx.serialization.json)
 
     api(libs.room.runtime)
     api(libs.room.ktx)

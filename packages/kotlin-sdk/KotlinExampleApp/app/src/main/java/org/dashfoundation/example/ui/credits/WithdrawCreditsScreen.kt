@@ -35,13 +35,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.launch
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.IdentityWithdrawals
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
-import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.DashAddress
+import org.dashfoundation.example.util.DashAddressType
 import org.dashfoundation.example.util.hexToBytes
 
 /**
@@ -61,6 +63,7 @@ import org.dashfoundation.example.util.hexToBytes
 @Composable
 fun WithdrawCreditsScreen(identityIdHex: String, navController: NavHostController) {
     val container = LocalAppContainer.current
+    val network by LocalAppState.current.currentNetwork.collectAsStateWithLifecycle()
     val idBytes = remember(identityIdHex) { identityIdHex.hexToBytes() }
 
     val identity by remember(idBytes) {
@@ -80,9 +83,10 @@ fun WithdrawCreditsScreen(identityIdHex: String, navController: NavHostControlle
 
     val amount = amountText.toLongOrNull()
     val trimmedAddr = toAddress.trim()
-    // Light L1 address validation (base58check payload = 25 bytes); the
-    // network-aware check runs Rust-side in the FFI.
-    val addressLooksValid = trimmedAddr.isNotEmpty() && Base58.decode(trimmedAddr)?.size == 25
+    // Rust checks the checksum and the network (← Address.validate).
+    val addressLooksValid = remember(trimmedAddr, network) {
+        DashAddress.parse(trimmedAddr, network) is DashAddressType.Core
+    }
     val balance = identity?.balance ?: 0L
     val canSubmit = wallet != null && addressLooksValid && amount != null && amount > 0 && amount <= balance
 

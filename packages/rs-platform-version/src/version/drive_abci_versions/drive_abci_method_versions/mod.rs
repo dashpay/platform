@@ -3,6 +3,7 @@ use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
 pub mod v1;
 pub mod v10;
 pub mod v11;
+pub mod v12;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -52,6 +53,10 @@ pub struct DriveAbciEngineMethodVersions {
 pub struct DriveAbciCoreBasedUpdatesMethodVersions {
     pub update_core_info: FeatureVersion,
     pub update_masternode_list: FeatureVersion,
+    /// The step of `update_masternode_list` that applies Core's diff to the masternode lists of
+    /// the platform state and returns the diff the masternode identities are updated from. Every
+    /// generation of `update_masternode_list` runs the generation selected here.
+    pub update_state_masternode_list: FeatureVersion,
     pub update_quorum_info: FeatureVersion,
     pub masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions,
 }
@@ -72,6 +77,8 @@ pub struct DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
     pub update_operator_identity: FeatureVersion,
     pub update_owner_withdrawal_address: FeatureVersion,
     pub update_voter_identity: FeatureVersion,
+    /// Reconciles masternode TRANSFER keys with the payout reported by Core from protocol version 16.
+    pub reconcile_payout_keys: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -130,6 +137,8 @@ pub struct DkgMiningSchedule {
 pub struct DriveAbciFeePoolInwardsDistributionMethodVersions {
     pub add_distribute_block_fees_into_pools_operations: FeatureVersion,
     pub add_distribute_storage_fee_to_epochs_operations: FeatureVersion,
+    /// Recycles skipped epochs and spreads archive credits on an epoch change.
+    pub add_distribute_archive_fee_to_epochs_operations: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -185,6 +194,10 @@ pub struct DriveAbciVotingMethodVersions {
     pub keep_record_of_finished_yes_no_vote_poll: OptionalFeatureVersion,
     pub clean_up_after_yes_no_vote_polls_end: OptionalFeatureVersion,
     pub on_yes_no_vote_poll_finished: OptionalFeatureVersion,
+    /// Advances every emergency switch from the share of the evonodes that flipped it, once per
+    /// block, before the block's withdrawal steps and state transitions. `None` (not active)
+    /// before protocol version 16.
+    pub evaluate_emergency_switches: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -227,6 +240,9 @@ pub struct DriveAbciProtocolUpgradeMethodVersions {
 pub struct DriveAbciStateTransitionProcessingMethodVersions {
     pub execute_event: FeatureVersion,
     pub process_raw_state_transitions: FeatureVersion,
+    /// Separate executor for multi-item batches, disabled when absent. Only generation 1 of
+    /// `process_raw_state_transitions` and of `check_tx` reaches it: generation 0 knows no batches.
+    pub process_batch: OptionalFeatureVersion,
     /// Version of `process_validation_result`, the helper that turns a validated execution event into
     /// a `StateTransitionExecutionResult`. v0 records nothing for paid-invalid / unsuccessful-paid
     /// transitions (pre-v13 parity); v1 records their balance effects (charged fees, adjusted outputs,

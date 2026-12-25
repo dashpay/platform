@@ -46,6 +46,7 @@
     - Identities
         - [`new Identities()`](identities/Identities.md)
         - [`.getIdentityHDKeyByIndex()`](identities/getIdentityHDKeyByIndex.md)
+        - [`.getIdentityPrivateKeyByIndex()`](identities/getIdentityPrivateKeyByIndex.md)
     - KeyChain
         - [`new KeyChain()`](keychain/KeyChain.md)
         - [`.generateKeyForChild()`](keychain/generateKeyForChild.md)

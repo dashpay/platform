@@ -7,8 +7,15 @@ import zlib from 'zlib';
 import { Listr } from 'listr2';
 import si from 'systeminformation';
 import getBaseConfigFactory from '../../../../../configs/defaults/getBaseConfigFactory.js';
+import getLocalConfigFactory from '../../../../../configs/defaults/getLocalConfigFactory.js';
+import getMainnetConfigFactory from '../../../../../configs/defaults/getMainnetConfigFactory.js';
+import getTestnetConfigFactory from '../../../../../configs/defaults/getTestnetConfigFactory.js';
+import DefaultConfigs from '../../../../../src/config/DefaultConfigs.js';
+import Config from '../../../../../src/config/Config.js';
+import ConfigFile from '../../../../../src/config/configFile/ConfigFile.js';
 import HomeDir from '../../../../../src/config/HomeDir.js';
 import createCertificateForTest from '../../../../../src/test/createCertificateForTest.js';
+import analyseActivationFactory from '../../../../../src/doctor/analyse/analyseActivationFactory.js';
 import analyseConfigFactory from '../../../../../src/doctor/analyse/analyseConfigFactory.js';
 import analyseCoreFactory from '../../../../../src/doctor/analyse/analyseCoreFactory.js';
 import analyseGatewayCertificateFactory from '../../../../../src/doctor/analyse/analyseGatewayCertificateFactory.js';
@@ -17,18 +24,25 @@ import archiveSamples from '../../../../../src/doctor/archiveSamples.js';
 import { SEVERITY } from '../../../../../src/doctor/Prescription.js';
 import Samples from '../../../../../src/doctor/Samples.js';
 import unarchiveSamplesFactory from '../../../../../src/doctor/unarchiveSamplesFactory.js';
+import generateRandomString from '../../../../../src/util/generateRandomString.js';
 import { getOperatorIdentity } from '../../../../../src/util/maskOperatorIdentity.js';
 import collectSamplesTaskFactory from '../../../../../src/listr/tasks/doctor/collectSamplesTaskFactory.js';
 import Certificate from '../../../../../src/ssl/zerossl/Certificate.js';
+import generateCsr from '../../../../../src/ssl/zerossl/generateCsr.js';
 import checkGatewayCertificateFactory from '../../../../../src/ssl/checkGatewayCertificateFactory.js';
 import validateZeroSslCertificateFactory, { ERRORS as ZEROSSL_ERRORS } from '../../../../../src/ssl/zerossl/validateZeroSslCertificateFactory.js';
 import validateLetsEncryptCertificateFactory from '../../../../../src/ssl/letsencrypt/validateLetsEncryptCertificateFactory.js';
 import providers from '../../../../../src/status/providers.js';
 import RenewalRecord from '../../../../../src/ssl/renewalRecord/RenewalRecord.js';
 import RenewalRecordRepository from '../../../../../src/ssl/renewalRecord/RenewalRecordRepository.js';
-import { PACKAGE_ROOT_DIR } from '../../../../../src/constants.js';
+import {
+  DASHMATE_HELPER_DOCKER_IMAGE,
+  DASHMATE_VERSION,
+  PACKAGE_ROOT_DIR,
+} from '../../../../../src/constants.js';
 import deriveTenderdashNodeId from '../../../../../src/tenderdash/deriveTenderdashNodeId.js';
 import generateTenderdashNodeKey from '../../../../../src/tenderdash/generateTenderdashNodeKey.js';
+import { ACTIVATION_STATE } from '../../../../../src/update/probeActivationState.js';
 
 const EXTERNAL_IP = '198.51.100.7';
 
@@ -80,6 +94,11 @@ describe('collectSamplesTaskFactory', () => {
   let dockerCompose;
   let rpcClient;
   let originalUser;
+  let configFile;
+  let defaultConfigs;
+
+  // No migration is keyed above this dashmate, so it produces its own version as the format
+  const getConfigFileMigrations = () => ({ '0.1.0': (configFileData) => configFileData });
 
   /**
    * Run the sample collection the same way the doctor command does: as a subtask
@@ -96,7 +115,7 @@ describe('collectSamplesTaskFactory', () => {
     await tasks.run({ samples });
   }
 
-  beforeEach(function beforeEach() {
+  beforeEach(async function beforeEach() {
     originalUser = process.env.USER;
     homeDir = HomeDir.createTemp();
 
@@ -113,10 +132,16 @@ describe('collectSamplesTaskFactory', () => {
     const sslDir = homeDir.joinPath(config.getName(), 'platform', 'gateway', 'ssl');
 
     fs.mkdirSync(sslDir, { recursive: true });
-    fs.writeFileSync(path.join(sslDir, 'csr.pem'), 'csr', 'utf8');
     // Dashmate writes the key accessible to its owner only, and doctor reports
-    // one that is not - so the fixture has to be what a healthy node has
-    fs.writeFileSync(path.join(sslDir, 'private.key'), 'private key', {
+    // one that is not - so the fixture has to be what a healthy node has: an
+    // RSA key and the certificate request renewal sends for it
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    fs.writeFileSync(path.join(sslDir, 'csr.pem'), await generateCsr({ publicKey, privateKey }, EXTERNAL_IP), 'utf8');
+    fs.writeFileSync(path.join(sslDir, 'private.key'), privateKey, {
       encoding: 'utf8',
       mode: 0o600,
     });
@@ -135,7 +160,30 @@ describe('collectSamplesTaskFactory', () => {
       throwErrorIfNotInstalled: this.sinon.stub().resolves(),
       inspectService: this.sinon.stub().resolves({}),
       logs: this.sinon.stub().resolves({ out: '', err: '' }),
+      getContainersList: this.sinon.stub().resolves([]),
+      isNodeRunning: this.sinon.stub().resolves(false),
     };
+
+    dockerCompose.inspectServiceReplicas = async (...args) => [await dockerCompose.inspectService(...args)];
+
+    const getBaseConfig = getBaseConfigFactory();
+
+    defaultConfigs = new DefaultConfigs([
+      getBaseConfig,
+      getLocalConfigFactory(getBaseConfig),
+      getTestnetConfigFactory(homeDir, getBaseConfig),
+      getMainnetConfigFactory(homeDir, getBaseConfig),
+    ]);
+
+    // Holds only the base config, which is never a node, unless a test adds nodes to it
+    configFile = new ConfigFile([getBaseConfig()], DASHMATE_VERSION, 'abcdef12', null, null);
+
+    // The config file on disk is migrated to the format this dashmate produces
+    fs.writeFileSync(
+      homeDir.joinPath('config.json'),
+      JSON.stringify({ configFormatVersion: DASHMATE_VERSION }),
+      'utf8',
+    );
 
     rpcClient = {
       getBestChainLock: this.sinon.stub().resolves({ result: {} }),
@@ -158,6 +206,8 @@ describe('collectSamplesTaskFactory', () => {
       this.sinon.stub().resolves({}),
       checkGatewayCertificateFactory(homeDir),
       new RenewalRecordRepository(homeDir),
+      configFile,
+      getConfigFileMigrations,
     );
 
     analyseConfig = analyseConfigFactory();
@@ -200,6 +250,31 @@ describe('collectSamplesTaskFactory', () => {
 
     expect(sslProblem).to.exist();
     expect(sslProblem.getSeverity()).to.equal(SEVERITY.HIGH);
+  });
+
+  // Renewal is due, so the sample carries the request renewal would send.
+  it('should not put a private key held in the certificate request in the archive', async () => {
+    const csrFilePath = homeDir.joinPath(config.getName(), 'platform', 'gateway', 'ssl', 'csr.pem');
+    const privateKey = fs.readFileSync(
+      homeDir.joinPath(config.getName(), 'platform', 'gateway', 'ssl', 'private.key'),
+      'utf8',
+    );
+    fs.appendFileSync(csrFilePath, privateKey);
+
+    getCertificate.resolves(new Certificate({
+      id: 'certificate-id',
+      common_name: EXTERNAL_IP,
+      status: 'issued',
+      created: toZeroSslDate(daysFromNow(-270)),
+      expires: toZeroSslDate(daysFromNow(-180)),
+    }));
+
+    await collectSamples();
+
+    const sample = samples.getServiceInfo('gateway', 'ssl');
+
+    expect(sample.error).to.equal(ZEROSSL_ERRORS.CSR_FILE_IS_NOT_PRESENT);
+    expect(JSON.stringify(sample)).to.not.include('PRIVATE KEY');
   });
 
   it('should not report a problem for a valid ZeroSSL certificate', async () => {
@@ -263,6 +338,8 @@ describe('collectSamplesTaskFactory', () => {
           expiresInDays: null,
         }),
         new RenewalRecordRepository(homeDir),
+        configFile,
+        getConfigFileMigrations,
       );
 
       getCertificate.resolves(new Certificate({
@@ -411,6 +488,223 @@ describe('collectSamplesTaskFactory', () => {
     await collectSamples();
 
     expect(samples.getServiceInfo('gateway', 'metrics')).to.equal('metrics_sample 1');
+  });
+
+  describe('node activation', () => {
+    let mainnet;
+
+    /**
+     * @param {Config} node - the node set up on this host, next to the stock configs every host
+     *   carries
+     */
+    function hostConfigs(node) {
+      const localNode = new Config('local_1', defaultConfigs.get('local').getStoredOptions());
+      localNode.set('externalIp', EXTERNAL_IP);
+
+      configFile.setConfigs([
+        defaultConfigs.get('base'),
+        defaultConfigs.get('local'),
+        localNode,
+        defaultConfigs.get('testnet'),
+        node,
+      ]);
+    }
+
+    /**
+     * Only the node set up on mainnet has containers; the stock testnet config was never started.
+     *
+     * @param {string} image
+     */
+    function mainnetHelperRuns(image) {
+      dockerCompose.getContainersList.callsFake(async (probed) => (
+        probed.getName() === mainnet.getName() ? [{ State: 'running', Image: image }] : []
+      ));
+    }
+
+    /**
+     * @return {Object}
+     */
+    function sampledMainnet() {
+      return samples.getActivation().configs.find((sampled) => sampled.name === mainnet.getName());
+    }
+
+    beforeEach(() => {
+      // The doctored config's own certificate checks are not what these tests are about
+      config.set('platform.enable', false);
+
+      mainnet = defaultConfigs.get('mainnet');
+      mainnet.set('externalIp', EXTERNAL_IP);
+      mainnet.set('core.masternode.enable', true);
+
+      hostConfigs(mainnet);
+    });
+
+    it('should report a node whose helper still runs the image of the previous dashmate', async () => {
+      mainnetHelperRuns('dashpay/dashmate-helper:0.0.1');
+
+      await collectSamples();
+
+      const problems = analyseActivationFactory()(samples);
+
+      expect(problems).to.have.lengthOf(1);
+      expect(problems[0].getSeverity()).to.equal(SEVERITY.MEDIUM);
+      expect(problems[0].getSolution()).to.include('dashmate restart --config mainnet --safe');
+    });
+
+    it('should report nothing for a node that runs the installed dashmate', async () => {
+      mainnetHelperRuns(DASHMATE_HELPER_DOCKER_IMAGE);
+
+      await collectSamples();
+
+      expect(sampledMainnet().state).to.equal(ACTIVATION_STATE.ACTIVATED);
+      expect(analyseActivationFactory()(samples)).to.be.empty();
+    });
+
+    it('should resolve a helper image ID via docker inspection when collecting activation samples', async function itFn() {
+      const expectedImageId = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const docker = {
+        getContainer: this.sinon.stub().withArgs('helper-1').returns({
+          inspect: this.sinon.stub().resolves({
+            Image: expectedImageId,
+            Config: { Image: DASHMATE_HELPER_DOCKER_IMAGE },
+          }),
+        }),
+        getImage: this.sinon.stub().withArgs(DASHMATE_HELPER_DOCKER_IMAGE).returns({
+          inspect: this.sinon.stub().resolves({ Id: expectedImageId }),
+        }),
+      };
+
+      collectSamplesTask = collectSamplesTaskFactory(
+        dockerCompose,
+        this.sinon.stub().returns(rpcClient),
+        this.sinon.stub().resolves('127.0.0.1'),
+        this.sinon.stub().returns({ request: this.sinon.stub().resolves({}) }),
+        this.sinon.stub().resolves([]),
+        this.sinon.stub().resolves({}),
+        homeDir,
+        validateZeroSslCertificateFactory(homeDir, getCertificate),
+        this.sinon.stub().resolves({}),
+        checkGatewayCertificateFactory(homeDir),
+        new RenewalRecordRepository(homeDir),
+        configFile,
+        getConfigFileMigrations,
+        docker,
+      );
+
+      dockerCompose.getContainersList.callsFake(async (probed) => (
+        probed.getName() === mainnet.getName()
+          ? [{ ID: 'helper-1', State: 'running', Image: 'aaaaaaaaaaaa' }]
+          : []
+      ));
+
+      await collectSamples();
+
+      expect(sampledMainnet().state).to.equal(ACTIVATION_STATE.ACTIVATED);
+      expect(analyseActivationFactory()(samples)).to.be.empty();
+    });
+
+    // Local presets are run and restarted through their group, and base is only a template.
+    it('should probe every config except base and the local network ones', async () => {
+      mainnetHelperRuns(DASHMATE_HELPER_DOCKER_IMAGE);
+
+      await collectSamples();
+
+      expect(dockerCompose.getContainersList.getCalls().map((call) => call.args[0].getName()))
+        .to.deep.equal(['testnet', 'mainnet']);
+      expect(samples.getActivation().configs.map((sampled) => sampled.name))
+        .to.deep.equal(['testnet', 'mainnet']);
+    });
+
+    // A config nobody set up has no containers, and is no more a problem than a stopped node.
+    it('should report nothing for a stock config that was never started', async () => {
+      mainnetHelperRuns(DASHMATE_HELPER_DOCKER_IMAGE);
+
+      await collectSamples();
+
+      const testnet = samples.getActivation().configs.find((sampled) => sampled.name === 'testnet');
+
+      expect(testnet.nodeRunning).to.be.false();
+      expect(analyseActivationFactory()(samples)).to.be.empty();
+    });
+
+    // The helper alone being down says nothing about whether the rest of the node still runs
+    // what the previous dashmate started.
+    it('should record whether the node runs when its helper does not', async () => {
+      dockerCompose.isNodeRunning.callsFake(async (probed) => probed === mainnet);
+
+      await collectSamples();
+
+      expect(sampledMainnet().nodeRunning).to.be.true();
+
+      const problems = analyseActivationFactory()(samples);
+
+      expect(problems).to.have.lengthOf(1);
+      expect(problems[0].getSeverity()).to.equal(SEVERITY.LOW);
+      expect(problems[0].getDescription()).to.include('mainnet');
+    });
+
+    it('should record that it could not tell whether a node without a helper runs', async () => {
+      dockerCompose.isNodeRunning.callsFake(async (probed) => {
+        if (probed === mainnet) {
+          throw new Error('Cannot connect to the Docker daemon');
+        }
+
+        return false;
+      });
+
+      await collectSamples();
+
+      expect(sampledMainnet().nodeRunning).to.be.null();
+      expect(analyseActivationFactory()(samples)).to.have.lengthOf(1);
+    });
+
+    it('should report nothing for a stopped node', async () => {
+      await collectSamples();
+
+      expect(sampledMainnet().nodeRunning).to.be.false();
+      expect(analyseActivationFactory()(samples)).to.be.empty();
+    });
+
+    // Docker being unavailable is already one high severity problem; it must not also become an
+    // unknown for every node on the host.
+    it('should not probe the nodes when docker is not available', async () => {
+      dockerCompose.throwErrorIfNotInstalled.rejects(new Error('Docker is not installed'));
+
+      await collectSamples();
+
+      expect(dockerCompose.getContainersList).to.not.have.been.called();
+      expect(samples.getActivation().error).to.be.a('string');
+      expect(analyseActivationFactory()(samples)).to.be.empty();
+    });
+
+    it('should not fail the collection when the configs cannot be read', async () => {
+      configFile.getAllConfigs = () => {
+        throw new Error('broken config file');
+      };
+
+      await collectSamples();
+
+      expect(samples.getActivation().error).to.include('broken config file');
+    });
+
+    // A docker error can name a path under the operator's home directory, and the report is
+    // handed to whoever is helping. The config name stays as it is: masking it would break the
+    // command the operator is told to run.
+    it('should mask the operator\'s name in probe messages but not in config names', async () => {
+      mainnet = new Config(operator, mainnet.getStoredOptions());
+      hostConfigs(mainnet);
+
+      dockerCompose.getContainersList
+        .rejects(new Error(`Cannot connect to /home/${operator}/.docker/run/docker.sock`));
+
+      await collectSamples();
+
+      const sampled = sampledMainnet();
+
+      expect(sampled.name).to.equal(operator);
+      expect(sampled.message).to.not.include(`/home/${operator}/`);
+      expect(sampled.helper.message).to.not.include(`/home/${operator}/`);
+    });
   });
 
   describe('Core status', () => {
@@ -640,6 +934,23 @@ describe('collectSamplesTaskFactory', () => {
       fs.rmSync(archiveRoot, { recursive: true, force: true });
     });
 
+    it('should report every replica image without archiving the other containers commands or environment', async () => {
+      dockerCompose.imageState = () => ({ pins: { [SERVICE.name]: { imageId: 'current' } }, floors: {} });
+      dockerCompose.getServiceReplicas = async () => ({ [SERVICE.name]: 2 });
+      const replicas = ['current', 'stale'].map((Image) => ({ Image, State: { Status: 'running' } }));
+      const secret = generateRandomString(24);
+      replicas[1].Config = { Cmd: ['service', '--token', secret], Env: ['TOKEN=private-secondary-env'] };
+      dockerCompose.logs.resolves({ out: `token ${secret} rejected`, err: '' });
+      dockerCompose.inspectService.resolves(replicas[0]);
+      dockerCompose.inspectServiceReplicas = async () => replicas;
+      const archive = readArchivedBytes(await collectAndArchive());
+      const result = samples.getServiceInfo(SERVICE.name, 'imageVerification');
+      expect(result.runningImageIds).to.deep.equal(['current', 'stale']);
+      expect(result.restartNeeded).to.equal(true);
+      expect(archive).to.not.contain(secret);
+      expect(archive).to.not.contain('private-secondary-env');
+    });
+
     it('should not archive the values of container environment variables', async () => {
       dockerCompose.inspectService.resolves({
         Id: 'container-id',
@@ -774,19 +1085,20 @@ describe('collectSamplesTaskFactory', () => {
     // argument by argument. No analyser reads it, so it is left out; only the
     // executable stays.
     [
-      ['a shell command line', { Cmd: ['sh', '-c', 'exec app --password shellSecret7Qx'] }],
-      ['a value after its option', { Cmd: ['app', '--token', 'separateSecret7Qx'] }],
-      ['a value that starts with a hyphen', { Cmd: ['app', '--token', '-hyphenSecret7Qx'] }],
-      ['a positional value after the script name', {
-        Cmd: ['sh', '-c', 'exec app --password "$1"', 'sh', 'positionalSecret7Qx'],
-      }],
-      ['an entrypoint argument', { Entrypoint: ['/entry.sh', 'entrypointSecret7Qx'] }],
-      ['a health check', {
-        Healthcheck: { Test: ['CMD-SHELL', 'curl -u probe:healthSecret7Qx http://localhost/'], Interval: 1e9 },
-      }],
-    ].forEach(([description, commandConfig]) => {
+      ['a shell command line', (secret) => ({ Cmd: ['sh', '-c', `exec app --password ${secret}`] })],
+      ['a value after its option', (secret) => ({ Cmd: ['app', '--token', secret] })],
+      ['a value that starts with a hyphen', (secret) => ({ Cmd: ['app', '--token', `-${secret}`] })],
+      ['a positional value after the script name', (secret) => ({
+        Cmd: ['sh', '-c', 'exec app --password "$1"', 'sh', secret],
+      })],
+      ['an entrypoint argument', (secret) => ({ Entrypoint: ['/entry.sh', secret] })],
+      ['a health check', (secret) => ({
+        Healthcheck: { Test: ['CMD-SHELL', `curl -u probe:${secret} http://localhost/`], Interval: 1e9 },
+      })],
+    ].forEach(([description, buildCommandConfig]) => {
       it(`should leave the container command out of the archive, with ${description}`, async () => {
-        const [secret] = JSON.stringify(commandConfig).match(/[A-Za-z]+Secret7Qx/);
+        const secret = generateRandomString(24);
+        const commandConfig = buildCommandConfig(secret);
 
         dockerCompose.inspectService.resolves({
           Id: 'container-id',

@@ -59,8 +59,8 @@ final class DataContractParserOncePerIdentityTests: XCTestCase {
     /// then run the parser and hand back every persisted token.
     ///
     /// The contract row carries the JSON-serialised `contractData` on
-    /// `serializedContract`, which is what both of `ContractDownloader`'s
-    /// persist paths do before calling the parser. The derived property reads
+    /// `serializedContract`, which is what `DataContractStore` does before
+    /// calling the parser. The derived property reads
     /// it back through `TokenOncePerIdentityDistributionCache`.
     @discardableResult
     private func parseTokens(

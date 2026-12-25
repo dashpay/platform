@@ -237,6 +237,10 @@ pub mod yes_no_vote_poll_state_query;
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod masternode_yes_no_vote_query;
 
+/// The emergency switches' statuses and the evonodes' flips of one
+#[cfg(any(feature = "server", feature = "verify"))]
+pub mod emergency_switch_query;
+
 /// Function type for looking up a contract by identifier
 ///
 /// This function is used to look up a contract by its identifier.
@@ -1369,6 +1373,7 @@ impl<'a> SkipIfAbsentBinding<'a> {
 /// property accepts (bytes, an array, base64 text). A string's `""` encodes
 /// apart, but a binding does not know the property's type, so it is read
 /// the cautious way.
+/// Block validation depends on this, so changes need a version gate.
 #[cfg(any(feature = "server", feature = "verify"))]
 fn may_encode_as_missing(value: &Value) -> bool {
     match value {
@@ -1458,6 +1463,36 @@ pub fn index_admissible_for_query(
 ) -> bool {
     index_admissible_for_resolved_time_range(index, resolved_time_ranges)
         && index_admissible_for_skip_if_absent(index, skip_bindings)
+}
+
+/// Count and sum queries compare a set of fields to an index or its prefix.
+/// Every filtered field must occur in that part of the index.
+#[cfg(any(feature = "server", feature = "verify"))]
+fn aggregate_index_admissible_for_query(
+    index: &Index,
+    compared_positions: usize,
+    resolved_time_ranges: &[ResolvedTimeRange],
+    skip_bindings: &[SkipIfAbsentBinding<'_>],
+    platform_version: &PlatformVersion,
+) -> bool {
+    let shape_matches = match platform_version
+        .drive
+        .methods
+        .document
+        .query
+        .aggregate_index_shape
+    {
+        None => true,
+        Some(0) => skip_bindings.iter().all(|binding| {
+            index
+                .properties
+                .iter()
+                .take(compared_positions)
+                .any(|property| property.name == binding.field)
+        }),
+        Some(_) => false,
+    };
+    shape_matches && index_admissible_for_query(index, resolved_time_ranges, skip_bindings)
 }
 
 /// [`index_admissible_for_query`] for a picker reading documents through the
@@ -5340,6 +5375,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
 

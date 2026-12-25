@@ -69,6 +69,13 @@ export const REMEDY_CLASS = {
   WAIT: 'WAIT',
   /** Nothing actionable was established. */
   SUPPORT: 'SUPPORT',
+  /**
+   * The helper runs an older dashmate than the configuration and asked for
+   * nothing. It renews by itself once the node runs the newer dashmate; until
+   * then a certificate that has stopped working may be obtained with the newer
+   * dashmate, and has to be before anything restarts the gateway onto it.
+   */
+  REPLACE_HELPER: 'REPLACE_HELPER',
 };
 
 /**
@@ -161,14 +168,15 @@ const DESCRIPTIONS = {
     sentence: 'another dashmate command was changing configuration, so renewal stopped part way',
     remedy: REMEDY_CLASS.WAIT,
   },
-  // The cause is known; a safe repair is not. A restart reloads the gateway
-  // from certificate files nothing on this path has checked - so nothing is
-  // prescribed. Worded as what happened on that attempt: a later start can
-  // run a helper that matches the config.
+  // Nothing was asked of the authority. Replacing the helper is what repairs
+  // it, and that restarts the node - which reloads the gateway from the files
+  // on disk, so it is left to the checks that can gate it. Worded as what
+  // happened on that attempt: a later start can run a helper that matches the
+  // config.
   [RENEWAL_FAILURE_CODES.HELPER_OUTDATED]: {
     sentence: 'the dashmate helper that last tried to renew ran an older dashmate than the one'
       + ' that had saved the configuration, so it stopped rather than overwrite the newer settings',
-    remedy: REMEDY_CLASS.SUPPORT,
+    remedy: REMEDY_CLASS.REPLACE_HELPER,
   },
   // The same refusal met at a save after the renewal started. The lock was
   // taken over while it ran, so a certificate may already have been asked for,

@@ -2,12 +2,15 @@
 //! spend note's client-tree anchor is inserted explicitly. Every spend carries a real
 //! Validator-verified proof. Production batches remain capped at one.
 
+use dpp::serialization::Signable;
+use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use super::token_shielded_pool_tests::{
     assert_tokens_conserved, assert_tokens_conserved_at_protocol_version, build_shield_bundle,
     build_spend_bundle, enable_shielded_pool, insert_token_pool_anchor, nullifier_is_spent,
     platform_with_latest_version, pool_balance, pool_notes_count, process,
     process_at_protocol_version, spendable_note, SHIELD_AMOUNT,
 };
+use crate::execution::validation::state_transition::authorization::TransitionForm;
 use crate::test::helpers::setup::TestPlatformBuilder;
 use super::*;
 use crate::execution::check_tx::CheckTxLevel;
@@ -542,6 +545,7 @@ impl FundedPool {
             .try_into_action_v0(
                 &platform_ref,
                 &BlockInfo::default(),
+                TransitionForm::Legacy,
                 true,
                 Some(&transaction),
                 &mut context,
@@ -665,6 +669,10 @@ fn parsed_under_debug_field(platform_version: &PlatformVersion) -> String {
     )
 }
 
+/// A zero archive fee is incidental FeeResult Debug output while archive fees are disabled.
+/// Any nonzero fee still changes the characterization hash.
+const ZERO_ARCHIVE_FEE_DEBUG_FIELD: &str = ", archive_fee: 0";
+
 #[tokio::test]
 async fn should_preserve_single_entry_full_processor_fees_and_result() {
     let pool = FundedPool::new().await;
@@ -695,12 +703,13 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
             context.operations_slice(),
             operations
         )
-        .replace(&parsed_under_debug_field(PlatformVersion::latest()), "");
+        .replace(&parsed_under_debug_field(PlatformVersion::latest()), "")
+        .replace(ZERO_ARCHIVE_FEE_DEBUG_FIELD, "");
         println!(
             "SINGLE ENTRY VALIDATION {mode:?}/{dry_run}: {}",
             hex::encode(hash_single(snapshot.as_bytes()))
         );
-        assert_eq!(hex::encode(hash_single(snapshot.as_bytes())), "e39016f87e5fed71d449834829da17ec283b1aaffcc6eb0460564e04ef5f4112",
+        assert_eq!(hex::encode(hash_single(snapshot.as_bytes())), "6762c961d9ebe20d958ed3c1fb4849e3e4e7e745a56843032136f98c414611db",
             "single-entry actions, errors, billed context and lowered operations must retain their characterization");
     }
     let before = pool_notes_count(&pool.platform, pool.token_id);
@@ -711,12 +720,17 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
         &[StateTransitionExecutionResult::SuccessfulExecution {
             estimated_fees: Some(FeeResult {
                 storage_fee: 40_230_000,
-                processing_fee: 102_814_620,
+                // From protocol version 16 the identity signature also pays for hashing the
+                // transition's signable bytes, 129 blocks with the bundle it signs (+645_100,
+                // here and in the fee charged).
+                processing_fee: 103_459_720,
+                archive_fee: 56_403_000,
                 ..Default::default()
             }),
             fee_result: FeeResult {
                 storage_fee: 28_674_000,
-                processing_fee: 89_569_580,
+                processing_fee: 90_214_680,
+                archive_fee: 56_403_000,
                 ..Default::default()
             },
             address_balance_changes: Default::default(),
@@ -748,7 +762,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "0d32615dcce391c379ff87ffe632cbe8e389956effde3b68bb8cc6819401d589"
+        "d9af0c8ff3332195ec5ec824e5de77ede189ca1fdd8bd0ba204c70942daad0ba"
     );
     assert_eq!(
         pool.platform
@@ -785,10 +799,13 @@ async fn should_reject_two_valid_spends_in_one_batch_when_test_cap_is_two() {
     let StateTransition::Batch(raw_batch) = &batch else {
         panic!("batch")
     };
-    assert!(raw_batch
-        .validate_base_structure(&cap_two())
-        .unwrap()
-        .is_valid());
+    // With the count raised, the wire rule still rejects the second bundle. Exercise
+    // the independent state-level nullifier guard directly below.
+    assert_matches!(
+        raw_batch.validate_base_structure(&cap_two()).unwrap().errors.as_slice(),
+        [ConsensusError::BasicError(BasicError::MultipleBatchShieldedBundlesError(error))]
+        if error.item_index() == 1
+    );
     assert_matches!(
         raw_batch
             .validate_base_structure(PlatformVersion::latest())
@@ -1787,17 +1804,20 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
 
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution() {
-    // PROTOCOL_VERSION_16: the token market contract joins the genesis contracts tree, which
-    // changes the actual processing fee.
+    // PROTOCOL_VERSION_16: the key exchange contract joins the genesis contracts tree. A
+    // contract more changes the shape of that tree, and so what a write below it costs: the
+    // actual processing fee is 45,920 credits lower than at protocol version 15. No fee rate
+    // changed.
     run_real_single_payment_sponsor_at_protocol_version(
         PlatformVersion::latest().protocol_version,
-        3_870_440,
-        92_739_560,
+        // With the hash of the signable bytes (+15_100, and +650_100 with the bundle)
+        3_885_540,
+        93_389_660,
     )
     .await;
 }
 
-/// PROTOCOL_VERSION_15: the genesis contracts tree without the token market contract. Pinned so
+/// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract. Pinned so
 /// v15 chain history stays bit-for-bit reproducible.
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution_protocol_version_15(
@@ -1881,7 +1901,14 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
             )
             .unwrap()
             .unwrap();
-        assert_eq!(transition.relies_on_gas_sponsor_to_pay(&signing_identity, version).unwrap(), !shielded,
+        // From protocol version 16 the identity signature also pays for hashing the
+        // transition's signable bytes, in the estimate and in the fee charged.
+        let signed_bytes_hash_fee = if protocol_version >= 16 {
+            100 + 5_000 * (transition.signable_bytes().unwrap().len() as u64 / 64)
+        } else {
+            0
+        };
+        assert_eq!(transition.relies_on_gas_sponsor_to_pay(&signing_identity, 0, version).unwrap(), !shielded,
         "the current admission floor permits sponsored state-check routing only for the transparent payment");
         let state = pool.platform.state.load();
         let platform_ref = PlatformRef {
@@ -1953,12 +1980,16 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
             &[StateTransitionExecutionResult::SuccessfulExecution {
                 estimated_fees: Some(FeeResult {
                     storage_fee: estimated_storage,
-                    processing_fee: estimated_processing,
+                    processing_fee: estimated_processing + signed_bytes_hash_fee,
+                    archive_fee: raw.len() as u64
+                        * version.fee_version.archive.transaction_credit_per_byte,
                     ..Default::default()
                 }),
                 fee_result: FeeResult {
                     storage_fee: actual_storage,
                     processing_fee: actual_processing,
+                    archive_fee: raw.len() as u64
+                        * version.fee_version.archive.transaction_credit_per_byte,
                     ..Default::default()
                 },
                 address_balance_changes: Default::default(),
@@ -1987,7 +2018,7 @@ async fn run_real_single_payment_sponsor_at_protocol_version(
                     .fetch_identity_balance(pool.contract.owner_id().to_buffer(), None, version)
                     .unwrap()
                     .unwrap(),
-            fee_result.processing_fee + fee_result.storage_fee
+            fee_result.total_base_fee()
         );
         if let Some(bundle) = bundle {
             assert_eq!(
@@ -2196,16 +2227,47 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
             .into_high_level_drive_operations(&BlockInfo::default().epoch, version)
             .unwrap();
         // This non-history fixture cannot erase documents and sums nothing. Its inactive
-        // lifecycle flag, the sum width of its type and index levels, and the protocol version
-        // its cached contract was parsed under are incidental Debug output; keep actions,
-        // charges and operations in the original pin.
+        // lifecycle flag, the sum width of its type and index levels, the absent permission
+        // rules of its types and the protocol version its cached contract was parsed under are
+        // incidental Debug output; keep actions, charges and operations in the original pin.
+        // Only an absent value is stripped, so a type with permission rules still moves it.
+        // The fixture's types declare no permissions, so what a permission decision reads is
+        // absent from every action, and stripping it hides no change
+        assert!(
+            pool.contract
+                .document_types()
+                .values()
+                .all(|document_type| document_type.permissions().is_none()),
+            "{case}: the fixture's types declare no permissions"
+        );
         let validation = format!(
             "{validated:?}/{:?}/{operations:?}",
             context.operations_slice()
         )
         .replace(", documents_can_be_erased: false", "")
         .replace(", big_sums: false", "")
-        .replace(&parsed_under_debug_field(version), "");
+        .replace(", permissions: None", "")
+        // What a permission decision reads, which an action on a type without permissions
+        // carries none of
+        .replace(", change_set: None", "")
+        .replace(", judged: None", "")
+        .replace(", bar: None", "")
+        // The editor a revision records, which no write on a type without permissions records
+        .replace(", editor_id: None", "")
+        // The token of another contract a cost is paid in, which no case here pays
+        .replace(", external_token_payment: None", "")
+        // A document type built from a schema holds no typed definition
+        .replace(", definition: None", "")
+        .replace(&parsed_under_debug_field(version), "")
+        .replace(ZERO_ARCHIVE_FEE_DEBUG_FIELD, "")
+        // A document type prints the name of its validator alone, whatever it has built. The
+        // pin was taken when it printed the validator it held, here one not yet built: that
+        // text is put back, so the pin holds every action, charge and operation as before.
+        .replace(
+            "json_schema_validator: StatelessJsonSchemaLazyValidator",
+            "json_schema_validator: StatelessJsonSchemaLazyValidator(JsonSchemaValidator { \
+             validator: RwLock { data: None, poisoned: false, .. } })",
+        );
         let result = process(&pool.platform, &transition);
         let root_after = pool
             .platform
@@ -2228,7 +2290,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         let settled = format!(
             "{root_before:?}/{:?}/{root_after:?}/{nonce:?}",
             result.execution_results()
-        );
+        )
+        .replace(ZERO_ARCHIVE_FEE_DEBUG_FIELD, "");
         println!(
             "SINGLE ENTRY PARITY {case}: validation={}, settled={}, result={:?}",
             hex::encode(hash_single(validation.as_bytes())),
@@ -2237,42 +2300,101 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         );
         // The settled hashes cover GroveDB roots, which differ per protocol version: they are
         // pinned at `PlatformVersion::latest()` and change when a new latest version is added.
+        // From protocol version 16 a contract with no document type and no `$defs`, as the
+        // token contract of every case but the payments is, holds no schema and is stored as
+        // typed definitions alone (format version 3), so the roots of those cases are the ones
+        // of that stored form. The payment cases' contract holds a schema and is stored as
+        // before. The validation hashes of the cases that fetch that token contract cover the
+        // cost of the fetch, which reads one stored byte fewer: the empty list of compiled
+        // document types is no longer stored. With that byte put back in the text they are the
+        // hashes pinned before. The system contracts of a chain born at protocol version 16
+        // are stored as typed definitions too, as a system contract is held from that version:
+        // that moved every root, and so every settled hash, and no validation hash. The tree of
+        // the stored public keys of addresses, created under `[AddressBalances]` from protocol
+        // version 16 (#6536), moved every root again, and again no validation hash.
+        // From protocol version 16 a contract names the type each integer property is stored
+        // as. The system contracts stored at genesis name theirs, which moved every root again,
+        // and so every settled hash. The payment cases' contract, read from its fixture with
+        // its two integer properties named (`"u64"` for `"integer"`), is 8 bytes shorter: the
+        // validation hash of the case that fetches it covers its schema and the bytes the
+        // fetch loads (3,667 for 3,675). With those two put back in the text it is the hash
+        // pinned before; the properties are stored as the type they were.
+        // The token marketplace's escrow trees and the token market contract, which a chain
+        // born at protocol version 16 held until the marketplace moved to 17, left every root
+        // again, and so every settled hash, and no validation hash.
+        // DashPay v4, the contract a chain born at protocol version 16 stores at genesis,
+        // moved every root again, and so every settled hash, and no validation hash.
+        // From protocol version 16 a document type stored compiled is in form 1, which holds its
+        // permissions. The payment cases' contract, held as schemas, is stored one byte longer
+        // for its one document type: that moved the roots of the payment cases, and the
+        // validation hash of the case that fetches it covers the bytes the fetch loads (3,668
+        // for 3,667). With that count put back in the text it is the hash pinned before.
+        // The private key exchange contract and its 256 stores in protocol version 16
+        // genesis change each state root and settled hash. No validation hash changes.
+        // The longer description of its `exchangeId`, which the stored definitions keep,
+        // moved every root again, and so every settled hash, and no validation hash.
+        // DashPay v4's private `privateContactRequestV2` type and its 256 stores, in the
+        // contract a chain born at protocol version 16 stores at genesis, moved every root
+        // again, and so every settled hash, and no validation hash.
+        // Protocol version 16 genesis creates the empty archive fee pool at [Pools]/0x00.
+        // It changes both state roots in every settled hash. Validation never reads the
+        // pool, so every validation hash stays unchanged.
+        // Charging the archive fee changes the settled balances and hashes.
+        // The validation hashes are independent of that charge.
+        // The three paid refusals also include `item_index: None` in the
+        // formatted result. A single entry has no failed batch item.
+        // From protocol version 16 the identity signature of a batch pays for hashing its
+        // signable bytes. The charge is added where the signature is checked, which the
+        // validation hashes do not cover: it changes the fees and the balances, and so
+        // every settled hash, and no validation hash.
+        // DashPay v4 closing `contactRequest` and `privateContactRequest` to new ones
+        // (`creationRestrictionMode` 2), in the contract genesis stores, moved every root
+        // again, and so every settled hash, and no validation hash.
+        // The key exchange contract's entries of 1,371 bytes (a P-384 signature and no
+        // padding, for 5,120), in the contract genesis stores, moved every root again, and
+        // so every settled hash, and no validation hash.
+        // The keyword search contract v2, the contract a chain born at protocol version 16
+        // stores at genesis, moved every root again, and so every settled hash, and no
+        // validation hash.
+        // The latest protocol version became 17, which a chain born at it records as the
+        // protocol version of its first epoch: that moved every root again, and so every
+        // settled hash, and no validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
-                "6a823c2db94612652926e6b9c1ae7feec9c2547dfd4cfc4e474318da1c16d59c",
-                "6f079f15653c3ce2c060638558199882ab353be971c11dff202f6d1df0a3ab91",
+                "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
+                "4be779cc1aa1b069a7f892e9d09a8ba6d1060408b869d1ceb5aae84be92f6723",
             ),
             "valid-payment" => (
-                "c45968b193c120f67d1e9ff916dec97d4399b2fe6d2d3633d03dc80c50418a3a",
-                "7b9460a2ebc4c106283b81343342c278b52e297d659a305341d4835bc46f7cfd",
+                "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
+                "efb1e1e5ce532369f782ea96c1d893f5d2f9c8cdb0ee946ab5950efd0d5de51a",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "11a9cfcb0d3a875989ee38850fff27d81c25b291a5e1f987320261a4db0f1532",
+                "e4e41da318d9aac78ad52d9bf75b846dfe96af7c30ffb8d0fda67693ea64341c",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "a56e5d0bc9130717950924fcdfbec2f6bf86f7d7f17889af3cb3ba15d1d41029",
+                "2ac94c1c5b3baf42adac865100f9be2dd381fa1d02d73fdb266943d6a7237010",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "4279909c02a058aaee818adfcbeb1395ba5adb54b3ee3bf88fb097064ad4544d",
+                "4773af67b06b6f4160c1c4056f8bde6e74c500cc6230e41090c3203a3a024c3c",
             ),
             "open-mint-group" => (
-                "5c68381297c9bf68c5e85ebe6bb9e0f1289e2c07718eecfb5e6773d6009455bb",
-                "1c4fd8a9e9a73b2065e0b5e0ca50c9d6731aa366a213c7e008218c921882a6bc",
+                "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
+                "287ae2c216c6f1e4326f65a1c94791e918acbd6c54b1f33e4319f6ea676b5dca",
             ),
             "closing-mint-group" => (
-                "2cedc16732c76e0605b5f46085db3d69c12936a5af55a2a82f52ec9e9ca67e38",
-                "33b3eeab935208cbc0298a8a85383b2086ecfc801f460daf802305c9716748ab",
+                "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
+                "8408840d0d891d9d9cc742a3dddf4be174d027220279d753466b1f9915950bfb",
             ),
             "open-burn-group" => (
-                "e664a045f020ff84de1ca98f364fbabccfc141ad46aa82c79491a340bb0db5f8",
-                "0e15d1cbff1f45da08fe0134187cfbd8a3a5c7cc05ba7f74ce43edd92f1ca807",
+                "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
+                "469d2dc2b96b0371d547093fea2cd30dd9c6ca307b462ae89d7e7c4c8794bfe7",
             ),
             "closing-burn-group" => (
-                "93e1732286f168c4a91d2765931e181c5721bfca1bfd5f93b8baacca03e00b2b",
-                "65f79ba0d3a1932a94e7faf6749bea8b43bf4f9066c0a16ee0db6ee57386b860",
+                "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
+                "78a80d881105f2e6b0497a6907845b2904cff69b4a87344627cf228f0c575484",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

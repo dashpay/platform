@@ -2491,10 +2491,7 @@ async fn should_charge_a_flat_processing_fee_for_a_multiple_choice_proposal() {
         fee_result.processing_fee
     );
     let after = balance(&platform, proposer.id(), platform_version);
-    assert_eq!(
-        before - after,
-        fee_result.processing_fee + fee_result.storage_fee
-    );
+    assert_eq!(before - after, fee_result.total_base_fee());
 
     // A choice pays its contest's fund, which prefunds the votes, and no proposal fee
     let before = balance(&platform, alice.id(), platform_version);
@@ -2523,7 +2520,7 @@ async fn should_charge_a_flat_processing_fee_for_a_multiple_choice_proposal() {
         .contested_document_vote_resolution_fund_required_amount;
     assert_eq!(
         before - balance(&platform, alice.id(), platform_version),
-        fund + fee_result.processing_fee + fee_result.storage_fee
+        fund + fee_result.total_base_fee()
     );
 
     // A proposal that is refused is not created, and pays its gas alone
@@ -2694,7 +2691,11 @@ async fn should_hold_a_proposal_signer_to_the_processing_fee_in_the_minimum_bala
                 not_found_public_keys: BTreeSet::new(),
             };
             transition
-                .validate_identity_minimum_balance_pre_check(&identity, platform_version)
+                .validate_identity_minimum_balance_pre_check(
+                    &identity,
+                    Default::default(),
+                    platform_version,
+                )
                 .expect("expected the pre-check to run")
                 .is_valid()
         };

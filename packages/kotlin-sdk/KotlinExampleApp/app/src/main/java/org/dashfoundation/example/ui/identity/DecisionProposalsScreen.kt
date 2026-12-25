@@ -48,7 +48,6 @@ import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.voting.DecisionProposal
 import org.dashfoundation.dashsdk.voting.DecisionProposalParams
@@ -65,6 +64,7 @@ import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.tokens.displayLabel
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDate
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.truncateMiddle
 
@@ -353,7 +353,7 @@ class CreateDecisionProposalViewModel : ViewModel() {
 
     /**
      * The wallet's message when the create's outcome is unconfirmed
-     * ([DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]): the proposal may exist
+     * ([paymentMayHaveGoneThrough], the wallet's class first): the proposal may exist
      * and its fund may be paid. The form is held from then on, as the other create forms
      * hold after an unconfirmed outcome, so that it is not filed and paid for twice.
      */
@@ -373,10 +373,12 @@ class CreateDecisionProposalViewModel : ViewModel() {
                 createdProposalId = create()
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed) {
-                unconfirmedMessage = e.message ?: "The create's outcome is unconfirmed"
             } catch (e: Exception) {
-                error = e.message ?: "Create failed"
+                if (paymentMayHaveGoneThrough(e)) {
+                    unconfirmedMessage = e.message ?: "The create's outcome is unconfirmed"
+                } else {
+                    error = e.message ?: "Create failed"
+                }
             } finally {
                 isSubmitting = false
             }

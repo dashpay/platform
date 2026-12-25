@@ -1,6 +1,6 @@
 //! The `indices` of a document schema. An index property name is held to the 255 bytes of a
-//! GroveDB key (`max_index_property_name_bytes`), where the meta-schema admitted 256
-//! characters.
+//! GroveDB key (`max_index_property_name_bytes`) under protocol version 15's rules, and to the
+//! 256 characters the meta-schema admitted under its own.
 
 use super::*;
 
@@ -100,7 +100,9 @@ impl Checker<'_> {
                         let property = c.object(item)?;
                         c.property_count(property, Some(1), Some(1))?;
                         for (name, order) in property {
-                            if name.len() > self.max_index_property_name_bytes {
+                            if !self.admits_protocol_15_grammar() {
+                                c.name_of_length(name, 0, 256)?;
+                            } else if name.len() > self.max_index_property_name_bytes {
                                 return Err(c.name_error(
                                     name,
                                     "maxBytes",
@@ -148,9 +150,13 @@ impl Checker<'_> {
                 })?;
                 self.member(map, "resolution", |c, value| {
                     c.integer(value, None, None)?;
-                    // 2, a vote among documents, joined the resolutions with this check
-                    // (protocol version 15); the meta-schemas before it admit 0 and 1
-                    c.one_of_integers(value, &[0, 1, 2])
+                    // 2, a vote among documents, joined the resolutions with protocol version
+                    // 15; the meta-schemas before it admit 0 and 1
+                    if c.admits_protocol_15_grammar() {
+                        c.one_of_integers(value, &[0, 1, 2])
+                    } else {
+                        c.one_of_integers(value, &[0, 1])
+                    }
                 })?;
                 self.member(map, "description", |c, value| {
                     c.string_of_length(value, 1, Some(256)).map(drop)

@@ -94,6 +94,7 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V4: DriveDocumentMethodVersions =
         query: DriveDocumentQueryMethodVersions {
             fetch_document_lifecycle: None,
             fetch_document_type_sum: None,
+            has_document_history: None,
 
             query_documents: 0,
             query_chained_documents: 0,
@@ -104,6 +105,7 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V4: DriveDocumentMethodVersions =
             fetch_document_history_query: 0,
             fetch_document_history: 0,
             prove_document_history: 0,
+            aggregate_index_shape: None,
             detect_count_mode: 0,
             detect_sum_mode: 0,
             detect_ranked_mode: 0,

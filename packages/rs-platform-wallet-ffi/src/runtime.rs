@@ -32,20 +32,28 @@ const WORKER_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// runtime, as it is in a callback the wallet invokes (the shielded
 /// balance, sync progress and persistence callbacks run on this crate's
 /// runtime). An export that blocks on the runtime would panic there, and
-/// the iOS profiles build with `panic = "abort"`. The caller moves the call
-/// to another thread.
-#[cfg(feature = "shielded")]
+/// the iOS profiles build with `panic = "abort"`. The check is conservative:
+/// any Tokio handle refuses, a `spawn_blocking` thread's included. The caller
+/// moves the call to a thread outside any Tokio runtime.
 pub(crate) fn ensure_not_on_runtime(operation: &str) -> Result<(), PlatformWalletFFIResult> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err(PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::ErrorWalletOperation,
             format!(
-                "{operation} was called from inside a wallet callback; call it from another \
-                 thread"
+                "{operation} cannot block inside a Tokio runtime context; call it from a \
+                 thread outside any Tokio runtime"
             ),
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes this thread's next [`runtime`] call panic, so a test can drive a
+    /// panic through an export.
+    pub(crate) static PANIC_ON_NEXT_USE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// Get the shared tokio runtime.
@@ -55,6 +63,10 @@ pub(crate) fn ensure_not_on_runtime(operation: &str) -> Result<(), PlatformWalle
 /// work runs on a worker thread with the larger stack configured
 /// here, rather than the (small) calling thread.
 pub(crate) fn runtime() -> &'static tokio::runtime::Runtime {
+    #[cfg(test)]
+    if PANIC_ON_NEXT_USE.with(|panic| panic.replace(false)) {
+        panic!("injected runtime panic");
+    }
     static RT: once_cell::sync::Lazy<tokio::runtime::Runtime> = once_cell::sync::Lazy::new(|| {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -83,6 +95,26 @@ where
 {
     let rt = runtime();
     rt.block_on(async move { rt.spawn(future).await.expect("tokio worker panicked") })
+}
+
+/// Run `work` on a blocking thread of the runtime, whose stack is the
+/// large one, and return once it ended: `true` when it finished, `false`
+/// when it panicked. Where panics unwind (Android and host builds) the
+/// panic stays on that thread, so an `extern "C"` caller does not abort the
+/// host with it. The iOS profiles build with `panic = "abort"`: there any
+/// panic ends the process and nothing is returned.
+///
+/// Parks the calling thread on a channel and not on the runtime, so it is
+/// safe on any thread, one inside a Tokio runtime included.
+#[cfg(feature = "shielded")]
+pub(crate) fn run_blocking_to_end(work: impl FnOnce() + Send + 'static) -> bool {
+    let (ended, end) = std::sync::mpsc::channel();
+    runtime().spawn_blocking(move || {
+        work();
+        let _ = ended.send(());
+    });
+    // An error is the sender dropped without sending: `work` panicked
+    end.recv().is_ok()
 }
 
 /// Run `f` to completion on a freshly spawned scoped OS thread with the
@@ -131,6 +163,30 @@ pub(crate) fn big_stack_spawn_failed(
 mod tests {
     use super::*;
 
+    /// A host enables a send button when the prover warm-up returns, so the
+    /// call must not return while the work still runs.
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_return_only_once_the_blocking_work_ended() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let done = Arc::new(AtomicBool::new(false));
+        let work_done = done.clone();
+        assert!(run_blocking_to_end(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            work_done.store(true, Ordering::SeqCst);
+        }));
+        assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_report_blocking_work_that_panicked_also_inside_a_runtime() {
+        assert!(!run_blocking_to_end(|| panic!("injected")));
+        assert!(!runtime().block_on(async { run_blocking_to_end(|| panic!("injected")) }));
+    }
+
     #[test]
     fn run_on_big_stack_thread_round_trips_return_value() {
         let out = run_on_big_stack_thread(|| 41 + 1).expect("spawn should succeed");
@@ -159,6 +215,19 @@ mod tests {
         // under WORKER_STACK_BYTES.
         let out = run_on_big_stack_thread(|| recurse(1_000)).expect("spawn should succeed");
         assert!(out > 0);
+    }
+
+    /// A blocking-pool thread has a runtime handle too: it is refused with a
+    /// remedy that names the runtime, as it runs no wallet callback.
+    #[test]
+    fn ensure_not_on_runtime_refuses_a_blocking_pool_thread() {
+        let refused = runtime().block_on(async {
+            tokio::task::spawn_blocking(|| ensure_not_on_runtime("test").is_err())
+                .await
+                .expect("blocking task")
+        });
+        assert!(refused);
+        assert!(ensure_not_on_runtime("test").is_ok());
     }
 }
 

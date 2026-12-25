@@ -1,5 +1,6 @@
 mod v0;
 mod v1;
+mod v2;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -18,7 +19,8 @@ where
     /// 14) refuses them as an invalid encoding, and reports a transition whose version is outside
     /// its active range as a coded consensus refusal rather than a decode failure. The boundary
     /// that refusal names is the range's start when the version is below it and the range's end
-    /// when it is above.
+    /// when it is above. Version 2 checks contract creates and updates against their own
+    /// wire limit before decoding.
     ///
     /// # Arguments
     ///
@@ -53,9 +55,12 @@ where
             1 => Ok(self
                 .decode_raw_state_transitions_v1(raw_state_transitions, platform_version)
                 .into()),
+            2 => Ok(self
+                .decode_raw_state_transitions_v2(raw_state_transitions, platform_version)
+                .into()),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "decode_raw_state_transitions".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -72,7 +77,9 @@ mod tests {
     use dpp::platform_value::BinaryData;
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
-    use dpp::state_transition::{validate_state_transition_size, StateTransition};
+    use dpp::state_transition::{
+        state_transition_size_limit, validate_state_transition_bytes_size, StateTransition,
+    };
     use dpp::version::PlatformVersion;
     use platform_version::version::LATEST_VERSION;
 
@@ -142,7 +149,7 @@ mod tests {
     }
 
     /// Each decoder generation keeps its own size check; clients check sizes with
-    /// `validate_state_transition_size`. At every protocol version both must agree on the
+    /// `validate_state_transition_bytes_size`. At every protocol version both must agree on the
     /// boundary: the limit itself passes, one byte more is refused with the same error.
     #[test]
     fn should_agree_with_the_client_size_check_at_every_protocol_version() {
@@ -153,17 +160,19 @@ mod tests {
         for protocol_version in 1..=LATEST_VERSION {
             let platform_version =
                 PlatformVersion::get(protocol_version).expect("known protocol version");
-            let max_size = platform_version.system_limits.max_state_transition_size;
-            let raw_state_transitions = vec![
-                vec![0u8; max_size as usize],
-                vec![0u8; max_size as usize + 1],
-            ];
+            let raw_state_transitions: Vec<_> = [0, 1, 2, 251, 255]
+                .into_iter()
+                .flat_map(|tag| {
+                    let limit = state_transition_size_limit(&[tag], platform_version) as usize;
+                    [vec![tag; limit], vec![tag; limit + 1]]
+                })
+                .collect();
 
             let decoded: Vec<DecodedStateTransition> = platform
                 .decode_raw_state_transitions(&raw_state_transitions, platform_version)
                 .expect("known decoder version")
                 .into();
-            assert_eq!(decoded.len(), 2);
+            assert_eq!(decoded.len(), raw_state_transitions.len());
 
             for (raw, decoded) in raw_state_transitions.iter().zip(&decoded) {
                 let size_bytes = raw.len() as u64;
@@ -176,7 +185,7 @@ mod tests {
                     },
                     _ => None,
                 };
-                let client_verdict = validate_state_transition_size(size_bytes, platform_version)
+                let client_verdict = validate_state_transition_bytes_size(raw, platform_version)
                     .err()
                     .map(ConsensusError::from);
                 assert_eq!(

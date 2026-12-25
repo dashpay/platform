@@ -22,6 +22,7 @@ all-contracts = [
     "moderation-charters",
     "decision-proposals",
     "token-market",
+    "key-exchange",
 ]
 
 # Individual contract features
@@ -37,6 +38,7 @@ app-connect = ["dep:app-connect-contract"]
 moderation-charters = ["dep:moderation-charters-contract"]
 decision-proposals = ["dep:decision-proposals-contract"]
 token-market = ["dep:token-market-contract"]
+key-exchange = ["dep:key-exchange-contract"]
 
 [dependencies]
 thiserror = "2.0.12"
@@ -55,6 +57,7 @@ app-connect-contract = { path = "../app-connect-contract", optional = true }
 moderation-charters-contract = { path = "../moderation-charters-contract", optional = true }
 decision-proposals-contract = { path = "../decision-proposals-contract", optional = true }
 token-market-contract = { path = "../token-market-contract", optional = true }
+key-exchange-contract = { path = "../key-exchange-contract", optional = true }
 
 [dev-dependencies]
 base58 = "0.2.0"

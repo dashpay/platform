@@ -26,27 +26,30 @@ use dapi_grpc::platform::v0::platform_server::Platform as PlatformService;
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetAddressInfoRequest,
     GetAddressInfoResponse, GetAddressesBranchStateRequest, GetAddressesBranchStateResponse,
-    GetAddressesInfosRequest, GetAddressesInfosResponse, GetAddressesTrunkStateRequest,
-    GetAddressesTrunkStateResponse, GetBlocksRequest, GetBlocksResponse, GetConsensusParamsRequest,
-    GetConsensusParamsResponse, GetContestedResourceIdentityVotesRequest,
-    GetContestedResourceIdentityVotesResponse, GetContestedResourceVoteStateRequest,
-    GetContestedResourceVoteStateResponse, GetContestedResourceVotersForIdentityRequest,
-    GetContestedResourceVotersForIdentityResponse, GetContestedResourcesRequest,
-    GetContestedResourcesResponse, GetContractDocumentRemovalsRequest,
-    GetContractDocumentRemovalsResponse, GetContractFeePotsRequest, GetContractFeePotsResponse,
-    GetContractGroupInfoRequest, GetContractGroupInfoResponse, GetContractGroupMembersRequest,
-    GetContractGroupMembersResponse, GetContractGroupsForContractRequest,
-    GetContractGroupsForContractResponse, GetContractModerationActionCountsRequest,
-    GetContractModerationActionCountsResponse, GetContractModerationEntriesRequest,
-    GetContractModerationEntriesResponse, GetContractModerationStatusRequest,
-    GetContractModerationStatusResponse, GetContractTeamActionSignersRequest,
-    GetContractTeamActionSignersResponse, GetContractTeamActionsRequest,
-    GetContractTeamActionsResponse, GetCurrentQuorumsInfoRequest, GetCurrentQuorumsInfoResponse,
-    GetDataContractHistoryRequest, GetDataContractHistoryResponse, GetDataContractRequest,
-    GetDataContractResponse, GetDataContractsByRangeRequest, GetDataContractsLatestVersionsRequest,
-    GetDataContractsLatestVersionsResponse, GetDataContractsRequest, GetDataContractsResponse,
-    GetDocumentHistoryRequest, GetDocumentHistoryResponse, GetDocumentsRequest,
-    GetDocumentsResponse, GetEpochsInfoRequest, GetEpochsInfoResponse,
+    GetAddressesInfosRequest, GetAddressesInfosResponse, GetAddressesPublicKeysRequest,
+    GetAddressesPublicKeysResponse, GetAddressesTrunkStateRequest, GetAddressesTrunkStateResponse,
+    GetAssetLockOutpointInfoRequest, GetAssetLockOutpointInfoResponse, GetBlocksRequest,
+    GetBlocksResponse, GetConsensusParamsRequest, GetConsensusParamsResponse,
+    GetContestedResourceIdentityVotesRequest, GetContestedResourceIdentityVotesResponse,
+    GetContestedResourceVoteStateRequest, GetContestedResourceVoteStateResponse,
+    GetContestedResourceVotersForIdentityRequest, GetContestedResourceVotersForIdentityResponse,
+    GetContestedResourcesRequest, GetContestedResourcesResponse,
+    GetContractDocumentRemovalsRequest, GetContractDocumentRemovalsResponse,
+    GetContractFeePotsRequest, GetContractFeePotsResponse, GetContractGroupInfoRequest,
+    GetContractGroupInfoResponse, GetContractGroupMembersRequest, GetContractGroupMembersResponse,
+    GetContractGroupsForContractRequest, GetContractGroupsForContractResponse,
+    GetContractModerationActionCountsRequest, GetContractModerationActionCountsResponse,
+    GetContractModerationEntriesRequest, GetContractModerationEntriesResponse,
+    GetContractModerationStatusRequest, GetContractModerationStatusResponse,
+    GetContractTeamActionSignersRequest, GetContractTeamActionSignersResponse,
+    GetContractTeamActionsRequest, GetContractTeamActionsResponse, GetCurrentQuorumsInfoRequest,
+    GetCurrentQuorumsInfoResponse, GetDataContractHistoryRequest, GetDataContractHistoryResponse,
+    GetDataContractRequest, GetDataContractResponse, GetDataContractsByRangeRequest,
+    GetDataContractsLatestVersionsRequest, GetDataContractsLatestVersionsResponse,
+    GetDataContractsRequest, GetDataContractsResponse, GetDocumentHistoryRequest,
+    GetDocumentHistoryResponse, GetDocumentsRequest, GetDocumentsResponse,
+    GetEmergencySwitchFlipsRequest, GetEmergencySwitchFlipsResponse, GetEmergencySwitchesRequest,
+    GetEmergencySwitchesResponse, GetEpochsInfoRequest, GetEpochsInfoResponse,
     GetEvonodesProposedEpochBlocksByIdsRequest, GetEvonodesProposedEpochBlocksByRangeRequest,
     GetEvonodesProposedEpochBlocksResponse, GetFinalizedEpochInfosRequest,
     GetFinalizedEpochInfosResponse, GetGroupActionSignersRequest, GetGroupActionSignersResponse,
@@ -86,9 +89,11 @@ use dapi_grpc::platform::v0::{
     GetTokenStatusesRequest, GetTokenStatusesResponse, GetTokenTotalSupplyRequest,
     GetTokenTotalSupplyResponse, GetTotalCreditsInPlatformRequest,
     GetTotalCreditsInPlatformResponse, GetVotePollsByEndDateRequest, GetVotePollsByEndDateResponse,
-    GetYesNoVotePollStateRequest, GetYesNoVotePollStateResponse,
-    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+    GetYesNoVotePollStateRequest, GetYesNoVotePollStateResponse, SubscribeToEventsRequest,
+    SubscribeToEventsResponse, WaitForStateTransitionResultRequest,
+    WaitForStateTransitionResultResponse,
 };
+use dapi_grpc::tonic::codegen::BoxStream;
 use dapi_grpc::tonic::{Code, Request, Response, Status};
 use dpp::version::PlatformVersion;
 use drive::error::drive::DriveError as DriveInternalError;
@@ -289,6 +294,16 @@ fn respond_with_unimplemented<RS>(name: &str) -> Result<Response<RS>, Status> {
 
 #[async_trait]
 impl PlatformService for QueryService {
+    // Served by DAPI from the Tenderdash block store, not by Drive.
+    type subscribeToEventsStream = BoxStream<SubscribeToEventsResponse>;
+
+    async fn subscribe_to_events(
+        &self,
+        _request: Request<SubscribeToEventsRequest>,
+    ) -> Result<Response<Self::subscribeToEventsStream>, Status> {
+        respond_with_unimplemented("subscribe_to_events")
+    }
+
     async fn broadcast_state_transition(
         &self,
         _request: Request<BroadcastStateTransitionRequest>,
@@ -388,6 +403,18 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_balance_and_revision,
             "get_identity_balance_and_revision",
+        )
+        .await
+    }
+
+    async fn get_asset_lock_outpoint_info(
+        &self,
+        request: Request<GetAssetLockOutpointInfoRequest>,
+    ) -> Result<Response<GetAssetLockOutpointInfoResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_asset_lock_outpoint_info,
+            "get_asset_lock_outpoint_info",
         )
         .await
     }
@@ -788,6 +815,30 @@ impl PlatformService for QueryService {
         .await
     }
 
+    async fn get_emergency_switches(
+        &self,
+        request: Request<GetEmergencySwitchesRequest>,
+    ) -> Result<Response<GetEmergencySwitchesResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_emergency_switches,
+            "get_emergency_switches",
+        )
+        .await
+    }
+
+    async fn get_emergency_switch_flips(
+        &self,
+        request: Request<GetEmergencySwitchFlipsRequest>,
+    ) -> Result<Response<GetEmergencySwitchFlipsResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_emergency_switch_flips,
+            "get_emergency_switch_flips",
+        )
+        .await
+    }
+
     async fn get_prefunded_specialized_balance(
         &self,
         request: Request<GetPrefundedSpecializedBalanceRequest>,
@@ -1072,6 +1123,18 @@ impl PlatformService for QueryService {
             request,
             Platform::<DefaultCoreRPC>::query_addresses_infos,
             "get_addresses_infos",
+        )
+        .await
+    }
+
+    async fn get_addresses_public_keys(
+        &self,
+        request: Request<GetAddressesPublicKeysRequest>,
+    ) -> Result<Response<GetAddressesPublicKeysResponse>, Status> {
+        self.handle_blocking_query(
+            request,
+            Platform::<DefaultCoreRPC>::query_addresses_public_keys,
+            "get_addresses_public_keys",
         )
         .await
     }

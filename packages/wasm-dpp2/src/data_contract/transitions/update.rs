@@ -19,25 +19,38 @@ use wasm_bindgen::prelude::wasm_bindgen;
 #[wasm_bindgen(typescript_custom_section)]
 const TS_TYPES: &str = r#"
 /**
- * DataContractUpdateTransition serialized as a plain object.
+ * DataContractUpdateTransition serialized as a plain object. The identity contract nonce is
+ * written and read under `$identity-contract-nonce`, and `signature` is always written, empty
+ * on a transition not yet signed.
  */
 export interface DataContractUpdateTransitionObject {
-    dataContract: DataContractObject;
-    identityNonce: bigint;
+    $formatVersion: "0";
+    dataContract: CarriedDataContractObject;
+    "$identity-contract-nonce": bigint;
     userFeeIncrease: number;
     signaturePublicKeyId: number;
-    signature?: Uint8Array;
+    signature: Uint8Array;
 }
 
 /**
- * DataContractUpdateTransition serialized as JSON.
+ * What `DataContractUpdateTransition.fromObject()` reads: a `DataContractUpdateTransitionObject` whose carried contract may leave out
+ * what its reader defaults or takes as absent (`CarriedDataContractObjectInput`).
+ */
+export type DataContractUpdateTransitionObjectInput = Omit<DataContractUpdateTransitionObject, "dataContract"> & {
+    dataContract: CarriedDataContractObjectInput;
+};
+
+/**
+ * DataContractUpdateTransition serialized as JSON. The nonce is a number, or a string when it
+ * is past what a JavaScript number holds exactly.
  */
 export interface DataContractUpdateTransitionJSON {
-    dataContract: DataContractJSON;
-    identityNonce: string;
+    $formatVersion: "0";
+    dataContract: CarriedDataContractJSON;
+    "$identity-contract-nonce": number | string;
     userFeeIncrease: number;
     signaturePublicKeyId: number;
-    signature?: string;
+    signature: string;
 }
 "#;
 
@@ -48,6 +61,9 @@ extern "C" {
 
     #[wasm_bindgen(typescript_type = "DataContractUpdateTransitionJSON")]
     pub type DataContractUpdateTransitionJSONJs;
+
+    #[wasm_bindgen(typescript_type = "DataContractUpdateTransitionObjectInput")]
+    pub type DataContractUpdateTransitionObjectInputJs;
 }
 
 #[wasm_bindgen(js_name = "DataContractUpdateTransition")]
@@ -127,9 +143,13 @@ impl DataContractUpdateTransitionWasm {
         &self,
         #[wasm_bindgen(js_name = "protocolVersion")] protocol_version: ProtocolVersion,
     ) -> WasmDppResult<bool> {
-        self.0
-            .verify_protocol_version(protocol_version)
-            .map_err(Into::into)
+        // The transition's own generation, refusing an unknown protocol version, and the
+        // format of the contract it carries, which changes at protocol version 16
+        Ok(self.0.verify_protocol_version(protocol_version)?
+            && self
+                .0
+                .data_contract()
+                .is_carried_by_a_transition_at(protocol_version))
     }
 
     #[wasm_bindgen(js_name = "setDataContract")]
@@ -140,9 +160,10 @@ impl DataContractUpdateTransitionWasm {
     ) -> WasmDppResult<()> {
         let platform_version = PlatformVersionWasm::try_from(platform_version)?;
 
+        // The format a transition carries at this version
         let data_contract_serialization_format =
-            DataContractInSerializationFormat::try_from_platform_versioned(
-                DataContract::from(data_contract.clone()),
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                &DataContract::from(data_contract.clone()),
                 &platform_version.into(),
             )?;
 
@@ -205,7 +226,8 @@ impl_wasm_conversions_inner!(
     DataContractUpdateTransition,
     DataContractUpdateTransition,
     DataContractUpdateTransitionObjectJs,
-    DataContractUpdateTransitionJSONJs
+    DataContractUpdateTransitionJSONJs,
+    DataContractUpdateTransitionObjectInputJs
 );
 impl_wasm_type_info!(
     DataContractUpdateTransitionWasm,

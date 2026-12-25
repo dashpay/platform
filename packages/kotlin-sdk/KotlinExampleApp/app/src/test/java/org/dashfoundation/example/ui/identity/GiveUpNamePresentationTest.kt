@@ -4,6 +4,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.dashfoundation.example.util.PaymentMayHaveGoneThroughTest
 
 /**
  * Wording and error routing of [GiveUpNameScreen]. Port of
@@ -61,6 +62,13 @@ class GiveUpNamePresentationTest {
             (loaded as GiveUpNamePhase.Unconfirmed).message
                 .startsWith("an earlier give-up is unconfirmed"),
         )
+    }
+
+    /** Rust's prepared low-memory fallback (Generic, MAYBE_SENT) offers no second give-up. */
+    @Test
+    fun shouldOfferNothingMoreAfterThePreparedFallback() {
+        val submitted = GiveUpNameUi.submitFailure(PaymentMayHaveGoneThroughTest.preparedFallback())
+        assertTrue(submitted is GiveUpNameSubmitFailure.Unconfirmed)
     }
 
     @Test

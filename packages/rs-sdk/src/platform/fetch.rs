@@ -17,7 +17,6 @@ use crate::sync::retry;
 use crate::{error::Error, platform::query::Query, Sdk};
 use dapi_grpc::mock::Mockable;
 use dapi_grpc::platform::v0::{self as platform_proto, Proof, ResponseMetadata};
-use dpp::data_contract::associated_token::token_perpetual_distribution::reward_distribution_moment::RewardDistributionMoment;
 use dpp::identity::identities_contract_keys::IdentitiesContractKeys;
 use dpp::version::PlatformVersion;
 use dpp::voting::votes::Vote;
@@ -25,6 +24,7 @@ use dpp::{
     block::extended_epoch_info::ExtendedEpochInfo, document::Document, platform_value::Identifier,
     prelude::Identity,
 };
+use drive_proof_verifier::types::{IdentityKeysPage, IdentityWithKeys};
 use drive_proof_verifier::FromProof;
 use rs_dapi_client::{transport::TransportRequest, DapiRequest, RequestSettings};
 use rs_dapi_client::{ExecutionError, ExecutionResponse, InnerInto, IntoInner};
@@ -32,6 +32,10 @@ use std::fmt::Debug;
 
 use super::identities_contract_keys_query::asks_about_no_identity;
 use super::types::identity::IdentityRequest;
+use super::types::identity_with_keys::{
+    fetch_whole_identity_with_proof, fetch_whole_identity_within, IdentityKeysPageQuery,
+    IdentityWithKeysQuery, WHOLE_IDENTITY_MAX_KEYS,
+};
 use super::DocumentQuery;
 
 /// Trait implemented by objects that can be fetched from Platform.
@@ -239,6 +243,7 @@ pub(super) async fn fetch_proved<T: Fetch + Send, Q: Query<<T as Fetch>::Query>>
 ) -> Result<(Option<T>, ResponseMetadata, Proof), Error> {
     let mut settings = sdk.query_settings();
     let mut owned_rich: <T as Fetch>::Query = query.query(&settings)?;
+    ensure_asks_for_proof::<_, <T as Fetch>::Request, T>(&owned_rich, settings.protocol_version)?;
     // INTENTIONAL(#3711): For the common case `T::Query = T::Request`,
     // the blanket `Query<T> for T` impl turns the `query.query(settings)` step into a
     // pure clone of the same owned request. Real but micro-cost (~63 impls hit
@@ -312,6 +317,27 @@ pub(super) async fn fetch_proved<T: Fetch + Send, Q: Query<<T as Fetch>::Query>>
         .into_inner()
 }
 
+/// Refuse, before anything is sent, a query that asks for no proof, which `O` is read from
+/// ([`Query::asks_for_no_proof`]): the caller turned proofs off, or built the request so.
+///
+/// A verifier that refuses such a request itself ([`FromProof::check_request`]) says what the
+/// read needs, so its refusal goes first.
+pub(super) fn ensure_asks_for_proof<R, T: Mockable, O: FromProof<R>>(
+    request: &O::Request,
+    platform_version: &PlatformVersion,
+) -> Result<(), Error>
+where
+    O::Request: Query<T>,
+{
+    if request.asks_for_no_proof() {
+        check_before_sending::<R, O>(request, platform_version)?;
+        return Err(Error::Config(
+            "unproved queries are not supported for this query; enable proofs".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuse, before it is sent, a request that no node serves, or that `O` cannot be
 /// verified from ([`FromProof::check_request`]), at the `platform_version` it was encoded
 /// with.
@@ -329,9 +355,76 @@ pub(super) fn check_before_sending<R, O: FromProof<R>>(
     })
 }
 
+/// Fetch a whole identity.
+///
+/// On a network that runs protocol version 16 the identity is read page by page and put
+/// together here, so that an identity whose keys do not fit one answer can be read, up to
+/// [`WHOLE_IDENTITY_MAX_KEYS`] keys; see [`fetch_whole_identity_within`]. To read some of an
+/// identity's keys only, fetch an [`IdentityWithKeys`].
+#[async_trait::async_trait]
 impl Fetch for Identity {
     type Query = IdentityRequest;
     type Request = IdentityRequest;
+
+    // `fetch` and `fetch_with_settings` land here.
+    async fn fetch_with_metadata<Q: Query<<Self as Fetch>::Query>>(
+        sdk: &Sdk,
+        query: Q,
+        settings: Option<RequestSettings>,
+    ) -> Result<(Option<Self>, ResponseMetadata), Error> {
+        fetch_whole_identity_within(sdk, query, WHOLE_IDENTITY_MAX_KEYS, settings).await
+    }
+
+    /// One proof holds a whole identity only when one answer holds every key, so this reads
+    /// the identity in one answer on every network; see [`fetch_whole_identity_with_proof`].
+    async fn fetch_with_metadata_and_proof<Q: Query<<Self as Fetch>::Query>>(
+        sdk: &Sdk,
+        query: Q,
+        request_settings: Option<RequestSettings>,
+    ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error> {
+        fetch_whole_identity_with_proof(sdk, query, request_settings).await
+    }
+}
+
+/// Fetch an identity's balance and revision with the keys an [`IdentityWithKeysQuery`]
+/// selects.
+#[async_trait::async_trait]
+impl Fetch for IdentityWithKeys {
+    type Query = IdentityRequest;
+    type Request = IdentityRequest;
+
+    /// The identity with the keys a query asks for when its caller names none
+    /// ([`IdentityWithKeysQuery::default_keys`]). An identifier alone encodes the request for
+    /// a whole identity, which this type is not read from.
+    async fn fetch_by_identifier(sdk: &Sdk, id: Identifier) -> Result<Option<Self>, Error>
+    where
+        Identifier: Query<<Self as Fetch>::Query>,
+    {
+        Self::fetch(sdk, IdentityWithKeysQuery::by_id(id)).await
+    }
+}
+
+/// Fetch one page of all keys of an identity with an [`IdentityKeysPageQuery`].
+#[async_trait::async_trait]
+impl Fetch for IdentityKeysPage {
+    type Query = platform_proto::GetIdentityKeysRequest;
+    type Request = platform_proto::GetIdentityKeysRequest;
+
+    /// The first page of the identity's keys. An identifier alone encodes the request for
+    /// every key in one answer, which this type is not read from.
+    async fn fetch_by_identifier(sdk: &Sdk, id: Identifier) -> Result<Option<Self>, Error>
+    where
+        Identifier: Query<<Self as Fetch>::Query>,
+    {
+        Self::fetch(
+            sdk,
+            IdentityKeysPageQuery {
+                identity_id: id,
+                start_after: None,
+            },
+        )
+        .await
+    }
 }
 
 impl Fetch for dpp::prelude::DataContract {
@@ -399,11 +492,6 @@ impl Fetch for Vote {
     type Request = platform_proto::GetContestedResourceIdentityVotesRequest;
 }
 
-impl Fetch for RewardDistributionMoment {
-    type Query = platform_proto::GetTokenPerpetualDistributionLastClaimRequest;
-    type Request = platform_proto::GetTokenPerpetualDistributionLastClaimRequest;
-}
-
 /// Fetch contract-scoped keys for multiple identities.
 ///
 /// A query for no identities is answered with an empty map and not sent; see
@@ -434,6 +522,11 @@ impl Fetch for IdentitiesContractKeys {
 impl Fetch for dpp::tokens::contract_info::TokenContractInfo {
     type Query = platform_proto::GetTokenContractInfoRequest;
     type Request = platform_proto::GetTokenContractInfoRequest;
+}
+
+impl Fetch for dpp::asset_lock::StoredAssetLockInfo {
+    type Query = platform_proto::GetAssetLockOutpointInfoRequest;
+    type Request = platform_proto::GetAssetLockOutpointInfoRequest;
 }
 
 impl Fetch for drive_proof_verifier::types::RecentAddressBalanceChanges {

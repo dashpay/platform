@@ -1,4 +1,4 @@
-use crate::address_funds::AddressFundsFeeStrategyStep;
+use crate::address_funds::{validate_credited_address_types, AddressFundsFeeStrategyStep};
 use crate::consensus::basic::overflow_error::OverflowError;
 use crate::consensus::basic::state_transition::{
     FeeStrategyDuplicateError, FeeStrategyEmptyError, FeeStrategyIndexOutOfBoundsError,
@@ -200,7 +200,12 @@ impl StateTransitionStructureValidation for AddressFundingFromAssetLockTransitio
             );
         }
 
-        SimpleConsensusValidationResult::new()
+        // An output, the remainder output included, may not be a P2PKH or a P2SH address from
+        // protocol version 16, types that may no longer receive credits. Added in place:
+        // `deprecated_output_address_types` is `None` in the tables of every earlier protocol
+        // version, where this refuses nothing and the result is what it was. The inputs may be of
+        // any type: an address of either type stays spendable.
+        validate_credited_address_types(self.outputs.keys(), platform_version)
     }
 }
 
@@ -213,15 +218,16 @@ mod tests {
     use std::collections::BTreeMap;
 
     /// Helper: returns a valid base transition that passes all validations.
-    /// Has one input, one explicit output, and one remainder output.
+    /// Has one input, one explicit output, and one remainder output. The input is a P2PKH
+    /// address, which stays spendable; the outputs are of the types that may still be credited.
     fn valid_asset_lock_transition() -> AddressFundingFromAssetLockTransitionV0 {
         let mut inputs = BTreeMap::new();
         inputs.insert(PlatformAddress::P2pkh([1u8; 20]), (0, 1_000_000));
 
         let mut outputs = BTreeMap::new();
         // One explicit output and one remainder (None)
-        outputs.insert(PlatformAddress::P2pkh([2u8; 20]), Some(500_000));
-        outputs.insert(PlatformAddress::P2pkh([3u8; 20]), None);
+        outputs.insert(PlatformAddress::P2pqkh([2u8; 32]), Some(500_000));
+        outputs.insert(PlatformAddress::P2pqsh([3u8; 32]), None);
 
         AddressFundingFromAssetLockTransitionV0 {
             inputs,
@@ -552,8 +558,8 @@ mod tests {
         let platform_version = PlatformVersion::latest();
         // Asset lock funding can have zero inputs (just the asset lock)
         let mut outputs = BTreeMap::new();
-        outputs.insert(PlatformAddress::P2pkh([2u8; 20]), Some(500_000));
-        outputs.insert(PlatformAddress::P2pkh([3u8; 20]), None);
+        outputs.insert(PlatformAddress::P2pqkh([2u8; 32]), Some(500_000));
+        outputs.insert(PlatformAddress::P2pqkh([3u8; 32]), None);
 
         let transition = AddressFundingFromAssetLockTransitionV0 {
             inputs: BTreeMap::new(),
@@ -570,5 +576,67 @@ mod tests {
             "Expected valid result with no inputs, got errors: {:?}",
             result.errors
         );
+    }
+
+    #[test]
+    fn should_refuse_a_p2pkh_or_p2sh_explicit_or_remainder_output() {
+        let platform_version = PlatformVersion::latest();
+        for deprecated in [
+            PlatformAddress::P2pkh([4u8; 20]),
+            PlatformAddress::P2sh([4u8; 20]),
+        ] {
+            for amount in [Some(500_000), None] {
+                // Exactly one output takes the remainder: the P2PQKH one when the deprecated
+                // one is explicit, and the other way around.
+                let other_amount = if amount.is_some() {
+                    None
+                } else {
+                    Some(500_000)
+                };
+                let mut transition = valid_asset_lock_transition();
+                transition.outputs = BTreeMap::from([
+                    (PlatformAddress::P2pqkh([2u8; 32]), other_amount),
+                    (deprecated, amount),
+                ]);
+                let result = transition.validate_structure(platform_version);
+                assert_matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::DeprecatedPlatformAddressTypeError(error)
+                    )] if error.address() == &deprecated,
+                    "{deprecated} as an output of {amount:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_accept_p2pqkh_outputs_from_a_p2pkh_or_p2sh_input() {
+        let platform_version = PlatformVersion::latest();
+        for input in [
+            PlatformAddress::P2pkh([1u8; 20]),
+            PlatformAddress::P2sh([1u8; 20]),
+        ] {
+            let mut transition = valid_asset_lock_transition();
+            transition.inputs = BTreeMap::from([(input, (0, 1_000_000))]);
+            transition.outputs = BTreeMap::from([
+                (PlatformAddress::P2pqkh([2u8; 32]), Some(500_000)),
+                (PlatformAddress::P2pqkh([3u8; 32]), None),
+            ]);
+            let result = transition.validate_structure(platform_version);
+            assert!(result.is_valid(), "{input}: {:?}", result.errors);
+        }
+    }
+
+    #[test]
+    fn should_accept_p2pkh_and_p2sh_outputs_protocol_version_15() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        let mut transition = valid_asset_lock_transition();
+        transition.outputs = BTreeMap::from([
+            (PlatformAddress::P2pkh([2u8; 20]), Some(500_000)),
+            (PlatformAddress::P2sh([3u8; 20]), None),
+        ]);
+        let result = transition.validate_structure(platform_version);
+        assert!(result.is_valid(), "{:?}", result.errors);
     }
 }

@@ -1,4 +1,4 @@
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
@@ -43,6 +43,9 @@ pub struct DocumentDeleteTransitionBuilder {
     pub settings: Option<PutSettings>,
     pub user_fee_increase: Option<UserFeeIncrease>,
     pub state_transition_creation_options: Option<StateTransitionCreationOptions>,
+    /// The action fee agreement set with `with_action_fee_agreement`, applied over the
+    /// resolved creation options, whichever of the builder's own or the settings' they are.
+    pub action_fee_agreement: Option<DocumentActionFeeAgreement>,
 }
 
 impl DocumentDeleteTransitionBuilder {
@@ -74,6 +77,7 @@ impl DocumentDeleteTransitionBuilder {
             settings: None,
             user_fee_increase: None,
             state_transition_creation_options: None,
+            action_fee_agreement: None,
         }
     }
 
@@ -200,8 +204,8 @@ impl DocumentDeleteTransitionBuilder {
     /// shown with `DocumentActionFeeAgreement::for_document_type_action`, so that a fee changed
     /// since is refused instead of paid.
     ///
-    /// Call it after `with_state_transition_creation_options`, which replaces the options this
-    /// is kept in.
+    /// It applies over the creation options the transition is signed with, the builder's own or
+    /// those the put settings carry, so it keeps the signer and versions they name.
     ///
     /// # Arguments
     ///
@@ -214,9 +218,7 @@ impl DocumentDeleteTransitionBuilder {
         mut self,
         action_fee_agreement: DocumentActionFeeAgreement,
     ) -> Self {
-        self.state_transition_creation_options
-            .get_or_insert_with(Default::default)
-            .action_fee_agreement = Some(action_fee_agreement);
+        self.action_fee_agreement = Some(action_fee_agreement);
         self
     }
 
@@ -294,8 +296,25 @@ impl DocumentDeleteTransitionBuilder {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
         Ok((document_type, document))
+    }
+
+    /// The creation options the transition is signed with: the builder's own when set,
+    /// otherwise those the put settings carry, so a caller handing over only settings (the wasm
+    /// and FFI wrappers do) signs as the identity and with the versions they name; with the
+    /// action fee agreement set on the builder, if any, over them.
+    pub(crate) fn creation_options(&self) -> Option<StateTransitionCreationOptions> {
+        let mut options = self.state_transition_creation_options.or(self
+            .settings
+            .and_then(|settings| settings.state_transition_creation_options));
+        if let Some(action_fee_agreement) = self.action_fee_agreement {
+            options
+                .get_or_insert_with(Default::default)
+                .action_fee_agreement = Some(action_fee_agreement);
+        }
+        options
     }
 
     /// Signs the document delete transition
@@ -325,33 +344,40 @@ impl DocumentDeleteTransitionBuilder {
 
         // A local failure after the nonce is reserved would leave the cached nonce ahead of
         // Platform's, so what can be refused without it is refused first.
-        if let Some(creation_options) = &self.state_transition_creation_options {
+        let creation_options = self.creation_options();
+        if let Some(creation_options) = &creation_options {
             creation_options.validate_base_carries_action_fee_agreement(platform_version)?;
         }
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(
-                self.owner_id,
-                self.data_contract.id(),
-                true,
-                self.settings,
-            )
-            .await?;
-
-        let state_transition = BatchTransition::new_document_deletion_transition_from_document(
-            document,
+        let signer_id = creation_options.unwrap_or_default().delete_batch_owner_id(
             document_type,
-            identity_public_key,
-            identity_contract_nonce,
-            self.user_fee_increase.unwrap_or_default(),
-            self.token_payment_info.clone(),
-            signer,
+            self.owner_id,
             platform_version,
-            self.state_transition_creation_options,
-        )
-        .await?;
+        )?;
+        let contract_id = self.data_contract.id();
+        sdk.sign_with_identity_contract_nonce(
+            signer_id,
+            contract_id,
+            self.settings,
+            |identity_contract_nonce| async move {
+                let state_transition =
+                    BatchTransition::new_document_deletion_transition_from_document(
+                        document,
+                        document_type,
+                        identity_public_key,
+                        identity_contract_nonce,
+                        self.user_fee_increase.unwrap_or_default(),
+                        self.token_payment_info.clone(),
+                        signer,
+                        platform_version,
+                        creation_options,
+                    )
+                    .await?;
 
-        Ok(state_transition)
+                Ok(state_transition)
+            },
+        )
+        .await
     }
 }
 
@@ -366,10 +392,13 @@ impl Sdk {
     /// Deletes an existing document from the platform.
     ///
     /// This method broadcasts a document deletion transition to permanently remove
-    /// a document from the platform. The result confirms the deletion. For an
-    /// indexOnly document type the proof shows the document's entry gone at the
-    /// proof's block, not that this delete removed it: no stronger proof exists
-    /// for such a document.
+    /// a document from the platform. The result confirms that the document is gone at
+    /// the proof's block, not that this delete removed it: an earlier delete, or a
+    /// document that never existed, leaves the same proof. A caller that needs proof
+    /// that this delete executed signs it with
+    /// [`DocumentDeleteTransitionBuilder::sign`] and waits with
+    /// [`BroadcastStateTransition::broadcast_and_wait`], which from protocol version 16
+    /// accepts it only with the verified receipt of its execution.
     ///
     /// # Arguments
     ///
@@ -395,59 +424,63 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentDeleteResult, Error> {
+        self.document_delete_with_wait_result(
+            delete_document_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::document_delete`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn document_delete_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        delete_document_transition_builder: DocumentDeleteTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentDeleteResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = delete_document_transition_builder.settings;
-        let index_only = delete_document_transition_builder
-            .data_contract
-            .document_type_for_name(&delete_document_transition_builder.document_type_name)
-            .map_err(|e| Error::Protocol(e.into()))?
-            .index_only();
-
         let state_transition = delete_document_transition_builder
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        // An indexOnly document keeps no row: its proof shows the entry is gone, which it would
-        // also be had it never existed, so it cannot prove that this delete executed. That is the
-        // strongest proof such a document has, so it is accepted rather than failing a delete
-        // that landed.
-        let proof_result = if index_only {
-            state_transition
-                .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(
-                    self,
-                    put_settings,
-                )
-                .await?
-        } else {
-            state_transition
-                .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
-                .await?
-        };
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedDocuments(documents) => {
-                if let Some((document_id, None)) = documents.into_iter().next() {
-                    // None indicates the document has been deleted
-                    Ok(DocumentDeleteResult::Deleted(document_id))
-                } else {
-                    Err(Error::DriveProofError(
-                        drive::error::proof::ProofError::UnexpectedResultProof(
-                            "Expected deleted document (None) in VerifiedDocuments result for delete transition".to_string(),
-                        ),
-                        vec![],
-                        Default::default(),
-                    ))
+        // The verifier tags the outcome with the guarantee the proof gives this write
+        // (`waitable::wait_for_document_and_owner_balance` explains the rule), and it is accepted
+        // as tagged
+        state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedDocuments(documents) => {
+                    if let Some((document_id, None)) = documents.into_iter().next() {
+                        // None indicates the document has been deleted
+                        Ok(DocumentDeleteResult::Deleted(document_id))
+                    } else {
+                        Err(Error::DriveProofError(
+                            drive::error::proof::ProofError::UnexpectedResultProof(
+                                "Expected deleted document (None) in VerifiedDocuments result for delete transition".to_string(),
+                            ),
+                            vec![],
+                            Default::default(),
+                        ))
+                    }
                 }
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedDocuments for document delete transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedDocuments for document delete transition".to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
     }
 }
 

@@ -3,6 +3,7 @@ package org.dashfoundation.example.ui.dashpay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.tokens.Dashpay
 
 /**
@@ -131,13 +132,33 @@ sealed interface ContactRequestSubmissionOutcome {
             else -> SETTING_UP_PRIVATE_PAYMENTS_MESSAGE
         }
 
-        fun of(error: Throwable): ContactRequestSubmissionOutcome = when (error) {
-            is DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed,
-            is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed,
-            is DashSdkError.StateTransitionResultUnconfirmed,
-            -> MayHaveGoneThrough
-            is DashSdkError.PlatformWallet.PrivateContactRequestPending -> PrivateRequestPending
-            is DashSdkError.PlatformWallet.PublicContactRequestUnconfirmed -> PublicRequestUnconfirmed
+        /**
+         * Reads the native payment class first: a failure it classes as maybe
+         * sent or holding an asset lock may have gone through, whatever its
+         * type. Only the two contact-request holds are told apart before it,
+         * because each carries a marker the class does not: the screens mark
+         * that contact pending (a private request in flight, which the wallet
+         * classes not sent and not retryable) or unconfirmed (a public
+         * request, classed maybe sent), instead of showing a generic failure
+         * or "may have gone through". An rs-sdk-ffi unconfirmed transition
+         * carries no native class and keeps its own arm.
+         */
+        fun of(error: Throwable): ContactRequestSubmissionOutcome = when {
+            error is DashSdkError.PlatformWallet.PrivateContactRequestPending -> PrivateRequestPending
+            error is DashSdkError.PlatformWallet.PublicContactRequestUnconfirmed -> PublicRequestUnconfirmed
+            else -> when ((error as? DashSdkError)?.delivery) {
+                PaymentDelivery.MAYBE_SENT, PaymentDelivery.LOCK_HELD -> MayHaveGoneThrough
+                PaymentDelivery.NOT_SENT -> failureOutcome(error)
+                null ->
+                    if (error is DashSdkError.StateTransitionResultUnconfirmed) {
+                        MayHaveGoneThrough
+                    } else {
+                        failureOutcome(error)
+                    }
+            }
+        }
+
+        private fun failureOutcome(error: Throwable): ContactRequestSubmissionOutcome = when (error) {
             is DashSdkError.PlatformWallet.PrivateContactPaymentsNotRestored -> PrivatePaymentsNotRestored
             is DashSdkError.PlatformWallet.PrivateContactStoreNotRead -> PrivateStoreNotRead
             is DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported ->
@@ -588,5 +609,36 @@ object PrivateContactRefreshNotice {
         is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion ->
             ContactRequestSubmissionOutcome.SDK_PINNED_MESSAGE
         else -> "Private requests could not be read: ${error.message ?: "unknown error"}"
+    }
+}
+
+/**
+ * What the request list's refresh tells the user about the contact requests
+ * that come through a key exchange. A network without key exchanges (before
+ * protocol version 16) is expected and stays quiet. So does an entry left for
+ * a later read because a node was behind: the next refresh reads it, and the
+ * user has nothing to do.
+ * ← Swift `KeyExchangeContactRefreshNotice` (`ContactRequestOutcomes.swift`).
+ */
+object KeyExchangeContactRefreshNotice {
+    const val SECURE_STORE_LOCKED_MESSAGE =
+        "Some contact requests could not be opened because this device's secure storage was locked. " +
+            "Unlock the device, then pull to refresh again."
+
+    /** The notice a pass that ended without an error leaves, or null. */
+    fun notice(secureStoreLocked: Boolean, unpersistedIdentityCount: Long): String? {
+        if (secureStoreLocked) return SECURE_STORE_LOCKED_MESSAGE
+        if (unpersistedIdentityCount <= 0) return null
+        val who = if (unpersistedIdentityCount == 1L) "identity were" else "identities were"
+        return "Contact requests for $unpersistedIdentityCount $who read but not saved. " +
+            "Pull to refresh again."
+    }
+
+    /** The notice a pass that failed leaves, or null when the network has no key exchanges yet. */
+    fun notice(error: Throwable): String? = when (error) {
+        is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> null
+        is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion ->
+            ContactRequestSubmissionOutcome.SDK_PINNED_MESSAGE
+        else -> "Contact requests could not be read: ${error.message ?: "unknown error"}"
     }
 }

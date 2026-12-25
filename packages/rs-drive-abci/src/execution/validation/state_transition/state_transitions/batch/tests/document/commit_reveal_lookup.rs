@@ -24,6 +24,8 @@ use super::*;
 mod commit_reveal_lookup_tests {
     use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
     use super::*;
+    use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+    use dpp::serialization::Signable;
     use crate::execution::types::execution_operation::ValidationOperation;
     use crate::execution::types::state_transition_execution_context::{
         StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -48,10 +50,14 @@ mod commit_reveal_lookup_tests {
     use dpp::prelude::{DataContract, IdentityNonce};
     use dpp::tests::json_document::json_document_to_json_value;
     use dpp::state_transition::StateTransition;
+    use dpp::tokens::calculate_token_id;
+    use crate::execution::validation::state_transition::tests::add_tokens_to_identity;
     use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
     use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
     use dpp::tokens::token_payment_info::TokenPaymentInfo;
+    use super::super::gas_sponsorship::gas_sponsorship_tests::signed_pair;
     use crate::execution::check_tx::CheckTxLevel;
+    use crate::execution::platform_events::state_transition_processing::process_batch::v0::tests::{check_tx::{check, ITEM_HEIGHTS}, version as batch_version};
     use crate::execution::check_tx::CheckTxLevel::{FirstTimeCheck, Recheck};
     use crate::execution::types::execution_event::ExecutionEvent;
     use crate::execution::validation::state_transition::check_tx_verification::{
@@ -137,6 +143,20 @@ mod commit_reveal_lookup_tests {
             platform_version: &'static PlatformVersion,
             change: impl FnOnce(&mut serde_json::Value),
         ) -> Self {
+            Self::new_at_owned_by(platform_version, None, change)
+        }
+
+        /// [`Self::new_with`], the contract owned by `owner`, when named.
+        fn new_owned_by(owner: Who, change: impl FnOnce(&mut serde_json::Value)) -> Self {
+            Self::new_at_owned_by(PlatformVersion::latest(), Some(owner), change)
+        }
+
+        /// [`Self::new_at`], the contract owned by `owner`, when named.
+        fn new_at_owned_by(
+            platform_version: &'static PlatformVersion,
+            owner: Option<Who>,
+            change: impl FnOnce(&mut serde_json::Value),
+        ) -> Self {
             let mut platform = TestPlatformBuilder::new()
                 .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
@@ -160,6 +180,15 @@ mod commit_reveal_lookup_tests {
             // run on the fixture too
             let mut contract_json =
                 json_document_to_json_value(CONTRACT_PATH).expect("expected the contract json");
+            if let Some(owner) = owner {
+                let owner = match owner {
+                    Who::Alice => &alice,
+                    Who::Mallory => &mallory,
+                    Who::Carol => &carol,
+                };
+                contract_json["ownerId"] =
+                    serde_json::json!(owner.identity.id().to_string(Encoding::Base58));
+            }
             change(&mut contract_json);
             let contract = DataContract::from_json(contract_json, true, platform_version)
                 .expect("expected to parse the contract");
@@ -468,6 +497,19 @@ mod commit_reveal_lookup_tests {
             change: impl FnOnce(&mut Document),
             height: u64,
         ) -> StateTransitionExecutionResult {
+            let transition = self
+                .replacement_transition(who, type_name, document, change)
+                .await;
+            self.process(&transition, height)
+        }
+
+        async fn replacement_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            change: impl FnOnce(&mut Document),
+        ) -> StateTransition {
             let platform_version = self.platform_version;
             let mut replacement = document.clone();
             replacement
@@ -481,7 +523,7 @@ mod commit_reveal_lookup_tests {
             let writer = self.writer(who);
             let nonce = writer.next_nonce;
             writer.next_nonce += 1;
-            let transition = BatchTransition::new_document_replacement_transition_from_document(
+            BatchTransition::new_document_replacement_transition_from_document(
                 replacement,
                 document_type,
                 &writer.key,
@@ -493,8 +535,7 @@ mod commit_reveal_lookup_tests {
                 None,
             )
             .await
-            .expect("expected the replace transition");
-            self.process(&transition, height)
+            .expect("expected the replace transition")
         }
 
         /// Deletes `document`, a `type_name` document, as `who`, its owner, in block
@@ -514,6 +555,12 @@ mod commit_reveal_lookup_tests {
             let writer = self.writer(who);
             let nonce = writer.next_nonce;
             writer.next_nonce += 1;
+            // Signed by the writer, the document's owner or an identity a type's permissions
+            // let delete it
+            let options = StateTransitionCreationOptions {
+                signer_identity_id: Some(writer.identity.id()),
+                ..Default::default()
+            };
             let transition = BatchTransition::new_document_deletion_transition_from_document(
                 document.clone(),
                 document_type,
@@ -523,7 +570,7 @@ mod commit_reveal_lookup_tests {
                 None,
                 &writer.signer,
                 platform_version,
-                None,
+                Some(options),
             )
             .await
             .expect("expected the delete transition");
@@ -577,6 +624,36 @@ mod commit_reveal_lookup_tests {
             StateTransitionExecutionContext,
             Vec<ConsumedLookupDocument>,
         ) {
+            self.validate_references_as(
+                type_name,
+                data,
+                writer,
+                writer,
+                changed_fields,
+                opens_or_joins_contest,
+                height,
+                platform_version,
+            )
+        }
+
+        /// [`Self::validate_references`] with `owner`, the owner a lookup reads, and `actor`,
+        /// the identity signing the write, handed apart.
+        #[allow(clippy::too_many_arguments)]
+        fn validate_references_as(
+            &self,
+            type_name: &str,
+            data: &BTreeMap<String, Value>,
+            owner: Identifier,
+            actor: Identifier,
+            changed_fields: Option<&BTreeSet<String>>,
+            opens_or_joins_contest: bool,
+            height: u64,
+            platform_version: &PlatformVersion,
+        ) -> (
+            SimpleConsensusValidationResult,
+            StateTransitionExecutionContext,
+            Vec<ConsumedLookupDocument>,
+        ) {
             let (_, contract_fetch_info) = self
                 .platform
                 .drive
@@ -595,6 +672,7 @@ mod commit_reveal_lookup_tests {
                 data_contract: contract_fetch_info.expect("the contract is in state"),
                 token_cost: None,
                 shielded_token_payment: None,
+                external_token_payment: None,
                 gas_fees_paid_by: GasFeesPaidBy::default(),
                 contract_gas_fees_paid_by: GasFeesPaidBy::default(),
                 declared_action_fee: None,
@@ -612,8 +690,9 @@ mod commit_reveal_lookup_tests {
             let result = base
                 .validate_document_references(
                     data,
-                    writer,
-                    Some(writer),
+                    owner,
+                    actor,
+                    Some(owner),
                     &DocumentSystemValues::default(),
                     changed_fields,
                     None,
@@ -1016,6 +1095,161 @@ mod commit_reveal_lookup_tests {
         );
         // The refused create consumed nothing
         assert!(fixture.preorder_exists(preorder.id()));
+    }
+
+    /// From protocol version 16 the writer gate may name the actor, `$actorId`, the identity
+    /// signing the reveal: the commitment must be its own. A copy of Alice's reveal by Mallory
+    /// is refused as a mismatch of the actor; Alice's own reveal consumes the commitment.
+    #[tokio::test]
+    async fn should_judge_a_reveal_whose_writer_gate_names_the_actor() {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            contract["documentSchemas"]["domain"]["properties"]["preorderSalt"]["refersTo"]
+                ["where"] = serde_json::json!({ "$ownerId": "$actorId" });
+        });
+        let salt = [0x12; 32];
+        let preorder = fixture
+            .commit(Who::Alice, salt, "al1ce.dash", COMMIT_HEIGHT)
+            .await;
+
+        let result = fixture
+            .reveal_domain(
+                Who::Mallory,
+                subdomain("Alice", "al1ce", "dash", salt),
+                &[],
+                REVEAL_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            result,
+            PaidConsensusError {
+                error: ConsensusError::StateError(
+                    StateError::ReferencedDocumentPropertyMismatchError(e)
+                ),
+                ..
+            } if e.path() == "preorderSalt"
+                && e.referring_property() == "$actorId"
+                && e.referenced_property() == "$ownerId"
+        );
+        assert!(fixture.preorder_exists(preorder.id()));
+
+        let result = fixture
+            .reveal_domain(
+                Who::Alice,
+                subdomain("Alice", "al1ce", "dash", salt),
+                &[],
+                REVEAL_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert!(!fixture.preorder_exists(preorder.id()));
+    }
+
+    /// From protocol version 16 a `findBy` function may hash the actor, `$actorId`, the
+    /// identity signing the reveal: a commitment made for Alice is found by Alice's reveal
+    /// alone, and Mallory's reveal of the same values computes another key and finds nothing.
+    #[tokio::test]
+    async fn should_judge_a_reveal_whose_key_hashes_the_actor() {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            contract["documentSchemas"]["openClaim"]["ownerRefersTo"]["findBy"]
+                ["saltedDomainHash"]["params"] =
+                serde_json::json!(["preorderSalt", "label", "$actorId"]);
+        });
+        let salt = [0x32; 32];
+        let committed_for = |who: Identifier| {
+            let mut preimage = salt.to_vec();
+            preimage.extend_from_slice(b"claim");
+            preimage.extend_from_slice(who.as_slice());
+            hash_double(preimage)
+        };
+        let alice = fixture.id(Who::Alice);
+        let (preorder, result) = fixture
+            .create(
+                Who::Alice,
+                "preorder",
+                &[("saltedDomainHash", Value::Bytes32(committed_for(alice)))],
+                &[],
+                COMMIT_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let claim = vec![
+            ("label", "claim".into()),
+            ("preorderSalt", Value::Bytes32(salt)),
+        ];
+
+        let (_, result) = fixture
+            .create(Who::Mallory, "openClaim", &claim, &[], REVEAL_HEIGHT)
+            .await;
+        assert_matches!(
+            result,
+            PaidConsensusError {
+                error: ConsensusError::StateError(StateError::ReferencedEntityNotFoundError(_)),
+                ..
+            }
+        );
+
+        let (_, result) = fixture
+            .create(Who::Alice, "openClaim", &claim, &[], REVEAL_HEIGHT)
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert!(fixture.preorder_exists(preorder.id()));
+    }
+
+    /// Handed an owner and an actor that differ, document reference validation 2 reads each
+    /// from its own value: a writer gate naming `$actorId` holds for the actor whose commitment
+    /// it is, whoever the owner, and fails for any other actor, Alice's commitment owned.
+    #[tokio::test]
+    async fn should_read_the_actor_not_the_owner_where_a_gate_names_the_actor() {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            contract["documentSchemas"]["domain"]["properties"]["preorderSalt"]["refersTo"]
+                ["where"] = serde_json::json!({ "$ownerId": "$actorId" });
+        });
+        let salt = [0x13; 32];
+        fixture
+            .commit(Who::Alice, salt, "al1ce.dash", COMMIT_HEIGHT)
+            .await;
+        let data: BTreeMap<String, Value> = subdomain("Alice", "al1ce", "dash", salt)
+            .into_iter()
+            .map(|(property, value)| (property.to_string(), value))
+            .collect();
+        let (alice, mallory) = (fixture.id(Who::Alice), fixture.id(Who::Mallory));
+        let platform_version = PlatformVersion::latest();
+        let (result, _, _) = fixture.validate_references_as(
+            "domain",
+            &data,
+            mallory,
+            alice,
+            None,
+            false,
+            REVEAL_HEIGHT,
+            platform_version,
+        );
+        assert!(result.is_valid(), "the actor is the committer: {result:?}");
+        let (result, _, _) = fixture.validate_references_as(
+            "domain",
+            &data,
+            alice,
+            mallory,
+            None,
+            false,
+            REVEAL_HEIGHT,
+            platform_version,
+        );
+        assert_matches!(
+            result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::ReferencedDocumentPropertyMismatchError(e)
+            )] if e.referring_property() == "$actorId"
+        );
     }
 
     #[tokio::test]
@@ -2578,6 +2812,54 @@ mod commit_reveal_lookup_tests {
             .1
     }
 
+    /// Handed an owner and an actor that differ, document reference validation 2 checks the
+    /// commitment it found against a `validWhen` hashing `$actorId` with the actor's id and the
+    /// owner's nowhere: a preorder Mallory owns holding the hash of Alice's id and the name is
+    /// valid for Mallory as owner and Alice as actor, and not for Mallory as both.
+    #[tokio::test]
+    async fn should_check_the_found_commitment_with_the_actor_where_valid_when_names_it() {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            add_name_registration(contract, true);
+            contract["documentSchemas"]["name"]["creatorRefersTo"]["constraints"]["chooseFirst"]
+                ["validWhen"]["ownerNameHash"]["params"][0] = serde_json::json!("$actorId");
+        });
+        let (alice, mallory) = (fixture.id(Who::Alice), fixture.id(Who::Mallory));
+        preorder_name(
+            &mut fixture,
+            Who::Mallory,
+            owner_name_hash(alice),
+            COMMIT_HEIGHT,
+        )
+        .await;
+        let data: BTreeMap<String, Value> = name_values()
+            .into_iter()
+            .map(|(property, value)| (property.to_string(), value))
+            .collect();
+        let platform_version = PlatformVersion::latest();
+        let (result, _, _) = fixture.validate_references_as(
+            "name",
+            &data,
+            mallory,
+            alice,
+            None,
+            false,
+            REVEAL_HEIGHT,
+            platform_version,
+        );
+        assert!(result.is_valid(), "the actor's hash is held: {result:?}");
+        let (result, _, _) = fixture.validate_references_as(
+            "name",
+            &data,
+            mallory,
+            mallory,
+            None,
+            false,
+            REVEAL_HEIGHT,
+            platform_version,
+        );
+        assert!(!result.is_valid(), "the owner's hash is not held");
+    }
+
     /// A paid refusal with `ReferencedDocumentPrecededError` (40149): `preorder`, the one the
     /// reveal found, is preceded by `preceding`.
     fn assert_preceded(
@@ -3907,6 +4189,20 @@ mod commit_reveal_lookup_tests {
                 assert_eq!(errors, Vec::<u32>::new());
                 estimated.expect("expected an estimated fee")
             };
+            // From protocol version 16 the identity signature pays for hashing the
+            // transition's signable bytes, which the pad makes longer.
+            let signable_blocks = |transition: &StateTransition| {
+                if protocol_version >= 16 {
+                    transition
+                        .signable_bytes()
+                        .expect("expected signable bytes")
+                        .len() as u64
+                        / 64
+                } else {
+                    0
+                }
+            };
+            let signed_bytes_blocks = signable_blocks(&large) - signable_blocks(&small);
             let (small, large) = (fee(&small), fee(&large));
 
             // The findBy preimage is `pad | label . parent`, the validWhen one the writer's
@@ -3926,7 +4222,8 @@ mod commit_reveal_lookup_tests {
             assert_eq!(
                 large.processing_fee - small.processing_fee,
                 (blocks(5_000) - blocks(1)
-                    + competitors * (valid_when_blocks(5_000) - valid_when_blocks(1)))
+                    + competitors * (valid_when_blocks(5_000) - valid_when_blocks(1))
+                    + signed_bytes_blocks)
                     * platform_version.fee_version.hashing.sha256_per_block,
                 "at {protocol_version}"
             );
@@ -4055,6 +4352,306 @@ mod commit_reveal_lookup_tests {
         );
     }
 
+    /// A `domain` whose creation costs a token and whose contract owner pays its gas
+    /// (`gasFeesPaidBy: 1`), the token burned.
+    fn domain_gas_sponsored_by_contract_owner(contract: &mut serde_json::Value) {
+        contract["tokens"] = serde_json::json!({
+            "0": {
+                "$formatVersion": "0",
+                "conventions": {
+                    "$formatVersion": "0",
+                    "localizations": {
+                        "en": {
+                            "$formatVersion": "0",
+                            "shouldCapitalize": true,
+                            "pluralForm": "tickets",
+                            "singularForm": "ticket"
+                        }
+                    },
+                    "decimals": 0
+                },
+                "maxSupply": null
+            }
+        });
+        contract["documentSchemas"]["domain"]["tokenCost"] = serde_json::json!({
+            "create": { "tokenPosition": 0, "amount": 1, "effect": 1, "gasFeesPaidBy": 1 }
+        });
+    }
+
+    /// Alice's reveal of a commitment made in the platform's last block, [`COMMIT_HEIGHT`],
+    /// whose gas the contract owner pays. Alice holds the token the reveal costs and
+    /// `alice_credits`: with none, she relies on the sponsor. With `naming_the_preorder`, the
+    /// reveal names the preorder it consumes under `preorderId`
+    /// ([`domain_created_after_its_preorder`]).
+    async fn sponsored_reveal_after_a_commit_in_the_last_block(
+        fixture: &mut CommitRevealFixture,
+        alice_credits: Credits,
+        naming_the_preorder: bool,
+    ) -> StateTransition {
+        let platform_version = fixture.platform_version;
+
+        // The contract owner, who pays the gas
+        let (mut owner, _, _) = setup_identity_without_adding_it(4719, dash_to_credits!(0.5));
+        owner.set_id(fixture.contract.owner_id());
+        fixture
+            .platform
+            .drive
+            .add_new_identity(
+                owner,
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("expected to add the contract owner");
+
+        let salt = [0x11; 32];
+        let preorder = fixture
+            .commit(Who::Alice, salt, "al1ce.dash", COMMIT_HEIGHT)
+            .await;
+        let last = block(COMMIT_HEIGHT);
+        fast_forward_to_block(&fixture.platform, last.time_ms, last.height, 0, 0, false);
+
+        let mut values = subdomain("Alice", "al1ce", "dash", salt);
+        if naming_the_preorder {
+            values.push(("preorderId", Value::Identifier(preorder.id().to_buffer())));
+        }
+        let token_id: Identifier = calculate_token_id(fixture.contract.id().as_bytes(), 0).into();
+        add_tokens_to_identity(&fixture.platform, token_id, fixture.id(Who::Alice), 1);
+        fixture.set_balance(Who::Alice, alice_credits);
+
+        let contract = fixture.contract.clone();
+        let (_, reveal) = fixture
+            .creation_transition(
+                &contract,
+                Who::Alice,
+                "domain",
+                &values,
+                &[],
+                Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+                    payment_token_contract_id: None,
+                    token_contract_position: 0,
+                    minimum_token_cost: None,
+                    maximum_token_cost: Some(1),
+                    gas_fees_paid_by: GasFeesPaidBy::ContractOwner,
+                })),
+            )
+            .await;
+        reveal
+    }
+
+    /// A signer who cannot pay the fee floor relies on the contract owner to pay the gas of
+    /// their reveal, so check tx validates its state, judged at the block it would join: the
+    /// next one. A reveal of a commitment made in the platform's last block is old enough
+    /// there, and it stays old enough on every recheck at the same committed state, so the
+    /// mempool keeps what the next block accepts.
+    #[tokio::test]
+    async fn should_keep_a_sponsored_reveal_valid_for_the_next_block_on_recheck() {
+        let mut fixture = CommitRevealFixture::new_with(domain_gas_sponsored_by_contract_owner);
+        let reveal =
+            sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture, 0, false).await;
+
+        assert_eq!(
+            fixture.check_tx(&reveal),
+            Vec::<u32>::new(),
+            "the first check admits the reveal, old enough for the next block"
+        );
+        assert_eq!(
+            fixture.check_tx_at(&reveal, Recheck).0,
+            Vec::<u32>::new(),
+            "a recheck at the same committed state keeps it"
+        );
+
+        // The next block accepts it, its contract owner paying the gas
+        assert_matches!(
+            fixture.process(&reveal, REVEAL_HEIGHT),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+    }
+
+    /// Check tx builds a sponsored batch at the block it would join, as it judges it there:
+    /// the heights the batch's documents are stamped with are the next block's. A `domain`
+    /// whose rules need a creation height of at least [`REVEAL_HEIGHT`] and after its
+    /// preorder's, revealed while the last block is [`COMMIT_HEIGHT`], the preorder's, is
+    /// admitted on the first check and every recheck, as the next block accepts it. A recheck
+    /// judges again only the rules reading a referenced document, so the rule reading the
+    /// preorder's height is the one that sees the height a recheck stamps.
+    #[tokio::test]
+    async fn should_stamp_a_sponsored_batch_with_the_next_blocks_height_on_check_tx() {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            domain_gas_sponsored_by_contract_owner(contract);
+            domain_created_from_the_reveal_height(contract);
+            domain_created_after_its_preorder(contract);
+        });
+        let reveal = sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture, 0, true).await;
+
+        assert_eq!(
+            fixture.check_tx(&reveal),
+            Vec::<u32>::new(),
+            "the first check stamps the next block's height"
+        );
+        assert_eq!(
+            fixture.check_tx_at(&reveal, Recheck).0,
+            Vec::<u32>::new(),
+            "a recheck at the same committed state stamps it too: the domain is created after \
+             its preorder"
+        );
+        assert_matches!(
+            fixture.process(&reveal, REVEAL_HEIGHT),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+    }
+
+    /// A `domain` whose rule needs a creation height of at least [`REVEAL_HEIGHT`].
+    fn domain_created_from_the_reveal_height(contract: &mut serde_json::Value) {
+        let domain = &mut contract["documentSchemas"]["domain"];
+        domain["required"]
+            .as_array_mut()
+            .expect("expected the domain's required list")
+            .push(serde_json::json!("$createdAtBlockHeight"));
+        domain["propertyConstraints"] = serde_json::json!({
+            "createdFromTheRevealHeight": {
+                "greaterThanOrEqual": ["$createdAtBlockHeight", REVEAL_HEIGHT]
+            }
+        });
+    }
+
+    /// On top of [`domain_created_from_the_reveal_height`], which records the domain's
+    /// creation height, a `domain` naming the preorder it consumes under `preorderId`, and a
+    /// rule needing its creation height above that preorder's. The rule reads a referenced
+    /// document, so a recheck judges it again. It reads through `preorderId`, a stored
+    /// reference, as a rule may not read through the transient `preorderSalt`.
+    fn domain_created_after_its_preorder(contract: &mut serde_json::Value) {
+        let domain = &mut contract["documentSchemas"]["domain"];
+        domain["properties"]["preorderId"] = serde_json::json!({
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "refersTo": { "type": "deletableDocument", "documentType": "preorder" },
+            "position": 4
+        });
+        domain["propertyConstraints"]["createdAfterItsPreorder"] = serde_json::json!({
+            "greaterThan": [
+                "$createdAtBlockHeight",
+                { "referenced": ["preorderId", "$createdAtBlockHeight"] }
+            ]
+        });
+    }
+
+    /// A signer who can pay the fee floor does not rely on the contract owner who pays the
+    /// gas of their reveal, so check tx does not validate its state, but it still judges the
+    /// heights the batch's documents are stamped with: they are the next block's, the block
+    /// the batch would join. A `domain` whose rule needs a creation height of at least
+    /// [`REVEAL_HEIGHT`], revealed while the last block is [`COMMIT_HEIGHT`], is admitted, as
+    /// the next block accepts it.
+    #[tokio::test]
+    async fn should_stamp_a_funded_signers_sponsored_batch_with_the_next_blocks_height_on_check_tx()
+    {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            domain_gas_sponsored_by_contract_owner(contract);
+            domain_created_from_the_reveal_height(contract);
+        });
+        let reveal = sponsored_reveal_after_a_commit_in_the_last_block(
+            &mut fixture,
+            dash_to_credits!(0.5),
+            false,
+        )
+        .await;
+
+        assert_eq!(
+            fixture.check_tx(&reveal),
+            Vec::<u32>::new(),
+            "the first check stamps the next block's height"
+        );
+        assert_matches!(
+            fixture.process(&reveal, REVEAL_HEIGHT),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+    }
+
+    #[tokio::test]
+    async fn should_build_every_item_at_the_next_blocks_height_in_check_tx() {
+        let mut fixture = CommitRevealFixture::new_with(domain_created_from_the_reveal_height);
+        let contract = fixture.contract.clone();
+        let mut reveals = vec![];
+        for (label, salt) in [("alice", [0x11; 32]), ("carol", [0x22; 32])] {
+            let (_, reveal) = fixture
+                .creation_transition(
+                    &contract,
+                    Who::Alice,
+                    "domain",
+                    &subdomain(label, label, "dash", salt),
+                    &[],
+                    None,
+                )
+                .await;
+            reveals.push(reveal);
+        }
+        let batch = signed_pair(
+            reveals.remove(0),
+            reveals.remove(0),
+            &fixture.alice.signer,
+            &fixture.alice.key,
+        )
+        .await;
+        let raw = batch.serialize_to_bytes().unwrap();
+        let v = batch_version();
+        for height in [COMMIT_HEIGHT - 1, COMMIT_HEIGHT] {
+            let last = block(height);
+            fast_forward_to_block(&fixture.platform, last.time_ms, last.height, 0, 0, false);
+            ITEM_HEIGHTS.take();
+            let first = check(&fixture.platform, &raw, &[], FirstTimeCheck, &v).unwrap();
+            if height < COMMIT_HEIGHT {
+                assert!(!first.is_valid(), "{first:?}");
+                assert_eq!(first.data.unwrap().item_index, Some(0));
+            } else {
+                assert!(first.is_valid(), "{first:?}");
+                assert_eq!(ITEM_HEIGHTS.take(), [REVEAL_HEIGHT; 2]);
+                let recheck = check(&fixture.platform, &raw, &[], Recheck, &v).unwrap();
+                assert!(recheck.is_valid(), "{recheck:?}");
+                assert_eq!(ITEM_HEIGHTS.take(), [REVEAL_HEIGHT; 2]);
+            }
+        }
+    }
+
+    /// Check tx builds a batch whose signer pays its own gas at the block it would join too:
+    /// a `domain` whose rule needs a creation height of at least [`REVEAL_HEIGHT`], revealed
+    /// while the last block is [`COMMIT_HEIGHT`], is admitted, as the next block accepts it.
+    #[tokio::test]
+    async fn should_stamp_an_unsponsored_batch_with_the_next_blocks_height_on_check_tx() {
+        let mut fixture = CommitRevealFixture::new_with(domain_created_from_the_reveal_height);
+        let salt = [0x11; 32];
+        fixture
+            .commit(Who::Alice, salt, "al1ce.dash", COMMIT_HEIGHT)
+            .await;
+        let last = block(COMMIT_HEIGHT);
+        fast_forward_to_block(&fixture.platform, last.time_ms, last.height, 0, 0, false);
+        let contract = fixture.contract.clone();
+        let (_, reveal) = fixture
+            .creation_transition(
+                &contract,
+                Who::Alice,
+                "domain",
+                &subdomain("Alice", "al1ce", "dash", salt),
+                &[],
+                None,
+            )
+            .await;
+
+        assert_eq!(
+            fixture.check_tx(&reveal),
+            Vec::<u32>::new(),
+            "the first check stamps the next block's height"
+        );
+        assert_matches!(
+            fixture.process(&reveal, REVEAL_HEIGHT),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+    }
+
     /// A `chooseFirst` into a preorder type of another contract reads that contract's
     /// competitors at write time, as one into its own contract does (it can not consume
     /// there, so the preorders stay).
@@ -4172,6 +4769,7 @@ mod commit_reveal_lookup_tests {
             data_contract: contract_fetch_info.expect("the contract is in state"),
             token_cost: None,
             shielded_token_payment: None,
+            external_token_payment: None,
             gas_fees_paid_by: GasFeesPaidBy::default(),
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
@@ -4193,6 +4791,7 @@ mod commit_reveal_lookup_tests {
         let result = base
             .validate_document_references(
                 &data,
+                writer,
                 writer,
                 Some(writer),
                 &DocumentSystemValues::default(),
@@ -4394,6 +4993,594 @@ mod commit_reveal_lookup_tests {
         }
     }
 
+    fn identifier_schema(position: u32) -> serde_json::Value {
+        serde_json::json!({
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "position": position
+        })
+    }
+
+    fn handle_id_schema(kind: &str, position: u32) -> serde_json::Value {
+        let mut schema = identifier_schema(position);
+        schema["refersTo"] = serde_json::json!({ "type": kind, "documentType": "handle" });
+        schema
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_reads_that_a_replace_rechecks() {
+        for platform_version in [
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            for (kind, unchanged_reads) in [("permanentDocument", 0), ("deletableDocument", 1)] {
+                let mut fixture = handle_fixture_at(kind, platform_version, |_, post| {
+                    post["properties"]["authorHandle"] = handle_id_schema(kind, 0);
+                });
+                let alice = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+                let carol = make_handle(&mut fixture, Who::Carol, "carol", COMMIT_HEIGHT).await;
+                let (document, result) = fixture
+                    .create(
+                        Who::Mallory,
+                        "post",
+                        &[
+                            ("authorHandle", Value::Identifier(alice.id().to_buffer())),
+                            ("body", text("first")),
+                        ],
+                        &[],
+                        REVEAL_HEIGHT,
+                    )
+                    .await;
+                assert_matches!(
+                    result,
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                );
+
+                let mut revised = document.clone();
+                revised.set("body", text("revised"));
+                let unchanged = fixture
+                    .replacement_transition(Who::Mallory, "post", &revised, |_| {})
+                    .await;
+                assert_reserved_reads(&fixture, &unchanged, unchanged_reads);
+                assert_matches!(
+                    fixture.process(&unchanged, REVEAL_HEIGHT + 1),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                );
+
+                revised
+                    .increment_revision()
+                    .expect("the revision increments");
+                revised.set("authorHandle", Value::Identifier(carol.id().to_buffer()));
+                let changed = fixture
+                    .replacement_transition(Who::Mallory, "post", &revised, |_| {})
+                    .await;
+                assert_reserves_document_read(&fixture, &revised, &changed);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_reads_only_for_new_list_elements() {
+        let mut fixture = handle_fixture_with("permanentDocument", |_, post| {
+            let mut items = handle_id_schema("permanentDocument", 0);
+            items
+                .as_object_mut()
+                .expect("expected an item schema")
+                .remove("position");
+            post["properties"]["authorHandle"] = serde_json::json!({
+                "type": "array",
+                "items": items,
+                "uniqueItems": true,
+                "maxItems": 4,
+                "position": 0
+            });
+        });
+        let alice = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+        let carol = make_handle(&mut fixture, Who::Carol, "carol", COMMIT_HEIGHT).await;
+        let first = Value::Identifier(alice.id().to_buffer());
+        let second = Value::Identifier(carol.id().to_buffer());
+        let (document, result) = fixture
+            .create(
+                Who::Mallory,
+                "post",
+                &[
+                    ("authorHandle", Value::Array(vec![first.clone()])),
+                    ("body", text("post")),
+                ],
+                &[],
+                REVEAL_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let replace = fixture
+            .replacement_transition(Who::Mallory, "post", &document, |post| {
+                post.set("authorHandle", Value::Array(vec![first, second]));
+            })
+            .await;
+        assert_reserved_reads(&fixture, &replace, 1);
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_contract_and_lookup_on_create() {
+        for platform_version in [
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            check_foreign_reference_reservations(platform_version).await;
+        }
+    }
+
+    async fn check_foreign_reference_reservations(platform_version: &'static PlatformVersion) {
+        let mut fixture = handle_fixture_at("permanentDocument", platform_version, |handle, _| {
+            // Keep the referenced document small while making the stored contract large.
+            let padding = "x".repeat(145);
+            for position in 2..10 {
+                let choices = (0..32)
+                    .map(|value| format!("{position}-{value}-{padding}"))
+                    .collect::<Vec<_>>();
+                handle["properties"][format!("detail{position:02}")] = serde_json::json!({
+                    "type": "string",
+                    "maxLength": 153,
+                    "position": position,
+                    "enum": choices
+                });
+            }
+
+            let mut items = identifier_schema(0);
+            items
+                .as_object_mut()
+                .expect("expected an item schema")
+                .remove("position");
+            handle["properties"]["members"] = serde_json::json!({
+                "type": "array",
+                "items": items,
+                "uniqueItems": true,
+                "maxItems": 4,
+                "position": 1
+            });
+        });
+        let handle = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+        let foreign_id = fixture.contract.id();
+        let epoch = fixture.platform.state.load().last_block_info().epoch;
+        let (actual_fee, _) = fixture
+            .platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                foreign_id.to_buffer(),
+                Some(&epoch),
+                false,
+                None,
+                platform_version,
+            )
+            .expect("expected the block's contract read");
+        let query_allowance = platform_version
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+        let actual_fee = actual_fee
+            .expect("expected the contract fetch fee")
+            .processing_fee;
+        assert!(
+            actual_fee > 500_000,
+            "protocol version {}, large contract fetch {actual_fee}",
+            platform_version.protocol_version
+        );
+
+        // Check the same cost model with the chain's size limits and fee schedule. Only
+        // the dispatch slot differs on PV15.
+        let mut estimator_version = platform_version.clone();
+        estimator_version
+            .drive
+            .methods
+            .contract
+            .costs
+            .estimated_contract_fetch_cost = Some(0);
+        let contract_allowance = fixture
+            .platform
+            .drive
+            .estimated_contract_fetch_cost(&epoch, &estimator_version)
+            .expect("expected the contract allowance")
+            .processing_fee;
+        assert!(contract_allowance >= actual_fee);
+
+        let assert_bounds =
+            |fixture: &CommitRevealFixture, transition: &StateTransition, document_reads: usize| {
+                let mut expected = vec![
+                    ValidationOperation::PrecalculatedOperation(
+                        FeeResult::new_from_processing_fee(query_allowance)
+                    );
+                    document_reads
+                ];
+                expected.push(ValidationOperation::PrecalculatedOperation(
+                    FeeResult::new_from_processing_fee(contract_allowance),
+                ));
+                for level in [FirstTimeCheck, Recheck] {
+                    assert_eq!(
+                        reserved_gas(fixture, transition, level, 0, platform_version).bounds,
+                        expected,
+                        "protocol version {}, {level:?}",
+                        platform_version.protocol_version
+                    );
+                }
+            };
+
+        let mut dynamic_id = identifier_schema(0);
+        dynamic_id["refersTo"] = serde_json::json!({
+            "type": "permanentDocument",
+            "contractId": "$self.targetContract",
+            "documentType": "$self.targetType"
+        });
+        let mut member_id = identifier_schema(0);
+        member_id["refersTo"] = serde_json::json!({
+            "type": "permanentDocument",
+            "contractId": foreign_id.to_string(Encoding::Base58),
+            "documentType": "handle",
+            "findBy": { "$id": "handleId" },
+            "inList": "members"
+        });
+        let contract = DataContract::from_json(
+            serde_json::json!({
+                "$formatVersion": "1",
+                "id": Identifier::from([0x51; 32]).to_string(Encoding::Base58),
+                "ownerId": fixture.id(Who::Alice).to_string(Encoding::Base58),
+                "version": 1,
+                "documentSchemas": {
+                    "dynamicPost": {
+                        "type": "object",
+                        "properties": {
+                            "targetId": dynamic_id,
+                            "targetContract": identifier_schema(1),
+                            "targetType": { "type": "string", "maxLength": 63, "position": 2 }
+                        },
+                        "required": ["targetId", "targetContract", "targetType"],
+                        "additionalProperties": false
+                    },
+                    "membersPost": {
+                        "type": "object",
+                        "properties": {
+                            "memberId": member_id,
+                            "handleId": identifier_schema(1)
+                        },
+                        "required": ["memberId"],
+                        "additionalProperties": false
+                    },
+                    "post": {
+                        "type": "object",
+                        "properties": {
+                            "authorHandle": {
+                                "type": "string",
+                                "maxLength": 63,
+                                "position": 0,
+                                "refersTo": {
+                                    "type": "permanentDocument",
+                                    "contractId": fixture.contract.id().to_string(Encoding::Base58),
+                                    "documentType": "handle",
+                                    "findBy": { "name": "." }
+                                }
+                            }
+                        },
+                        "required": ["authorHandle"],
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            true,
+            fixture.platform_version,
+        )
+        .expect("expected to parse the posts contract");
+        fixture
+            .platform
+            .drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                fixture.platform_version,
+            )
+            .expect("expected to apply the posts contract");
+        let (_, transition) = fixture
+            .creation_transition(
+                &contract,
+                Who::Mallory,
+                "post",
+                &[("authorHandle", text("alice"))],
+                &[],
+                None,
+            )
+            .await;
+        assert_bounds(&fixture, &transition, 1);
+
+        let (_, dynamic) = fixture
+            .creation_transition(
+                &contract,
+                Who::Carol,
+                "dynamicPost",
+                &[
+                    ("targetId", Value::Identifier(handle.id().to_buffer())),
+                    ("targetContract", Value::Identifier(foreign_id.to_buffer())),
+                    ("targetType", text("handle")),
+                ],
+                &[],
+                None,
+            )
+            .await;
+        assert_bounds(&fixture, &dynamic, 1);
+
+        let (_, missing_id) = fixture
+            .creation_transition(
+                &contract,
+                Who::Alice,
+                "membersPost",
+                &[("memberId", Value::Identifier(handle.id().to_buffer()))],
+                &["handleId"],
+                None,
+            )
+            .await;
+        assert_bounds(&fixture, &missing_id, 0);
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_removal_only_for_a_kept_value() {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            contract["config"] = serde_json::json!({
+                "$formatVersion": "2",
+                "moderation": { "moderators": { "$type": "contractOwner" } }
+            });
+            let schemas = &mut contract["documentSchemas"];
+            schemas["handle"] = serde_json::json!({
+                "type": "object",
+                "documentsMutable": false,
+                "canBeDeleted": false,
+                "moderatorAbilities": { "delete": true, "deleteKeepsFields": ["name"] },
+                "properties": { "name": { "type": "string", "maxLength": 63, "position": 0 } },
+                "required": ["name"],
+                "additionalProperties": false
+            });
+            schemas["post"] = serde_json::json!({
+                "type": "object",
+                "documentsMutable": true,
+                "properties": {
+                    "authorHandle": handle_id_schema("moderatedDocument", 0),
+                    "body": { "type": "string", "maxLength": 63, "position": 1 },
+                    "annotation": { "type": "string", "maxLength": 100, "position": 2 }
+                },
+                "required": ["authorHandle", "body"],
+                "propertyConstraints": {
+                    "namesTheAuthor": { "equal": ["body", { "referenced": ["authorHandle", "name"] }] }
+                },
+                "additionalProperties": false
+            });
+        });
+        let alice = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+        let carol = make_handle(&mut fixture, Who::Carol, "carol", COMMIT_HEIGHT).await;
+        let (mut document, result) = fixture
+            .create(
+                Who::Mallory,
+                "post",
+                &[
+                    ("authorHandle", Value::Identifier(alice.id().to_buffer())),
+                    ("body", text("alice")),
+                ],
+                &[],
+                REVEAL_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        document.set("annotation", text("edited"));
+        let kept = fixture
+            .replacement_transition(Who::Mallory, "post", &document, |_| {})
+            .await;
+        assert_reserved_reads(&fixture, &kept, 2);
+        assert_matches!(
+            fixture.process(&kept, REVEAL_HEIGHT + 1),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        document
+            .increment_revision()
+            .expect("the revision increments");
+        let changed = fixture
+            .replacement_transition(Who::Mallory, "post", &document, |post| {
+                post.set("authorHandle", Value::Identifier(carol.id().to_buffer()));
+                post.set("body", text("carol"));
+            })
+            .await;
+        assert_reserved_reads(&fixture, &changed, 1);
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_read_when_clearing_an_immutable_field() {
+        let mut fixture = handle_fixture_with("deletableDocument", |_, post| {
+            post["properties"]["authorHandle"] = handle_id_schema("deletableDocument", 0);
+            post["required"] = serde_json::json!(["body"]);
+            post["immutable"] = serde_json::json!(["authorHandle"]);
+        });
+        let alice = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+        let (document, result) = fixture
+            .create(
+                Who::Mallory,
+                "post",
+                &[
+                    ("authorHandle", Value::Identifier(alice.id().to_buffer())),
+                    ("body", text("post")),
+                ],
+                &[],
+                REVEAL_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let replace = fixture
+            .replacement_transition(Who::Mallory, "post", &document, |post| {
+                post.remove("authorHandle");
+            })
+            .await;
+        assert_reserved_reads(&fixture, &replace, 1);
+    }
+
+    fn assert_reserved_reads(
+        fixture: &CommitRevealFixture,
+        transition: &StateTransition,
+        count: u64,
+    ) {
+        let version = fixture.platform_version;
+        let without_allowance = with_tight_lookup_allowance(version, 0);
+        let expected = count
+            * version
+                .fee_version
+                .document_reference
+                .lookup_query_credits_reserved;
+        for level in [FirstTimeCheck, Recheck] {
+            assert_eq!(
+                required_check_tx_fee(fixture, transition, level, version),
+                required_check_tx_fee(fixture, transition, level, &without_allowance) + expected,
+                "protocol version {}, {level:?}",
+                version.protocol_version
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_by_id_on_create() {
+        for platform_version in [
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            let mut fixture =
+                handle_fixture_at("permanentDocument", platform_version, |_, post| {
+                    post["properties"]["authorHandle"] = handle_id_schema("permanentDocument", 0);
+                    post["properties"]["editorHandle"] = handle_id_schema("permanentDocument", 2);
+                    post["required"] = serde_json::json!(["body"]);
+                });
+            let handle = make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+            let contract = fixture.contract.clone();
+            let (_, without_reference) = fixture
+                .creation_transition(
+                    &contract,
+                    Who::Carol,
+                    "post",
+                    &[("body", text("no author"))],
+                    &["authorHandle", "editorHandle"],
+                    None,
+                )
+                .await;
+            let without_allowance = with_tight_lookup_allowance(platform_version, 0);
+            for level in [FirstTimeCheck, Recheck] {
+                assert_eq!(
+                    required_check_tx_fee(&fixture, &without_reference, level, platform_version),
+                    required_check_tx_fee(&fixture, &without_reference, level, &without_allowance)
+                );
+            }
+
+            let (document, transition) = fixture
+                .creation_transition(
+                    &contract,
+                    Who::Mallory,
+                    "post",
+                    &[
+                        ("authorHandle", Value::Identifier(handle.id().to_buffer())),
+                        ("editorHandle", Value::Identifier(handle.id().to_buffer())),
+                        ("body", text("gm")),
+                    ],
+                    &[],
+                    None,
+                )
+                .await;
+            assert_reserves_document_read(&fixture, &document, &transition);
+        }
+    }
+
+    #[tokio::test]
+    async fn should_reserve_document_reference_lookup_on_replace() {
+        for platform_version in [
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+            PlatformVersion::latest(),
+        ] {
+            let mut fixture = handle_fixture_at("permanentDocument", platform_version, |_, _| {});
+            make_handle(&mut fixture, Who::Alice, "alice", COMMIT_HEIGHT).await;
+            make_handle(&mut fixture, Who::Carol, "carol", COMMIT_HEIGHT).await;
+            let (mut document, result) =
+                post(&mut fixture, Who::Mallory, "alice", REVEAL_HEIGHT).await;
+            assert_matches!(
+                result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+
+            document.set("authorHandle", text("carol"));
+            let transition = fixture
+                .replacement_transition(Who::Mallory, "post", &document, |_| {})
+                .await;
+            assert_reserves_document_read(&fixture, &document, &transition);
+        }
+    }
+
+    fn required_check_tx_fee(
+        fixture: &CommitRevealFixture,
+        transition: &StateTransition,
+        level: CheckTxLevel,
+        platform_version: &PlatformVersion,
+    ) -> Credits {
+        let (errors, fee) = fixture.check_tx_at_version(transition, level, platform_version);
+        assert!(errors.is_empty(), "{errors:?}");
+        fee.expect("expected an estimated fee").total_base_fee()
+    }
+
+    fn assert_reserves_document_read(
+        fixture: &CommitRevealFixture,
+        document: &Document,
+        transition: &StateTransition,
+    ) {
+        let platform_version = fixture.platform_version;
+        let query = lookup_query_cost(
+            fixture,
+            "post",
+            document.properties(),
+            fixture.id(Who::Mallory),
+            platform_version,
+        );
+        assert!(query > 0);
+        let without_allowance = with_tight_lookup_allowance(platform_version, 0);
+        let tight_version = with_tight_lookup_allowance(platform_version, query);
+        let allowance = platform_version
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+        for level in [FirstTimeCheck, Recheck] {
+            let baseline = required_check_tx_fee(fixture, transition, level, &without_allowance);
+            for (version, expected) in [(&tight_version, query), (platform_version, allowance)] {
+                assert_eq!(
+                    required_check_tx_fee(fixture, transition, level, version),
+                    baseline + expected,
+                    "protocol version {}, {level:?}",
+                    platform_version.protocol_version
+                );
+            }
+        }
+
+        // The block also reads document state outside reference validation. Fund the signer
+        // with the estimate from the configured allowance, including its margin for reads.
+        hold_to_the_check_tx_estimate(fixture, Who::Mallory, transition, platform_version);
+        let result = fixture.process(transition, REVEAL_HEIGHT + 1);
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+    }
+
     /// The fee check tx judges `transition` by on its first check at `platform_version`, the
     /// reservations included, and the gas it reports the transition as wanting.
     fn admitted_and_gas_wanted(
@@ -4481,9 +5668,11 @@ mod commit_reveal_lookup_tests {
         let CheckTxExecutionEvent {
             event,
             reserved_bounds,
+            ..
         } = state_transition_to_execution_event_for_check_tx(
             &platform_ref,
             transition,
+            Default::default(),
             level,
             &fixture.platform.check_tx_proof_verifier,
             platform_version,
@@ -4902,5 +6091,173 @@ mod commit_reveal_lookup_tests {
             budget + competitor_hashes + allowance,
             "admitted {admitted}, gas wanted {gas_wanted}"
         );
+    }
+
+    /// The name registration with a commitment, on types with `permissions`, the contract
+    /// Carol's: anyone commits and registers, the commitment and `chooseFirst` deciding which
+    /// registration wins, an owner deletes its own, and a registrar Carol enrols removes anyone's
+    /// name. The writer positions of the commitment name the actor.
+    fn permissioned_name_registration_fixture() -> CommitRevealFixture {
+        use dpp::tests::fixtures::document_permissions::{
+            find_by_identity, membership_type, versioned_role, with_actor_as_writer,
+        };
+        CommitRevealFixture::new_owned_by(Who::Carol, |contract| {
+            add_name_registration(contract, true);
+            contract["config"] = serde_json::json!({
+                "$formatVersion": "3",
+                "roles": { "registrar": versioned_role(find_by_identity("registrar")) }
+            });
+            let schemas = &mut contract["documentSchemas"];
+            schemas["registrar"] = membership_type(
+                serde_json::json!({}),
+                serde_json::json!({
+                    "ownerEnrols": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+                }),
+            );
+            schemas["namePreorder"]["permissions"] = serde_json::json!({
+                "anyoneCommits": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "ownerDeletes": { "roles": "$owner", "actions": ["delete"] }
+            });
+            let name = &mut schemas["name"];
+            name["canBeDeleted"] = serde_json::json!(true);
+            with_actor_as_writer(&mut name["creatorRefersTo"]);
+            name["permissions"] = serde_json::json!({
+                "anyoneRegisters": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "ownerDeletes": { "roles": "$owner", "actions": ["delete"] },
+                "ownerTransfers": { "roles": "$owner", "actions": ["transfer"] },
+                "registrarRemoves": { "roles": "@registrar", "actions": ["delete"] }
+            });
+        })
+    }
+
+    /// `anyoneRegisters` permits the reveal, and the commitment still refuses it: no preorder
+    /// of the name by the revealing identity.
+    #[tokio::test]
+    async fn should_refuse_a_permitted_reveal_without_a_commitment() {
+        let mut fixture = permissioned_name_registration_fixture();
+        assert_no_name_commitment(reveal_name(&mut fixture, Who::Alice, REVEAL_HEIGHT).await);
+    }
+
+    /// A reveal in the block of its preorder is refused by the commitment's
+    /// `minimumAgeBlocks`, and the preorder stays.
+    #[tokio::test]
+    async fn should_refuse_a_permitted_reveal_in_the_block_of_its_commitment() {
+        let mut fixture = permissioned_name_registration_fixture();
+        let alice = fixture.id(Who::Alice);
+        let preorder = preorder_name(
+            &mut fixture,
+            Who::Alice,
+            owner_name_hash(alice),
+            COMMIT_HEIGHT,
+        )
+        .await;
+        let result = reveal_name(&mut fixture, Who::Alice, COMMIT_HEIGHT).await;
+        assert_matches!(
+            result,
+            PaidConsensusError {
+                error: ConsensusError::StateError(
+                    StateError::ReferencedDocumentRequirementNotMetError(_)
+                ),
+                ..
+            },
+            "the commitment is too young"
+        );
+        assert!(fixture.document_exists("namePreorder", preorder.id()));
+    }
+
+    /// A reveal whose commitment comes after another identity's valid one loses `chooseFirst`
+    /// though `anyoneRegisters` permits it; the first committer's reveal wins and consumes its
+    /// commitment, checked against `validWhen` hashing the actor.
+    #[tokio::test]
+    async fn should_let_the_first_commitment_win_and_consume_it_on_a_permission_type() {
+        let mut fixture = permissioned_name_registration_fixture();
+        let (alice, mallory) = (fixture.id(Who::Alice), fixture.id(Who::Mallory));
+        let first = preorder_name(
+            &mut fixture,
+            Who::Alice,
+            owner_name_hash(alice),
+            COMMIT_HEIGHT,
+        )
+        .await;
+        let second = preorder_name(
+            &mut fixture,
+            Who::Mallory,
+            owner_name_hash(mallory),
+            COMMIT_HEIGHT + 1,
+        )
+        .await;
+
+        assert_preceded(
+            reveal_name(&mut fixture, Who::Mallory, COMMIT_HEIGHT + 2).await,
+            &second,
+            &first,
+        );
+        assert_matches!(
+            reveal_name(&mut fixture, Who::Alice, COMMIT_HEIGHT + 2).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. },
+            "the first commitment wins"
+        );
+        assert!(
+            !fixture.document_exists("namePreorder", first.id()),
+            "the winning reveal consumes its commitment"
+        );
+    }
+
+    /// A registrar removes another identity's name; an identity holding no registrar
+    /// membership may not, and the name stays.
+    #[tokio::test]
+    async fn should_let_a_registrar_remove_another_identitys_name() {
+        let mut fixture = permissioned_name_registration_fixture();
+        let (alice, carol) = (fixture.id(Who::Alice), fixture.id(Who::Carol));
+        preorder_name(
+            &mut fixture,
+            Who::Alice,
+            owner_name_hash(alice),
+            COMMIT_HEIGHT,
+        )
+        .await;
+        let (name, result) = fixture
+            .create(Who::Alice, "name", &name_values(), &[], REVEAL_HEIGHT)
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+
+        let result = fixture
+            .delete(Who::Mallory, "name", &name, REVEAL_HEIGHT + 1)
+            .await;
+        assert_matches!(
+            result,
+            PaidConsensusError {
+                error: ConsensusError::StateError(StateError::DocumentActionNotPermittedError(_)),
+                ..
+            },
+            "Mallory is no registrar"
+        );
+        assert!(fixture.document_exists("name", name.id()));
+
+        let (_, result) = fixture
+            .create(
+                Who::Carol,
+                "registrar",
+                &[("identityId", Value::Identifier(carol.to_buffer()))],
+                &[],
+                REVEAL_HEIGHT + 1,
+            )
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let result = fixture
+            .delete(Who::Carol, "name", &name, REVEAL_HEIGHT + 2)
+            .await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. },
+            "registrarRemoves"
+        );
+        assert!(!fixture.document_exists("name", name.id()));
     }
 }

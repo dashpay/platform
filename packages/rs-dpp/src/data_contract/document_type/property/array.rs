@@ -1,3 +1,5 @@
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::property::DocumentProperty;
 use crate::data_contract::document_type::property::{DecodedValueBudget, DocumentPropertyType};
 use crate::data_contract::errors::DataContractError;
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
@@ -122,6 +124,52 @@ fn integer_value_of_kind(kind: &DocumentPropertyType, n: i128) -> Value {
         DocumentPropertyType::U128 => Value::U128(n as u128),
         DocumentPropertyType::I128 => Value::I128(n),
         _ => Value::I64(n as i64),
+    }
+}
+
+#[cfg(feature = "json-conversion")]
+impl ArrayItemConstraints {
+    /// Writes every integer among the constraints, the `minimum`, the `maximum` and the
+    /// members of the `enum`, in one kind.
+    ///
+    /// A constraint is kept as the value it was declared with, and the same number can be
+    /// declared in more than one kind of integer: a schema may hold the `minimum` of
+    /// unsigned elements as a signed 1, where a typed definition holds a number of zero or
+    /// more as unsigned. Nothing reads the kind. The parser admits a constraint by its
+    /// number, random documents are drawn within the numbers, and a document's elements are
+    /// checked against the type's validation schema, which is built apart from these.
+    fn write_integers_in_one_kind(&mut self) {
+        for value in self
+            .minimum
+            .iter_mut()
+            .chain(self.maximum.iter_mut())
+            .chain(self.allowed_values.iter_mut().flatten())
+        {
+            if let Ok(integer) = value.to_integer::<i128>() {
+                *value = Value::I128(integer);
+            }
+        }
+    }
+}
+
+/// Writes every integer among the constraints of the elements of the typed arrays in
+/// `properties`, at any depth, in one kind
+/// ([`ArrayItemConstraints::write_integers_in_one_kind`]): the form two document types are
+/// compared in where one was built from a schema and the other from a definition.
+#[cfg(feature = "json-conversion")]
+pub(in crate::data_contract) fn write_element_constraint_integers_in_one_kind<'a>(
+    properties: impl IntoIterator<Item = &'a mut DocumentProperty>,
+) {
+    for property in properties {
+        match &mut property.property_type {
+            DocumentPropertyType::Object(members) => {
+                write_element_constraint_integers_in_one_kind(members.values_mut())
+            }
+            DocumentPropertyType::TypedArray(typed_array) => {
+                typed_array.item_constraints.write_integers_in_one_kind()
+            }
+            _ => {}
+        }
     }
 }
 

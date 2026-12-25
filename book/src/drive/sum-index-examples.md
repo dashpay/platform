@@ -17,8 +17,8 @@ The `tip` document type carries four properties (`recipient`, `amount`, `sentAt`
   "documentsSummable": "amount",
   "properties": {
     "recipient": { "type": "identifier", "position": 0 },
-    "amount":    { "type": "integer", "minimum": 1, "maximum": 4294967295, "position": 1 },
-    "sentAt":    { "type": "integer", "minimum": 0, "position": 2 },
+    "amount":    { "type": "u32", "minimum": 1, "maximum": 4294967295, "position": 1 },
+    "sentAt":    { "type": "u64", "minimum": 0, "position": 2 },
     "note":      { "type": "string", "maxLength": 280, "position": 3 }
   },
   "required": ["recipient", "amount", "sentAt"],

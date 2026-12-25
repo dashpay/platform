@@ -40,7 +40,8 @@ Who may create documents of the type.
 
 - `0`: any identity may create documents of the type.
 - `1`: only the identity that owns the contract may. A create signed by anyone else is refused (`DocumentCreationNotAllowedError`, 10416). Once created, a document may still pass to other identities if the type is transferable or tradeable.
-- `2`: no create transition is ever accepted. This is for system contracts whose documents only the platform writes, such as the document history contract (see [History](history.md)) and the keyword search contract. On a user's contract the type would stay empty for good.
+- `2`: no create transition is ever accepted. This is for system contracts whose documents only the platform writes, such as the document history contract (see [History](history.md)) and the keyword search contract, and for a type a system contract retires: from protocol version 16 DashPay keeps `contactRequest` and `privateContactRequest` for the requests already sent and takes no new one. On a user's contract the type would stay empty for good.
+- On a private type (from protocol version 16) only `0` and `2` are admitted: nobody appends a private entry as an identity, so `1` is refused at registration (`InvalidContractStructure`, 10231). With `2`, a `PrivateDocumentCreateFromShieldedPool` naming the type is refused without a fee (10416).
 - The mode rules creation only. Replaces, deletes, transfers and sales are decided by each document's own owner and by the other keywords.
 
 ### Rules at registration
@@ -49,7 +50,7 @@ Who may create documents of the type.
 
 ## `transferable`
 
-Whether an owner may give a document to another identity.
+Whether documents of the type can be given to another identity. On a type without `permissions` only the owner gives one; on a type with them (protocol version 16) the type's permission rules decide who may.
 
 | | |
 |---|---|
@@ -62,7 +63,8 @@ Whether an owner may give a document to another identity.
 
 ### How it works
 
-- The owner sends a transfer transition naming the document, the recipient and a `$revision` one higher than the stored one (`InvalidDocumentRevisionError`, 40106). Only the owner may transfer (`DocumentOwnerIdMismatchError`, 40102). The recipient does not have to agree.
+- The sender sends a transfer transition naming the document, the recipient and a `$revision` one higher than the stored one (`InvalidDocumentRevisionError`, 40106). On a type without `permissions` only the owner may transfer (`DocumentOwnerIdMismatchError`, 40102). On a type with them (protocol version 16) `transferable` still enables transfers, and the type's permission rules decide who may send one (`DocumentActionNotPermittedError`, 40156). The recipient does not have to agree.
+- From protocol version 16 the recipient must be a registered identity: a transfer to any other identifier is refused in the block, paid (`RecipientIdentityDoesNotExistError`, 40216). Earlier versions do not look the recipient up.
 - The document gets the recipient as its `$ownerId` and a new `$revision`. A price it was listed at is removed, so a transferred document is no longer for sale. When the type lists `$transferredAt` in `required`, it is set to the block's time, and likewise `$transferredAtBlockHeight` and `$transferredAtCoreBlockHeight` to the block heights.
 - A transfer carries no property values, and `$creatorId` keeps naming the identity that created the document. The one change the platform makes itself: from protocol version 13, a DPNS `domain` that is transferred or sold has its `records.identity` pointed at the new owner. From protocol version 15 the type's `recordsIdentityIsOwner` rule holds a new name's `records.identity` to its owner until it first changes hands (see [propertyConstraints](property-constraints.md)), so a name can not be transferred or sold in the block that created it.
 - The document is checked as it will be stored, with its new owner: against the type's unique indexes (`DuplicateUniqueIndexError`, 40105), against a `distinctFrom: "$ownerId"` property (`DocumentPropertyNotDistinctError`, 10419), and against the `propertyConstraints` rules that read what a transfer changes: `$ownerId`, `$transferredAt` and its heights or `$revision`, of the document or, through `$old.`, of the version before the transfer, or a total that depends on the owner (`DocumentPropertyConstraintViolatedError`, 10422; see [propertyConstraints](property-constraints.md#how-it-works)).
@@ -72,7 +74,7 @@ Whether an owner may give a document to another identity.
 
 ## `tradeMode`
 
-Whether documents of the type can be sold through the platform's built-in marketplace. With `1`, direct purchase, an owner sets a price and any other identity may buy the document at that price, with no approval.
+Whether documents of the type can be sold through the platform's built-in marketplace. With `1`, direct purchase, an owner sets a price and any other identity may buy the document at that price, with no approval. On a type with `permissions` (protocol version 16) the type's permission rules decide who may set the price and who may buy.
 
 | | |
 |---|---|
@@ -85,8 +87,8 @@ Whether documents of the type can be sold through the platform's built-in market
 
 ### How it works
 
-- **Listing.** The owner sends a price update transition with a price in credits and the next `$revision`. Only the owner may set the price (40102). The price is stored with the document, the revision goes up, and `$updatedAt` is set when the type lists it in `required`.
-- **Buying.** Any identity other than the owner sends a purchase transition naming the document, the next `$revision` and the price. A document with no price set is not for sale (`DocumentNotForSaleError`, 40108), and the price in the transition must equal the listed price exactly (`DocumentIncorrectPurchasePriceError`, 40109). An owner cannot buy its own document (10404).
+- **Listing.** The lister sends a price update transition with a price in credits and the next `$revision`. On a type without `permissions` only the owner may set the price (40102); on a type with them (protocol version 16) the type's permission rules decide who may (`DocumentActionNotPermittedError`, 40156). The price is stored with the document, the revision goes up, and `$updatedAt` is set when the type lists it in `required`.
+- **Buying.** On a type without `permissions` any identity other than the owner may buy; on a type with them the type's permission rules decide who may. The buyer sends a purchase transition naming the document, the next `$revision` and the price. A document with no price set is not for sale (`DocumentNotForSaleError`, 40108), and the price in the transition must equal the listed price exactly (`DocumentIncorrectPurchasePriceError`, 40109). An owner cannot buy its own document (10404).
 - **What a purchase does.** The price moves from the buyer's credit balance to the seller's. The document gets the buyer as its `$ownerId` and a new `$revision`, the listing is removed, and `$transferredAt` is set when the type lists it in `required`. The buyer's credit balance must cover the price.
 - The new owner is checked exactly as for a transfer: unique indexes (40105), `distinctFrom: "$ownerId"` (10419) and the `propertyConstraints` rules that read `$ownerId`, `$transferredAt` and its heights or `$revision`, of either version, or a total that depends on the owner (10422).
 - On a moderated contract, a banned or suspended buyer is refused like any barred writer, and so is a purchase from a banned or suspended seller (`ContractModerationCounterpartyBarredError`, 41114).

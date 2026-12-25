@@ -6,7 +6,10 @@
 
 #![allow(clippy::missing_safety_doc)]
 
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::support::{
+    guard, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
+    throw_sdk_exception, JCStringError,
+};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint, jlong, jlongArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -14,6 +17,7 @@ use platform_wallet_ffi::dpns_marketplace::{
     DpnsMarketplaceNameFFI, DpnsMarketplaceSyncSummaryFFI, DpnsNameHistoryEventFFI,
     DpnsNameStateRowFFI,
 };
+use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use rs_sdk_ffi::SignerHandle;
 use std::ffi::{CStr, CString};
@@ -51,11 +55,15 @@ pub(crate) fn read_cstring(env: &mut JNIEnv, value: &JString, field: &str) -> Op
         throw_sdk_exception(env, 1, &format!("{field} must not be null"));
         return None;
     }
-    let value: String = env.get_string(value).ok()?.into();
-    match CString::new(value) {
+    match read_jcstring(env, value) {
         Ok(value) => Some(value),
-        Err(_) => {
+        Err(JCStringError::InteriorNul) => {
             throw_sdk_exception(env, 1, &format!("{field} must not contain NUL"));
+            None
+        }
+        Err(e) => {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, &format!("{field} {e}"));
             None
         }
     }
@@ -401,12 +409,22 @@ fn trade(
             }
         }
     };
-    if take_pwffi_error(env, result) || out.is_null() {
+    if take_pwffi_error(env, result) {
+        return ptr::null_mut();
+    }
+    if out.is_null() {
+        // The trade went through: a success with no name state is a
+        // handback failure, never a silent `null`.
+        throw_handback_failure(
+            env,
+            PlatformWalletFFIResultCode::ErrorNullPointer,
+            "the name trade succeeded but returned no name state",
+        );
         return ptr::null_mut();
     }
     let json = name_json(unsafe { &*out });
     unsafe { platform_wallet_ffi::dpns_marketplace_name_free(out) };
-    new_jstring(env, json)
+    paid_jstring(env, &json)
 }
 
 enum TradeArgument<'a> {

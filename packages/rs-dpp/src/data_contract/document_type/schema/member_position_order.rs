@@ -23,6 +23,10 @@ use platform_version::version::PlatformVersion;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod definitions;
+
+pub use definitions::DefinitionMemberPositionOrder;
+
 /// Why an object's members are refused by their order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MemberPositionOrderError {
@@ -304,18 +308,10 @@ impl<'a> MemberPositionOrder<'a> {
         depth: usize,
     ) -> Option<MemberPositionOrderError> {
         if !reference.starts_with("#/$defs/") {
-            return Some(reference_refusal(
-                path,
-                reference,
-                "from protocol version 15 a `$ref` a contract gains points into its `$defs`",
-            ));
+            return Some(reference_refusal(path, reference, NOT_INTO_DEFINITIONS));
         }
         let Some(target) = self.new_definitions.resolve_as_parsed(reference, None) else {
-            return Some(reference_refusal(
-                path,
-                reference,
-                "the document type parser follows it to nothing in the contract's `$defs`",
-            ));
+            return Some(reference_refusal(path, reference, REACHES_NOTHING));
         };
         self.gained_target_error(target, reference, path, call, depth)
     }
@@ -343,8 +339,7 @@ impl<'a> MemberPositionOrder<'a> {
             return Some(reference_refusal(
                 path,
                 reference,
-                "it reaches no property schema (a map with a `type`), which the document type \
-                 parser could read",
+                REACHES_NO_PROPERTY_SCHEMA,
             ));
         }
         let error = self.judged_gained_reference(target, reference, call, depth);
@@ -423,12 +418,7 @@ impl<'a> MemberPositionOrder<'a> {
         let key = std::ptr::from_ref(new);
         let judged = self.judged_gained_references.borrow().get(&key).cloned();
         match judged {
-            Some(Judged::Walking) => {
-                return Some(MemberPositionOrderError::ListedOutOfPositionOrder(format!(
-                    "the `$ref` '{reference}' reaches the schema it is written in, which no \
-                     document type may"
-                )))
-            }
+            Some(Judged::Walking) => return Some(reaches_its_own_schema(reference)),
             Some(Judged::Done { error, height }) => {
                 return self.reached(depth + 1 + height, reference).or(error);
             }
@@ -464,11 +454,7 @@ impl<'a> MemberPositionOrder<'a> {
         self.deepest.set(self.deepest.get().max(depth));
         (depth > self.max_depth).then(|| {
             self.cut_short.set(true);
-            MemberPositionOrderError::ListedOutOfPositionOrder(format!(
-                "the schemas reached from '{path}' are nested deeper than {} members and `$ref`s, \
-                 deeper than any document type may be",
-                self.max_depth
-            ))
+            nested_too_deep(path, self.max_depth)
         })
     }
 
@@ -481,6 +467,34 @@ impl<'a> MemberPositionOrder<'a> {
         }
     }
 }
+
+/// The refusal of a walk that reached `path` deeper than `max_depth` members and `$ref`s.
+fn nested_too_deep(path: &str, max_depth: usize) -> MemberPositionOrderError {
+    MemberPositionOrderError::ListedOutOfPositionOrder(format!(
+        "the schemas reached from '{path}' are nested deeper than {max_depth} members and \
+         `$ref`s, deeper than any document type may be"
+    ))
+}
+
+/// The refusal of the `$ref` `reference` the contract gains, reaching the schema it is
+/// written in.
+fn reaches_its_own_schema(reference: &str) -> MemberPositionOrderError {
+    MemberPositionOrderError::ListedOutOfPositionOrder(format!(
+        "the `$ref` '{reference}' reaches the schema it is written in, which no document type \
+         may"
+    ))
+}
+
+/// Why a `$ref` the contract gains does not point into `$defs`.
+const NOT_INTO_DEFINITIONS: &str =
+    "from protocol version 15 a `$ref` a contract gains points into its `$defs`";
+/// Why a `$ref` the contract gains reaches nothing.
+const REACHES_NOTHING: &str =
+    "the document type parser follows it to nothing in the contract's `$defs`";
+/// Why the target of a `$ref` the contract gains is refused for its kind.
+const REACHES_NO_PROPERTY_SCHEMA: &str =
+    "it reaches no property schema (a map with a `type`), which the document type parser could \
+     read";
 
 /// The refusal of the `$ref` at `path`, which reads `reference`, for `detail`.
 fn reference_refusal(path: &str, reference: &str, detail: &str) -> MemberPositionOrderError {
@@ -550,17 +564,28 @@ fn not_at_consecutive_positions(
     members: &[(Value, Value)],
     path: &str,
 ) -> Option<MemberPositionOrderError> {
+    members_not_at_consecutive_positions(
+        members
+            .iter()
+            .filter_map(|(name, member)| Some((name.as_text()?, position(member)))),
+        path,
+    )
+}
+
+/// [`not_at_consecutive_positions`] for the members of an object as their names and positions,
+/// in the order the object lists them: a member without an integer position has none.
+fn members_not_at_consecutive_positions<'n>(
+    members: impl IntoIterator<Item = (&'n str, Option<u64>)>,
+    path: &str,
+) -> Option<MemberPositionOrderError> {
     let refused = |detail: String| {
         Some(MemberPositionOrderError::ListedOutOfPositionOrder(format!(
             "the object '{path}' must list its members at consecutive positions: {detail}"
         )))
     };
     let mut previous: Option<(&str, u64)> = None;
-    for (name, member) in members {
-        let Some(name) = name.as_text() else {
-            continue;
-        };
-        let Some(member_position) = position(member) else {
+    for (name, member_position) in members {
+        let Some(member_position) = member_position else {
             return refused(format!("'{name}' needs a position, an integer from 0"));
         };
         if let Some((previous_name, previous_position)) = previous {
@@ -597,27 +622,46 @@ fn not_kept_or_appended(
     new_members: &[(Value, Value)],
     path: &str,
 ) -> Option<MemberPositionOrderError> {
-    let refused =
-        |detail: String| Some(MemberPositionOrderError::AddedBeforeExistingMembers(detail));
     let old_order: Vec<&str> = old_members
         .iter()
         .filter_map(|(name, _)| name.as_text())
         .collect();
-    let existing: BTreeSet<&str> = old_order.iter().copied().collect();
-    let new_names: BTreeSet<&str> = new_members
+    let stored_positions: Option<Vec<u64>> = old_members
         .iter()
-        .filter_map(|(name, _)| name.as_text())
+        .map(|(_, member)| stored_position(member))
         .collect();
+    members_not_kept_or_appended(
+        old_order,
+        stored_positions,
+        new_members
+            .iter()
+            .filter_map(|(name, member)| Some((name.as_text()?, position(member))))
+            .collect(),
+        path,
+    )
+}
+
+/// [`not_kept_or_appended`] for the members of the two objects as their names and positions:
+/// `old_order` the names of the old object's members in the order it lists them,
+/// `stored_positions` their positions (`None` when one reads as no integer), and `new_members`
+/// the new object's members in the order it lists them, each with its position (`None`
+/// without an integer one).
+fn members_not_kept_or_appended(
+    old_order: Vec<&str>,
+    stored_positions: Option<Vec<u64>>,
+    new_members: Vec<(&str, Option<u64>)>,
+    path: &str,
+) -> Option<MemberPositionOrderError> {
+    let refused =
+        |detail: String| Some(MemberPositionOrderError::AddedBeforeExistingMembers(detail));
+    let existing: BTreeSet<&str> = old_order.iter().copied().collect();
+    let new_names: BTreeSet<&str> = new_members.iter().map(|(name, _)| *name).collect();
     let mut kept_in_old_order = old_order.iter().filter(|name| new_names.contains(*name));
     // The next free position is one above the highest stored one (none when the highest is the
     // last integer). A stored position may read as no integer (a float past every integer,
     // which registration before protocol version 15 accepted): the members are stored in map
     // order whatever their positions, so the first member added to such an object takes any
     // position, and the members added after it follow it
-    let stored_positions: Option<Vec<u64>> = old_members
-        .iter()
-        .map(|(_, member)| stored_position(member))
-        .collect();
     let mut any_position = stored_positions.is_none();
     let mut next_position = stored_positions.and_then(|positions| {
         positions
@@ -626,10 +670,7 @@ fn not_kept_or_appended(
             .map_or(Some(0), |highest| highest.checked_add(1))
     });
     let mut first_added: Option<&str> = None;
-    for (name, member) in new_members {
-        let Some(name) = name.as_text() else {
-            continue;
-        };
+    for (name, member_position) in new_members {
         if existing.contains(name) {
             if let Some(added) = first_added {
                 return refused(format!(
@@ -647,7 +688,7 @@ fn not_kept_or_appended(
             continue;
         }
         first_added.get_or_insert(name);
-        let Some(member_position) = position(member) else {
+        let Some(member_position) = member_position else {
             return refused(format!(
                 "the member '{name}' an update adds to the object '{path}' needs a position, an \
                  integer from 0"

@@ -68,7 +68,7 @@ impl Drive {
         let batch_operations = self.update_contract_description_operations(
             contract_id,
             owner_id,
-            description,
+            Some(description),
             block_info,
             &mut estimated_costs_only_with_layer_info,
             transaction,

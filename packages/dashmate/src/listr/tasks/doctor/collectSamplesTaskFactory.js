@@ -3,16 +3,21 @@ import { Listr } from 'listr2';
 import path from 'path';
 import process from 'process';
 import si from 'systeminformation';
+import { replicaImageState } from '../../../update/pinnedImage.js';
+import detectInstallMethod from '../../../update/detectInstallMethod.js';
 import obfuscateConfig, { REDACTED_VALUE } from '../../../config/obfuscateConfig.js';
 import createSecretScrubber from '../../../doctor/createSecretScrubber.js';
 import getSampleFreeTextFields from '../../../doctor/getSampleFreeTextFields.js';
-import { DASHMATE_VERSION } from '../../../constants.js';
+import { DASHMATE_VERSION, NETWORK_LOCAL } from '../../../constants.js';
 import LegoCertificate from '../../../ssl/letsencrypt/LegoCertificate.js';
 import Certificate from '../../../ssl/zerossl/Certificate.js';
-import probeServedCertificate, { STATE as PROBE_STATE } from '../../../ssl/probeServedCertificate.js';
-import readCertificateBundle from '../../../ssl/readCertificateBundle.js';
+import probeGatewayCertificate from '../../../ssl/probeGatewayCertificate.js';
 import providers from '../../../status/providers.js';
 import deriveTenderdashNodeId from '../../../tenderdash/deriveTenderdashNodeId.js';
+import probeActivationState, {
+  ACTIVATION_REASON,
+  probeConfigFormatMigrated,
+} from '../../../update/probeActivationState.js';
 import { getOptionValue, isOption } from '../../../util/commandLineOption.js';
 import maskOperatorIdentity, { getOperatorIdentity } from '../../../util/maskOperatorIdentity.js';
 import obfuscateObjectRecursive from '../../../util/obfuscateObjectRecursive.js';
@@ -45,6 +50,9 @@ async function fetchTextOrError(url) {
  * @param {validateLetsEncryptCertificate} validateLetsEncryptCertificate
  * @param {checkGatewayCertificate} checkGatewayCertificate
  * @param {RenewalRecordRepository} renewalRecordRepository
+ * @param {ConfigFile} configFile
+ * @param {getConfigFileMigrations} getConfigFileMigrations
+ * @param {Docker} [docker]
  * @return {collectSamplesTask}
  */
 /**
@@ -242,7 +250,101 @@ export default function collectSamplesTaskFactory(
   validateLetsEncryptCertificate,
   checkGatewayCertificate,
   renewalRecordRepository,
+  configFile,
+  getConfigFileMigrations,
+  docker,
 ) {
+  /**
+   * Whether a config is a node this host runs, and so one that has to be restarted after an
+   * upgrade.
+   *
+   * `base` is the template every config is made from. Local network configs are run and
+   * restarted through their group. A config that was never set up is probed like any other:
+   * whether a node runs is read from its containers, not inferred from its settings.
+   *
+   * @param {Config} nodeConfig
+   * @return {boolean}
+   */
+  function isNodeConfig(nodeConfig) {
+    return nodeConfig.getName() !== 'base' && nodeConfig.get('network') !== NETWORK_LOCAL;
+  }
+
+  /**
+   * @param {Object} probeResult
+   * @param {function(string): string} scrub
+   * @return {Object}
+   */
+  function hideOperatorNameInMessage(probeResult, scrub) {
+    return { ...probeResult, message: hideOperatorNameIn(probeResult.message, scrub) };
+  }
+
+  /**
+   * Whether every node on the host runs this dashmate, decided by probeActivationState.
+   *
+   * Host-wide rather than only the config being doctored: one dashmate binary serves every node
+   * on the host, and an upgrade leaves each of them to be restarted.
+   *
+   * @param {Samples} samples
+   * @param {function(string): string} scrub
+   * @return {Promise<Object>}
+   */
+  async function sampleActivation(samples, scrub) {
+    if (samples.getStringifiedDockerError()) {
+      return {
+        dashmateVersion: DASHMATE_VERSION,
+        error: 'Docker is not available, see the Docker installation error',
+      };
+    }
+
+    try {
+      // One version for the whole config file, so it is read once for every node
+      const migration = await probeConfigFormatMigrated({
+        configFilePath: homeDir.joinPath('config.json'),
+        getConfigFileMigrations,
+      });
+
+      const configs = [];
+
+      for (const nodeConfig of configFile.getAllConfigs().filter(isNodeConfig)) {
+        const verdict = await probeActivationState(nodeConfig, {
+          migration,
+          dockerCompose,
+          docker,
+        });
+
+        const sampled = {
+          name: nodeConfig.getName(),
+          masternode: nodeConfig.get('core.masternode.enable') === true,
+          platform: nodeConfig.get('platform.enable') === true,
+          state: verdict.state,
+          reason: verdict.reason,
+          message: hideOperatorNameIn(verdict.message, scrub),
+          helper: hideOperatorNameInMessage(verdict.helper, scrub),
+        };
+
+        // A helper that is not running says nothing about the rest of the node, which may
+        // still run what the previous dashmate started.
+        if (verdict.helper.reason === ACTIVATION_REASON.HELPER_NOT_RUNNING) {
+          sampled.nodeRunning = await dockerCompose.isNodeRunning(nodeConfig)
+            .catch(() => null);
+        }
+
+        configs.push(sampled);
+      }
+
+      return {
+        dashmateVersion: DASHMATE_VERSION,
+        migration: hideOperatorNameInMessage(migration, scrub),
+        configs,
+      };
+    } catch (e) {
+      return {
+        dashmateVersion: DASHMATE_VERSION,
+        error: hideOperatorNameIn(e?.message ?? String(e), scrub),
+      };
+    }
+  }
+
   /**
    * @typedef {function} collectSamplesTask
    * @param config
@@ -268,7 +370,16 @@ export default function collectSamplesTaskFactory(
             // Operating system info
             const osInfo = await getOperatingSystemInfo();
 
+            if (/debian|ubuntu/i.test(osInfo.osInfo?.distro ?? '')) {
+              osInfo.dashmateInstallMethod = (await detectInstallMethod()).method;
+            }
             ctx.samples.setSystemInfo(osInfo);
+          },
+        },
+        {
+          title: 'Dashmate version of each node',
+          task: async (ctx) => {
+            ctx.samples.setActivation(await sampleActivation(ctx.samples, scrub));
           },
         },
         {
@@ -511,36 +622,16 @@ export default function collectSamplesTaskFactory(
                   && config.get('platform.gateway.ssl.provider') !== 'self-signed',
                 title: 'Gateway served certificate',
                 task: async () => {
-                  const listenerHost = config.get('platform.gateway.listeners.dapiAndDrive.host');
-                  const port = config.get('platform.gateway.listeners.dapiAndDrive.port');
-
-                  const result = await probeServedCertificate({
-                    host: listenerHost === '0.0.0.0' ? '127.0.0.1' : listenerHost,
-                    port,
-                    externalIp: config.get('externalIp'),
-                  });
-
-                  result.port = port;
-
-                  if (result.state === PROBE_STATE.SERVED) {
-                    // Read beside the probe rather than at analysis time: renewal replaces the
-                    // file and signals the gateway moments apart, and the rest of the sample
-                    // collection takes long enough that the two would routinely be read from
-                    // either side of a renewal and reported as a mismatch.
-                    const onDisk = readCertificateBundle(path.join(
-                      homeDir.joinPath(config.getName(), 'platform', 'gateway', 'ssl'),
-                      'bundle.crt',
-                    ));
-
-                    result.onDisk = onDisk && {
-                      fingerprint256: onDisk.fingerprint256,
-                      validTo: onDisk.validTo.toUTCString(),
-                    };
-
-                    result.matchesOnDisk = onDisk
-                      ? onDisk.fingerprint256 === result.certificate.fingerprint256
-                      : null;
-                  }
+                  // The bundle is read beside the probe rather than at analysis time: the rest
+                  // of the sample collection takes long enough that the two would routinely be
+                  // read from either side of a renewal and reported as a mismatch.
+                  const result = await probeGatewayCertificate(config, homeDir.joinPath(
+                    config.getName(),
+                    'platform',
+                    'gateway',
+                    'ssl',
+                    'bundle.crt',
+                  ));
 
                   ctx.samples.setServiceInfo('gateway', 'servedCertificate', result);
                 },
@@ -715,15 +806,19 @@ export default function collectSamplesTaskFactory(
         {
           title: 'Docker containers info',
           task: async (ctx) => {
-            const services = await getServiceList(config);
+            const imageState = dockerCompose.imageState?.(config);
+            const services = await getServiceList(config, { pins: imageState?.pins });
+            const counts = imageState && Object.keys(imageState.pins).length
+              ? await dockerCompose.getServiceReplicas(config).catch(() => ({})) : {};
 
             await Promise.all(
               services.map(async (service) => {
-                const [inspect, logs] = (await Promise.allSettled([
-                  dockerCompose.inspectService(config, service.name),
+                const [replicas, logs] = (await Promise.allSettled([
+                  dockerCompose.inspectServiceReplicas(config, service.name),
                   dockerCompose.logs(config, [service.name], { tail: 300000 }),
                 ])).map((e) => e.value || e.reason);
 
+                const inspect = Array.isArray(replicas) ? replicas[0] : replicas;
                 const containerId = inspect?.Id;
                 let dockerStats;
                 if (containerId) {
@@ -736,7 +831,7 @@ export default function collectSamplesTaskFactory(
                 // its logs too: an image can pass itself credentials the
                 // config does not know, and a service can print its own
                 // command
-                const commandSecrets = omitContainerCommand(inspect);
+                const commandSecrets = Array.isArray(replicas) ? replicas.flatMap(omitContainerCommand) : [];
                 const serviceScrub = commandSecrets.length > 0
                   ? createSecretScrubber(config, commandSecrets)
                   : scrub;
@@ -753,6 +848,22 @@ export default function collectSamplesTaskFactory(
                 // Hide username & external ip from inspect
                 obfuscateOperatorName(inspect, serviceScrub);
 
+                const pin = imageState?.pins[service.name];
+                if (pin) {
+                  const infos = Array.isArray(replicas) ? replicas : [];
+                  const observed = replicaImageState(infos, pin, counts[service.name]);
+                  ctx.samples.setServiceInfo(service.name, 'imageVerification', {
+                    reference: pin.displayRef,
+                    digest: pin.digest,
+                    authority: pin.authority,
+                    floor: imageState.floors[`${pin.repository}:${pin.version?.split('-')[1]?.split('.')[0] ?? 'final'}`],
+                    prepared: pin.imageId,
+                    running: observed.runningImageIds[0],
+                    ...observed,
+                    note: pin.note,
+                    allowUnverifiedUnneeded: pin.allowUnverifiedUnneeded,
+                  });
+                }
                 ctx.samples.setServiceInfo(service.name, 'stdOut', logs?.out);
                 ctx.samples.setServiceInfo(service.name, 'stdErr', logs?.err);
                 ctx.samples.setServiceInfo(service.name, 'dockerInspect', inspect);

@@ -132,6 +132,7 @@ mod tests {
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
             shielded_token_payment: None,
+            external_token_payment: None,
         });
 
         let data = BTreeMap::from([(
@@ -151,6 +152,7 @@ mod tests {
             consumed_documents: Vec::new(),
             derived_index_values: None,
             decision_proposal: None,
+            change_set: None,
         })
     }
 
@@ -175,6 +177,7 @@ mod tests {
                 &action,
                 Identifier::from([0xAA; 32]),
                 None,
+                &mut vec![],
                 platform_version,
             )
             .expect("call should succeed");
@@ -201,6 +204,7 @@ mod tests {
                 &action,
                 Identifier::from([0xAA; 32]),
                 None,
+                &mut vec![],
                 platform_version,
             )
             .expect("call should succeed");
@@ -265,6 +269,7 @@ mod tests {
                 &conflicting_action,
                 Identifier::from([0x88; 32]),
                 None,
+                &mut vec![],
                 platform_version,
             )
             .expect("call should succeed");

@@ -5,8 +5,14 @@
 mod common;
 
 use common::ScriptedRequest;
+use dapi_grpc::platform::v0::get_addresses_public_keys_request::{
+    self, GetAddressesPublicKeysRequestV0,
+};
 use dapi_grpc::platform::v0::get_data_contracts_request::{self, GetDataContractsRequestV0};
-use dapi_grpc::platform::v0::GetDataContractsRequest;
+use dapi_grpc::platform::v0::{
+    BroadcastStateTransitionRequest, GetAddressesPublicKeysRequest, GetDataContractsRequest,
+    GetEpochsInfoRequest, GetIdentityKeysRequest, GetStatusRequest,
+};
 use dapi_grpc::tonic::{Code, Status};
 use rs_dapi_client::transport::{older_query_version_refusal, TransportError, TransportRequest};
 use rs_dapi_client::{
@@ -220,6 +226,109 @@ async fn should_refuse_a_request_that_names_nothing_without_sending_it() {
         .all(|info| !info.banned));
 }
 
+/// A request that lacks its version, as a default-constructed one does, is refused without a
+/// node. The node that serves queries cannot tell it from a version newer than its own, and
+/// answers with a status that gets it banned and the request sent to the next node.
+#[tokio::test]
+async fn should_refuse_a_request_without_a_version_without_sending_it() {
+    async fn assert_refused<R>(request: R)
+    where
+        R: TransportRequest,
+    {
+        let method = request.method_name();
+        let client = DapiClient::new(two_nodes(), RequestSettings::default());
+
+        let error = client
+            .execute(request, banning())
+            .await
+            .expect_err("a request without a version is refused");
+
+        assert_eq!(error.retries, 0, "{method}");
+        assert!(error.address.is_none(), "{method}: no node was asked");
+        assert!(!error.can_retry(), "{method}: the refusal is final");
+        match error.inner {
+            DapiClientError::Transport(TransportError::Grpc(status)) => {
+                assert_eq!(status.code(), Code::InvalidArgument, "{method}");
+                assert_eq!(status.message(), "missing request version", "{method}");
+            }
+            other => panic!("{method}: expected an INVALID_ARGUMENT status, got {other:?}"),
+        }
+        assert_eq!(
+            client.address_list().get_live_addresses().len(),
+            2,
+            "{method}: both nodes must stay reachable"
+        );
+        assert!(
+            client
+                .address_list()
+                .ban_info()
+                .iter()
+                .all(|info| !info.banned),
+            "{method}: no node is banned"
+        );
+    }
+
+    assert_refused(GetAddressesPublicKeysRequest::default()).await;
+    assert_refused(GetDataContractsRequest { version: None }).await;
+    assert_refused(GetIdentityKeysRequest::default()).await;
+    assert_refused(GetEpochsInfoRequest::default()).await;
+}
+
+/// What the local refusal replaces: the status the node that serves queries answers a
+/// request without a version with stays retryable, because a request that node cannot decode
+/// may carry a version a newer node serves. A node that answers it is banned, and the request
+/// goes on to the next.
+#[tokio::test]
+async fn should_ban_each_node_that_answers_a_request_it_cannot_decode() {
+    let request = ScriptedRequest::new(|_uri| {
+        Err(TransportError::Grpc(Status::unknown(
+            "could not decode addresses public keys query",
+        )))
+    });
+    let client = DapiClient::new(two_nodes(), RequestSettings::default());
+
+    let error = client
+        .execute(request.clone(), banning())
+        .await
+        .expect_err("no node decodes the request");
+
+    assert_eq!(
+        request.hit_uris.lock().unwrap().len(),
+        2,
+        "the request is sent on to the second node"
+    );
+    assert!(
+        matches!(error.inner, DapiClientError::NoAvailableAddressesToRetry(_)),
+        "expected both nodes used up, got {:?}",
+        error.inner
+    );
+    assert!(client.address_list().get_live_addresses().is_empty());
+    assert!(client
+        .address_list()
+        .ban_info()
+        .iter()
+        .all(|info| info.banned));
+}
+
+/// A request lacks its version only when its message declares one and none is set. A status
+/// request is sent without one: version 0 has no fields, and nodes answer either way. A
+/// broadcast request's message declares no version.
+#[test]
+fn should_lack_a_version_only_when_a_declared_version_is_not_set() {
+    assert!(GetDataContractsRequest { version: None }.lacks_version());
+    assert!(!GetDataContractsRequest {
+        version: Some(get_data_contracts_request::Version::V0(
+            GetDataContractsRequestV0 {
+                ids: vec![],
+                prove: false,
+            },
+        )),
+    }
+    .lacks_version());
+    assert!(!GetStatusRequest::default().lacks_version());
+    assert!(!BroadcastStateTransitionRequest::default().lacks_version());
+}
+
 /// Without a proof, nodes answer an empty list with an empty result, so only a proof of
 /// nothing is refused.
 #[test]
@@ -240,4 +349,30 @@ fn should_name_nothing_only_for_a_proof_of_an_empty_list() {
         GetDataContractsRequest { version: None }.names_nothing(),
         None
     );
+}
+
+/// A request can declare both what makes it name nothing and the protocol version every node
+/// serves it from: a request for stored address public keys names nothing when it asks a proof
+/// of no address, and only nodes from protocol version 16 know its method.
+#[test]
+fn should_declare_both_an_empty_proof_and_the_protocol_version_of_a_public_keys_request() {
+    let public_keys = |addresses: Vec<Vec<u8>>, prove: bool| GetAddressesPublicKeysRequest {
+        version: Some(get_addresses_public_keys_request::Version::V0(
+            GetAddressesPublicKeysRequestV0 { addresses, prove },
+        )),
+    };
+    let address = || vec![vec![2; 33]];
+
+    assert_eq!(
+        public_keys(vec![], true).names_nothing(),
+        Some("addresses must contain at least one address when requesting a proof")
+    );
+    assert_eq!(public_keys(vec![], false).names_nothing(), None);
+    assert_eq!(public_keys(address(), true).names_nothing(), None);
+    for prove in [false, true] {
+        assert_eq!(
+            public_keys(address(), prove).needs_protocol_version(),
+            Some(16)
+        );
+    }
 }

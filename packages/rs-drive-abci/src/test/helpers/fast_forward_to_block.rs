@@ -125,6 +125,7 @@ pub(crate) fn process_epoch_change(
         block_address_balance_changes: Default::default(),
         block_platform_state: platform_state,
         proposer_results: None,
+        consensus_params_record: None,
     }
     .into();
 

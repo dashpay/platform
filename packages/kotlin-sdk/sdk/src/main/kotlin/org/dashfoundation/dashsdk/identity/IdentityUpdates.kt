@@ -20,6 +20,96 @@ enum class KeyType(val ffiValue: Int) {
     ECDSA_HASH160(2),
     BIP13_SCRIPT_HASH(3),
     EDDSA_25519_HASH160(4),
+
+    /**
+     * Post-quantum ML-DSA-65 signing key (FIPS 204), from protocol version 16.
+     * Its private key is a 32-byte seed. The wallet derives it from its seed
+     * (Rust's hardened tree) and signs with the stored private key, through
+     * Rust.
+     */
+    ML_DSA_65(5),
+
+    /**
+     * Post-quantum ML-KEM-768 key to encrypt to (FIPS 203), from protocol
+     * version 16. Its data is the 1,184-byte encapsulation key and its
+     * private key the 64-byte seed. It signs nothing and is registered for
+     * ENCRYPTION or DECRYPTION only. The wallet derives it from its seed
+     * (Rust's hardened tree) and stores its private key.
+     */
+    ML_KEM_768(6),
+
+    /**
+     * Post-quantum ML-KEM-1024 key to encrypt to (FIPS 203), from protocol
+     * version 16. Its data is the 1,568-byte encapsulation key and its
+     * private key the 64-byte seed. Same rules as [ML_KEM_768].
+     */
+    ML_KEM_1024(7),
+
+    /**
+     * Post-quantum SLH-DSA-SHA2-128s signing key (FIPS 205, hash-based), from
+     * protocol version 16. Its data is the 32-byte public key and each of its
+     * signatures is 7,856 bytes. The wallet derives it from its seed (Rust's
+     * hardened tree) and signs with the stored private key (its 32-byte
+     * seed), through Rust.
+     */
+    SLH_DSA_SHA2_128S(8),
+
+    /**
+     * The hashed form of [ML_DSA_65], from protocol version 16. Its data is
+     * the 32-byte SHA-256 of the 1,952-byte ML-DSA-65 public key, and a
+     * signature carries the public key in front of the signature, 5,261 bytes.
+     * The wallet derives it from its seed (Rust's hardened tree) and signs
+     * with the stored private key (the seed of the ML-DSA-65 key pair),
+     * through Rust.
+     */
+    ML_DSA_65_HASH256(9),
+
+    /**
+     * ECDSA on NIST P-384 with SHA-384, from protocol version 16, an
+     * AUTHENTICATION key only. Its data is the 49-byte compressed public key,
+     * its private key the 48-byte scalar, and each of its signatures is
+     * 96 bytes (`r || s`). The wallet derives it from its seed (Rust's P-384
+     * tree) and signs with the stored private key, through Rust. The key
+     * that signs an identity's key exchanges is of this type.
+     */
+    ECDSA_P384(10),
+
+    /**
+     * Post-quantum composite of [ML_DSA_65] and [ECDSA_P384] (RFC 10073), from
+     * protocol version 16; a signature is valid only when both halves verify.
+     * Allowed wherever [ML_DSA_65] is: every signing purpose and security
+     * level, MASTER included, never ENCRYPTION or DECRYPTION. Its data is the
+     * 2,001-byte public key (the 1,952-byte ML-DSA-65 key, then the 49-byte
+     * compressed P-384 point), its private key 80 bytes (the 32-byte ML-DSA-65
+     * seed, then the 48-byte P-384 scalar), and each of its signatures is
+     * 3,405 bytes. The wallet derives it from its seed and stores its private
+     * key, but does not sign with this type yet.
+     */
+    ML_DSA_65_ECDSA_P384(11),
+
+    /**
+     * Post-quantum ML-DSA-44 signing key (FIPS 204), the smaller parameter set
+     * beside [ML_DSA_65], from protocol version 16. Allowed wherever
+     * [ML_DSA_65] is. Its data is the 1,312-byte public key, its private key
+     * a 32-byte seed, and each of its signatures is 2,420 bytes. The wallet
+     * derives it from its seed (Rust's hardened tree) and signs with the
+     * stored private key, through Rust.
+     */
+    ML_DSA_44(12),
+
+    /**
+     * Post-quantum composite key to encrypt to, of ML-KEM-768 and a P-384 key
+     * exchange (`id-MLKEM768-ECDH-P384-SHA3-256` of the IETF Composite ML-KEM
+     * specification), from protocol version 16; the secret it shares stays
+     * hidden while either scheme holds. Its data is 1,233 bytes (the
+     * 1,184-byte ML-KEM-768 encapsulation key, then the 49-byte compressed
+     * P-384 point) and its private key 112 bytes (the 64-byte ML-KEM seed,
+     * then the 48-byte P-384 scalar). Same rules as [ML_KEM_768]: it signs
+     * nothing and is registered for ENCRYPTION or DECRYPTION only. The wallet
+     * derives it from its seed (Rust's hardened tree) and stores its private
+     * key.
+     */
+    ML_KEM_768_ECDH_P384(13),
 }
 
 /**
@@ -112,10 +202,15 @@ sealed class ContractBounds {
 /**
  * One public key to add to an identity — Kotlin mirror of Swift's
  * `ManagedPlatformWallet.IdentityPubkey` (built by
- * `AddIdentityKeyView.submit` / `IdentityKeyAddition.prepareKeys`). The
- * private half must already be derived + persisted to the Keystore BEFORE
- * the update is submitted (the signer only signs the update transition with
- * an existing MASTER key).
+ * `AddIdentityKeyView.submit` / `IdentityKeyAddition.prepareKeys`).
+ *
+ * A key of a type that signs, such as [KeyType.ECDSA_SECP256K1], signs the
+ * update too, to prove who holds it. Its private half must already be
+ * persisted to the Keystore BEFORE the update is submitted, also when
+ * `externalKeyIds` names it. A key of a hash type, such as the
+ * [KeyType.ECDSA_HASH160] login key of a browser, or of an encryption type
+ * proves nothing: store its private half only if this wallet is to use the
+ * key later.
  *
  * @property pubkeyBytes the on-chain public payload — the 33-byte compressed
  *   pubkey, or the 20-byte HASH160 for an [KeyType.ECDSA_HASH160] key.
@@ -175,6 +270,18 @@ data class IdentityPubkey(
     }
 }
 
+/** Seam over [TransactionsNative.updateIdentity], so a test can capture the call. */
+internal fun interface UpdateIdentityNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityId: ByteArray,
+        addPubkeysBlob: ByteArray,
+        disablePublicKeyIds: IntArray,
+        signerHandle: Long,
+        externalKeyIds: IntArray,
+    )
+}
+
 /**
  * Identity add/disable-keys bridge — port of the identity-update slice of
  * `ManagedPlatformWallet.swift` (`updateIdentity(addPublicKeys:...)`, driven
@@ -185,6 +292,8 @@ data class IdentityPubkey(
  */
 class IdentityUpdates internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
+    private val updateIdentityNative: UpdateIdentityNativeCall =
+        UpdateIdentityNativeCall(TransactionsNative::updateIdentity),
     /**
      * The owning manager's signer handle, read inside [gate] by the key limits calls: the
      * manager closes that signer only after the gate has drained, so a call holding the gate
@@ -195,7 +304,9 @@ class IdentityUpdates internal constructor(
 
     /**
      * Add a single public key to [identityId], signed via [signerHandle].
-     * Convenience over [update] for the single-key `AddIdentityKeyView` flow.
+     * Convenience over [update] for the single-key `AddIdentityKeyView` flow,
+     * whose key the wallet derived; add any other key with [update], naming it
+     * in `externalKeyIds`.
      */
     suspend fun addKey(
         walletHandle: Long,
@@ -218,6 +329,21 @@ class IdentityUpdates internal constructor(
      * Add [addPublicKeys] and/or disable [disablePublicKeyIds] on
      * [identityId] in a single `IdentityUpdateTransition`, signed via
      * [signerHandle]. At least one of add / disable must be non-empty.
+     *
+     * [externalKeyIds] names the added keys that are not the key the wallet
+     * derives at the identity's index and the key's id: a key generated or
+     * received outside the wallet, or derived at another path, such as an
+     * app's session key. They are stored without derivation coordinates. Any
+     * other added key of type [KeyType.ECDSA_SECP256K1],
+     * [KeyType.ECDSA_HASH160] or [KeyType.EDDSA_25519_HASH160] is stored with
+     * the coordinates of its slot, and a key of another type never is. Rust
+     * cannot tell an external key apart by itself, so name every such key. An
+     * id that names no added key is refused before anything is signed. Port of
+     * the `externalKeyIds` argument of Swift `ManagedPlatformWallet.updateIdentity`.
+     *
+     * An update that completed is returned even when the caller is cancelled while it runs
+     * (`opReturningCompletedResult`), so a landed update is not mistaken for one that never
+     * happened and retried; the caller is still cancelled at its next suspension point.
      */
     suspend fun update(
         walletHandle: Long,
@@ -225,7 +351,8 @@ class IdentityUpdates internal constructor(
         addPublicKeys: List<IdentityPubkey> = emptyList(),
         disablePublicKeyIds: List<Int> = emptyList(),
         signerHandle: Long,
-    ) = gate.op {
+        externalKeyIds: List<Int> = emptyList(),
+    ) = gate.opReturningCompletedResult {
         require(identityId.size == 32) {
             "identityId must be 32 bytes, got ${identityId.size}"
         }
@@ -236,12 +363,13 @@ class IdentityUpdates internal constructor(
             "every disabled key id must be non-negative, got $disablePublicKeyIds"
         }
         mapNativeErrors {
-            TransactionsNative.updateIdentity(
+            updateIdentityNative.call(
                 walletHandle,
                 identityId,
                 IdentityPubkeyCodec.encode(addPublicKeys),
                 disablePublicKeyIds.toIntArray(),
                 signerHandle,
+                externalKeyIds.toIntArray(),
             )
         }
     }

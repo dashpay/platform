@@ -1,7 +1,9 @@
 package org.dashfoundation.dashsdk.wallet
 
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
+import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import java.util.concurrent.atomic.AtomicLong
 
@@ -131,6 +133,28 @@ class CoreTransactionBuilder internal constructor(network: Network) : AutoClosea
      */
     internal fun changeToFirstInput(): CoreTransactionBuilder = apply {
         WalletManagerNative.coreTxBuilderChangeToFirstInput(handle)
+    }
+
+    companion object {
+        /**
+         * The fee rate in duffs/kB a new builder starts at and the wallet's
+         * own transactions (asset locks, DashPay payments) pay. Use it to
+         * estimate the fee for wallet-built Core transactions.
+         */
+        val defaultFeeRateSatPerKb: Long
+            get() {
+                NativeLoader.ensureLoaded()
+                return WalletManagerNative.coreDefaultFeeRateSatPerKb()
+            }
+
+        /**
+         * The fee in duffs of a transaction of [sizeBytes] bytes at
+         * [defaultFeeRateSatPerKb], rounded as the builder rounds it.
+         */
+        fun defaultFee(sizeBytes: Long): Long {
+            NativeLoader.ensureLoaded()
+            return mapNativeErrors { WalletManagerNative.coreDefaultFeeForSize(sizeBytes) }
+        }
     }
 
     /** Set the fee rate in duffs/kB (> 0). */

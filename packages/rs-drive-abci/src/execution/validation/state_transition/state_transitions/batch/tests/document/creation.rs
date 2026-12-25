@@ -32,7 +32,9 @@ mod creation_tests {
     use drive::query::vote_poll_vote_state_query::ContestedDocumentVotePollDriveQueryResultType::DocumentsAndVoteTally;
     use drive::query::vote_poll_vote_state_query::ResolvedContestedDocumentVotePollDriveQuery;
     use drive::util::test_helpers::setup_contract;
+    use crate::test::helpers::masternode_history::{masternode, operator_key_changes, replay_masternode_history};
     use crate::test::helpers::setup::TempPlatform;
+    use dpp::identifier::MasternodeIdentifiers;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::execution::validation::state_transition::state_transitions::tests::{add_contender_to_dpns_name_contest, add_contender_to_dpns_name_contest_paying, create_dpns_identity_name_contest, create_dpns_name_contest_give_key_info, dpns_name_vote_poll, fill_contest_with_bare_contenders, perform_votes_multi, DpnsContenderJoin};
     use drive::drive::votes::paths::VotePollPaths;
@@ -170,11 +172,13 @@ mod creation_tests {
     }
 
     /// Up to protocol version 14 the profile data trigger checks the type byte of
-    /// both DIP-33 payment addresses; from 15 the DashPay v3 rules
-    /// `corePaymentAddressType` and `platformPaymentAddressType` do.
+    /// both DIP-33 payment addresses; at 15 the DashPay v3 rules
+    /// `corePaymentAddressType` and `platformPaymentAddressType` do. From 16 DashPay
+    /// v4 takes a post-quantum Platform address and no new one of these two types
+    /// (`dashpay_v4`).
     #[tokio::test]
     async fn should_enforce_profile_payment_address_type_bytes() {
-        for protocol_version in [14, PlatformVersion::latest().protocol_version] {
+        for protocol_version in [14, 15] {
             enforce_profile_payment_address_type_bytes_at(protocol_version).await;
         }
     }
@@ -719,6 +723,7 @@ mod creation_tests {
         assert_eq!(
             processing_result.execution_results().first().unwrap(),
             &PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::BasicError(BasicError::DocumentFieldMaxSizeExceededError(
                     DocumentFieldMaxSizeExceededError::new(
                         "avatar".to_string(),
@@ -729,10 +734,13 @@ mod creation_tests {
                 actual_fees: FeeResult {
                     storage_fee: 11556000,
                     // the nonce derived id is billed 4 SHA-256 blocks instead of 2
-                    processing_fee: 536140,
+                    // From protocol version 16 an identity signature also pays for hashing
+                    // the transition's signable bytes, 99 blocks here (+495_100).
+                    processing_fee: 1031240,
                     fee_refunds: FeeRefunds::default(),
                     removed_bytes_from_system: 0,
                     lifetime_storage_fees: Default::default(),
+                    archive_fee: 43_544_250,
                 },
                 address_balance_changes: std::collections::BTreeMap::new()
             }
@@ -7353,6 +7361,7 @@ mod creation_tests {
         identity_id: Identifier,
         enabled_key_id: KeyID,
         disabled_key_id: KeyID,
+        prepared_target: Option<(Identifier, KeyID)>,
     }
 
     /// Registers the identity-key fixture contract, disables the test
@@ -7362,11 +7371,27 @@ mod creation_tests {
     where
         F: FnOnce(&mut Document, &IdentityKeyReferenceTargets),
     {
-        let platform_version = PlatformVersion::latest();
+        run_identity_key_reference_creation_at(PlatformVersion::latest(), |_, _| None, mutator)
+            .await
+    }
+
+    async fn run_identity_key_reference_creation_at<P, F>(
+        platform_version: &PlatformVersion,
+        prepare: P,
+        mutator: F,
+    ) -> StateTransitionExecutionResult
+    where
+        P: FnOnce(
+            &mut TempPlatform<MockCoreRPCLike>,
+            &PlatformVersion,
+        ) -> Option<(Identifier, KeyID)>,
+        F: FnOnce(&mut Document, &IdentityKeyReferenceTargets),
+    {
         let mut platform = TestPlatformBuilder::new()
-            .with_latest_protocol_version()
+            .with_initial_protocol_version(platform_version.protocol_version)
             .build_with_mock_rpc()
             .set_genesis_state();
+        let prepared_target = prepare(&mut platform, platform_version);
 
         let mut rng = StdRng::seed_from_u64(433);
 
@@ -7393,6 +7418,7 @@ mod creation_tests {
             identity_id: identity.id(),
             enabled_key_id: key.id(),
             disabled_key_id: 0,
+            prepared_target,
         };
 
         let contract = setup_contract(
@@ -7402,7 +7428,7 @@ mod creation_tests {
             None,
             None::<fn(&mut DataContract)>,
             None,
-            None,
+            Some(platform_version),
         );
 
         let message = contract
@@ -7547,6 +7573,66 @@ mod creation_tests {
                 ..
             }
         );
+    }
+
+    #[tokio::test]
+    async fn should_document_creation_succeed_when_it_references_the_key_of_an_operator_the_masternode_returned_to(
+    ) {
+        let previous = PlatformVersion::get(15).unwrap();
+        let latest = PlatformVersion::latest();
+        for (version, returns, succeeds) in [
+            (previous, false, false),
+            (latest, false, false),
+            (previous, true, false),
+            (latest, true, true),
+        ] {
+            let result = run_identity_key_reference_creation_at(
+                version,
+                |platform, version| {
+                    let mn = masternode(1, 0x61, None);
+                    let operator = Identifier::create_operator_identifier(
+                        &mn.pro_tx_hash.into(),
+                        &mn.state.pub_key_operator,
+                    );
+                    let mut initial = operator_key_changes(&[]);
+                    initial.added_mns.push(mn);
+                    let mut history = vec![initial, operator_key_changes(&[(1, 0x62)])];
+                    if returns {
+                        history.push(operator_key_changes(&[(1, 0x61)]));
+                    }
+                    let heights = 1000..=999 + history.len() as u32;
+                    for diff in history {
+                        platform
+                            .core_rpc
+                            .expect_get_protx_diff_with_masternodes()
+                            .once()
+                            .return_once(move |_, _| Ok(diff));
+                    }
+                    let state = replay_masternode_history(platform, heights, version);
+                    platform.state.store(Arc::new(state));
+                    Some((operator, 0))
+                },
+                |document, targets| {
+                    let (id, key) = targets.prepared_target.unwrap();
+                    document.set("toUserId", id.into());
+                    document.set("toKeyIndex", i64::from(key).into());
+                },
+            )
+            .await;
+            if succeeds {
+                assert_matches!(result, SuccessfulExecution { .. });
+            } else {
+                assert_matches!(
+                    result,
+                    PaidConsensusError {
+                        error: ConsensusError::StateError(
+                            StateError::ReferencedIdentityKeyDisabledError(_)
+                        ),
+                        ..
+                    }
+                );
+            }
+        }
     }
 
     #[tokio::test]

@@ -120,6 +120,11 @@ impl KeyLeafTracker {
             .collect()
     }
 
+    /// Whether any target key is associated with a specific leaf boundary key.
+    pub fn has_keys_for_leaf(&self, leaf: &[u8]) -> bool {
+        self.key_to_leaf.values().any(|l| l.as_slice() == leaf)
+    }
+
     /// Get the leaf boundary key for a specific target key.
     #[allow(dead_code)]
     pub fn get_leaf_for_key(&self, key: &[u8]) -> Option<&LeafBoundaryKey> {
@@ -180,6 +185,8 @@ mod tests {
 
         assert_eq!(tracker.remaining_count(), 3);
         assert_eq!(tracker.keys_for_leaf(&leaf).len(), 3);
+        assert!(tracker.has_keys_for_leaf(&leaf));
+        assert!(!tracker.has_keys_for_leaf(&[99]));
 
         // Finding one key should not remove the leaf from active
         tracker.key_found(&[1]);
@@ -189,6 +196,7 @@ mod tests {
         tracker.key_found(&[2]);
         tracker.key_found(&[3]);
         assert!(tracker.is_empty());
+        assert!(!tracker.has_keys_for_leaf(&leaf));
         assert!(tracker.active_leaves().is_empty());
     }
 

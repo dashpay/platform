@@ -54,7 +54,19 @@ class StorageModel(
     val countFlow: (StorageCountsDao) -> Flow<Long>,
     val headline: (StorageRow) -> String,
     val subtitle: (StorageRow) -> String? = { null },
-)
+) {
+    /**
+     * The columns the detail screen shows. Left out: the Core address
+     * balance, kept for schema compatibility only, and the shared
+     * transaction row's last-writer values, which are no particular wallet's
+     * (each wallet's own are under Transaction Accounting).
+     */
+    fun detailColumns(row: StorageRow): Map<String, Any?> = when (name) {
+        "coreAddresses" -> row.columns - "balance"
+        "transactions" -> row.columns - setOf("netAmount", "direction", "fee")
+        else -> row.columns
+    }
+}
 
 private fun ByteArray.shortHex(bytes: Int = 8): String =
     copyOfRange(0, minOf(bytes, size)).toHex()
@@ -240,7 +252,6 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
             buildString {
                 append("pool ${row.long("poolTypeTag") ?: 0} • #${row.long("addressIndex") ?: 0}")
                 if (row.bool("isUsed")) append(" • used")
-                row.long("balance")?.takeIf { it > 0 }?.let { append(" • $it") }
             }
         },
     ),
@@ -252,7 +263,19 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
             row.blob("txid")?.let { truncateMiddle(it.toHex(), 10, 8) } ?: "(tx)"
         },
         subtitle = { row ->
-            "${row.text("transactionType") ?: "Standard"} · net ${row.long("netAmount") ?: 0}"
+            "${row.text("transactionType") ?: "Standard"} · height ${row.long("blockHeight") ?: 0}"
+        },
+    ),
+    StorageModel(
+        name = "transactionAccounting", displayName = "Transaction Accounting",
+        tableName = "transaction_accounting",
+        orderBy = "lastUpdated DESC",
+        countFlow = { it.countTransactionAccounting() },
+        headline = { row ->
+            row.blob("txid")?.let { truncateMiddle(it.toHex(), 10, 8) } ?: "(tx)"
+        },
+        subtitle = { row ->
+            "wallet ${row.blob("walletId")?.shortHex(4)} · net ${row.long("netAmount") ?: 0}"
         },
     ),
     StorageModel(

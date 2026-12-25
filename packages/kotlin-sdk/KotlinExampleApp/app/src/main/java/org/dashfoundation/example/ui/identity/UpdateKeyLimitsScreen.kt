@@ -66,6 +66,7 @@ import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.credits.rememberManagedWalletFor
 import org.dashfoundation.example.util.KeyLimitsFormatting
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 
 /**
  * The wallet calls the Update Limits screen makes, bound to one wallet handle. Each is one
@@ -472,8 +473,7 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
                 val message = e.message ?: e.toString()
                 val consensus = (e as? DashSdkError)?.consensusError
                 val detail = when {
-                    e is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed ->
-                        "The update may have landed."
+                    paymentMayHaveGoneThrough(e) -> "The update may have landed."
                     consensus != null -> "Platform refused this update."
                     else -> "The wallet could not confirm that this update did not land."
                 }

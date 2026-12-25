@@ -82,7 +82,7 @@ mod tests {
             create_state_transitions_for_identities(
                 vec![&mut identity1, &mut identity2],
                 &(dash_to_duffs!(1)..=dash_to_duffs!(1)),
-                &simple_signer,
+                &mut simple_signer,
                 &mut rng,
                 platform_version,
             )
@@ -240,7 +240,7 @@ mod tests {
             create_state_transitions_for_identities(
                 vec![&mut identity1, &mut identity2],
                 &(dash_to_duffs!(1)..=dash_to_duffs!(1)),
-                &simple_signer,
+                &mut simple_signer,
                 &mut rng,
                 platform_version,
             )
@@ -396,9 +396,11 @@ mod tests {
             create_state_transitions_for_identities(
                 vec![&mut identity1],
                 &(dash_to_duffs!(1)..=dash_to_duffs!(1)),
-                &simple_signer,
+                &mut simple_signer,
                 &mut rng,
-                platform_version,
+                // The chain starts at protocol version 9, so the identity registers keys that
+                // version admits.
+                PlatformVersion::get(9).expect("expected protocol version 9"),
             )
             .await
             .into_iter()
@@ -676,9 +678,11 @@ mod tests {
             create_state_transitions_for_identities(
                 vec![&mut identity1],
                 &(dash_to_duffs!(1)..=dash_to_duffs!(1)),
-                &simple_signer,
+                &mut simple_signer,
                 &mut rng,
-                platform_version,
+                // The chain starts at protocol version 9, so the identity registers keys that
+                // version admits.
+                PlatformVersion::get(9).expect("expected protocol version 9"),
             )
             .await
             .into_iter()
@@ -1192,9 +1196,11 @@ mod tests {
             create_state_transitions_for_identities(
                 vec![&mut identity1],
                 &(dash_to_duffs!(1)..=dash_to_duffs!(1)),
-                &simple_signer,
+                &mut simple_signer,
                 &mut rng,
-                platform_version,
+                // The chain starts at protocol version 9, so the identity registers keys that
+                // version admits.
+                PlatformVersion::get(9).expect("expected protocol version 9"),
             )
             .await
             .into_iter()
@@ -1814,9 +1820,11 @@ mod tests {
             create_state_transitions_for_identities(
                 vec![&mut identity1],
                 &(dash_to_duffs!(1)..=dash_to_duffs!(1)),
-                &simple_signer,
+                &mut simple_signer,
                 &mut rng,
-                platform_version,
+                // The chain starts at protocol version 9, so the identity registers keys that
+                // version admits.
+                PlatformVersion::get(9).expect("expected protocol version 9"),
             )
             .await
             .into_iter()

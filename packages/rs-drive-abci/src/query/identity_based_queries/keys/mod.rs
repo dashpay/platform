@@ -5,10 +5,13 @@ use crate::platform_types::platform_state::PlatformState;
 use crate::query::QueryValidationResult;
 use dapi_grpc::platform::v0::get_identity_keys_request::Version as RequestVersion;
 use dapi_grpc::platform::v0::get_identity_keys_response::Version as ResponseVersion;
-use dapi_grpc::platform::v0::{GetIdentityKeysRequest, GetIdentityKeysResponse};
+use dapi_grpc::platform::v0::key_request_type::Request;
+use dapi_grpc::platform::v0::{GetIdentityKeysRequest, GetIdentityKeysResponse, KeyRequestType};
 use dpp::version::PlatformVersion;
+use drive::error::query::QuerySyntaxError;
 
 mod v0;
+mod v1;
 
 impl<C> Platform<C> {
     /// Querying of an identity's keys
@@ -32,6 +35,7 @@ impl<C> Platform<C> {
 
         let feature_version = match &version {
             RequestVersion::V0(_) => 0,
+            RequestVersion::V1(_) => 1,
         };
         if !feature_version_bounds.check_version(feature_version) {
             return Ok(QueryValidationResult::new_with_error(
@@ -46,10 +50,36 @@ impl<C> Platform<C> {
         }
         match version {
             RequestVersion::V0(request_v0) => {
+                // The query of a V0 search selects no key, and an answer to it reads as an
+                // identity without the key. A client that sent V0 verifies the proof against
+                // that query, so where V1 is served, which searches the key index, a V0 search
+                // is refused.
+                if feature_version_bounds.max_version >= 1
+                    && matches!(
+                        &request_v0.request_type,
+                        Some(KeyRequestType {
+                            request: Some(Request::SearchKey(_))
+                        })
+                    )
+                {
+                    return Ok(QueryValidationResult::new_with_error(QueryError::Query(
+                        QuerySyntaxError::Unsupported(
+                            "a search for keys by purpose and security level needs version 1 of the request"
+                                .to_string(),
+                        ),
+                    )));
+                }
                 let result = self.query_keys_v0(request_v0, platform_state, platform_version)?;
 
                 Ok(result.map(|response_v0| GetIdentityKeysResponse {
                     version: Some(ResponseVersion::V0(response_v0)),
+                }))
+            }
+            RequestVersion::V1(request_v1) => {
+                let result = self.query_keys_v1(request_v1, platform_state, platform_version)?;
+
+                Ok(result.map(|response_v1| GetIdentityKeysResponse {
+                    version: Some(ResponseVersion::V1(response_v1)),
                 }))
             }
         }
@@ -61,8 +91,7 @@ mod tests {
     use super::*;
     use crate::query::tests::setup_platform;
     use dapi_grpc::platform::v0::get_identity_keys_request::GetIdentityKeysRequestV0;
-    use dapi_grpc::platform::v0::key_request_type::Request;
-    use dapi_grpc::platform::v0::{AllKeys, KeyRequestType};
+    use dapi_grpc::platform::v0::AllKeys;
     use dpp::dashcore::Network;
 
     #[test]

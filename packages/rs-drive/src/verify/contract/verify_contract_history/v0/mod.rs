@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use crate::error::drive::DriveError;
 use crate::util::common::decode;
-use crate::verify::bounded_decode::decode_proof_data_contract;
+use crate::verify::contract::ProvedContractBytes;
 use dpp::version::PlatformVersion;
 use grovedb::GroveDb;
 
@@ -45,6 +45,40 @@ impl Drive {
         offset: Option<u16>,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, Option<BTreeMap<u64, DataContract>>), Error> {
+        let (root_hash, history_bytes) = Self::verify_contract_history_bytes_v0(
+            proof,
+            contract_id,
+            start_at_date,
+            limit,
+            offset,
+            platform_version,
+        )?;
+
+        // The computed proof root is authenticated by the caller, after this returns: the
+        // revisions are built before that, each under the bounds of a proof's contract
+        let history = history_bytes
+            .map(|revisions| {
+                revisions
+                    .into_iter()
+                    .map(|(date, bytes)| Ok((date, bytes.into_contract(platform_version)?)))
+                    .collect::<Result<BTreeMap<u64, DataContract>, Error>>()
+            })
+            .transpose()?;
+
+        Ok((root_hash, history))
+    }
+
+    /// The bytes of each revision the proof carries, by the date it is stored under, checked
+    /// against the root the proof computes to and not read.
+    #[inline(always)]
+    pub(super) fn verify_contract_history_bytes_v0(
+        proof: &[u8],
+        contract_id: [u8; 32],
+        start_at_date: u64,
+        limit: Option<u16>,
+        offset: Option<u16>,
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, Option<BTreeMap<u64, ProvedContractBytes>>), Error> {
         let path_query =
             Self::fetch_contract_history_query(contract_id, start_at_date, limit, offset)?;
 
@@ -74,7 +108,7 @@ impl Drive {
             }
         }
 
-        let mut contracts: BTreeMap<u64, DataContract> = BTreeMap::new();
+        let mut contracts: BTreeMap<u64, ProvedContractBytes> = BTreeMap::new();
         for (path, key, maybe_element) in proved_key_values.drain(..) {
             if path != contract_storage_path_vec(&contract_id) {
                 return Err(Error::Proof(ProofError::CorruptedProof(
@@ -92,8 +126,8 @@ impl Drive {
                 .map(|element| {
                     element
                         .into_item_bytes()
+                        .map(ProvedContractBytes::new)
                         .map_err(Error::from)
-                        .and_then(|bytes| decode_proof_data_contract(&bytes, platform_version))
                 })
                 .transpose()?;
 
@@ -127,6 +161,71 @@ mod tests {
         drive
             .apply_contract(contract, block_info, true, None, None, platform_version)
             .expect("should apply contract");
+    }
+
+    /// The verifier that builds nothing gives the root the building verifier gives, and each
+    /// revision's bytes under its date: built, they are the revisions the building verifier
+    /// gives.
+    #[test]
+    fn should_give_the_bytes_of_each_proved_revision_and_the_same_root_without_building_it() {
+        let drive = setup_drive_with_initial_state_structure(None);
+        let platform_version = PlatformVersion::latest();
+
+        let mut contract = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        contract.config_mut().set_keeps_history(true);
+        contract.config_mut().set_readonly(false);
+        let contract_id = contract.id().to_buffer();
+        for (time_ms, height) in [(1000, 100), (2000, 101)] {
+            apply_contract(
+                &drive,
+                &contract,
+                BlockInfo {
+                    time_ms,
+                    height,
+                    core_height: 10,
+                    epoch: Default::default(),
+                },
+            );
+            contract.increment_version();
+        }
+        let proof = drive
+            .prove_contract_history(contract_id, None, 0, Some(10), None, platform_version)
+            .expect("should prove contract history");
+
+        let (root_hash, built) = Drive::verify_contract_history(
+            &proof,
+            contract_id,
+            0,
+            Some(10),
+            None,
+            platform_version,
+        )
+        .expect("should verify contract history");
+        let (bytes_root_hash, bytes) = Drive::verify_contract_history_bytes(
+            &proof,
+            contract_id,
+            0,
+            Some(10),
+            None,
+            platform_version,
+        )
+        .expect("should verify contract history");
+
+        assert_eq!(bytes_root_hash, root_hash);
+        let built = built.expect("expected the revisions");
+        assert_eq!(built.len(), 2);
+        let from_bytes = bytes
+            .expect("expected the bytes of the revisions")
+            .into_iter()
+            .map(|(date, bytes)| {
+                let revision = bytes
+                    .into_contract(platform_version)
+                    .expect("expected the bytes to build the revision");
+                (date, revision)
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(from_bytes, built);
     }
 
     #[test]

@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.dpns
 
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.ffi.DpnsGiveUpNative
 import org.dashfoundation.dashsdk.ffi.DpnsMarketplaceNative
 import org.dashfoundation.dashsdk.wallet.TeardownGate
@@ -249,12 +250,15 @@ class DpnsMarketplace internal constructor(
         require(ownerIdentityId.size == 32) { "ownerIdentityId must be 32 bytes" }
         require(expectedDocumentId.size == 32) { "expectedDocumentId must be 32 bytes" }
         require(signerHandle != 0L) { "signerHandle must not be 0" }
-        DpnsNameGiveUpCodec.decodeGivenUp(mapNativeErrors {
+        val json = mapNativeErrors {
             DpnsGiveUpNative.giveUp(
                 walletHandle, ownerIdentityId, name, expectedDocumentId, method.ffiValue,
                 signerHandle,
             )
-        })
+        }
+        // The give-up already went through: a result Kotlin cannot read
+        // carries Rust's handback class.
+        readingPaidOutput("the given-up name") { DpnsNameGiveUpCodec.decodeGivenUp(json) }
     }
 
     /**
@@ -276,7 +280,10 @@ class DpnsMarketplace internal constructor(
     ): DpnsMarketplaceName = gate.op {
         require(identityId.size == 32) { "identityId must be 32 bytes" }
         require(signerHandle != 0L) { "signerHandle must not be 0" }
-        decodeName(mapNativeErrors(native))
+        val json = mapNativeErrors(native)
+        // The trade already went through: a name state Kotlin cannot read
+        // carries Rust's handback class.
+        readingPaidOutput("the traded name state") { decodeName(json) }
     }
 
     internal companion object {

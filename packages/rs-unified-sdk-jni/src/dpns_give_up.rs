@@ -11,7 +11,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::dpns_marketplace::{hex32, new_jstring, read_cstring, read_id32};
-use crate::support::{guard, take_pwffi_error, throw_sdk_exception};
+use crate::support::{guard, paid_jstring, take_pwffi_error, throw_sdk_exception};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -132,7 +132,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DpnsGiveUpNative_give
         if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        new_jstring(env, given_up_json(&out))
+        paid_jstring(env, &given_up_json(&out))
     })
 }
 

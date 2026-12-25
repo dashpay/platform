@@ -15,32 +15,18 @@ struct SendTransactionView: View {
 
     /// Drives the camera QR scanner sheet launched from the recipient row.
     @State private var showQRScanner = false
+    /// The account the user chose in the "Pay from" picker, if any.
+    @State private var pickedPlatformSenderAccount: UInt32?
 
-    /// Per-input minimum credit amount (`min_input_amount`) the chain
-    /// enforces for address-funds transitions, resolved from the wallet's
-    /// current platform version via
-    /// `ManagedPlatformAddressWallet.minInputAmount()` once on appear —
-    /// mirroring `TransferPlatformAddressView`. The Rust Auto selector's
-    /// `build_auto_select_candidates` drops any funded address below this
-    /// floor, so the per-account aggregation in
-    /// `resolvePlatformSenderAccountIndex()` must sum only balances `>=` it to
-    /// match the input set Rust will actually consume; counting dust could
-    /// rank a dust-heavy account above a sibling whose spendable (≥ floor)
-    /// balance actually covers amount + fee.
-    ///
-    /// `nil` until resolved (or if resolution fails). Unlike the dedicated
-    /// sheet — which also gates its submit button on this being non-nil — the
-    /// generic Send picker only uses it to score per-account coverage, and the
-    /// account picker falls back to a conservative `balance > 0` floor when
-    /// it's unresolved (see `resolvePlatformSenderAccountIndex()`). The
-    /// separate `platformMinOutputAmount` gate on the view model keeps the
-    /// Send button closed for sub-minimum platform amounts regardless.
-    @State private var minInputAmount: UInt64? = nil
+    /// The wallet's post-quantum (P2PQKH) address records as Rust holds
+    /// them, read by `refreshPostQuantumRecords()`. They live in Rust, not
+    /// in SwiftData, so no `@Query` follows them.
+    @State private var postQuantumRecords: [ManagedPlatformAddressWallet.P2pqkhAddressRecord] = []
 
     @Environment(\.modelContext) private var modelContext
 
-    /// BLAST-synced platform-address balances for this wallet —
-    /// same source `WalletDetailView` reads to populate its
+    /// BLAST-synced classical (P2PKH) platform-address balances for this
+    /// wallet — same source `WalletDetailView` reads to populate its
     /// "Platform Balance" row. Without these the send screen used
     /// to fall through to `wallet.identities.balance` only, which
     /// is empty for wallets that hold credits at platform
@@ -54,18 +40,20 @@ struct SendTransactionView: View {
     /// credits".
     @Query private var syncStates: [PersistentPlatformAddressesSyncState]
 
-    init(wallet: PersistentWallet) {
+    /// The network this screen signs on: the wallet's own, or the app's
+    /// when the wallet row has none.
+    private let network: Network
+
+    init(wallet: PersistentWallet, network: Network) {
         self.wallet = wallet
-        _viewModel = StateObject(wrappedValue: SendViewModel(network: wallet.network ?? .testnet))
+        self.network = network
+        _viewModel = StateObject(wrappedValue: SendViewModel(network: network))
         let walletId = wallet.walletId
-        let walletNetworkRaw = (wallet.network ?? .testnet).rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
         _syncStates = Query(
-            filter: #Predicate<PersistentPlatformAddressesSyncState> {
-                $0.networkRaw == walletNetworkRaw
-            }
+            filter: #Predicate<PersistentPlatformAddressesSyncState> { $0.walletId == walletId }
         )
     }
 
@@ -82,15 +70,15 @@ struct SendTransactionView: View {
                 // A swipe-dismissed and reopened sheet would allow a second send.
                 .interactiveDismissDisabled(viewModel.isSending)
                 .onAppear {
-                    // Resolve the version-locked address-funds limits once from
-                    // the wallet's current platform version (read Rust-side), the
-                    // same accessors the dedicated TransferPlatformAddressView
-                    // reads on appear. `minInputAmount` floors per-account
-                    // coverage scoring in `resolvePlatformSenderAccountIndex()`;
-                    // `platformMinOutputAmount` is pushed to the view model so
-                    // `canSend` can reject a sub-`min_output_amount` platform
-                    // transfer up front instead of after submit.
+                    // Resolve the version-locked output floor once from the
+                    // wallet's current platform version (read Rust-side), the
+                    // same accessor the dedicated TransferPlatformAddressView
+                    // reads on appear. `platformMinOutputAmount` is pushed to
+                    // the view model so `canSend` can reject a
+                    // sub-`min_output_amount` platform transfer up front
+                    // instead of after submit.
                     resolvePlatformLimits()
+                    refreshPostQuantumRecords()
                     // Same push pattern for the consensus-pinned shielded fees:
                     // the estimator needs the manager handle (it resolves the
                     // network-tracked platform version), which the view model
@@ -129,13 +117,31 @@ struct SendTransactionView: View {
     /// type-checker solves the modifier chain in two smaller pieces.
     @ViewBuilder
     private func presentedForm(coreBalance: UInt64, sources: [FundSource]) -> some View {
-        sendForm(coreBalance: coreBalance, sources: sources)
+        quotedForm(coreBalance: coreBalance, sources: sources)
             .navigationTitle("Send Dash")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { sendToolbar }
             .disabled(viewModel.isSending)
             .overlay { sendingOverlay }
             .modifier(SendResultAlerts(viewModel: viewModel, onDone: { dismiss() }))
+    }
+
+    /// The form with the hooks that keep Rust's Platform preflights current:
+    /// the funding account pushed into the view model, the transfer
+    /// preflight for each new account, recipient or amount, and the shield
+    /// preflight while that flow is shown.
+    @ViewBuilder
+    private func quotedForm(coreBalance: UInt64, sources: [FundSource]) -> some View {
+        sendForm(coreBalance: coreBalance, sources: sources)
+            .onChange(of: platformSenderAccountIndex, initial: true) { _, accountIndex in
+                viewModel.platformSenderAccountIndex = accountIndex
+            }
+            .task(id: viewModel.platformTransferRequest) {
+                await resolvePlatformTransferFee(debounce: true)
+            }
+            .task(id: platformShieldQuoteKey) {
+                await resolvePlatformShieldFee()
+            }
     }
 
     /// The send form's sections. `coreBalance` and `sources` are the
@@ -331,7 +337,11 @@ struct SendTransactionView: View {
                     .fontWeight(.medium)
             }
 
-            if let fee = viewModel.estimatedFee {
+            if flow == .platformToPlatform {
+                platformTransferFeeRows
+            } else if flow == .platformToShielded {
+                platformShieldFeeRows
+            } else if let fee = viewModel.estimatedFee {
                 HStack {
                     // The identity shield's value is the exact
                     // consensus floor, not an estimate.
@@ -343,7 +353,137 @@ struct SendTransactionView: View {
                         .foregroundColor(.secondary)
                 }
             }
+
+            if flow == .shieldedToCore {
+                // The withdrawal pays the SDK's default Core fee rate (Rust
+                // owns the value); from protocol version 14 that Core fee
+                // comes out of the amount, so the L1 payout is lower.
+                HStack {
+                    Text("Core fee rate:")
+                    Spacer()
+                    Text("\(WithdrawalFees.defaultCoreFeePerByte) duffs/byte")
+                        .foregroundColor(.secondary)
+                }
+                Text("From protocol version 14 the Core fee comes out of the amount.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
+    }
+
+    // MARK: - Platform fee rows
+
+    /// Fee of a Platform → Platform transfer: the reserve Rust's preflight
+    /// reported, and its reason when the transfer cannot go. No figure is
+    /// shown before the preflight answered.
+    @ViewBuilder
+    private var platformTransferFeeRows: some View {
+        if platformSenderAccountOptions.count > 1 {
+            Picker(
+                "Pay from",
+                selection: Binding(
+                    get: { platformSenderAccountIndex ?? 0 },
+                    set: { pickedPlatformSenderAccount = $0 }
+                )
+            ) {
+                ForEach(platformSenderAccountOptions, id: \.accountIndex) { funds in
+                    Text("Account #\(funds.accountIndex) · \(KeyLimitsFormatting.dash(funds.total))")
+                        .tag(funds.accountIndex)
+                }
+            }
+            .accessibilityIdentifier("send.platformTransfer.account")
+        }
+        HStack {
+            Text("Fee:")
+            Spacer()
+            Text(platformTransferFeeText)
+                .foregroundColor(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("send.platformTransfer.fee")
+        if let quote = viewModel.activePlatformTransferQuote, let refusal = quote.refusalText {
+            Text(refusal)
+                .font(.caption)
+                .foregroundColor(.orange)
+                .accessibilityIdentifier("send.platformTransfer.reason")
+            if let maxSendable = quote.maxSendable {
+                Text("The most this account can send to this address: \(KeyLimitsFormatting.dash(maxSendable)).")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("send.platformTransfer.maxSendable")
+            }
+            Button("Check again") {
+                Task { await resolvePlatformTransferFee(debounce: false) }
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("send.platformTransfer.recheck")
+        } else if let problem = viewModel.platformTransferQuoteError {
+            Text("The fee could not be worked out, so Send stays disabled. \(problem)")
+                .font(.caption)
+                .foregroundColor(.orange)
+                .accessibilityIdentifier("send.platformTransfer.feeProblem")
+            Button("Try again") {
+                Task { await resolvePlatformTransferFee(debounce: false) }
+            }
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("send.platformTransfer.feeRetry")
+        }
+    }
+
+    private var platformTransferFeeText: String {
+        if let fee = viewModel.activePlatformTransferQuote?.feeLimit {
+            return "up to \(KeyLimitsFormatting.dash(fee))"
+        }
+        let waiting = viewModel.platformTransferRequest != nil
+            && viewModel.activePlatformTransferQuote == nil
+            && viewModel.platformTransferQuoteError == nil
+        return waiting ? "Calculating…" : "—"
+    }
+
+    /// Fee reserve and maximum of a Platform → Shielded send, as Rust's
+    /// shield preflight reported them for the payment account.
+    @ViewBuilder
+    private var platformShieldFeeRows: some View {
+        if let quote = viewModel.platformShieldQuote, quote.canShield {
+            HStack {
+                Text("Fee reserve:")
+                Spacer()
+                Text("up to \(KeyLimitsFormatting.dash(quote.feeReserveCredits))")
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("send.platformShield.feeReserve")
+            HStack {
+                Text("Maximum:")
+                Spacer()
+                Text(KeyLimitsFormatting.dash(quote.maxShieldableCredits))
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("send.platformShield.max")
+        } else {
+            HStack {
+                Text("Fee reserve:")
+                Spacer()
+                Text("—")
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("send.platformShield.feeReserve")
+        }
+        if let refusal = platformShieldRefusalText {
+            Text(refusal)
+                .font(.caption)
+                .foregroundColor(.orange)
+                .accessibilityIdentifier("send.platformShield.reason")
+        }
+    }
+
+    /// Rust's reason when the account cannot shield, else why the typed
+    /// amount is refused.
+    private var platformShieldRefusalText: String? {
+        guard let quote = viewModel.platformShieldQuote else { return nil }
+        return quote.canShield ? viewModel.platformShieldRefusal : quote.refusal(forAmount: 0)
     }
 
     // MARK: - Toolbar, overlay and sheet
@@ -373,13 +513,12 @@ struct SendTransactionView: View {
 
     @ViewBuilder
     private var qrScannerSheet: some View {
-        // Same network the view model was built with
-        // (`wallet.network ?? .testnet`) so the scanner validates
-        // against the wallet's chain. Assigning `recipientAddress`
-        // triggers the view model's `didSet` address-type
-        // detection; the amount is only adopted when the user
-        // hasn't already typed one.
-        QRScannerView(network: wallet.network ?? .testnet) { payment in
+        // Same network the view model was built with (`network`), so
+        // the scanner validates against the wallet's chain. Assigning
+        // `recipientAddress` triggers the view model's `didSet`
+        // address-type detection; the amount is only adopted when the
+        // user hasn't already typed one.
+        QRScannerView(network: network) { payment in
             viewModel.recipientAddress = payment.address
             if let amount = payment.amount, viewModel.amountString.isEmpty {
                 viewModel.amountString = amount
@@ -419,30 +558,16 @@ struct SendTransactionView: View {
             // be the one that was last created.
             let managed = walletManager.wallet(for: wallet.walletId)
             let platformAddressWallet = try? managed?.platformAddressWallet()
-            // Pick the account that will FUND a platform →
-            // platform transfer. The Rust Auto selector
-            // resolves the source via
-            // `platform_payment_managed_account_at_index`
-            // (key class 0) and selects its inputs WITHIN
-            // that single account — it does not span
-            // accounts. `canSend` only gates on the
-            // aggregate platform balance, so with multiple
-            // key-class-0 Platform Payment accounts we must
-            // choose an account whose OWN balance covers the
-            // requested amount + fee; otherwise we'd enable a
-            // send Rust rejects. The selection is factored
-            // into the pure, unit-tested
-            // `PlatformPaymentAccountSelection` helper.
-            //
-            // Only the platform → platform path needs this
-            // coverage-aware pick; every other flow ignores
-            // `senderAccountIndex`, so the prior
-            // "first key-class-0 positive balance, else 0"
-            // behaviour is preserved for them.
+            // The account that funds a platform → platform transfer is
+            // the one the fee was preflighted for. Rust selects the inputs
+            // within that single account, over both address types. Every
+            // other flow ignores `senderAccountIndex`, so the prior
+            // "first key-class-0 positive balance, else 0" behaviour is
+            // preserved for them.
             let senderAccountIndex: UInt32
             if viewModel.detectedFlow == .platformToPlatform {
-                guard let resolved = resolvePlatformSenderAccountIndex() else {
-                    viewModel.error = "No single Platform Payment account has enough credits for this transfer."
+                guard let resolved = viewModel.platformSenderAccountIndex else {
+                    viewModel.error = "No Platform Payment account has credits for this transfer."
                     return
                 }
                 senderAccountIndex = resolved
@@ -457,7 +582,8 @@ struct SendTransactionView: View {
             // source addresses in the credit-balance model),
             // so there's no change address to pick here.
             let signer = KeychainSigner(
-                modelContainer: modelContext.container
+                modelContainer: modelContext.container,
+                network: network
             )
             await viewModel.executeSend(
                 sdk: sdk,
@@ -474,6 +600,8 @@ struct SendTransactionView: View {
                 tappedIdentityId: tappedIdentityId,
                 tappedAmountText: tappedAmountText
             )
+            // A spend moved credits Rust holds for the P2PQKH addresses.
+            refreshPostQuantumRecords()
             // The wallet saves an identity debit before it
             // broadcasts; open Shielded Activity lists for
             // this wallet re-read the records.
@@ -590,7 +718,7 @@ struct SendTransactionView: View {
             ForEach($viewModel.additionalCoreRecipients) { $recipient in
                 CoreRecipientRow(
                     recipient: $recipient,
-                    network: wallet.network ?? .testnet,
+                    network: network,
                     onRemove: { viewModel.removeCoreRecipient(recipient.id) }
                 )
             }
@@ -697,37 +825,83 @@ struct SendTransactionView: View {
     /// Display only: the Platform send source uses `platformAddressBalance`.
     private var platformBalance: UInt64 {
         let blastBalance = platformAddressBalance
-        let hasSynced = syncStates.first.map { $0.syncHeight > 0 || $0.syncTimestamp > 0 }
-            ?? false
-        if blastBalance > 0 || hasSynced {
+        if blastBalance > 0 || !syncStates.isEmpty {
             return blastBalance
         }
         return wallet.identities.reduce(UInt64(0)) { $0 + UInt64(bitPattern: $1.balance) }
     }
 
-    /// Resolve the chain's per-input (`min_input_amount`) and per-output
-    /// (`min_output_amount`) credit floors once from the wallet's current
-    /// platform version (version-locked, read on the Rust side), mirroring
-    /// `TransferPlatformAddressView.resolveMinInputAmount` /
-    /// `resolveMinOutputAmount`. Both are obtained from the SAME
-    /// `ManagedPlatformAddressWallet` the dedicated sheet uses (looked up by
-    /// this view's `wallet`, not the manager's "active" slot). On any failure
-    /// the corresponding field is left `nil`:
-    ///
-    /// - `minInputAmount == nil` → the account picker falls back to a
-    ///   conservative `balance > 0` floor (see
-    ///   `resolvePlatformSenderAccountIndex()`); it never UNDER-counts.
-    /// - `platformMinOutputAmount == nil` → `canSend`'s `.platformToPlatform`
-    ///   branch stays CLOSED (never *under*-gates), matching how the dedicated
-    ///   sheet treats an unresolved output floor.
+    /// Resolve the chain's per-output (`min_output_amount`) credit floor
+    /// once from the wallet's current platform version (version-locked, read
+    /// on the Rust side), mirroring
+    /// `TransferPlatformAddressView.resolveMinOutputAmount`. On failure
+    /// `platformMinOutputAmount` stays `nil`, which keeps `canSend`'s
+    /// `.platformToPlatform` branch CLOSED (never *under*-gates).
     private func resolvePlatformLimits() {
         guard let managed = walletManager.wallet(for: wallet.walletId) else { return }
         guard let addressWallet = try? managed.platformAddressWallet() else { return }
-        if minInputAmount == nil {
-            minInputAmount = try? addressWallet.minInputAmount()
-        }
         if viewModel.platformMinOutputAmount == nil {
             viewModel.platformMinOutputAmount = try? addressWallet.minOutputAmount()
+        }
+    }
+
+    /// Read the wallet's P2PQKH address records from Rust again. No network
+    /// call and no mnemonic.
+    private func refreshPostQuantumRecords() {
+        let records = OwnPlatformFunds.postQuantumRecords(
+            walletManager: walletManager, walletId: wallet.walletId)
+        if records != postQuantumRecords { postQuantumRecords = records }
+    }
+
+    /// Ask Rust for the fee of the Platform → Platform transfer the form
+    /// describes and push the answer into the view model. Each preflight
+    /// makes one proof query, so typing waits for the amount to settle;
+    /// `.task(id:)` cancels the wait when the request changes.
+    private func resolvePlatformTransferFee(debounce: Bool) async {
+        refreshPostQuantumRecords()
+        guard let request = viewModel.platformTransferRequest else { return }
+        if debounce {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+        }
+        let managed = walletManager.wallet(for: wallet.walletId)
+        guard let addressWallet = try? managed?.platformAddressWallet() else {
+            viewModel.applyPlatformTransferQuoteFailure(
+                "This wallet's Platform addresses are not loaded.", for: request
+            )
+            return
+        }
+        let signer = KeychainSigner(
+            modelContainer: modelContext.container,
+            network: network
+        )
+        await viewModel.resolvePlatformTransferQuote(addressWallet: addressWallet, signer: signer)
+    }
+
+    /// When the shield preflight is read again: the flow is shown, or the
+    /// Platform balance it counts changed.
+    private struct PlatformShieldQuoteKey: Equatable {
+        let isShown: Bool
+        let platformBalance: UInt64
+    }
+
+    private var platformShieldQuoteKey: PlatformShieldQuoteKey {
+        PlatformShieldQuoteKey(
+            isShown: viewModel.detectedFlow == .platformToShielded,
+            platformBalance: platformAddressBalance
+        )
+    }
+
+    /// Read Rust's shield preflight for the Platform → Shielded flow and
+    /// push it into the view model. Cached balances only, no network call.
+    private func resolvePlatformShieldFee() async {
+        guard viewModel.detectedFlow == .platformToShielded else { return }
+        refreshPostQuantumRecords()
+        do {
+            try await viewModel.resolvePlatformShieldQuote(
+                walletManager: walletManager, walletId: wallet.walletId)
+        } catch {
+            viewModel.applyPlatformShieldQuote(nil)
         }
     }
 
@@ -763,122 +937,60 @@ struct SendTransactionView: View {
         }
     }
 
-    /// Choose which key-class-0 Platform Payment account funds a
-    /// platform → platform transfer, returning `nil` when no single
-    /// account can cover the requested amount + fee.
-    ///
-    /// Aggregates each key-class-0 PlatformPayment account's balance from
-    /// the BLAST-synced `addressBalances` rows (scoping by
-    /// `accountType == 14 && keyClass == 0`, matching the dedicated
-    /// transfer/withdraw sheets and the Rust source resolution) — but
-    /// counts only rows whose balance clears the per-input minimum
-    /// (`minInputAmount`) AND EXCLUDES the recipient's own row (an own-wallet
-    /// send to a key-class-0 address), since the Rust Auto selector can't use
-    /// the output address as an input — then delegates the pick to the pure
-    /// `PlatformPaymentAccountSelection` helper. The Rust Auto selector
-    /// spends inputs WITHIN one account only, so a covering account must hold
-    /// the whole amount + fee on its own (minus any recipient-collision row)
-    /// — not merely contribute to the aggregate the Send button gates on.
-    ///
-    /// Dust floor: Rust's `build_auto_select_candidates` drops any funded
-    /// address below `min_input_amount`, so a sub-floor "dust" balance is NOT
-    /// spendable as an input. Summing it here would inflate an account's
-    /// coverage and could rank a dust-heavy account above a sibling whose
-    /// spendable (≥ floor) balance actually covers amount + fee — the picker
-    /// would then choose the dust account and Rust would reject the send
-    /// post-submit. We use the same resolved `minInputAmount`
-    /// (`ManagedPlatformAddressWallet.minInputAmount()`) the dedicated
-    /// `TransferPlatformAddressView` reads. When the floor is unresolved
-    /// (`nil`) we fall back to the conservative `balance > 0` floor — the same
-    /// fallback the dedicated sheet's `sourceInputHashes` uses — so we never
-    /// UNDER-count a real input; the separate `platformMinOutputAmount` gate
-    /// on the view model independently keeps the Send button closed for a
-    /// sub-minimum platform amount.
-    ///
-    /// `viewModel.amountCredits` and `viewModel.estimatedFee` are both
-    /// available on this path (`canSend` requires `amountCredits > 0` for
-    /// the credits flows, and `updateFlow()` populates `estimatedFee`).
-    /// If either is somehow absent we fall back to the largest-balance
-    /// account — strictly better than the prior "first positive" pick —
-    /// rather than blocking the send.
-    private func resolvePlatformSenderAccountIndex() -> UInt32? {
-        // The Rust Auto selector excludes the recipient address from its
-        // input set — DPP forbids an address being both an input and an
-        // output of the same transfer (the invariant
-        // `TransferPlatformAddressView.sourceInputHashes` also enforces).
-        // So when the recipient is an own-wallet address in a key-class-0
-        // Platform Payment account, its balance must NOT count toward that
-        // account's spendable coverage; otherwise the picker could choose an
-        // account whose recipient-excluded balance is below amount + fee and
-        // Rust would reject the send the UI enabled. `platformRecipientHash`
-        // is the already-decoded recipient hash (no address decoding is
-        // re-run here); a non-platform recipient yields `nil`, which excludes
-        // nothing.
-        let recipientHash = viewModel.platformRecipientHash
-
-        // Per-input spendable floor: an address can only be an Auto-selected
-        // input when its balance reaches the chain's `min_input_amount`. With
-        // the floor resolved, require `balance >= minInputAmount`; with it
-        // unresolved (`nil`), fall back to `balance > 0` so we never UNDER-
-        // count a real input (same conservative fallback the dedicated sheet's
-        // `sourceInputHashes` uses). See this function's doc comment.
-        let isSpendableInput: (UInt64) -> Bool = { balance in
-            if let floor = minInputAmount {
-                return balance >= floor
-            }
-            return balance > 0
-        }
-
-        // Aggregate balance per key-class-0 PlatformPayment account,
-        // counting only spendable (≥ floor) rows and excluding any row that IS
-        // the recipient.
-        var totals: [UInt32: UInt64] = [:]
-        for row in addressBalances {
+    /// Credits of each Platform payment account over both address types:
+    /// the key-class-0 PlatformPayment (`accountType == 14`) rows, the only
+    /// classical addresses Rust spends for an account index, and the proven
+    /// balances of the wallet's P2PQKH addresses.
+    private var platformFundsByAccount: [UInt32: PlatformAccountFunds] {
+        let classical: [OwnPlatformFunds.Entry] = addressBalances.compactMap { row in
             guard let account = row.account,
                   account.accountType == 14,
-                  account.keyClass == 0 else { continue }
-            // Drop sub-`min_input_amount` dust: Rust's Auto selector won't
-            // spend it, so summing it would inflate this account's coverage
-            // and could outrank a sibling whose spendable balance actually
-            // covers amount + fee.
-            guard isSpendableInput(row.balance) else { continue }
-            // Skip the recipient row: it's an output, so the Auto selector
-            // won't spend it. Scoped to this same key-class-0 / account-type
-            // set (and this wallet via `addressBalances`' query predicate),
-            // mirroring `sourceInputHashes`.
-            if let recipientHash, row.addressHash == recipientHash { continue }
-            let (sum, overflow) = (totals[row.accountIndex] ?? 0)
-                .addingReportingOverflow(row.balance)
-            // An overflowing per-account sum is treated as "saturated" so
-            // it still ranks as a (more than) covering account rather than
-            // wrapping to a small value.
-            totals[row.accountIndex] = overflow ? UInt64.max : sum
+                  account.keyClass == 0 else { return nil }
+            return (accountIndex: row.accountIndex, credits: row.balance)
         }
+        return OwnPlatformFunds.byAccount(
+            classical: classical,
+            postQuantum: OwnPlatformFunds.postQuantumEntries(postQuantumRecords)
+        )
+    }
 
-        let candidates = totals.map {
-            PlatformPaymentAccountSelection.Candidate(
-                accountIndex: $0.key,
-                balance: $0.value
-            )
+    /// The Platform payment accounts the wallet holds addresses in, by
+    /// index: what the "Pay from" picker lists when there is more than one.
+    private var platformSenderAccountOptions: [PlatformAccountFunds] {
+        platformFundsByAccount.values.sorted { $0.accountIndex < $1.accountIndex }
+    }
+
+    /// The Platform payment account that funds a platform → platform
+    /// transfer: the one the user picked, else a default, `nil` when the
+    /// wallet has no such account.
+    ///
+    /// Rust selects a transfer's inputs WITHIN one account and its
+    /// preflight answers for that account alone, so the account is the
+    /// user's choice. The default is only where the picker starts: an
+    /// account whose shown credits reach the amount, else the largest.
+    /// Whether the chosen account can pay, with the fee, the per-input
+    /// floor and a recipient among its own addresses, is Rust's to say:
+    /// Send stays closed until `preflightTransferWithP2pqkh` says it can.
+    private var platformSenderAccountIndex: UInt32? {
+        if let picked = pickedPlatformSenderAccount, platformFundsByAccount[picked] != nil {
+            return picked
         }
-
-        // Amount + fee for this transfer (credits). `?? 0` only triggers
-        // off-path; with a 0 requirement the largest account trivially
-        // "covers" it, yielding the largest-balance fallback.
-        let amount = viewModel.amountCredits ?? 0
-        let fee = viewModel.estimatedFee ?? SendFlow.platformToPlatform.estimatedFee
-
+        let candidates = platformFundsByAccount.values
+            .map {
+                PlatformPaymentAccountSelection.Candidate(
+                    accountIndex: $0.accountIndex,
+                    balance: $0.total
+                )
+            }
         switch PlatformPaymentAccountSelection.choose(
             from: candidates,
-            amount: amount,
-            fee: fee
+            amount: viewModel.amountCredits ?? 0,
+            fee: 0
         ) {
         case .covering(let accountIndex):
             return accountIndex
-        case .insufficient:
-            // No single account covers amount + fee — don't silently pick
-            // an underfunded account; let the caller surface a clear error.
-            return nil
+        case .insufficient(let largestAccountIndex):
+            return largestAccountIndex
         }
     }
 
@@ -892,9 +1004,16 @@ struct SendTransactionView: View {
     }
 
     /// Platform-address funds only, without `platformBalance`'s fallback to
-    /// identity credits: what the Platform send source can actually spend.
+    /// identity credits: what the Platform send source can actually spend,
+    /// on the classical rows and on the P2PQKH addresses (their proven
+    /// balances). Saturating.
     private var platformAddressBalance: UInt64 {
-        addressBalances.reduce(UInt64(0)) { $0 + $1.balance }
+        let classical = addressBalances.map { $0.balance }
+        let postQuantum = OwnPlatformFunds.postQuantumEntries(postQuantumRecords).map { $0.credits }
+        return (classical + postQuantum).reduce(UInt64(0)) { sum, credits in
+            let (total, overflow) = sum.addingReportingOverflow(credits)
+            return overflow ? .max : total
+        }
     }
 
     private func balance(for source: FundSource, coreBalance: UInt64) -> UInt64 {
@@ -985,7 +1104,8 @@ struct SendTransactionView: View {
 
 // MARK: - Subviews
 
-/// The send screen's four result alerts, in the order `body` used to
+/// The send screen's four result alerts (error, success, submitted, and the
+/// failure presented by Rust's payment class), in the order `body` used to
 /// apply them. `onDone` is the screen's `dismiss`, passed in so the
 /// alerts close the sheet exactly as before.
 private struct SendResultAlerts: ViewModifier {
@@ -1015,11 +1135,19 @@ private struct SendResultAlerts: ViewModifier {
                     Text(msg)
                 }
             }
-            .alert("Not Confirmed Yet", isPresented: .constant(viewModel.unconfirmedMessage != nil)) {
-                Button("Done") { onDone() }
+            .alert(
+                viewModel.paymentFailure?.title ?? "",
+                isPresented: .constant(viewModel.paymentFailure != nil)
+            ) {
+                // A failure that holds its slot closes the form (it may
+                // have left the wallet, or holds a lock); a `.notSent` one
+                // leaves it open for a corrected request.
+                Button("OK") {
+                    if viewModel.acknowledgePaymentFailure() { onDone() }
+                }
             } message: {
-                if let msg = viewModel.unconfirmedMessage {
-                    Text(msg)
+                if let failure = viewModel.paymentFailure {
+                    Text(failure.message)
                 }
             }
     }

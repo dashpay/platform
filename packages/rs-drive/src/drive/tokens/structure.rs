@@ -15,6 +15,7 @@ use crate::drive::tokens::paths::{
 };
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, FlagsKind, KeyEncoding, KeyMatcher, StructureNode};
+use platform_version::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
 
 const SOURCE: &str = "packages/rs-drive/src/drive/tokens/paths.rs";
 const QUEUED_RELEASE_FLAGS: &str =
@@ -373,7 +374,7 @@ fn distributions() -> StructureNode {
     ])
 }
 
-/// The tokens the token marketplace holds in escrow for open listings, from protocol 16.
+/// The tokens the token marketplace holds in escrow for open listings, from protocol 18.
 fn order_escrow() -> StructureNode {
     StructureNode::fixed(
         "order_escrow",
@@ -382,7 +383,7 @@ fn order_escrow() -> StructureNode {
         "TOKEN_ORDER_ESCROW_KEY",
     )
     .kind(ElementKind::BigSumTree)
-    .since(16)
+    .since(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION)
     .source(SOURCE)
     .book("data-model/token-marketplace.md")
     .describe(

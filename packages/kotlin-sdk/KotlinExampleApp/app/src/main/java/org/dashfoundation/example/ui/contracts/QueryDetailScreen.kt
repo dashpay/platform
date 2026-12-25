@@ -40,7 +40,10 @@ import org.dashfoundation.example.navigation.AddressQueries
 import org.dashfoundation.example.navigation.BlockExplorer
 import org.dashfoundation.example.navigation.DecisionProposalsList
 import org.dashfoundation.example.navigation.Diagnostics
+import org.dashfoundation.example.navigation.DpnsTest
+import org.dashfoundation.example.navigation.EmergencySwitchesList
 import org.dashfoundation.example.navigation.GroveDbPathElements
+import org.dashfoundation.example.navigation.LiveEvents
 import org.dashfoundation.example.navigation.MultipleChoiceProposalsList
 import org.dashfoundation.example.navigation.QueryDetail
 import org.dashfoundation.example.navigation.TransitionStatusCheck
@@ -140,6 +143,19 @@ fun QueriesListScreen(navController: NavHostController) {
                     .testTag("votingQueries.decisionProposalsLink"),
             )
             ListItem(
+                headlineContent = { Text("Emergency Switches") },
+                supportingContent = {
+                    Text(
+                        "Where each evonode-voted switch that pauses or turns off a Platform " +
+                            "feature stands (protocol version 16)",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                modifier = Modifier
+                    .clickable { navController.navigate(EmergencySwitchesList) }
+                    .testTag("votingQueries.emergencySwitchesLink"),
+            )
+            ListItem(
                 headlineContent = { Text("Multiple Choice Proposals") },
                 supportingContent = {
                     Text(
@@ -181,6 +197,20 @@ fun QueriesListScreen(navController: NavHostController) {
                     .testTag("systemQueries.checkTransitionStatusLink"),
             )
             ListItem(
+                headlineContent = { Text("Live Events") },
+                supportingContent = {
+                    Text(
+                        "Subscribe to committed state transitions on a contract or on the " +
+                            "active wallet's platform addresses, and resume from the saved " +
+                            "height (protocol version 16)",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                modifier = Modifier
+                    .clickable { navController.navigate(LiveEvents) }
+                    .testTag("systemQueries.liveEventsLink"),
+            )
+            ListItem(
                 headlineContent = { Text("Run All Queries") },
                 supportingContent = {
                     Text(
@@ -191,6 +221,19 @@ fun QueriesListScreen(navController: NavHostController) {
                 modifier = Modifier
                     .clickable { navController.navigate(Diagnostics) }
                     .testTag("queries.row.runAllQueries"),
+            )
+            // ← PlatformQueriesView's Diagnostics category, beside Run All Queries
+            ListItem(
+                headlineContent = { Text("Test DPNS Native Queries") },
+                supportingContent = {
+                    Text(
+                        "Check whether a name is available, as it is typed",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                modifier = Modifier
+                    .clickable { navController.navigate(DpnsTest) }
+                    .testTag("queries.row.testDPNSQueries"),
             )
         }
     }

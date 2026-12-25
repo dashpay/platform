@@ -42,6 +42,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.WalletDrainRules
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
@@ -57,6 +58,7 @@ import org.dashfoundation.example.ui.funding.canFundIdentity
 import org.dashfoundation.example.ui.funding.parseOutPoint
 import org.dashfoundation.example.ui.funding.shortOutPointDisplay
 import org.dashfoundation.example.ui.funding.statusLabel
+import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 import java.util.UUID
@@ -64,7 +66,7 @@ import java.util.UUID
 /**
  * Shield funds from an asset lock — port of `ShieldedFundFromAssetLockView.swift`.
  * Gated on shielded support ([ShieldedGate]). Shows the Halo 2 prover
- * readiness (via [ShieldedProver.isReady], warming it on entry) and the
+ * readiness (via [rememberProverReady], warming it on entry) and the
  * consensus-pinned shield fee
  * ([org.dashfoundation.dashsdk.wallet.PlatformWalletManager.estimateShieldedFee],
  * computed at the manager's network-tracked platform version).
@@ -157,10 +159,7 @@ fun ShieldedFundScreen(
         }
 
         // Prover status + fee estimate (bridged, single-note-with-change = 2 actions).
-        val proverReady by produceState(initialValue = false) {
-            runCatching { ShieldedProver.warmUp() }
-            value = runCatching { ShieldedProver.isReady() }.getOrDefault(false)
-        }
+        val proverReady by rememberProverReady()
         // Re-keyed on the published protocol version: the SDK learns the
         // network's version on a background refresh after the manager
         // exists, so an estimate produced before the ratchet completed was
@@ -459,6 +458,8 @@ fun ShieldedFundScreen(
                                     fundingAccountIndex = quote.fundingAccountIndex,
                                     recipientRaw43 = own,
                                     wallet = m.asWalletDrainWallet(),
+                                    minimumLockDuffs = quote.preview.estimatedLockDuffs,
+                                    minimumRecipientCredits = quote.preview.estimatedRecipientCredits,
                                 )
                             ) {
                                 is WalletDrainCoordinator.StartResult.Started ->
@@ -505,6 +506,9 @@ fun ShieldedFundScreen(
                     // this form and shielding again is always a new
                     // operation ("resume:<outpoint>" stays stable so a
                     // re-tap of the SAME lock still rebinds).
+                    // The lock a resume names, so a slot whose failure holds
+                    // it may restart through it (and only it).
+                    var resuming: AssetLockBuiltOutPoint? = null
                     val (operationId, submitBody) = if (isResume) {
                         val lock = resumeLock ?: return@SubmitButton
                         val parsed = parseOutPoint(lock.outPointHex)
@@ -521,6 +525,7 @@ fun ShieldedFundScreen(
                                 recipientRaw43 = recipientBytes,
                             )
                         }
+                        resuming = PaymentFailure.outPoint(txid, vout)
                         "resume:${lock.outPointHex}" to body
                     } else {
                         val amountDuffs = amount ?: return@SubmitButton
@@ -546,6 +551,7 @@ fun ShieldedFundScreen(
                         recipientRaw43 = recipientBytes,
                         operationId = operationId,
                         body = submitBody,
+                        resuming = resuming,
                     )
                     when (result) {
                         is StartFundingResult.Started -> {

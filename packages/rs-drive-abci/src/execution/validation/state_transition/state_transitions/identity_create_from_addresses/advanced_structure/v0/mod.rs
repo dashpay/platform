@@ -1,7 +1,7 @@
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::identity_create_from_addresses::bump_input_nonces_with_penalty;
-use crate::execution::validation::state_transition::identity_create_from_addresses::public_key_signatures::v0::IdentityCreateFromAddressesStateTransitionSignaturesValidationV0;
+use crate::execution::validation::state_transition::identity_create_from_addresses::public_key_signatures::IdentityCreateFromAddressesStateTransitionSignaturesValidation;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -53,11 +53,14 @@ impl IdentityCreateFromAddressesStateTransitionAdvancedStructureValidationV0
         }
 
         // Now we should validate proof of possession
+        // In place: the version table selects the check that was called here by name, generation 0
+        // for every protocol version that selects this generation, so nothing changes.
         let validation_result = self
-            .validate_identity_create_from_addresses_state_transition_signatures_v0(
+            .validate_identity_create_from_addresses_state_transition_signatures(
                 signable_bytes,
                 execution_context,
-            );
+                platform_version,
+            )?;
 
         if !validation_result.is_valid() {
             let penalty = platform_version

@@ -38,7 +38,7 @@ struct GiveUpNameView: View {
         case sdkPinned(String)
         case failed(String)
         case loaded(DpnsNameGiveUpChoices)
-        /// A give-up was sent and may have been delivered, but was not
+        /// A give-up may have been sent and delivered, but was not
         /// confirmed. No further give-up is offered for this name here.
         case unconfirmed(String)
     }
@@ -143,7 +143,7 @@ struct GiveUpNameView: View {
             }
             .accessibilityIdentifier("giveUpName.sdkPinned")
         case .unconfirmed(let message):
-            Section("Sent, not confirmed yet") {
+            Section("May have been sent, not confirmed yet") {
                 Text(GiveUpNameUI.unconfirmedExplanation)
                 Text(message)
                     .font(.caption)
@@ -281,7 +281,7 @@ struct GiveUpNameView: View {
         }
         submitting = method
         submitError = nil
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
         let label = name
 
@@ -368,7 +368,7 @@ enum GiveUpNameUI {
             + "names up. Update the app to use this feature."
 
     static let unconfirmedExplanation =
-        "The give-up was sent but Platform has not confirmed it, so it may still take "
+        "The give-up may have been sent, and Platform has not confirmed it, so it may still take "
             + "effect. To avoid a second paid or permanent change, nothing more is offered "
             + "here. To update which names you hold, refresh the Name Marketplace later: "
             + "its sync finds names that left. A refresh does not show that the give-up failed."
@@ -394,20 +394,25 @@ enum GiveUpNameUI {
             + "and nobody can undo a tombstone."
     }
 
-    /// Whether `name` is the identity's main-name pick. Compares the
-    /// normalized forms, as the persistence layer does for the pick.
+    /// Whether `name` is the identity's main-name pick, by the SDK's rule
+    /// (`ManagedPlatformWallet.giveUpClearsMainName`, which Rust owns): the
+    /// same DPNS name by normalized label. The SDK refuses only a string
+    /// holding a NUL, which no DPNS name can hold, so a refusal is read as
+    /// "not the main name": no notice is shown and the pick is not cleared.
     static func isMainName(_ name: String, mainDpnsName: String?) -> Bool {
-        guard let mainDpnsName, !mainDpnsName.isEmpty else { return false }
-        return PersistentDPNSName.normalize(mainDpnsName) == PersistentDPNSName.normalize(name)
+        (try? ManagedPlatformWallet.giveUpClearsMainName(
+            mainName: mainDpnsName,
+            givenUpName: name
+        )) ?? false
     }
 
     static func loadFailure(_ error: Error) -> LoadFailure {
         switch error as? PlatformWalletError {
-        case .protocolVersionNotActive(let message)?:
+        case .protocolVersionNotActive(let message, _)?:
             return .notAvailable(message)
-        case .sdkPinnedBelowProtocolVersion(let message)?:
+        case .sdkPinnedBelowProtocolVersion(let message, _)?:
             return .sdkPinned(message)
-        case .transactionBroadcastUnconfirmed(let message)?:
+        case .transactionBroadcastUnconfirmed(let message, _)?:
             return .unconfirmed(message)
         default:
             return .failed(DpnsMarketplaceUI.error(error))
@@ -415,9 +420,10 @@ enum GiveUpNameUI {
     }
 
     static func submitFailure(_ error: Error) -> SubmitFailure {
+        if PaymentFailure.holdsSubmission(after: error) {
+            return .unconfirmed(error.localizedDescription)
+        }
         switch error as? PlatformWalletError {
-        case .transactionBroadcastUnconfirmed(let message)?:
-            return .unconfirmed(message)
         case .protocolVersionNotActive?:
             return .failed("Not available on this network yet. " + notAvailableExplanation)
         case .sdkPinnedBelowProtocolVersion?:

@@ -20,9 +20,15 @@ use crate::ProtocolError;
 use platform_value::{platform_value, Value};
 use platform_version::version::PlatformVersion;
 
+/// Protocol version 15, the last that selects generation 2: the generation these tests
+/// cover, which protocol version 16 no longer selects (it runs generation 3).
+fn protocol_version_15() -> &'static PlatformVersion {
+    PlatformVersion::get(15).expect("expected protocol version 15")
+}
+
 /// The document type `item` of a contract registered with `properties`.
 fn item_contract(properties: Value) -> DataContract {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = protocol_version_15();
     let mut contract =
         get_data_contract_fixture(None, 0, platform_version.protocol_version).data_contract_owned();
     contract
@@ -48,11 +54,11 @@ fn read_anew(contract: &DataContract) -> DataContract {
         PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
         PlatformSerializableWithPlatformVersion,
     };
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let bytes = contract
-        .serialize_to_bytes_with_platform_version(latest)
+        .serialize_to_bytes_with_platform_version(version_15)
         .expect("expected the contract to serialize");
-    DataContract::versioned_deserialize_trusted(&bytes, false, latest)
+    DataContract::versioned_deserialize_trusted(&bytes, false, version_15)
         .expect("expected the contract to read back")
 }
 
@@ -65,7 +71,8 @@ fn native_validator_state(contract: &DataContract) -> Option<bool> {
         .document_type_for_name("item")
         .expect("expected the document type")
         .json_schema_validator_ref()
-        .native(0)
+        // Refusing a `type` that names an integer type, as protocol version 15 builds
+        .native(0, false)
         .and_then(|slot| slot.get())
         .map(Result::is_ok)
 }
@@ -121,7 +128,7 @@ fn should_validate_documents_at_protocol_version_15_as_at_14() {
         },
         "when": { "type": "string", "format": "date", "maxLength": 10, "position": 5 },
     }));
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let protocol_version_14 = PlatformVersion::get(14).expect("expected protocol version 14");
     for properties in [
         platform_value!({ "name": "abc", "count": 3, "kind": "a" }),
@@ -144,7 +151,7 @@ fn should_validate_documents_at_protocol_version_15_as_at_14() {
         let existing = document_errors(&contract, properties.clone(), protocol_version_14);
         // Protocol version 14 never builds the native validator
         assert_eq!(native_validator_state(&contract), None, "{properties:?}");
-        let native = document_errors(&contract, properties.clone(), latest);
+        let native = document_errors(&contract, properties.clone(), version_15);
         assert_eq!(
             native_validator_state(&contract),
             Some(true),
@@ -162,7 +169,7 @@ fn should_validate_documents_at_protocol_version_15_as_at_14() {
 
 #[test]
 fn should_refuse_the_documents_of_a_type_without_a_validation_schema() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = protocol_version_15();
     let mut contract = item_contract(platform_value!({
         "name": { "type": "string", "position": 0 },
     }));
@@ -226,7 +233,7 @@ fn should_refuse_the_documents_of_a_type_without_a_validation_schema() {
 
 #[test]
 fn should_refuse_the_documents_of_a_type_whose_references_cycle() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = protocol_version_15();
     let mut contract = item_contract(platform_value!({
         "name": { "type": "string", "position": 0 },
     }));
@@ -281,7 +288,7 @@ fn should_refuse_the_documents_of_a_type_whose_references_cycle() {
 /// are accepted.
 #[test]
 fn should_hold_zero_and_negative_zero_as_one_unique_item_in_a_long_list() {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = protocol_version_15();
     let contract = item_contract(platform_value!({
         "scores": {
             "type": "array",
@@ -326,7 +333,7 @@ fn should_hold_zero_and_negative_zero_as_one_unique_item_in_a_long_list() {
 fn should_check_the_documents_of_a_type_read_back_from_its_stored_form_against_its_stored_schema() {
     use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
 
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let contract = item_contract(platform_value!({
         "name": { "type": "string", "maxLength": 4, "pattern": "^[a-z]+$", "position": 0 },
         "count": { "type": "integer", "minimum": 0, "maximum": 10, "position": 1 },
@@ -339,9 +346,9 @@ fn should_check_the_documents_of_a_type_read_back_from_its_stored_form_against_i
         },
     }));
     let bytes = contract
-        .serialize_to_storage_bytes(latest)
+        .serialize_to_storage_bytes(version_15)
         .expect("expected the contract to compile");
-    let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, latest)
+    let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, version_15)
         .expect("expected the contract to read back");
 
     let document_type = read_back
@@ -359,7 +366,7 @@ fn should_check_the_documents_of_a_type_read_back_from_its_stored_form_against_i
             .decode()
             .expect("expected the stored schema to decode"),
         contract
-            .document_type_validation_schema("item", latest)
+            .document_type_validation_schema("item", version_15)
             .expect("expected the validation schema")
     );
     // Read back, the schema stays encoded until a document is checked
@@ -374,8 +381,8 @@ fn should_check_the_documents_of_a_type_read_back_from_its_stored_form_against_i
         platform_value!({ "other": 1 }),
     ] {
         assert_eq!(
-            document_errors(&read_back, properties.clone(), latest),
-            document_errors(&contract, properties.clone(), latest),
+            document_errors(&read_back, properties.clone(), version_15),
+            document_errors(&contract, properties.clone(), version_15),
             "{properties:?}"
         );
     }
@@ -389,11 +396,11 @@ fn should_check_the_documents_of_a_type_read_back_from_its_stored_form_against_i
 fn should_keep_refusing_the_documents_of_a_type_stored_without_a_validation_schema() {
     use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
 
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let contract = item_contract(platform_value!({
         "name": { "type": "string", "maxLength": 4, "position": 0 },
     }));
-    let mut storing_without_builder = latest.clone();
+    let mut storing_without_builder = version_15.clone();
     storing_without_builder
         .dpp
         .contract_versions
@@ -403,14 +410,14 @@ fn should_keep_refusing_the_documents_of_a_type_stored_without_a_validation_sche
     let bytes = contract
         .serialize_to_storage_bytes(&storing_without_builder)
         .expect("expected the contract to compile");
-    let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, latest)
+    let read_back = DataContract::versioned_deserialize_trusted(&bytes, false, version_15)
         .expect("expected the contract to read back");
 
     let document = platform_value!({ "name": "abc" });
-    let errors = document_errors(&contract, document.clone(), latest);
+    let errors = document_errors(&contract, document.clone(), version_15);
     assert!(errors.is_empty(), "{errors:?}");
     let refused = |contract: &DataContract| {
-        let errors = document_errors(contract, document.clone(), latest);
+        let errors = document_errors(contract, document.clone(), version_15);
         assert!(
             matches!(
                 errors.as_slice(),
@@ -421,16 +428,16 @@ fn should_keep_refusing_the_documents_of_a_type_stored_without_a_validation_sche
             "{errors:?}"
         );
         assert!(contract
-            .document_type_validation_schema("item", latest)
+            .document_type_validation_schema("item", version_15)
             .is_err());
     };
     refused(&read_back);
 
     let stored_again = read_back
-        .serialize_to_storage_bytes(latest)
+        .serialize_to_storage_bytes(version_15)
         .expect("expected the contract to compile again");
     refused(
-        &DataContract::versioned_deserialize_trusted(&stored_again, false, latest)
+        &DataContract::versioned_deserialize_trusted(&stored_again, false, version_15)
             .expect("expected the contract to read back again"),
     );
 }
@@ -438,7 +445,7 @@ fn should_keep_refusing_the_documents_of_a_type_stored_without_a_validation_sche
 /// An `order` contract whose `decimals` are generated from the token `tokenId` names
 /// (`sys.tokens.decimals`, protocol version 15), both required.
 fn order_contract() -> DataContract {
-    let platform_version = PlatformVersion::latest();
+    let platform_version = protocol_version_15();
     let mut contract =
         get_data_contract_fixture(None, 0, platform_version.protocol_version).data_contract_owned();
     contract
@@ -482,11 +489,11 @@ fn order_contract() -> DataContract {
 fn should_pass_a_client_document_leaving_out_required_state_generated_decimals() {
     use crate::document::{Document, DocumentV0};
     let contract = order_contract();
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let token = Value::Identifier([5; 32]);
     let errors = |properties: Value, system: &DocumentSystemValues| {
         contract
-            .validate_document_properties("order", properties, system, latest)
+            .validate_document_properties("order", properties, system, version_15)
             .expect("expected document validation to run")
             .errors
     };
@@ -527,7 +534,7 @@ fn should_pass_a_client_document_leaving_out_required_state_generated_decimals()
         ..Default::default()
     });
     let whole = contract
-        .validate_document("order", &document, latest)
+        .validate_document("order", &document, version_15)
         .expect("expected document validation to run");
     assert!(whole.is_valid(), "{:?}", whole.errors);
 
@@ -555,45 +562,45 @@ fn format_regex_errors(value: &str, platform_version: &PlatformVersion) -> Vec<C
 
 #[test]
 fn should_accept_a_format_regex_value_that_parses_but_does_not_compile_at_protocol_version_15() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let protocol_version_14 = PlatformVersion::get(14).expect("expected protocol version 14");
     // A value that parses as a regular expression but that the engine does not compile.
     let value = r"\pN{3000}";
     // Protocol version 15 checks the syntax only, so it accepts the value.
-    assert!(format_regex_errors(value, latest).is_empty());
+    assert!(format_regex_errors(value, version_15).is_empty());
     // Protocol version 14 compiles the value, so it refuses it.
     assert!(!format_regex_errors(value, protocol_version_14).is_empty());
 }
 
 #[test]
 fn should_accept_a_format_regex_value_with_an_unknown_unicode_property_at_protocol_version_15() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let protocol_version_14 = PlatformVersion::get(14).expect("expected protocol version 14");
     // A value that parses as a regular expression but names a Unicode property the engine
     // holds no character class for.
     let value = r"\p{Foobar}";
     // Protocol version 15 reads the syntax alone, so it accepts the value.
-    assert!(format_regex_errors(value, latest).is_empty());
+    assert!(format_regex_errors(value, version_15).is_empty());
     // Protocol version 14 translates the parsed value, so it refuses the unknown property.
     assert!(!format_regex_errors(value, protocol_version_14).is_empty());
 }
 
 #[test]
 fn should_refuse_a_format_regex_value_with_a_syntax_error_at_both_protocol_versions() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let protocol_version_14 = PlatformVersion::get(14).expect("expected protocol version 14");
     // An unbalanced group is not valid regular expression syntax.
     let value = "(";
-    assert!(!format_regex_errors(value, latest).is_empty());
+    assert!(!format_regex_errors(value, version_15).is_empty());
     assert!(!format_regex_errors(value, protocol_version_14).is_empty());
 }
 
 #[test]
 fn should_accept_an_ordinary_format_regex_value_at_both_protocol_versions() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let protocol_version_14 = PlatformVersion::get(14).expect("expected protocol version 14");
     let value = "^[a-z]+$";
-    assert!(format_regex_errors(value, latest).is_empty());
+    assert!(format_regex_errors(value, version_15).is_empty());
     assert!(format_regex_errors(value, protocol_version_14).is_empty());
 }
 
@@ -616,13 +623,13 @@ fn format_uri_errors(value: &str, platform_version: &PlatformVersion) -> Vec<Con
 /// changed consensus.
 #[test]
 fn should_refuse_a_format_uri_value_whose_host_holds_a_code_point_unassigned_in_unicode_17() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let protocol_version_14 = PlatformVersion::get(14).expect("expected protocol version 14");
     let value = "https://a\u{0558}b.com/";
-    assert!(!format_uri_errors(value, latest).is_empty());
+    assert!(!format_uri_errors(value, version_15).is_empty());
     assert!(!format_uri_errors(value, protocol_version_14).is_empty());
     // An ASCII host is a URI at both protocol versions.
-    assert!(format_uri_errors("https://ab.com/", latest).is_empty());
+    assert!(format_uri_errors("https://ab.com/", version_15).is_empty());
     assert!(format_uri_errors("https://ab.com/", protocol_version_14).is_empty());
 }
 
@@ -637,7 +644,8 @@ fn attempted_patterns(contract: &DataContract) -> Option<usize> {
         .document_type_for_name("item")
         .expect("expected the document type")
         .json_schema_validator_ref()
-        .native(0)
+        // Refusing a `type` that names an integer type, as protocol version 15 builds
+        .native(0, false)
         .and_then(|slot| slot.get())
         .and_then(|built| built.as_ref().ok())
         .map(DocumentSchemaValidator::attempted_patterns)
@@ -648,11 +656,11 @@ fn attempted_patterns(contract: &DataContract) -> Option<usize> {
 fn stored_and_read_back(contract: &DataContract) -> DataContract {
     use crate::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted;
 
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let bytes = contract
-        .serialize_to_storage_bytes(latest)
+        .serialize_to_storage_bytes(version_15)
         .expect("expected the contract to compile");
-    DataContract::versioned_deserialize_trusted(&bytes, false, latest)
+    DataContract::versioned_deserialize_trusted(&bytes, false, version_15)
         .expect("expected the contract to read back")
 }
 
@@ -662,9 +670,9 @@ fn stored_and_read_back(contract: &DataContract) -> DataContract {
 /// not compile leaves the type stored with its validation schema.
 #[test]
 fn should_measure_the_compiled_size_without_compiling_a_pattern() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let mut contract =
-        get_data_contract_fixture(None, 0, latest.protocol_version).data_contract_owned();
+        get_data_contract_fixture(None, 0, version_15.protocol_version).data_contract_owned();
     // Parsed without full validation, as a contract is before a block registers it
     contract
         .set_document_schema(
@@ -683,20 +691,20 @@ fn should_measure_the_compiled_size_without_compiling_a_pattern() {
             }),
             false,
             &mut Vec::new(),
-            latest,
+            version_15,
         )
         .expect("expected the document type to parse");
 
     let mut operations = Vec::new();
     assert!(contract
-        .validate_compiled_size(&mut operations, latest)
+        .validate_compiled_size(&mut operations, version_15)
         .expect("expected the compiled size to be measured")
         .is_valid());
     assert_eq!(attempted_patterns(&contract), Some(0));
 
     let read_back = stored_and_read_back(&contract);
     assert!(read_back
-        .document_type_validation_schema("item", latest)
+        .document_type_validation_schema("item", version_15)
         .is_ok());
 }
 
@@ -707,7 +715,7 @@ fn should_measure_the_compiled_size_without_compiling_a_pattern() {
 /// escapes rewritten: `\d` is an ASCII digit and `\cA` the control character U+0001.
 #[test]
 fn should_check_documents_alike_however_the_native_validator_was_built() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let registered = item_contract(platform_value!({
         "digit": { "type": "string", "maxLength": 1, "pattern": "^\\d$", "position": 0 },
         "control": { "type": "string", "maxLength": 1, "pattern": "^\\cA$", "position": 1 },
@@ -724,7 +732,9 @@ fn should_check_documents_alike_however_the_native_validator_was_built() {
     let parsed = read_anew(&registered);
 
     for contract in [&read_back, &parsed] {
-        assert!(document_errors(contract, platform_value!({ "digit": "3" }), latest).is_empty());
+        assert!(
+            document_errors(contract, platform_value!({ "digit": "3" }), version_15).is_empty()
+        );
         assert_eq!(attempted_patterns(contract), Some(1));
     }
 
@@ -737,15 +747,15 @@ fn should_check_documents_alike_however_the_native_validator_was_built() {
         (platform_value!({ "codes": ["dog"] }), false),
         (platform_value!({}), true),
     ] {
-        let expected = document_errors(&registered, properties.clone(), latest);
+        let expected = document_errors(&registered, properties.clone(), version_15);
         assert_eq!(expected.is_empty(), accepted, "{properties:?}");
         assert_eq!(
-            document_errors(&read_back, properties.clone(), latest),
+            document_errors(&read_back, properties.clone(), version_15),
             expected,
             "{properties:?}"
         );
         assert_eq!(
-            document_errors(&parsed, properties.clone(), latest),
+            document_errors(&parsed, properties.clone(), version_15),
             expected,
             "{properties:?}"
         );
@@ -850,7 +860,7 @@ fn violated_keyword(
 fn should_refuse_at_registration_a_pattern_that_does_not_compile() {
     let error = item_contract_registered_at(
         pattern_in_a_const(PATTERN_BEYOND_THE_SIZE_LIMIT),
-        PlatformVersion::latest(),
+        protocol_version_15(),
     )
     .expect_err("expected registration to refuse the pattern");
     let message = error.to_string();
@@ -869,7 +879,7 @@ fn should_refuse_at_registration_a_pattern_that_does_not_compile() {
 /// the compiled form a node stores.
 #[test]
 fn should_refuse_only_where_a_document_reaches_a_pattern_no_registration_compiled() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let protocol_version_14 = PlatformVersion::get(14).expect("expected protocol version 14");
     for (properties, documents) in [
         (
@@ -890,10 +900,10 @@ fn should_refuse_only_where_a_document_reaches_a_pattern_no_registration_compile
         let registered = item_contract_registered_at(properties, protocol_version_14)
             .expect("expected protocol version 14 to register the type");
         let at_14 = read_at(&registered, protocol_version_14, protocol_version_14);
-        let at_15 = read_at(&registered, protocol_version_14, latest);
+        let at_15 = read_at(&registered, protocol_version_14, version_15);
         let stored = stored_and_read_back(&at_15);
         assert!(stored
-            .document_type_validation_schema("item", latest)
+            .document_type_validation_schema("item", version_15)
             .is_ok());
         for (document, keyword) in documents {
             let keyword = keyword.map(str::to_string);
@@ -903,12 +913,12 @@ fn should_refuse_only_where_a_document_reaches_a_pattern_no_registration_compile
                 "{document:?} at protocol version 14"
             );
             assert_eq!(
-                violated_keyword(&at_15, document.clone(), latest),
+                violated_keyword(&at_15, document.clone(), version_15),
                 keyword,
                 "{document:?}"
             );
             assert_eq!(
-                violated_keyword(&stored, document.clone(), latest),
+                violated_keyword(&stored, document.clone(), version_15),
                 keyword,
                 "{document:?} read back from the compiled form"
             );
@@ -924,7 +934,7 @@ fn should_refuse_only_where_a_document_reaches_a_pattern_no_registration_compile
 /// whose schema holds nothing but such a pattern, where protocol version 14 found no match.
 #[test]
 fn should_match_a_contains_element_no_pattern_applies_to_where_protocol_version_14_did_not() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let protocol_version_14 = PlatformVersion::get(14).expect("expected protocol version 14");
     let registered = item_contract_registered_at(
         platform_value!({
@@ -946,7 +956,7 @@ fn should_match_a_contains_element_no_pattern_applies_to_where_protocol_version_
     )
     .expect("expected protocol version 14 to register the type");
     let at_14 = read_at(&registered, protocol_version_14, protocol_version_14);
-    let at_15 = read_at(&registered, protocol_version_14, latest);
+    let at_15 = read_at(&registered, protocol_version_14, version_15);
     let stored = stored_and_read_back(&at_15);
 
     let document = platform_value!({ "numbers": [1] });
@@ -954,8 +964,8 @@ fn should_match_a_contains_element_no_pattern_applies_to_where_protocol_version_
         violated_keyword(&at_14, document.clone(), protocol_version_14).as_deref(),
         Some("contains")
     );
-    assert_eq!(violated_keyword(&at_15, document.clone(), latest), None);
-    assert_eq!(violated_keyword(&stored, document, latest), None);
+    assert_eq!(violated_keyword(&at_15, document.clone(), version_15), None);
+    assert_eq!(violated_keyword(&stored, document, version_15), None);
     assert_eq!(attempted_patterns(&at_15), Some(0));
 }
 
@@ -965,15 +975,15 @@ fn should_match_a_contains_element_no_pattern_applies_to_where_protocol_version_
 /// reached the pattern.
 #[test]
 fn should_refuse_every_document_of_a_type_holding_a_pattern_that_does_not_parse() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let protocol_version_14 = PlatformVersion::get(14).expect("expected protocol version 14");
     let registered = item_contract_registered_at(pattern_in_a_const("(?=a)"), protocol_version_14)
         .expect("expected protocol version 14 to register the type");
     let at_14 = read_at(&registered, protocol_version_14, protocol_version_14);
     assert!(document_errors(&at_14, platform_value!({}), protocol_version_14).is_empty());
 
-    let at_15 = read_at(&registered, protocol_version_14, latest);
-    let errors = document_errors(&at_15, platform_value!({}), latest);
+    let at_15 = read_at(&registered, protocol_version_14, version_15);
+    let errors = document_errors(&at_15, platform_value!({}), version_15);
     assert!(
         matches!(
             errors.as_slice(),
@@ -1016,9 +1026,9 @@ fn should_report_one_small_enum_violation_for_a_document_breaking_a_long_enum_ma
     use crate::serialization::{
         PlatformDeserializableUntrusted, PlatformSerializableWithPlatformVersion,
     };
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let (contract, document) = enum_list_contract_and_document(300, 300);
-    let errors = document_errors(&contract, document, latest);
+    let errors = document_errors(&contract, document, version_15);
     // The first violation only, the one consensus reports
     assert_eq!(errors.len(), 1);
     let error = json_schema_error(&errors[0]);
@@ -1032,14 +1042,14 @@ fn should_report_one_small_enum_violation_for_a_document_breaking_a_long_enum_ma
         .len();
     assert_eq!(
         Some(listed),
-        latest
+        version_15
             .system_limits
             .max_enum_violation_listed_values
             .map(usize::from)
     );
     // A client can read the error back
     let bytes = errors[0]
-        .serialize_to_bytes_with_platform_version(latest)
+        .serialize_to_bytes_with_platform_version(version_15)
         .expect("expected the error to serialize");
     assert_eq!(
         ConsensusError::deserialize_from_bytes_untrusted(&bytes).expect("expected it to read back"),
@@ -1052,7 +1062,7 @@ fn should_report_an_enum_violation_a_client_can_read_whatever_the_allowed_values
     use crate::serialization::{
         PlatformDeserializableUntrusted, PlatformSerializableWithPlatformVersion,
     };
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let long = "x".repeat(1500);
     // Strings whose JSON fills the listing's bytes, the most a listing holds
     let filling: Vec<Value> = (0..16)
@@ -1071,12 +1081,12 @@ fn should_report_an_enum_violation_a_client_can_read_whatever_the_allowed_values
         let errors = document_errors(
             &contract,
             platform_value!({ "label": "not an allowed value" }),
-            latest,
+            version_15,
         );
         assert_eq!(errors.len(), 1);
         assert_eq!(json_schema_error(&errors[0]).keyword(), "enum");
         let bytes = errors[0]
-            .serialize_to_bytes_with_platform_version(latest)
+            .serialize_to_bytes_with_platform_version(version_15)
             .expect("expected the error to serialize");
         assert_eq!(
             ConsensusError::deserialize_from_bytes_untrusted(&bytes)
@@ -1103,9 +1113,9 @@ fn should_report_an_enum_violation_at_protocol_version_14_as_before() {
         Some(300)
     );
     // with the code protocol version 15 reports
-    let latest = document_errors(&contract, document, PlatformVersion::latest());
+    let version_15 = document_errors(&contract, document, protocol_version_15());
     assert_eq!(
-        latest.first().map(ErrorWithCode::code),
+        version_15.first().map(ErrorWithCode::code),
         errors.first().map(ErrorWithCode::code)
     );
 }
@@ -1161,7 +1171,7 @@ fn serializes(contract: &DataContract, properties: &Value) -> bool {
         .document_type_for_name("item")
         .expect("expected the document type");
     document
-        .serialize(document_type, contract, PlatformVersion::latest())
+        .serialize(document_type, contract, protocol_version_15())
         .is_ok()
 }
 
@@ -1184,7 +1194,7 @@ fn bytes_of(member: fn(u8) -> Value, count: usize) -> Value {
 #[test]
 fn should_refuse_a_byte_array_holding_integers_that_are_not_bytes_at_protocol_version_15() {
     let contract = byte_array_contract();
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let identifier = Value::Identifier([7; 32]);
     let cases = [
         (
@@ -1215,7 +1225,7 @@ fn should_refuse_a_byte_array_holding_integers_that_are_not_bytes_at_protocol_ve
         ),
     ];
     for (properties, path) in cases {
-        let errors = document_errors(&contract, properties.clone(), latest);
+        let errors = document_errors(&contract, properties.clone(), version_15);
         assert_eq!(
             byte_array_refusal(&errors),
             Ok(path.to_string()),
@@ -1229,7 +1239,7 @@ fn should_refuse_a_byte_array_holding_integers_that_are_not_bytes_at_protocol_ve
 #[test]
 fn should_accept_byte_arrays_written_as_bytes_at_protocol_version_15() {
     let contract = byte_array_contract();
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let cases = [
         platform_value!({ "data": [Value::U8(0), Value::U8(255)] }),
         platform_value!({ "data": Value::Bytes(vec![0, 1, 255]) }),
@@ -1243,7 +1253,7 @@ fn should_accept_byte_arrays_written_as_bytes_at_protocol_version_15() {
         platform_value!({ "members": [Value::Identifier([1; 32]), bytes_of(Value::U8, 32)] }),
     ];
     for properties in cases {
-        let errors = document_errors(&contract, properties.clone(), latest);
+        let errors = document_errors(&contract, properties.clone(), version_15);
         assert!(errors.is_empty(), "{properties:?}: {errors:?}");
         assert!(serializes(&contract, &properties), "{properties:?}");
     }
@@ -1265,7 +1275,7 @@ fn should_refuse_members_out_of_byte_range_by_the_schema_check_at_both_protocol_
     ];
     for (member, keyword) in cases {
         let properties = platform_value!({ "data": [Value::U8(1), member] });
-        for platform_version in [PlatformVersion::latest(), protocol_version_14] {
+        for platform_version in [protocol_version_15(), protocol_version_14] {
             let errors = document_errors(&contract, properties.clone(), platform_version);
             assert!(
                 matches!(
@@ -1287,9 +1297,9 @@ fn should_refuse_members_out_of_byte_range_by_the_schema_check_at_both_protocol_
 /// reads its value and the byte reading leaves it to the schema check.
 #[test]
 fn should_not_read_the_bytes_of_a_transient_byte_array() {
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     let mut contract =
-        get_data_contract_fixture(None, 0, latest.protocol_version).data_contract_owned();
+        get_data_contract_fixture(None, 0, version_15.protocol_version).data_contract_owned();
     contract
         .set_document_schema(
             "item",
@@ -1304,14 +1314,14 @@ fn should_not_read_the_bytes_of_a_transient_byte_array() {
             }),
             true,
             &mut Vec::new(),
-            latest,
+            version_15,
         )
         .expect("expected the document type to register");
 
     let errors = document_errors(
         &contract,
         platform_value!({ "data": [Value::U8(1)], "pad": [Value::U64(1), Value::U64(2)] }),
-        latest,
+        version_15,
     );
     assert!(errors.is_empty(), "{errors:?}");
 
@@ -1319,7 +1329,7 @@ fn should_not_read_the_bytes_of_a_transient_byte_array() {
     let errors = document_errors(
         &contract,
         platform_value!({ "pad": [Value::U64(300)] }),
-        latest,
+        version_15,
     );
     assert!(
         matches!(
@@ -1332,7 +1342,7 @@ fn should_not_read_the_bytes_of_a_transient_byte_array() {
     let errors = document_errors(
         &contract,
         platform_value!({ "data": [Value::U64(1)], "pad": [Value::U64(1)] }),
-        latest,
+        version_15,
     );
     assert_eq!(byte_array_refusal(&errors), Ok("/data/0".to_string()));
 }
@@ -1383,7 +1393,7 @@ fn should_pass_a_byte_array_holding_integers_that_are_not_bytes_at_protocol_vers
 #[test]
 fn should_refuse_an_identifier_written_as_a_long_text_without_decoding_it() {
     let contract = byte_array_contract();
-    let latest = PlatformVersion::latest();
+    let version_15 = protocol_version_15();
     for (owner, code) in [
         ("2".repeat(1_000_000), 10417),
         (format!("{}0", "2".repeat(999_999)), 10417),
@@ -1391,7 +1401,7 @@ fn should_refuse_an_identifier_written_as_a_long_text_without_decoding_it() {
         (format!("{}0", "2".repeat(4_999)), 10101),
     ] {
         let properties = platform_value!({ "owner": owner });
-        let errors = document_errors(&contract, properties, latest);
+        let errors = document_errors(&contract, properties, version_15);
         let codes: Vec<u32> = errors.iter().map(|error| error.code()).collect();
         assert_eq!(codes, vec![code], "{errors:?}");
     }

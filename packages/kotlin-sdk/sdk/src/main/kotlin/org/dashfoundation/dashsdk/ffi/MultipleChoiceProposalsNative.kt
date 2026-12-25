@@ -177,7 +177,8 @@ internal object MultipleChoiceProposalsNative {
         voterProTxHash: ByteArray,
         votingPrivateKey: ByteArray,
         networkOrd: Int,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 
     /**
      * Vote among [proposalId]'s choices for a masternode with a host signer and wait for the
@@ -202,5 +203,6 @@ internal object MultipleChoiceProposalsNative {
         voterProTxHash: ByteArray,
         votingAddress: ByteArray,
         signerHandle: Long,
-    )
+        wantWaitResult: Boolean,
+    ): String?
 }

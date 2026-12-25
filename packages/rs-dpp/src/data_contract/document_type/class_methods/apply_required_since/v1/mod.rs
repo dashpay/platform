@@ -1,8 +1,4 @@
-use std::collections::BTreeMap;
-
-use platform_value::Value;
-
-use crate::data_contract::document_type::property_names;
+use super::DeclaredRequiredSince;
 use crate::data_contract::errors::DataContractError;
 
 /// Generation 1 parse rules (protocol version 15): generation 0 at every depth. The keyword is
@@ -19,10 +15,10 @@ use crate::data_contract::errors::DataContractError;
 /// required still decode; the document validator requires it of every document written from
 /// then on, as its object's `required` names it.
 pub(super) fn apply_required_since_v1(
-    inner_properties: &BTreeMap<String, &Value>,
+    declared: Option<DeclaredRequiredSince<'_>>,
     is_required: bool,
 ) -> Result<Option<u32>, DataContractError> {
-    let Some(required_since_value) = inner_properties.get(property_names::REQUIRED_SINCE) else {
+    let Some(declared) = declared else {
         return Ok(None);
     };
 
@@ -37,9 +33,7 @@ pub(super) fn apply_required_since_v1(
         ));
     }
 
-    let required_since: u32 = required_since_value
-        .to_integer()
-        .map_err(|e| DataContractError::ValueWrongType(e.to_string()))?;
+    let required_since: u32 = declared.version()?;
 
     if required_since == 0 {
         return Err(DataContractError::InvalidContractStructure(

@@ -8,6 +8,11 @@ final class GetAddressInfoViewModel: BaseViewModel {
 
   @Published var addressInput = ""
   @Published var result: PlatformAddressInfo?
+  /// The network whose HRP labels `result`: the network of the SDK that ran
+  /// the query, read when it started. Rust reads either HRP to the same
+  /// storage bytes and the SDK queries its own network, so the text typed
+  /// says nothing about which network answered.
+  @Published var resultNetwork: Network = .testnet
 
   static let testBech32m = "tdash1kzdl4c3apkekqevkqrzctgagv2v2ng5hysegt5x4"
   // Hex field feeds the FFI directly, which expects the storage-form type byte
@@ -16,16 +21,28 @@ final class GetAddressInfoViewModel: BaseViewModel {
 
   var isFormValid: Bool { !addressInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+  /// What Rust reads from the input when it looks like a bech32m address:
+  /// the address's storage bytes, of any type, or Rust's refusal. `nil` for
+  /// any other input.
+  var bech32mDecoding: Result<Data, Error>? {
+    let trimmed = addressInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard Bech32m.looksLikePlatformAddress(trimmed) else { return nil }
+    return Result { try PlatformAddressText.storageBytes(fromBech32m: trimmed) }
+  }
+
   var detectedFormat: (icon: String, color: Color, description: String) {
-    let trimmed = addressInput.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    if Bech32m.looksLikePlatformAddress(trimmed) {
-      if Bech32m.isValidPlatformAddress(trimmed) {
-        return ("checkmark.circle.fill", .green, "Valid bech32m address")
-      } else {
-        return ("xmark.circle.fill", .red, "Invalid bech32m address")
-      }
-    } else if trimmed.count == 42 && trimmed.allSatisfy({ $0.isHexDigit }) {
-      return ("checkmark.circle.fill", .green, "Hex format (42 characters)")
+    let trimmed = addressInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch bech32mDecoding {
+    case .success(let bytes)?:
+      return ("checkmark.circle.fill", .green, "Valid bech32m address (\(bytes.count) storage bytes)")
+    case .failure?:
+      return ("xmark.circle.fill", .red, "Invalid bech32m address")
+    case nil:
+      break
+    }
+    // Hex of the storage bytes; which lengths form an address is Rust's to judge.
+    if !trimmed.isEmpty && trimmed.count % 2 == 0 && trimmed.allSatisfy({ $0.isHexDigit }) {
+      return ("number.circle", .blue, "Hex (\(trimmed.count / 2) bytes)")
     } else if !trimmed.isEmpty {
       return ("questionmark.circle", .orange, "Unknown format")
     }
@@ -44,8 +61,10 @@ final class GetAddressInfoViewModel: BaseViewModel {
     result = nil
     showResult = false
 
+    let network = sdk.network
     do {
-      let info = try sdk.addresses.getInfo(address: addressInput)
+      let info = try await sdk.addresses.getInfo(address: addressInput)
+      resultNetwork = network
       result = info
       showResult = true
     } catch {

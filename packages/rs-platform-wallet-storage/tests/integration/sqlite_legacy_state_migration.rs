@@ -3,6 +3,7 @@
 use crate::common;
 
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, PublicKeyType};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -21,7 +22,7 @@ type StoredPoolRow = (String, u32, Vec<u8>, bool, Option<Vec<u8>>, Option<i64>);
 
 fn standard_type() -> AccountType {
     AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     }
 }
@@ -175,13 +176,13 @@ fn should_backfill_legacy_account_discriminators_and_load_strictly() {
     )
     .unwrap();
     let contact_type = AccountType::DashpayReceivingFunds {
-        index: 4,
+        index: ChildIndex::new_const(4),
         user_identity_id: [0x21; 32],
         friend_identity_id: [0x22; 32],
     };
     let platform_type = AccountType::PlatformPayment {
-        account: 3,
-        key_class: 1,
+        account: ChildIndex::new_const(3),
+        key_class: ChildIndex::new_const(1),
     };
     wallet.add_account(contact_type, None).unwrap();
     wallet.add_account(platform_type, None).unwrap();
@@ -417,7 +418,7 @@ fn should_preserve_derived_only_hardened_address_with_unambiguous_owner() {
         .account_of_type(AccountType::IdentityRegistration)
         .unwrap();
     let xpriv = wallet
-        .derive_extended_private_key(&account.derivation_path().unwrap())
+        .derive_extended_private_key(&account.derivation_path())
         .unwrap();
     let address = account
         .derive_address_at(AddressPoolType::AbsentHardened, 3, Some(xpriv))

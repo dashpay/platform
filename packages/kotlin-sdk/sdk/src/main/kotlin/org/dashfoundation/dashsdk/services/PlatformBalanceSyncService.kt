@@ -1,6 +1,5 @@
 package org.dashfoundation.dashsdk.services
 
-import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -9,10 +8,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.persistence.DashDatabase
-import org.dashfoundation.dashsdk.persistence.syncStateScopeId
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
 import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
 
@@ -29,9 +26,8 @@ import org.dashfoundation.dashsdk.wallet.WalletSyncEvent
  *    per-wallet [WalletSyncEvent.PlatformAddressResult] and the
  *    [WalletSyncEvent.PlatformAddressPassCompleted] boundary from the native
  *    `on_platform_address_sync_completed_fn` callback.
- * 2. **Watermark rows** — the network-scoped
- *    `PlatformAddressesSyncStateEntity` row Rust's persister writes on each
- *    pass, read on [configure] for the startup snapshot (Swift's
+ * 2. **Watermark rows** — the `PlatformAddressesSyncStateEntity` row Rust's
+ *    persister writes for each wallet on each pass, the furthest of them read on [configure] for the startup snapshot (Swift's
  *    `loadCachedSyncState`).
  *
  * [totalPlatformBalance] / [activeAddressCount] are Room `Flow`s straight
@@ -74,16 +70,22 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
 
     /**
      * Total platform-credit balance across all addresses (sum of non-zero
-     * balances) — Swift's `totalPlatformBalance`. Live Room Flow.
+     * balances) — Swift's `totalPlatformBalance`. Live Room Flow. It counts the
+     * post-quantum (P2PQKH) addresses a manager stores
+     * (`storesP2pqkhAddresses`) beside the classical ones, as Rust's
+     * `totalCredits` does; the two address families never share an address.
+     * One SQL read covers both tables, so a transfer between them that one
+     * persistence transaction writes is never seen half applied.
      */
     val totalPlatformBalance: Flow<Long> =
-        database.platformAddressDao().observeNonZeroBalances()
-            .map { rows -> rows.sumOf { it.balance } }
+        database.platformAddressDao().observeTotalBalanceWithPostQuantum()
 
-    /** Count of addresses carrying a non-zero balance — Swift's `activeAddressCount`. */
+    /**
+     * Count of addresses carrying a non-zero balance — Swift's
+     * `activeAddressCount`. Counts the stored post-quantum addresses too.
+     */
     val activeAddressCount: Flow<Int> =
-        database.platformAddressDao().observeNonZeroBalances()
-            .map { it.size }
+        database.platformAddressDao().observeActiveAddressCountWithPostQuantum()
 
     private var manager: PlatformWalletManager? = null
     private var eventJob: Job? = null
@@ -102,8 +104,8 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
         // Startup snapshot from the persisted watermark (Swift's
         // loadCachedSyncState): a prior successful pass shows as Synced.
         scope.launch {
-            val scopeId = syncStateScopeId(manager.network.ffiValue)
-            database.platformAddressDao().getSyncState(scopeId)?.let { row ->
+            val row = database.platformAddressDao().getFurthestSyncState(manager.network.ffiValue)
+            if (row != null && row.syncHeight > 0) {
                 if (_state.value is PlatformSyncState.Idle) {
                     _state.value = PlatformSyncState.Synced(row.syncHeight, row.syncTimestamp)
                 }
@@ -183,72 +185,6 @@ class PlatformBalanceSyncService(private val database: DashDatabase) {
         } catch (e: Exception) {
             _state.value = PlatformSyncState.Error(e.message ?: "manual sync failed")
         }
-    }
-
-    /**
-     * Clear all synced platform-address data for [network] — port of Swift
-     * `PlatformBalanceSyncService.clearLocalState(...)`, the Sync-tab "Clear"
-     * action (#3959). **Fail-closed**, in strict order:
-     *
-     * 1. **Native reset first** — [PlatformWalletManager.resetPlatformAddressSyncState]
-     *    quiesces the loop and drops each wallet's balances + the provider
-     *    watermark/seed. If it throws, surface the error and clear NOTHING
-     *    else (leaving the display and disk intact so the state stays
-     *    consistent). When no manager is bound this step is skipped (matching
-     *    Swift's `if let walletManager`).
-     * 2. **Room clear** — zero the active network's address rows in place
-     *    (preserving derivation metadata) and delete the active network's
-     *    sync-state watermark; other networks are untouched. If it throws,
-     *    surface the error and skip the display clear.
-     * 3. **Display clear** — only on full success, reset [state] to
-     *    [PlatformSyncState.Idle]; the balance/active-address Room `Flow`s
-     *    settle to zero automatically from the disk clear.
-     *
-     * The loop is deliberately left stopped — data stays cleared until the
-     * user explicitly resyncs (via [manualSync] / start).
-     *
-     * @param network the active network whose synced data to clear.
-     * @param walletIdsOnNetwork the 32-byte ids of wallets on [network]
-     *   (address rows carry no network column, so they are scoped by this
-     *   wallet-id pivot — mirror of Swift's `walletIdsOnNetwork`).
-     */
-    suspend fun clearLocalState(
-        network: org.dashfoundation.dashsdk.Network,
-        walletIdsOnNetwork: List<ByteArray>,
-    ) {
-        // 1. Native reset first (fail-closed).
-        val m = manager
-        if (m != null) {
-            try {
-                m.resetPlatformAddressSyncState()
-            } catch (e: Exception) {
-                _state.value = PlatformSyncState.Error(
-                    e.message ?: "failed to reset platform-address sync state",
-                )
-                return
-            }
-        }
-
-        // 2. Room clear (fail-closed): zero the active-network address rows in
-        //    place + delete the active-network watermark, in one transaction
-        //    (mirror of Swift's single `save()`).
-        try {
-            database.withTransaction {
-                database.platformAddressDao().zeroBalancesForWallets(
-                    walletIdsOnNetwork,
-                    System.currentTimeMillis(),
-                )
-                database.platformAddressDao().deleteSyncStatesByNetwork(network.ffiValue)
-            }
-        } catch (e: Exception) {
-            _state.value = PlatformSyncState.Error(
-                e.message ?: "failed to clear platform-address data",
-            )
-            return
-        }
-
-        // 3. Display clear — only on full success.
-        _state.value = PlatformSyncState.Idle
     }
 
     /**

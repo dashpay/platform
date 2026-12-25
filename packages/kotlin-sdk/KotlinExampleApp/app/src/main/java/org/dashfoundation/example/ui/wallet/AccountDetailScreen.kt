@@ -28,7 +28,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import kotlinx.coroutines.flow.map
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
@@ -39,6 +38,7 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.formatDuffs
+import org.dashfoundation.example.util.toDisplayHashHex
 import org.dashfoundation.example.util.truncateMiddle
 
 /**
@@ -68,12 +68,12 @@ fun AccountDetailScreen(
         container.database.coreAddressDao().observeByAccount(accountId)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    // This account's TXOs — walletId scan narrowed to the account pointer
-    // (the Kotlin analogue of walking `coreAddresses.flatMap(\.txos)`).
     val txos by remember(walletIdHex, accountId) {
-        container.database.txoDao().observeByWallet(walletId)
-            .map { rows -> rows.filter { it.accountId == accountId } }
+        container.database.txoDao().observeByAccount(walletId, accountId)
     }.collectEachAsStateWithLifecycle(initialValue = emptyList())
+    val transactionCount by remember(walletIdHex, accountId) {
+        container.database.transactionDao().countAccountTransactions(walletId, accountId)
+    }.collectAsStateWithLifecycle(initialValue = 0)
 
     // ← AccountDetailView.balanceCard: Rust's per-account read for a Core
     // account. PlatformPayment shows no balance until Rust offers an
@@ -155,7 +155,7 @@ fun AccountDetailScreen(
                     "Highest Used (Internal)",
                     if (current.internalHighestUsed >= 0) current.internalHighestUsed.toString() else "—",
                 )
-                LabeledContent("Transactions", distinctTransactionCount(txos).toString())
+                LabeledContent("Transactions", transactionCount.toString())
                 LabeledContent("TXOs", txos.size.toString())
             }
 
@@ -204,17 +204,6 @@ fun AccountDetailScreen(
     }
 }
 
-/** Distinct creating/spending txids across the account's TXOs. */
-@OptIn(ExperimentalStdlibApi::class)
-private fun distinctTransactionCount(txos: List<TxoEntity>): Int {
-    val seen = HashSet<String>()
-    txos.forEach { txo ->
-        txo.txid?.let { seen.add(it.toHexString()) }
-        txo.spendingTxid?.let { seen.add(it.toHexString()) }
-    }
-    return seen.size
-}
-
 /** One address of a pool; tapping it opens [CoreAddressDetailScreen]. */
 @Composable
 private fun AddressRow(address: CoreAddressEntity, onClick: () -> Unit) {
@@ -233,7 +222,6 @@ private fun AddressRow(address: CoreAddressEntity, onClick: () -> Unit) {
         val detail = buildList {
             add("#${address.addressIndex}")
             if (address.isUsed) add("used")
-            if (address.balance > 0) add(formatDuffs(address.balance))
         }.joinToString(" • ")
         Text(
             detail,
@@ -243,12 +231,15 @@ private fun AddressRow(address: CoreAddressEntity, onClick: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalStdlibApi::class)
+/** `<txid>:<vout>` with the txid as block explorers write it. */
+internal fun outPointLabel(txo: TxoEntity): String =
+    "${txo.outpoint.copyOf(32).toDisplayHashHex()}:${txo.vout.toUInt()}"
+
 @Composable
 private fun UtxoRow(txo: TxoEntity) {
     Column(modifier = Modifier.padding(vertical = 6.dp)) {
         Text(
-            truncateMiddle(txo.outpoint.toHexString(), head = 12, tail = 8),
+            truncateMiddle(outPointLabel(txo), head = 12, tail = 8),
             style = MaterialTheme.typography.bodySmall,
             fontFamily = FontFamily.Monospace,
         )

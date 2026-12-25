@@ -89,8 +89,8 @@ import org.dashfoundation.example.util.toHex
  *
  * The watched pools are scanned by the ordinary shielded sync, so Refresh
  * runs `syncShieldedNow` and then reads the balances again; a finished sync
- * pass for this wallet, and every return to the screen (after a spend form,
- * or after a Clear in Settings), reads them again too. A type 28 purchase
+ * pass for this wallet, and every return to the screen (after a spend form),
+ * reads them again too. A type 28 purchase
  * watches the bought token's pool by itself; Watch a Token Pool adds one of
  * the app's known tokens by hand, and a row's menu stops watching that token.
  * **Send** opens [ShieldedTokenSendScreen] (type 26, SH-26) and **Unshield**

@@ -724,6 +724,52 @@ mod tests {
             }
         }
 
+        /// The lookup validation runs before an identity update adds a key is charged: it
+        /// answers for the identity that holds the key and for one that does not, and
+        /// returns a processing fee either way.
+        #[test]
+        fn should_return_the_fee_of_the_lookup_whatever_it_finds() {
+            let drive = setup_drive_with_initial_state_structure(None);
+            let platform_version = PlatformVersion::latest();
+
+            let identity = Identity::random_identity(5, Some(5555), platform_version)
+                .expect("expected a random identity");
+            drive
+                .add_new_identity(
+                    identity.clone(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to add identity");
+            let hash = identity
+                .public_keys()
+                .values()
+                .find(|k| !k.key_type().is_unique_key_type())
+                .expect("expected a key of a non-unique type")
+                .public_key_hash()
+                .expect("should hash");
+
+            for (identity_id, expected) in
+                [(identity.id().to_buffer(), true), ([0xffu8; 32], false)]
+            {
+                let (found, fee) = drive
+                    .has_non_unique_public_key_hash_already_for_identity_with_costs(
+                        hash,
+                        identity_id,
+                        &BlockInfo::default().epoch,
+                        None,
+                        platform_version,
+                    )
+                    .expect("should not error");
+                assert_eq!(found, expected);
+                assert!(fee.processing_fee > 0, "found: {found}");
+                assert_eq!(fee.storage_fee, 0);
+            }
+        }
+
         #[test]
         fn should_return_true_for_correct_identity() {
             let drive = setup_drive_with_initial_state_structure(None);

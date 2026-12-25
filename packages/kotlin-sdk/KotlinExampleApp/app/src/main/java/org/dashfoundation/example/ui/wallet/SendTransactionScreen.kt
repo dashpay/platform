@@ -54,9 +54,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator
 import org.dashfoundation.dashsdk.Sdk
-import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.QrScanner
@@ -67,10 +67,12 @@ import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.shielded.IdentityShieldMessages
 import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
+import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.ui.tokens.displayLabel
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.DashAddressType
+import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.ScannedPayment
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.formatDuffs
@@ -155,7 +157,8 @@ private const val SHIELDED_SEND_ACCOUNT = 0
  * - **Shielded → Platform** (Type 17, SH-06) —
  *   `PlatformWalletManager.shieldedUnshield` (bech32m string parsed Rust-side).
  * - **Shielded → Core** (Type 19, SH-08) —
- *   `PlatformWalletManager.shieldedWithdraw` (`coreFeePerByte = 1`).
+ *   `PlatformWalletManager.shieldedWithdraw` at the SDK's default Core fee
+ *   rate (`WithdrawalFees.defaultCoreFeePerByte`).
  * - **Identity → Shielded** (Type 21, SH-21):
  *   `PlatformWalletManager.shieldedShieldFromIdentity`, signed with the
  *   identity's TRANSFER key, into this wallet's own shielded address. Rust
@@ -199,6 +202,11 @@ fun SendTransactionScreen(
     var isSending by remember { mutableStateOf(false) }
     var sentTxidHex by remember { mutableStateOf<String?>(null) }
     var successMessage by remember { mutableStateOf<String?>(null) }
+    // A send that failed in the SDK, presented by its payment class: never
+    // shown as a success, and "failed" only where nothing was sent. One that
+    // holds its slot stays stored after its alert, so Send stays refused
+    // (sendPermittedAfter) until the user leaves the form.
+    var paymentFailure by remember { mutableStateOf<PaymentFailure?>(null) }
     // The identity an identity shield debits (its id is public, not key
     // material) (← SendViewModel.selectedIdentityId).
     var selectedIdentityHex by rememberSaveable { mutableStateOf<String?>(null) }
@@ -393,15 +401,7 @@ fun SendTransactionScreen(
     // same estimator in SendViewModel.estimateFee(for:)). Warms the prover
     // on first entry to a shielded flow so the spend doesn't pay the ~30s
     // key build inline.
-    val proverReady by produceState(initialValue = false, isShieldedFlow) {
-        if (isShieldedFlow) {
-            runCatching { ShieldedProver.warmUp() }
-            while (value.not()) {
-                value = runCatching { ShieldedProver.isReady() }.getOrDefault(false)
-                if (!value) delay(2_000)
-            }
-        }
-    }
+    val proverReady by rememberProverReady(active = isShieldedFlow)
     // Re-key on the published protocol version too: the SDK learns the
     // network's version on a background refresh after the manager exists,
     // so an estimate produced before the ratchet completed was computed at
@@ -480,7 +480,7 @@ fun SendTransactionScreen(
     // derived from the selection, so it must not be sendable until the
     // source is offered again.
     val sourceOffered = selectedSource in availableSources
-    val canSend = sourceOffered && when (flow) {
+    val canSend = sendPermittedAfter(paymentFailure) && sourceOffered && when (flow) {
         SendFlow.CORE_TO_CORE -> coreRecipients != null
         SendFlow.SHIELDED_TO_SHIELDED -> (amountCredits ?: 0) > 0 && !memoOverLimit
         SendFlow.PLATFORM_TO_SHIELDED,
@@ -778,6 +778,20 @@ fun SendTransactionScreen(
                         "Halo 2 prover",
                         if (proverReady) "Ready" else "Preparing…",
                     )
+                    if (flow == SendFlow.SHIELDED_TO_CORE) {
+                        // ← SendTransactionView's shielded→Core "Core fee rate"
+                        // row: the SDK default Rust owns; from protocol
+                        // version 14 that Core fee comes out of the amount.
+                        LabeledContent(
+                            "Core fee rate",
+                            "${WithdrawalFees.defaultCoreFeePerByte} duffs/byte",
+                        )
+                        Text(
+                            "From protocol version 14 the Core fee comes out of the amount.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
                     // Static Core fee estimate (← SendFlow.coreToCore.estimatedFee).
                     LabeledContent("Estimated fee", formatDuffs(500_000))
@@ -812,6 +826,9 @@ fun SendTransactionScreen(
                     .fillMaxWidth()
                     .testTag("send.submitButton"),
             ) {
+                // A failure that may have left the wallet or holds a lock
+                // stays stored: never pay again from this form.
+                if (!sendPermittedAfter(paymentFailure)) return@SubmitButton
                 val activeManager = manager
                 if (activeManager == null || flow == null || !sourceOffered) {
                     error = "Wallet is not ready. Try again in a moment."
@@ -821,6 +838,7 @@ fun SendTransactionScreen(
                 // still the selected one (← SendViewModel.identityToSend).
                 val tappedIdentityHex = selectedIdentityHex
                 isSending = true
+                paymentFailure = null
                 // Why the typed recipient is not this wallet's own default
                 // shielded address, or null. Rust always shields into that
                 // address, so another one would read as a payment to it while
@@ -942,7 +960,6 @@ fun SendTransactionScreen(
                                     walletId = walletId,
                                     toCoreAddress = trimmedRecipient,
                                     amount = credits,
-                                    coreFeePerByte = 1,
                                     account = SHIELDED_SEND_ACCOUNT,
                                 )
                                 successMessage = "Withdrawal submitted"
@@ -988,16 +1005,12 @@ fun SendTransactionScreen(
                             }
                         }
                     } catch (t: Throwable) {
-                        if (shieldedOperationMayHaveGoneThrough(t)) {
-                            // It may have reached a node and its result is not
-                            // proved (a node's refusal or verdict included,
-                            // code 18), or the SDK could not confirm a
-                            // transition it may have accepted (code 20), so it
-                            // may already be on chain and a retry signs a
-                            // second transition: this must NOT read as a
-                            // retryable failure (← SendViewModel.swift).
-                            successMessage = "Transaction may have gone through — waiting for " +
-                                "the next shielded sync to confirm. Do not retry."
+                        // Every flow (Core, Platform, shielded) presents an SDK
+                        // failure by its payment class (← SendViewModel.swift);
+                        // anything else is this screen's own input check.
+                        val failure = PaymentFailure.ofPayment(t)
+                        if (failure != null) {
+                            paymentFailure = failure
                         } else {
                             error = t.message ?: "Failed to send the transaction."
                         }
@@ -1056,6 +1069,28 @@ fun SendTransactionScreen(
         )
     }
 
+    paymentFailure?.let { failure ->
+        // A failure that holds its slot closes the form and stays stored (it
+        // may have left the wallet, or holds a lock); a NOT_SENT one is
+        // cleared, leaving the form open for a corrected request.
+        val acknowledge: () -> Unit = {
+            if (failure.holdsSlot) {
+                navController.popBackStack()
+            } else {
+                paymentFailure = null
+            }
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = acknowledge,
+            title = { Text(failure.title) },
+            text = {
+                Text(failure.message, modifier = Modifier.testTag("send.paymentFailure"))
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = acknowledge) { Text("OK") }
+            },
+        )
+    }
     // An identity shield is never reported as a success: a returned call is
     // submitted, and one that may have gone through is not confirmed yet
     // (← SendTransactionView's "Submitted" / "Not Confirmed Yet" alerts).
@@ -1099,12 +1134,9 @@ fun SendTransactionScreen(
 }
 
 /**
- * Whether a shielded operation's error means it may already be on chain, so
- * no retry is offered: a spend whose result is not proved (18) or a state
- * transition the SDK could not confirm after it may have been accepted (20).
- * ← Swift `SendViewModel.mayHaveGoneThrough`.
+ * Whether Send may submit after [failure], the last one this form stored:
+ * never while it holds its slot ([PaymentFailure.holdsSlot]).
+ * ← Swift `SendViewModel.isHeldByPaymentFailure`.
  */
-internal fun shieldedOperationMayHaveGoneThrough(error: Throwable): Boolean =
-    error is DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed ||
-        error is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed ||
-        error is DashSdkError.StateTransitionResultUnconfirmed
+internal fun sendPermittedAfter(failure: PaymentFailure?): Boolean = PaymentFailure.permitsFreshPayment(failure)
+

@@ -51,9 +51,18 @@ pub(super) fn choose_first_reservation_v1(
         let Some(lookup) = choose_first_lookup(document_type) else {
             continue;
         };
-        // Neither function reads `"."` beside `chooseFirst`, which registration refuses
+        // Neither function reads `"."` beside `chooseFirst`, which registration refuses. A
+        // function reading the actor reads the writer, who signs its create; only
+        // `apply_property_reference` 2 (protocol version 16) parses one, so handing it is inert
+        // for every earlier version this generation serves
         if let Some((_, key)) = lookup.hash_key() {
-            if let Ok(preimage) = key.preimage(document_type, None, writer_id, create.data()) {
+            if let Ok(preimage) = key.preimage(
+                document_type,
+                None,
+                writer_id,
+                Some(writer_id),
+                create.data(),
+            ) {
                 reservation.billed.push(ValidationOperation::DoubleSha256(
                     key.function.block_count(preimage.len()),
                 ));
@@ -65,7 +74,13 @@ pub(super) fn choose_first_reservation_v1(
             && contest_decides_choose_first(document_type, lookup);
         if let Some(choose_first) = &lookup.choose_first {
             let key = &choose_first.valid_when;
-            if let Ok(preimage) = key.preimage(document_type, None, writer_id, create.data()) {
+            if let Ok(preimage) = key.preimage(
+                document_type,
+                None,
+                writer_id,
+                Some(writer_id),
+                create.data(),
+            ) {
                 let blocks = key.function.block_count(preimage.len());
                 reservation
                     .billed

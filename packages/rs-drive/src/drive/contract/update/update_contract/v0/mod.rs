@@ -1,6 +1,6 @@
 use crate::drive::contract::serialize_contract_for_storage;
 use crate::drive::document::primary_key_tree_type::DocumentTypePrimaryKeyTreeType;
-use crate::drive::document::private_document_store::insert_empty_private_document_store_operation;
+use crate::drive::document::private_document_store::insert_empty_private_document_store_operations;
 use crate::drive::document::ranked_index_tree_type::property_name_tree_type_and_ranked_axes_for_level;
 use crate::drive::{contract_documents_path, Drive};
 use crate::error::drive::DriveError;
@@ -397,7 +397,7 @@ impl Drive {
                 // first to parse one (`parse_private_document`), so every earlier update
                 // replays byte-identically.
                 if let Some(private_document) = document_type.as_ref().private_document() {
-                    batch_operations.push(insert_empty_private_document_store_operation(
+                    batch_operations.extend(insert_empty_private_document_store_operations(
                         type_path,
                         private_document,
                         storage_flags.as_ref().map(|flags| flags.as_ref()),

@@ -29,12 +29,14 @@ use std::path::{Path, PathBuf};
 use common::wid;
 use dpp::prelude::Identifier;
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 use platform_wallet::changeset::{AccountRegistrationEntry, IdentityEntry};
 use platform_wallet::wallet::identity::{ContactRequest, IdentityStatus};
+use platform_wallet_storage::sqlite::migrations::encode_legacy_contact_request;
 use platform_wallet_storage::sqlite::schema::blob;
 
 /// The two wallets the fixture carries: one populated, one bare.
@@ -72,7 +74,10 @@ fn first_external_info(byte: u8) -> key_wallet::AddressInfo {
     for managed in info.all_managed_accounts() {
         if !matches!(
             managed.managed_account_type().to_account_type(),
-            AccountType::Standard { index: 0, .. }
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                ..
+            }
         ) {
             continue;
         }
@@ -105,7 +110,7 @@ fn one_tx_record() -> key_wallet::managed_account::transaction_record::Transacti
             special_transaction_payload: None,
         },
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -163,13 +168,13 @@ fn seed_base_shaped_rows(conn: &rusqlite::Connection) {
     .unwrap();
     let registration = AccountRegistrationEntry {
         account_type: AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         account_xpub: key_wallet
             .accounts
             .account_of_type(AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             })
             .unwrap()
@@ -294,9 +299,14 @@ fn seed_base_shaped_rows(conn: &rusqlite::Connection) {
         auto_accept_proof: None,
         core_height_created_at: 200,
         created_at: 0,
+        encrypted_shielded_address: None,
     };
-    let outgoing = blob::encode(&request(FIXTURE_IDENTITY, contact_id)).expect("encode outgoing");
-    let incoming = blob::encode(&request(contact_id, FIXTURE_IDENTITY)).expect("encode incoming");
+    // The base writer predates V024, which stores a request as a bincode
+    // record in one column.
+    let outgoing = encode_legacy_contact_request(&request(FIXTURE_IDENTITY, contact_id))
+        .expect("encode outgoing");
+    let incoming = encode_legacy_contact_request(&request(contact_id, FIXTURE_IDENTITY))
+        .expect("encode incoming");
     conn.execute(
         "INSERT INTO contacts \
              (wallet_id, owner_id, contact_id, state, outgoing_request, incoming_request) \

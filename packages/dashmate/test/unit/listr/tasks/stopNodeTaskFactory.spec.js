@@ -44,6 +44,7 @@ describe('stopNodeTaskFactory', () => {
       },
       async () => '127.0.0.1',
       () => [],
+      () => ['core', 'gateway', 'dashmate_helper'].map((name) => ({ name })),
     );
   });
 
@@ -51,12 +52,12 @@ describe('stopNodeTaskFactory', () => {
    * Run the stop task as a command would, collecting what the DKG wait
    * prints. `ctx` holds the flags of the running command.
    */
-  function run(ctx) {
+  function run(ctx, options) {
     const state = { outputs: [] };
 
     new Listr([{
       task: () => {
-        const listr = stopNodeTask(config);
+        const listr = stopNodeTask(config, options);
         listr.tasks
           .find(({ title }) => title === 'Wait for DKG window to pass')
           .subscribe(({ type, data }) => {
@@ -85,11 +86,49 @@ describe('stopNodeTaskFactory', () => {
     return state;
   }
 
+  it('should stop lingering services without attempting DKG RPC when Core is down', async () => {
+    dockerCompose.getContainersList = async () => [
+      { State: 'exited', Service: 'core' },
+      { State: 'running', Service: 'dashmate_helper' },
+      { State: 'restarting', Service: 'gateway' },
+      { State: 'exited', Service: 'core_tor' },
+      { State: 'running', Service: 'core', Labels: 'com.docker.compose.oneoff=True' },
+    ];
+    core.dkgInfo = { active_dkgs: 1, next_dkg: 12, upcoming_dkgs: [] };
+    const state = run({ isSafe: false }, { allowSidecarOnly: true });
+    await clock.tickAsync(10);
+    expect(state.stopped).to.equal(true);
+    expect(rpcClient).to.equal(undefined);
+    expect(dockerCompose.stop).to.have.been.calledOnceWithExactly(config, {
+      profiles: [], serviceNames: ['dashmate_helper', 'gateway'],
+    });
+  });
+
   it('should stop a masternode that no DKG includes', async () => {
     const { stopped } = await stop();
 
     expect(stopped).to.be.true();
     expect(dockerCompose.stop).to.have.been.calledOnce();
+  });
+
+  it('should run the final refusal check after the DKG wait and before stopping', async function it() {
+    core.dkgStatus = {
+      session: [{ llmqType: 'llmq_100_67', quorumIndex: 0, status: { quorumHeight: 1008 } }],
+    };
+    const beforeStop = this.sinon.stub().throws(new Error('Configuration changed'));
+    const state = run({ isForce: undefined, isSafe: true }, { beforeStop });
+
+    await clock.tickAsync(CHECK_INTERVAL_MS * 2);
+    expect(state.outputs[0]).to.include('waiting for');
+    expect(beforeStop).not.to.have.been.called();
+    expect(dockerCompose.stop).not.to.have.been.called();
+
+    core.height = 1018;
+    await clock.tickAsync(CHECK_INTERVAL_MS);
+
+    expect(beforeStop).to.have.been.calledOnce();
+    expect(state.error?.message).to.equal('Configuration changed');
+    expect(dockerCompose.stop).not.to.have.been.called();
   });
 
   it('should refuse to stop a masternode during its DKG session and say until when', async () => {

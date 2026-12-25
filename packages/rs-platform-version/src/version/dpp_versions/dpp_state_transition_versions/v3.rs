@@ -47,5 +47,6 @@ pub const STATE_TRANSITION_VERSIONS_V3: DPPStateTransitionVersions = DPPStateTra
     },
     max_address_inputs: 16,
     max_address_outputs: 128,
+    deprecated_output_address_types: None,
     max_address_fee_strategies: 4,
 };

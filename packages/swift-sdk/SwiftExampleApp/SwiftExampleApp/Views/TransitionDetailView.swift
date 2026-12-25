@@ -790,6 +790,21 @@ struct TransitionDetailView: View {
     }
   }
 
+  /// An optional key limit of an `addPublicKeys` row: a non-negative
+  /// whole JSON number, or the same as a string. `nil` when absent.
+  private static func keyLimit(_ value: Any?, named name: String) throws -> UInt64? {
+    guard let value, !(value is NSNull) else { return nil }
+    switch value {
+    case let text as String:
+      if let parsed = UInt64(text.trimmingCharacters(in: .whitespaces)) { return parsed }
+    case let number as NSNumber:
+      if let parsed = UInt64(exactly: number) { return parsed }
+    default:
+      break
+    }
+    throw SDKError.invalidParameter("`\(name)` must be a non-negative whole number")
+  }
+
   /// Generic-builder IdentityUpdate handler.
   ///
   /// Mirrors `AddIdentityKeyView`: the keys-to-add are *derived*
@@ -800,14 +815,18 @@ struct TransitionDetailView: View {
   /// `wallet.updateIdentity(...)` entry point — which also carries
   /// the key IDs to disable. The shared derive → validate → persist →
   /// build-`IdentityPubkey` plumbing lives in
-  /// `IdentityKeyAddition.prepareKeys(...)`.
+  /// `IdentityKeyAddition.prepareKeys(...)`. When the update sent
+  /// nothing, the private keys this run stored are removed again.
   ///
   /// Form inputs (`identityUpdate` in StateTransitionDefinitions):
   ///   - `addPublicKeys`: JSON array of `{ keyType, purpose,
-  ///     securityLevel? }` rows (DPP token strings such as
-  ///     `"ECDSA_HASH160"` / `"AUTHENTICATION"`). Any `data` field is
-  ///     ignored — the keypair is derived Rust-side. `keyId` slots are
-  ///     auto-assigned as `max(existing) + 1`.
+  ///     securityLevel?, expiresAt?, totalBudget? }` rows (DPP token
+  ///     strings such as `"ML_DSA_65"` / `"AUTHENTICATION"`;
+  ///     `expiresAt` in block time milliseconds, `totalBudget` in
+  ///     credits). Any `data` field is ignored — the keypair is derived
+  ///     Rust-side, and a key type the wallet does not derive fails with
+  ///     the SDK's error. `keyId` slots are auto-assigned as
+  ///     `max(existing) + 1`.
   ///   - `disablePublicKeys`: comma-separated existing key IDs.
   ///
   /// `@MainActor` because the derive + Keychain-persist step
@@ -845,7 +864,7 @@ struct TransitionDetailView: View {
         guard let keyTypeStr = row["keyType"] as? String,
               let keyType = KeyType(dppToken: keyTypeStr) else {
           throw SDKError.invalidParameter(
-            "Each key needs a valid `keyType` (e.g. ECDSA_SECP256K1, ECDSA_HASH160)"
+            "Each key needs a valid `keyType` (e.g. ML_DSA_65, ECDSA_SECP256K1)"
           )
         }
         guard let purposeStr = row["purpose"] as? String,
@@ -854,24 +873,12 @@ struct TransitionDetailView: View {
             "Each key needs a valid `purpose` (e.g. AUTHENTICATION, TRANSFER)"
           )
         }
-        // Fail fast — BEFORE any derivation or Keychain write — on key
-        // types / purposes this generic path can't safely add. Mirrors
-        // AddIdentityKeyView's gating so we never derive a secp256k1
-        // pubkey for a BIP13/EdDSA hash payload, never orphan key
-        // material in the Keychain for an ENCRYPTION/DECRYPTION key the
-        // JSON parser can't attach contractBounds to, and never submit a
-        // SYSTEM/VOTING/OWNER purpose DPP forbids on externally-added
-        // keys. prepareKeys derives + writes the Keychain per spec, so
-        // the guard has to sit here, ahead of it.
-        switch keyType {
-        case .ecdsaSecp256k1, .ecdsaHash160:
-          break
-        case .bls12_381, .bip13ScriptHash, .eddsa25519Hash160:
-          throw SDKError.invalidParameter(
-            "Key type \(keyTypeStr) is not supported by this flow; "
-              + "use ECDSA_SECP256K1 or ECDSA_HASH160"
-          )
-        }
+        // No key-type gate: the wallet derives the type or the SDK
+        // says it does not, and Rust judges which key the network takes.
+        // Fail fast — BEFORE any derivation or Keychain write — on the
+        // purposes this builder cannot describe: an ENCRYPTION/DECRYPTION
+        // key needs contractBounds the JSON has no field for, and
+        // SYSTEM/VOTING/OWNER keys are not added to an identity here.
         switch purpose {
         case .authentication, .transfer:
           break
@@ -904,10 +911,14 @@ struct TransitionDetailView: View {
           default: securityLevel = .high
           }
         }
+        let totalBudget = try Self.keyLimit(row["totalBudget"], named: "totalBudget")
+        let expiresAt = try Self.keyLimit(row["expiresAt"], named: "expiresAt")
         return IdentityKeyAddition.KeySpec(
           keyType: keyType,
           purpose: purpose,
-          securityLevel: securityLevel
+          securityLevel: securityLevel,
+          totalBudget: totalBudget,
+          expiresAt: expiresAt
         )
       }
     }
@@ -936,31 +947,41 @@ struct TransitionDetailView: View {
       )
     }
 
-    let network = appState.sdk?.network ?? appState.currentNetwork
+    let network = ownerIdentity.network
 
     // Derive + validate + Keychain-persist the new keys, then build
     // their IdentityPubkey rows (no broadcast yet). Mirrors the exact
     // sequence AddIdentityKeyView runs. Runs inline on the main actor
     // (this handler is @MainActor).
-    let addPublicKeys = try IdentityKeyAddition.prepareKeys(
+    let prepared = try IdentityKeyAddition.prepareKeys(
       specs: keySpecs,
       identity: ownerIdentity,
       wallet: wallet,
       walletId: walletId,
       network: network
     )
+    let addPublicKeys = prepared.rows
 
-    // Submit the IdentityUpdate. Rust signs with the identity's
-    // MASTER auth key via the trampoline and broadcasts; the
-    // persister callback writes the new PersistentPublicKey rows when
-    // the transition lands on-chain.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
-    try await wallet.updateIdentity(
-      identityId: ownerIdentity.identityId,
-      addPublicKeys: addPublicKeys,
-      disablePublicKeyIds: disableIds,
-      signer: signer
-    )
+    // Submit the IdentityUpdate. Rust checks the added keys, signs with
+    // the identity's MASTER auth key via the trampoline and broadcasts;
+    // the persister callback writes the new PersistentPublicKey rows
+    // when the transition lands on-chain.
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
+    do {
+      try await wallet.updateIdentity(
+        identityId: ownerIdentity.identityId,
+        addPublicKeys: addPublicKeys,
+        disablePublicKeyIds: disableIds,
+        signer: signer
+      )
+    } catch {
+      // Nothing sent: the keys are not on the identity, so the private
+      // keys this run stored go. Any other outcome keeps them.
+      if PlatformRefusalText.sentNothing(error) {
+        IdentityKeyAddition.discard(prepared.stored)
+      }
+      throw IdentityKeyAddition.UpdateFailure(message: PlatformRefusalText.describe(error))
+    }
     _ = signer  // keepalive: see KeychainSigner lifetime contract.
 
     return [
@@ -1013,7 +1034,7 @@ struct TransitionDetailView: View {
       }
       return k
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: fromIdentity.network)
 
     print("🔑 Using transfer key #\(transferKey.id)")
 
@@ -1068,7 +1089,7 @@ struct TransitionDetailView: View {
 
     // External-signer pattern. The trampoline picks the transfer
     // key off the identity at sign time.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let newBalance = try await sdk.withdrawFromIdentity(
       dppIdentity,
@@ -1167,7 +1188,7 @@ struct TransitionDetailView: View {
       }
       return k
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     print("🔑 Selected signing key: ID: \(selectedKey.id), Purpose: \(selectedKey.purpose.name), Security: \(selectedKey.securityLevel.name)")
 
@@ -1212,7 +1233,7 @@ struct TransitionDetailView: View {
     // External-signer pattern (see executeDataContractCreate for the
     // architectural rationale). Rust calls back through the
     // `KeychainSigner` trampoline when it needs a signature.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     // Call the document delete function
     try await sdk.documentDelete(
@@ -1247,7 +1268,7 @@ struct TransitionDetailView: View {
           let documentId = Data.identifier(fromBase58: documentText) else {
       throw SDKError.invalidParameter("Document ID is required")
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: signingIdentity.network)
     let outcome: DocumentEraseOutcome
     do {
       outcome = try await wallet.eraseDocumentAndObserve(
@@ -1257,9 +1278,12 @@ struct TransitionDetailView: View {
         documentId: documentId,
         signer: signer
       )
-    } catch PlatformWalletError.transactionBroadcastUnconfirmed(_) {
+    } catch let error where PaymentFailure.holdsSubmission(after: error) {
+      // Keep Rust's class on the rethrow, as it came (none stays none):
+      // the class, not this case, is what holds the erase.
       throw PlatformWalletError.transactionBroadcastUnconfirmed(
-        "Erase outcome unknown; do not resubmit automatically; read history first."
+        "Erase outcome unknown; do not resubmit automatically; read history first.",
+        payment: PaymentFailure.paymentClass(of: error)
       )
     }
     var result: [String: Any] = ["message": describeDocumentEraseOutcome(outcome)]
@@ -1334,7 +1358,7 @@ struct TransitionDetailView: View {
     )
 
     // External-signer pattern.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     // Call the document transfer function
     let result = try await sdk.documentTransfer(
@@ -1389,7 +1413,7 @@ struct TransitionDetailView: View {
     )
 
     // External-signer pattern.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     // Call the document update price function
     let result = try await sdk.documentUpdatePrice(
@@ -1447,7 +1471,7 @@ struct TransitionDetailView: View {
     )
 
     // External-signer pattern.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: purchaserIdentity.network)
 
     // Call the document purchase function
     let result = try await sdk.documentPurchase(
@@ -1543,7 +1567,7 @@ struct TransitionDetailView: View {
       }
       return k
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     print("🔑 Selected signing key: ID: \(selectedKey.id), Purpose: \(selectedKey.purpose.name), Security: \(selectedKey.securityLevel.name)")
 
@@ -1645,7 +1669,7 @@ struct TransitionDetailView: View {
       }
       return auth
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     print("🔑 TOKEN MINT: Selected key \(mintingKey.id) with purpose \(mintingKey.purpose) and security level \(mintingKey.securityLevel)")
 
@@ -1721,7 +1745,7 @@ struct TransitionDetailView: View {
       }
       return auth
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
@@ -1774,7 +1798,7 @@ struct TransitionDetailView: View {
     let freezingKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
@@ -1824,7 +1848,7 @@ struct TransitionDetailView: View {
     let unfreezingKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let result = try await sdk.tokenUnfreeze(
       contractId: contractId,
@@ -1872,7 +1896,7 @@ struct TransitionDetailView: View {
     let destroyKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let result = try await sdk.tokenDestroyFrozenFunds(
       contractId: contractId,
@@ -1920,7 +1944,7 @@ struct TransitionDetailView: View {
     let claimingKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
@@ -1979,7 +2003,7 @@ struct TransitionDetailView: View {
     let transferKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
@@ -2033,7 +2057,7 @@ struct TransitionDetailView: View {
     let pricingKey = try await MainActor.run {
       try findTokenOperationKey(for: dppIdentity)
     }
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
@@ -2223,7 +2247,7 @@ struct TransitionDetailView: View {
     // External-signer pattern (matches identity flows after #3541):
     // Rust calls back into Swift over the `KeychainSigner`
     // trampoline whenever it needs a signature.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     let contractId = try await wallet.createDataContract(
       ownerIdentityId: ownerIdentity.identityId,
@@ -2380,7 +2404,7 @@ struct TransitionDetailView: View {
     // External-signer pattern (matches contract create): Rust calls
     // back into Swift over the `KeychainSigner` trampoline whenever
     // it needs a signature.
-    let signer = KeychainSigner(modelContainer: modelContext.container)
+    let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
 
     let updatedContractId = try await wallet.updateDataContract(
       ownerIdentityId: ownerIdentity.identityId,

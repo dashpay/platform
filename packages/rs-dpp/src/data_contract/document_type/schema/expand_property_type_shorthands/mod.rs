@@ -24,10 +24,11 @@ impl DocumentType {
     /// at any depth, and the `items` of a typed array. Under `full_validation`
     /// (registration) a property schema may not write `byteArray`, `minItems`,
     /// `maxItems` or `contentMediaType` beside a shorthand, nor `size` beside
-    /// `identifier`, and `bytes` needs a `size` from 1 to `max_field_value_size`
-    /// (the largest value any document field may hold, so a larger size could
-    /// never be filled): `InvalidContractStructure`, 10231, a consensus error in
-    /// a build with validation. Without full validation nothing is refused, and
+    /// `identifier`, and `bytes` needs a `size` from 1 to `max_field_value_size`,
+    /// the shorthand's own limit (a type that may hold larger values, see
+    /// `max_elected_moderated_field_value_size`, declares a larger fixed size in
+    /// long form): `InvalidContractStructure`, 10231, a consensus error in a
+    /// build with validation. Without full validation nothing is refused, and
     /// a shorthand that can not be rewritten is left as sent: a contract read
     /// back from state was judged when it was written, and one stored before
     /// protocol version 14 can only hold such a shorthand where no reader looks

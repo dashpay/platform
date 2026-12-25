@@ -412,7 +412,7 @@ internal fun DocumentPropertyField(
                 modifier = Modifier.testTag(tag),
             )
 
-            type == "integer" || type == "number" -> OutlinedTextField(
+            isIntegerSchemaType(type) || type == "number" -> OutlinedTextField(
                 value = textValues[name].orEmpty(),
                 onValueChange = { new ->
                     textValues[name] = new.filter { it.isDigit() || it == '.' || it == '-' }
@@ -663,6 +663,13 @@ internal fun buildPropertiesJson(
                         raw.toDoubleOrNull()?.let { put(name, it) }
                     }
                 }
+            }
+
+            // A property that names its integer type (protocol version 16)
+            // takes a whole number only: a `u64` may be past a `Long`
+            in INTEGER_TYPE_NAMES -> {
+                val raw = textValues[name]?.trim().orEmpty()
+                raw.toBigIntegerOrNull()?.let { put(name, JsonPrimitive(it)) }
             }
 
             "array" -> {

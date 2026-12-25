@@ -212,16 +212,27 @@ struct DocumentTypeDetailsView: View {
                 let immutability = documentType.immutability
                 if !immutability.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
-                        Label(
-                            "Immutable: \(immutability.immutableProperties.joined(separator: ", "))",
-                            systemImage: "lock.fill"
-                        )
-                        .foregroundColor(.orange)
+                        if !immutability.immutableProperties.isEmpty {
+                            Label(
+                                "Immutable: \(immutability.immutableProperties.joined(separator: ", "))",
+                                systemImage: "lock.fill"
+                            )
+                            .foregroundColor(.orange)
+                        }
 
                         if !immutability.immutableAllowSetting.isEmpty {
                             Text("Settable once while absent: \(immutability.immutableAllowSetting.joined(separator: ", "))")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
+                        }
+
+                        ForEach(immutability.conditionallyImmutable, id: \.property) { entry in
+                            Label(
+                                "Immutable under a condition: \(entry.summary)",
+                                systemImage: "lock.trianglebadge.exclamationmark"
+                            )
+                            .foregroundColor(.orange)
+                            .accessibilityIdentifier("documentType.conditional.\(entry.property)")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -861,7 +872,7 @@ struct PropertyRowView: View {
         switch propertyType.lowercased() {
         case "string":
             return .blue
-        case "integer", "number":
+        case let type where type == "number" || DocumentIntegerType.isInteger(schemaType: type):
             return .green
         case "boolean":
             return .orange

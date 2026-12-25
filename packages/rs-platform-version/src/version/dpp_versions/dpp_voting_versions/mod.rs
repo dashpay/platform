@@ -3,6 +3,7 @@ use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
 pub mod v1;
 pub mod v2;
 pub mod v3;
+pub mod v4;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPVotingVersions {
@@ -26,4 +27,11 @@ pub struct DPPVotingVersions {
     /// date judged (`decision_proposal::DecisionProposal`). `None` (not active) before protocol
     /// version 15.
     pub decision_proposal_vote_poll: OptionalFeatureVersion,
+    /// Which emergency switches exist (`EmergencySwitch::existing`). `None` (no switch exists)
+    /// before protocol version 16.
+    pub emergency_switches: OptionalFeatureVersion,
+    /// The rule that advances an emergency switch's status from the share of the evonodes that
+    /// flipped it (`EmergencySwitchStatus::advance`). `None` (not active) before protocol
+    /// version 16.
+    pub emergency_switch_status_advance: OptionalFeatureVersion,
 }

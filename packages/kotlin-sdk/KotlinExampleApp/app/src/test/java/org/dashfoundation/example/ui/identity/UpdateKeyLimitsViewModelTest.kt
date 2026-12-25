@@ -22,6 +22,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import org.dashfoundation.example.util.PaymentMayHaveGoneThroughTest
 
 /**
  * The Update Limits screen's state (port of `UpdateKeyLimitsView.swift`): it starts from a
@@ -200,6 +201,7 @@ class UpdateKeyLimitsViewModelTest {
     fun shouldLockAfterAnyFailedSubmission() = runTest(dispatcher) {
         for (failure in listOf(
             DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed("broadcast unconfirmed"),
+            PaymentMayHaveGoneThroughTest.preparedFallback(),
             IllegalStateException("could not store the raised key"),
         )) {
             val wallet = FakeWallet(answer = ::preview)
@@ -216,6 +218,11 @@ class UpdateKeyLimitsViewModelTest {
             assertFalse(state.finished)
             assertFalse(state.canSubmit)
             assertTrue(state.submitError!!.contains(failure.message!!.substringBefore(" (")))
+            assertEquals(
+                "the wallet's class says whether it may have landed",
+                failure is DashSdkError,
+                state.submitError!!.contains("The update may have landed."),
+            )
             // Nothing is offered again from this screen.
             state.onAddBudgetText("0.00000000006")
             advanceUntilIdle()

@@ -132,6 +132,16 @@ pub(super) enum StoredJsonType {
     Number,
     String,
     Integer,
+    // The names of the integer types, which a schema writes from protocol version 16: added
+    // after the JSON types, so what was stored before them decodes as it did
+    U8,
+    U16,
+    U32,
+    U64,
+    I8,
+    I16,
+    I32,
+    I64,
 }
 
 /// `ObjectConstraints`.
@@ -195,6 +205,91 @@ pub(super) enum StoredValidatorFormat {
     Regex,
     Time,
     Uri,
+}
+
+#[cfg(feature = "validation")]
+impl StoredJsonType {
+    /// The type with the name of an integer type read as `integer`.
+    fn with_integer_type_name_as_integer(self) -> Self {
+        match self {
+            StoredJsonType::U8
+            | StoredJsonType::U16
+            | StoredJsonType::U32
+            | StoredJsonType::U64
+            | StoredJsonType::I8
+            | StoredJsonType::I16
+            | StoredJsonType::I32
+            | StoredJsonType::I64 => StoredJsonType::Integer,
+            other => other,
+        }
+    }
+}
+
+#[cfg(feature = "validation")]
+impl StoredSchemaNode {
+    /// Reads each name of an integer type the node holds, at any depth, as `integer`.
+    /// Recursive, one level per node, which a stored schema nests within its bound.
+    fn read_integer_type_names_as_integer(&mut self) {
+        match &mut self.types {
+            Some(StoredJsonTypes::One(json_type)) => {
+                *json_type = json_type.with_integer_type_name_as_integer()
+            }
+            Some(StoredJsonTypes::AnyOf(json_types)) => {
+                for json_type in json_types.iter_mut() {
+                    *json_type = json_type.with_integer_type_name_as_integer();
+                }
+            }
+            None => {}
+        }
+        if let Some(object) = &mut self.object {
+            for (_, member) in object
+                .properties
+                .iter_mut()
+                .flat_map(|properties| properties.0.iter_mut())
+            {
+                member.read_integer_type_names_as_integer();
+            }
+        }
+        if let Some(array) = &mut self.array {
+            for below in [&mut array.items, &mut array.contains]
+                .into_iter()
+                .flatten()
+            {
+                below.0.read_integer_type_names_as_integer();
+            }
+        }
+    }
+}
+
+#[cfg(feature = "validation")]
+impl StoredValidation {
+    /// This with each name of an integer type its validation schema holds (`u8` to `i64`)
+    /// read as `integer`, the type a schema of protocol version 15 and below declares in its
+    /// place. A form to compare, not one to store: it is what a document type whose
+    /// properties name their integer types is checked against, without the range of each
+    /// named type, which is the range the type is stored in.
+    pub(super) fn with_integer_type_names_as_integer(self) -> Result<Self, ProtocolError> {
+        let StoredValidation::Built { generation, schema } = self else {
+            return Ok(self);
+        };
+        let (mut stored, read) = bincode::borrow_decode_from_slice_untrusted::<
+            StoredValidationSchema,
+            _,
+        >(&schema, PLATFORM_BINCODE_CONFIG)
+        .map_err(|e| stored_error(format!("validation schema does not decode: {e}")))?;
+        if read != schema.len() {
+            return Err(stored_error(
+                "bytes left over after its validation schema".to_string(),
+            ));
+        }
+        stored.root.read_integer_type_names_as_integer();
+        for node in stored.nodes.iter_mut() {
+            node.read_integer_type_names_as_integer();
+        }
+        let schema = bincode::encode_to_vec(stored, PLATFORM_BINCODE_CONFIG)
+            .map_err(|e| ProtocolError::PlatformSerializationError(e.to_string()))?;
+        Ok(StoredValidation::Built { generation, schema })
+    }
 }
 
 #[cfg(feature = "validation")]
@@ -418,6 +513,14 @@ impl From<JsonType> for StoredJsonType {
             JsonType::Number => StoredJsonType::Number,
             JsonType::String => StoredJsonType::String,
             JsonType::Integer => StoredJsonType::Integer,
+            JsonType::U8 => StoredJsonType::U8,
+            JsonType::U16 => StoredJsonType::U16,
+            JsonType::U32 => StoredJsonType::U32,
+            JsonType::U64 => StoredJsonType::U64,
+            JsonType::I8 => StoredJsonType::I8,
+            JsonType::I16 => StoredJsonType::I16,
+            JsonType::I32 => StoredJsonType::I32,
+            JsonType::I64 => StoredJsonType::I64,
         }
     }
 }
@@ -433,6 +536,14 @@ impl From<StoredJsonType> for JsonType {
             StoredJsonType::Number => JsonType::Number,
             StoredJsonType::String => JsonType::String,
             StoredJsonType::Integer => JsonType::Integer,
+            StoredJsonType::U8 => JsonType::U8,
+            StoredJsonType::U16 => JsonType::U16,
+            StoredJsonType::U32 => JsonType::U32,
+            StoredJsonType::U64 => JsonType::U64,
+            StoredJsonType::I8 => JsonType::I8,
+            StoredJsonType::I16 => JsonType::I16,
+            StoredJsonType::I32 => JsonType::I32,
+            StoredJsonType::I64 => JsonType::I64,
         }
     }
 }

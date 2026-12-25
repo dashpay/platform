@@ -435,6 +435,49 @@ internal object WalletManagerNative {
      */
     external fun coreTxBuilderChangeToFirstInput(builder: Long)
 
+    /**
+     * `core_wallet_default_fee_rate_sat_per_kb` — the fee rate in duffs/kB
+     * every new builder starts at and the wallet's own transactions pay.
+     */
+    external fun coreDefaultFeeRateSatPerKb(): Long
+
+    /**
+     * `platform_wallet_default_withdrawal_core_fee_per_byte` — the Core fee
+     * rate in duffs/byte a credit withdrawal pays when its caller does not
+     * choose one.
+     */
+    external fun defaultWithdrawalCoreFeePerByte(): Int
+
+    /**
+     * `core_wallet_default_fee_for_size` — the fee in duffs of a transaction
+     * of `sizeBytes` bytes at the default rate, rounded as the builder rounds.
+     */
+    external fun coreDefaultFeeForSize(sizeBytes: Long): Long
+
+    /**
+     * `core_wallet_pooled_spendable_balance` — the gross balance a build
+     * funded by [accountType] (0 BIP44, 1 BIP32, 2 CoinJoin, 3 AllSpendable)
+     * could select from. Takes the CORE-wallet handle
+     * (`platformWalletGetCore`).
+     */
+    external fun coreWalletPooledSpendableBalance(
+        coreHandle: Long,
+        accountType: Int,
+        accountIndex: Int,
+    ): Long
+
+    /**
+     * `core_wallet_pooled_max_sendable` — the largest amount a build funded
+     * by [accountType] could pay out, net of fee, at [feeRateSatPerKb]
+     * duffs/kB (0 = the default rate; negative is rejected).
+     */
+    external fun coreWalletPooledMaxSendable(
+        coreHandle: Long,
+        accountType: Int,
+        accountIndex: Int,
+        feeRateSatPerKb: Long,
+    ): Long
+
     /** `core_wallet_tx_builder_set_fee_rate` — fee rate in duffs/kB (> 0). */
     external fun coreTxBuilderSetFeeRate(builder: Long, satPerKb: Long)
 
@@ -609,6 +652,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLock(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -648,6 +693,8 @@ internal object WalletManagerNative {
     external fun walletFundFromAssetLockExternal(
         walletHandle: Long,
         amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
         accountIndex: Int,
         platformAccountIndex: Int,
         recipientsBlob: ByteArray,
@@ -672,6 +719,78 @@ internal object WalletManagerNative {
         coreSignerHandle: Long,
     ): ByteArray
 
+    /**
+     * [walletFundFromAssetLock] to recipients of any address type; binds
+     * `platform_address_wallet_fund_from_asset_lock_signer_typed`. The
+     * fixed-row siblings above name P2PKH addresses only, which protocol
+     * version 16 no longer credits.
+     *
+     * @param recipientsBlob big-endian: `u32 rowCount` then per row
+     *   `u8 addressLen, u8[addressLen] address, u8 hasCredits (0/1),
+     *   u64 credits`, each address a `PlatformAddress`'s storage bytes (see
+     *   [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination]).
+     *   Rust decodes every address and applies the recipient rules.
+     */
+    external fun walletFundFromAssetLockTyped(
+        walletHandle: Long,
+        amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
+        accountIndex: Int,
+        platformAccountIndex: Int,
+        recipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
+    /**
+     * [walletResumeFundFromAssetLock] to recipients of any address type,
+     * with the recipient blob of [walletFundFromAssetLockTyped]; binds
+     * `platform_address_wallet_resume_fund_from_asset_lock_signer_typed`.
+     */
+    external fun walletResumeFundFromAssetLockTyped(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        platformAccountIndex: Int,
+        recipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
+    /**
+     * [walletFundFromAssetLockExternal] to recipients of any address type,
+     * with the recipient blob of [walletFundFromAssetLockTyped]; binds
+     * `platform_address_wallet_fund_from_asset_lock_external_signer_typed`.
+     */
+    external fun walletFundFromAssetLockExternalTyped(
+        walletHandle: Long,
+        amountDuffs: Long,
+        hasMaxFeeDuffs: Boolean,
+        maxFeeDuffs: Long,
+        accountIndex: Int,
+        platformAccountIndex: Int,
+        recipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        onAssetLockBuilt: AssetLockBuiltBridge?,
+    ): ByteArray
+
+    /**
+     * [walletResumeFundFromAssetLockExternal] to recipients of any address
+     * type, with the recipient blob of [walletFundFromAssetLockTyped]; binds
+     * `platform_address_wallet_resume_fund_from_asset_lock_external_signer_typed`.
+     */
+    external fun walletResumeFundFromAssetLockExternalTyped(
+        walletHandle: Long,
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        platformAccountIndex: Int,
+        recipientsBlob: ByteArray,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): ByteArray
+
     // ── Wallet-signed Platform-address credit movement (ADDR-02/04) ───
 
     /**
@@ -686,6 +805,25 @@ internal object WalletManagerNative {
      * @param signerHandle the platform-address per-input `SignerHandle`.
      */
     external fun walletPlatformAddressTransfer(
+        walletHandle: Long,
+        accountIndex: Int,
+        outputsBlob: ByteArray,
+        signerHandle: Long,
+    ): ByteArray
+
+    /**
+     * [walletPlatformAddressTransfer] to recipients of any address type;
+     * binds `platform_address_wallet_transfer_typed`. The fixed-row sibling
+     * names P2PKH addresses only, which protocol version 16 no longer
+     * credits.
+     *
+     * @param outputsBlob big-endian: `u32 rowCount` then per row
+     *   `u8 addressLen, u8[addressLen] address, u64 credits`, each address a
+     *   `PlatformAddress`'s storage bytes (see
+     *   [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination]).
+     *   Rust decodes every address and refuses a malformed or repeated one.
+     */
+    external fun walletPlatformAddressTransferTyped(
         walletHandle: Long,
         accountIndex: Int,
         outputsBlob: ByteArray,
@@ -766,13 +904,46 @@ internal object WalletManagerNative {
     external fun platformAddressSyncIsRunning(managerHandle: Long): Boolean
 
     /**
-     * Reset the platform-address (BLAST) sync state — the native half of the
-     * Sync tab's "Clear" action (#3959). Quiesces the loop (leaves it
+     * Reset the platform-address (BLAST) sync state (#3959). Quiesces the loop (leaves it
      * restartable, does NOT auto-restart), then clears each wallet's credit
      * balances + the provider watermark/seed so the next start is a full
      * rescan; the durable address bijection is preserved.
      */
     external fun platformAddressSyncReset(managerHandle: Long)
+
+    /**
+     * Run one platform-address sync pass across all registered wallets now,
+     * independent of the background loop (never starts or stops it). Blocks
+     * for the pass; call on `Dispatchers.IO`. Returns the pass's id (the one
+     * its sync events carry), or 0 when no pass ran because one was already
+     * in flight. Per-wallet failures arrive as sync events, not exceptions.
+     */
+    external fun platformAddressSyncNow(managerHandle: Long): Long
+
+    /**
+     * Whether a platform-address sync **pass is in flight right now** (loop
+     * or [platformAddressSyncNow]) — distinct from
+     * [platformAddressSyncIsRunning], which reports whether the background
+     * loop is alive.
+     */
+    external fun platformAddressSyncIsSyncing(managerHandle: Long): Boolean
+
+    /** Unix seconds of the last completed platform-address sync pass, or 0 if none ran. */
+    external fun platformAddressSyncLastSyncUnixSeconds(managerHandle: Long): Long
+
+    // ── State transition watch (`state_transition_watch.rs`) ──────────
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_is_running`. */
+    external fun stateTransitionWatchIsRunning(managerHandle: Long): Boolean
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_is_streaming`. */
+    external fun stateTransitionWatchIsStreaming(managerHandle: Long): Boolean
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_set_stream_platform_addresses`. */
+    external fun stateTransitionWatchSetStreamPlatformAddresses(managerHandle: Long, enabled: Boolean)
+
+    /** Bridges `platform_wallet_manager_state_transition_watch_streams_platform_addresses`. */
+    external fun stateTransitionWatchStreamsPlatformAddresses(managerHandle: Long): Boolean
 
     external fun identitySyncStart(managerHandle: Long)
     external fun identitySyncStop(managerHandle: Long)
@@ -810,9 +981,8 @@ internal object WalletManagerNative {
      * Whether a shielded sync **pass is in flight right now** — distinct from
      * [shieldedSyncIsRunning], which reports whether the background *loop* is
      * alive (and stays `true` for the loop's whole lifetime, even while it
-     * sleeps between passes). Drives the UI "isSyncing" mirror; gating the
-     * shielded "Clear" button on the loop-alive flag would pin it disabled
-     * forever. Only present when the native library is built with shielded.
+     * sleeps between passes). Drives the UI "isSyncing" mirror.
+     * Only present when the native library is built with shielded.
      */
     external fun shieldedSyncIsSyncing(managerHandle: Long): Boolean
 
@@ -855,25 +1025,10 @@ internal object WalletManagerNative {
     external fun shieldedSyncNow(managerHandle: Long)
 
     /**
-     * Reset the Rust-side shielded state — stop the background sync loop,
-     * drop every wallet registration from the network-scoped coordinator,
-     * empty the shared commitment tree, and reset the caught-up cooldown.
-     * The per-network SQLite file stays on disk (contents reset). Throws on
-     * a store-reset failure. Only present when the native library is built
-     * with shielded.
+     * Restart sync for one wallet ([walletId], 32 bytes) without deleting
+     * anything. Marshals `platform_wallet_manager_resync_wallet`.
      */
-    external fun shieldedClear(managerHandle: Long)
-
-    /**
-     * The ordinary (non-identity) shielded account indices bound on
-     * [walletId] (32 bytes), ascending: the list to pass back to
-     * [shieldedBind] after [shieldedClear], which drops the registration
-     * but not the keys the wallet holds. Identity accounts are left out
-     * because a bind adds them itself. Empty for a wallet never bound;
-     * throws for an unknown wallet. Only present when the native library
-     * is built with shielded.
-     */
-    external fun shieldedOrdinaryAccounts(managerHandle: Long, walletId: ByteArray): IntArray
+    external fun resyncWallet(managerHandle: Long, walletId: ByteArray)
 
     /**
      * Start the Core SPV client — flattened form of

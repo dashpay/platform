@@ -4,10 +4,8 @@ use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
-use dpp::data_contract::schema::DataContractSchemaMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::platform_value::Value;
 use dpp::prelude::TimestampMillis;
@@ -15,13 +13,11 @@ use dpp::version::PlatformVersion;
 use dpp::voting::contender_structs::FinalizedContender;
 use dpp::voting::vote_info_storage::contested_document_vote_poll_winner_info::ContestedDocumentVotePollWinnerInfo;
 use dpp::voting::vote_polls::VotePoll;
-use drive::drive::document::paths::document_history_path;
 use drive::drive::document::read_document_sum_contribution;
 use drive::drive::votes::paths::VOTE_POLLS_LEFT_OPEN_END_DATE;
 use drive::drive::votes::resolved::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePollWithContractInfo;
 use drive::grovedb::TransactionArg;
 use drive::query::{DriveDocumentQuery, InternalClauses, WhereClause, WhereOperator};
-use drive::util::grove_operations::DirectQueryType;
 use std::collections::BTreeMap;
 
 impl<C> Platform<C>
@@ -176,9 +172,14 @@ where
     ) -> Result<bool, Error> {
         let contract = vote_poll.contract.as_ref();
         if let DocumentTypeRef::V2(document_type) = document_type {
+            // The contract's `$defs` as it holds them: schemas for a contract stored before
+            // protocol version 16, which is read as before, and typed definitions for one
+            // stored from it, whose summed property is read from its definition
             if !matches!(
-                document_type
-                    .summed_property_past_contested_limit(contract.schema_defs(), platform_version),
+                document_type.summed_property_past_contested_limit(
+                    contract.contract_definitions(),
+                    platform_version
+                ),
                 Ok(None)
             ) {
                 return Ok(false);
@@ -199,6 +200,7 @@ where
                 document,
                 None,
                 transaction,
+                &mut Vec::new(),
                 platform_version,
             )?
             .is_valid()
@@ -228,21 +230,14 @@ where
         if !document_type.documents_keep_history() {
             return Ok(true);
         }
-        // The revisions of a document are kept in a tree named by its id, the last segment
-        // of its history path
-        let mut history_trees_path = document_history_path(
-            contract.id_ref().as_bytes(),
-            document_type.name(),
-            document.id().as_slice(),
-        );
-        history_trees_path.pop();
-        Ok(!self.drive.grove_has_raw(
-            history_trees_path.as_slice().into(),
-            document.id().as_slice(),
-            DirectQueryType::StatefulDirectQuery,
+        // Moved into Drive unchanged, so protocol version 15, which selects this generation too,
+        // reads the same key as it did, unbilled as it was
+        Ok(!self.drive.has_document_history(
+            contract,
+            document_type,
+            document.id(),
             transaction,
-            &mut vec![],
-            &platform_version.drive,
+            platform_version,
         )?)
     }
 

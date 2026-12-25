@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use common::{ensure_wallet_meta, fresh_persister, wid};
 use dashcore::{Address, BlockHash, OutPoint, PubkeyHash, Transaction, TxIn, TxOut};
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
 use key_wallet::transaction_checking::{
     BlockInfo, TransactionContext, TransactionType, WalletTransactionChecker,
@@ -317,7 +318,7 @@ fn registration_record(collateral: OutPoint, context: TransactionContext) -> Tra
             0,
         ),
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         context,

@@ -2,20 +2,124 @@
 
 This guide explains how to update Dashmate and your node to the latest version.
 
+For a dashnet-managed host, follow dashnet's update procedure.
+
 ## Basic Update
 
-The `update` command is used to quickly get the latest patches for dashmate components. It is necessary to restart the node after the update is complete.
+Run `dashmate update` in a terminal. Dashmate checks the installation channel and asks before installing a newer release and restarting the selected node. If the package is current but the node still runs older services, the offer is for a restart only. Press Enter to decline and check the gateway certificate and pull images as usual. A bare non-interactive invocation does the usual check and pull, with no package lookup or restart.
 
-```
-USAGE
-  $ dashmate update [-v] [--config <value>]
+Use `dashmate update --upgrade` to authorize a final release within the current major version. On a Debian installation, Dashmate checks the locally installed release keys. At least one maintainer enrolled in the [release policy](../src/update/release/policy.js) must approve the release manifest with both OpenPGP and SLH-DSA. Dashmate verifies the hash and control fields of the downloaded package before installing it. Dashmate installs the local file with archive sources disabled so apt cannot substitute another file at the same version. If dependencies are missing, Dashmate first downloads them using the host's apt policy. Once a package with [the apt hook](#the-apt-hook) is installed, a plain `apt upgrade` passes the same signature check. Installing that first package trusts the online archive key alone.
 
-FLAGS
-  -v, --verbose     use verbose mode for output
-  --config=<value>  configuration name to use
-  --format=<option>  [default: plain] display output format
-                   <options: json|plain>
+Use the terminal offer to approve a new major version. To request a particular beta or release candidate, enable the [testing suite](installation.md#prereleases) and run, for example, `dashmate update --upgrade --prerelease 5.3.0-rc.2`. Manual installs honor package holds and can proceed with the timer disabled, as soon as any active tick finishes. On npm, manual upgrades require a terminal and trust the configured npm registry.
+
+### Install and apply while the node is running
+
+For 5.1 → 5.2 and later upgrades within the same major version, install the new release using the same channel as your current installation. On a Debian package installation with the Dash apt repository configured, use apt.
+
+```bash
+sudo apt update && sudo apt install --only-upgrade dashmate
 ```
+
+On an npm installation, use npm.
+
+```bash
+npm install -g dashmate
+```
+
+Confirm the new version with `dashmate --version`, then apply it as the user who owns the Dashmate home directory.
+
+```bash
+dashmate update --apply
+```
+
+When upgrading or applying as root, use a root-owned Dashmate home with root-owned files and directories that only root can write. Set `DASHMATE_HOME_DIR` in the environment to the real path if the home is in a custom location or behind a symlink. When run as root, `--upgrade`, `--apply`, and the terminal offer ignore the working directory's `.env` file.
+
+If the running helper is missing or uses a different release, Dashmate pulls the images, renders the service files, and waits for a DKG-safe window before restarting the node. The wait can take minutes and has no upper bound. Use tmux or screen for remote sessions and avoid wrapping the command in `timeout`. If you interrupt the restart and the node is down, run `dashmate start`.
+
+For a host with multiple configs, run the command once per config using `--config=<name>`. Stopped nodes stay stopped. Helpers built from local sources skip the restart. For a local network, follow [Local Network Updates](#local-network-updates).
+
+## Automatic updates on Linux
+
+Before the stable v5.2.0 release, the automatic update modes will be simplified to `off | on-lock-in | patches | all`.
+
+Enroll a mainnet or testnet config during setup with `--auto-update=patch`, or enroll an existing config.
+
+```bash
+dashmate config set dashmate.autoUpdate.mode patch --config=mainnet
+```
+
+`off` is the default. `patch` allows updates within the installed minor version. `minor` also allows minor releases, which can change the Platform protocol and upgrade Dash Core. `major` allows all newer versions, including releases with breaking changes. Set the mode to `off` to opt out. Finish initial setup before setting the mode on an existing config, because setup treats any change to preset defaults as an existing configuration.
+
+### Debian packages
+
+Activate one systemd timer for the user who owns the Dashmate home. Use `root` for a root-owned home.
+
+```bash
+sudo systemctl enable --now dashmate-auto-update@ubuntu.timer
+```
+
+For a custom home, set an absolute `DASHMATE_HOME_DIR` in a systemd drop-in for `dashmate-auto-update@ubuntu.service`. The service installs the package as root and runs node operations as the home owner. Keep that user's Docker access in place.
+
+The Debian package is shared across homes on the same Docker host. Dashmate checks the enabled timers' homes before replacing it and honors the strictest enrolled policy. When a running project's policy cannot be discovered, automatic package replacement is blocked. For a host where you manage those policies centrally, set `Environment=DASHMATE_AUTO_UPDATE_ALLOW_SHARED_PACKAGE=1` in the service drop-in to allow replacement with undiscovered homes. Known opt-outs and stricter policies still apply.
+
+### Global npm installs
+
+Automatic updates require the Debian package. Install it, run `npm uninstall -g dashmate` and `hash -r`, and check that `command -v dashmate` prints `/usr/bin/dashmate`.
+
+### What a tick does
+
+The timer checks every six hours at a host-specific offset. An unattended install requires OpenPGP and SLH-DSA signatures from at least one enrolled maintainer. The waiting period starts when this host first verifies the manifest and lasts six hours in patch mode or 72 hours in minor and major modes. The most restrictive enrolled config limits the package upgrade, and any running mainnet or testnet config set to `off` vetoes it. Local configs are ignored. Automatic upgrades and restarts target final releases.
+
+Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait uses up to four hours and shares a five-hour window with the rest of the tick. When that window ends, Dashmate leaves Core running and resumes the remaining configs on the next tick. A restart already underway can finish after the pre-stop window. On Debian packages, systemd caps the entire tick at 5 hours 45 minutes. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, follow the config-specific `dashmate start` or `dashmate restart` command it prints.
+
+To preview a tick, run `sudo dashmate auto-update --user <user> --dry-run --format json` with the same user as the timer instance. Use `dashmate update --upgrade` for an urgent manual upgrade.
+
+## The apt hook
+
+The Debian package registers a check with apt in `/etc/apt/apt.conf.d/90dashmate-verify`. Before apt hands a dashmate package to dpkg, through `apt upgrade`, `apt install`, unattended-upgrades or Dashmate's own installs, the installed dashmate checks the package. At least one maintainer enrolled in the [release policy](../src/update/release/policy.js) must sign the same release manifest with both OpenPGP and SLH-DSA. That manifest must list the package's SHA-256 under the version apt announced. Only then does the hook parse the package's control fields, which must match that version exactly. The apt index signature alone cannot authorize a different package or pass off an older signed package as a newer one.
+
+For a plain apt run, the check downloads the release signatures from GitHub and gives up after 60 seconds. Dashmate's own installs leave the signatures they verified for the check, so it needs no network for them.
+
+The check refuses:
+
+- a package whose SHA-256 is missing from the signed release manifest, or a manifest without both signatures from the same enrolled maintainer;
+- a downgrade. To roll back on purpose, check the older package by hand with the `gpgv` steps of the [installation guide](installation.md#debian-package-from-the-github-releases-page) and install it with `sudo dpkg --install`;
+- dev and alpha builds: they are never signed by an enrolled maintainer, so the check has no exception for them. Install them with `sudo dpkg --install` after checking them by hand;
+- a package file that a user other than root owns, or that its group or other users can write, even when the group is root's, or a package file in a directory that a user other than root can write or owns, such as a download under `/tmp`. dpkg opens the file again after the check, so only root may be able to replace it. Copy a downloaded package into a directory that only root can write and install it from there:
+
+  ```bash
+  sudo install -d -m 0700 /root/dashmate-deb \
+    && sudo install -m 0644 "$DASHMATE_DEB" /root/dashmate-deb/ \
+    && sudo apt install "/root/dashmate-deb/$(basename "$DASHMATE_DEB")"
+  ```
+
+- anything it cannot read with certainty: another hook protocol than version 3, a malformed or truncated line, or two dashmate packages in one run.
+
+A refusal prints one line naming what failed and stops the whole apt run, so apt installs none of the run's packages. To install the other packages, hold dashmate, run apt again and release the hold:
+
+```bash
+sudo apt-mark hold dashmate
+sudo apt upgrade
+sudo apt-mark unhold dashmate
+```
+
+Then upgrade dashmate with `sudo dashmate update --upgrade`.
+
+Removing dashmate is never checked, so a broken installation stays removable. `apt remove dashmate` deletes the hook together with the package. `90dashmate-verify` is part of the package and not a configuration file: every install of dashmate replaces it, even an edited copy.
+
+`dpkg --install` runs no apt hook, so the check does not cover it. That is the manual path for a package checked by hand. Neither does the check protect the first install of dashmate, or the upgrade from a version without the hook to the first version with it.
+
+The check does not read apt's proxy settings, such as `Acquire::https::Proxy`. On a host that reaches GitHub only through a proxy that apt alone is configured for, the check cannot download the signatures, so it refuses a plain apt upgrade of dashmate. Install dashmate there with `sudo dpkg --install` after checking the package by hand.
+
+If the installed check itself fails on every run and blocks apt, turn it off:
+
+```bash
+sudo rm /etc/apt/apt.conf.d/90dashmate-verify
+```
+
+While the file is gone, apt installs dashmate on the strength of the archive key alone. The next dashmate install restores the file.
+
+## Update with the node stopped
 
 ### Installing the new dashmate version
 
@@ -57,7 +161,7 @@ else
 fi
 ```
 
-Use these commands rather than `sudo apt upgrade`, which installs the new dashmate as well, but while the node is still running.
+Use these commands to download the package before stopping the node and install only Dashmate.
 If the download step prints `No new dashmate package`, there is no dashmate package to install, so leave the node running and skip the install step: a prerelease is offered only if you [follow prereleases](installation.md#prereleases). The component images can still have updates, so go on with `dashmate update` (see the [example update process](#example-update-process)).
 Without `--error-on=any`, `apt update` succeeds even when it cannot reach a repository and goes on with the indexes it already has, so the block could miss a new release or report one apt can no longer download. With it, an error in any configured repository stops the block, so fix or disable a failing repository of another vendor before you update.
 
@@ -162,7 +266,7 @@ A testnet or devnet may restart Platform from a new genesis, which starts its Pl
 Only then is the node's old Platform data useless, and it has to be removed with `dashmate reset --platform`.
 The reset asks for confirmation, then removes the Platform containers and the Drive and Tenderdash data, and keeps the configuration and the Core data.
 Each testnet restart so far has shipped its new genesis in a dashmate release, as a configuration migration that applies when the new version first runs, so install that release before the reset.
-A node that does not run Platform (`platform.enable` is `false`) can skip the reset, and dashmate refuses a Platform-only reset there anyway. If it ran Platform before, it still has that old Platform data, and it would use it if Platform were enabled again. To clear the data, enable Platform for the reset only: `dashmate config set platform.enable true`, then `dashmate reset --platform`, then `dashmate config set platform.enable false`.
+A node that does not run Platform (`platform.enable` is `false`) can skip the reset. If it ran Platform before, it still has that old Platform data, and it would use it if Platform were enabled again. `dashmate reset --platform` clears that data on such a node too, and leaves its configuration as it is.
 
 As with any update, run the steps one at a time in the same shell, and stop at the first one that fails:
 
@@ -181,15 +285,11 @@ $ dashmate update
 $ dashmate start
 ```
 
-If the quorum list service is enabled (`platform.quorumList.enabled` is `true`), the Platform-only reset fails with `service "quorum_list" depends on undefined service "core"`, because that service depends on Core, which the reset leaves out. Turn the service off for the reset and back on before you start the node:
-
-```bash
-$ dashmate config set platform.quorumList.enabled false
-$ dashmate reset --platform
-$ dashmate config set platform.quorumList.enabled true
-```
-
 On a devnet, dashmate does not bring the new genesis. Set the genesis the devnet's operators publish with `dashmate config set platform.drive.tenderdash.genesis '<genesis JSON>'` before `dashmate start`.
+
+Dashmate preserves the published `genesis.app_state`. If it is absent, check that
+`platform.drive.tenderdash.initialProtocolVersion` matches the version the operators chose
+for the first block. This setting takes precedence over the [legacy genesis version and default](config/tenderdash.md#tenderdash-genesis-configuration).
 
 ### Do not add `--hard`
 
@@ -197,10 +297,54 @@ On a devnet, dashmate does not bring the new genesis. Set the genesis the devnet
 
 * It sets the whole Platform part of the configuration back to the defaults. On an evonode this clears the Tenderdash node key, whose node ID is registered on the network for this evonode, and dashmate does not create a new one for a masternode: the key stays empty until you set it again.
 * It also resets the gateway and SSL settings, and deletes the configuration's `platform` directory in the dashmate home directory (`~/.dashmate/<config name>/platform` by default), which holds the SSL certificate and its private key.
-* A configuration with no defaults of its own (any name other than `mainnet` or `testnet`, outside the `local` group) has nothing to reset to, so the hard reset removes the whole configuration.
 
-`dashmate setup` does not repair any of this: it refuses to run for a preset that is already configured, so it cannot be re-run on a configured node.
+Plain `dashmate setup` does not repair any of this: it refuses to run for a preset that is already configured, so it cannot be re-run on a configured node.
 The reset it suggests instead, `dashmate reset --config <preset> --hard`, also removes the Core data and sets the preset's whole configuration, Core and Platform settings alike, back to the defaults, so it is not a way back for an evonode either.
+The way back is `dashmate setup --platform`, which sets up only the Platform part again. An evonode needs the node key it had, so back it up before the hard reset: see [Starting Platform Over](#starting-platform-over).
+
+A hard Platform reset looks up the defaults by the configuration's `group`, or by its name when it has no group. dashmate has defaults for `base`, `local`, `mainnet` and `testnet`. A configuration whose group is one of these is reset to that group's defaults whatever its own name is, so a configuration made with `dashmate config create` and put in group `testnet` is reset, not refused. Any other configuration, such as one with no group and a name of its own, or a member of a group with another name, has nothing to reset its Platform options to, so dashmate refuses the hard Platform reset there and changes nothing.
+
+## Starting Platform Over
+
+`dashmate reset --platform --hard` sets every Platform option back to the preset's defaults: the node key, the Platform ports, the certificate provider and the certificate. Nothing of Platform survives it. On mainnet it also disables Platform, because the mainnet preset does. Set Platform up again with `dashmate setup --platform`, which configures only Platform and leaves Core as it is.
+
+An evonode's node key is bound to its registration (the ProRegTx or a later ProUpServTx records its node ID), and the hard reset keeps no copy of it, so the flow starts with a backup into a new directory in your home directory, named after the config, that only you can open. `mkdir` refuses a directory or file of that name that exists, so an earlier backup is never lost or written into; a failed export removes what it wrote, so the command can run again; and the parentheses keep the `umask` from staying set in your shell. Check that the backup is not empty before you reset, and keep it in that directory or another one only you can open:
+
+```bash
+$ dashmate stop --platform --config testnet            # skip if Platform is not running
+$ (umask 077 && mkdir -m 700 "$HOME"/node-key-testnet && set -o noclobber && { dashmate config get platform.drive.tenderdash.node.key --config testnet > "$HOME"/node-key-testnet/node-key || { rm -f "$HOME"/node-key-testnet/node-key; rmdir "$HOME"/node-key-testnet; exit 1; }; })
+$ dashmate reset --platform --hard --config testnet
+$ dashmate setup --platform --config testnet --platform-node-key-file "$HOME"/node-key-testnet/node-key
+$ dashmate update --config testnet                     # now pulls the Platform images
+$ dashmate start --platform --config testnet           # or `dashmate start --config testnet` if Core is stopped
+```
+
+`setup --platform` reads the registration from the masternode list, through Core, and accepts only the key whose node ID is registered. If Core is stopped it starts Core for the duration of the command and waits until Core has synced. It also obtains the gateway certificate.
+
+Run setup before `update`. On mainnet the reset disables Platform, so an earlier `update` pulls no Platform images, and `dashmate start` runs Core alone without saying so: nothing reminds you that Platform still has to be set up. On testnet an earlier `update` says that Platform must be set up first and skips its certificate check, and `start`, `restart` and `core reindex` refuse to start Platform, on a masternode and on an Evo fullnode, until it is set up. To run Core alone in the meantime, disable Platform with `dashmate config set platform.enable false --config testnet`; setup enables it again.
+
+If `platform.quorumList.enabled` is `true`, stop the whole node with `dashmate stop --config testnet` instead: `stop --platform` also stops Core then.
+
+To combine this with a dashmate upgrade, do the normal upgrade first (stop the node, install the new version, check `dashmate --version`), then continue from the backup above; Platform is already stopped.
+
+Unattended, with the key read from stdin rather than the command line:
+
+```bash
+$ dashmate setup --platform testnet --non-interactive --ssl-provider letsencrypt \
+    --platform-node-key-file - < "$HOME"/node-key-testnet/node-key
+```
+
+See [setup](./commands/setup.md#platform-only-setup) for every flag.
+
+### Lost node key
+
+dashmate cannot recover a deleted node key, and it does not change a registration. Register a new key first, then set Platform up with it:
+
+1. Generate a key in DMT, or with `tenderdash gen-node-key` where Tenderdash is installed: it prints a `node_key.json`; redirect it into a file only you can read.
+2. Submit a ProUpServTx with the new node ID and the existing endpoints: DMT "Update service", or `protx update_service_evo` in the Dash-Qt console. Its third argument is the operator BLS private key, so do not paste it into a shell. Update the DMT entry too, or a later DMT "Update service" sends the old node ID again.
+3. Wait until the transaction is mined, then run `dashmate setup --platform --config testnet --platform-node-key-file <file>`. The check confirms the new registration.
+
+Until then dashmate refuses to start Platform on the node. To run Core alone in the meantime, disable Platform with `dashmate config set platform.enable false --config testnet`; setup enables it again.
 
 ## Local Network Updates
 

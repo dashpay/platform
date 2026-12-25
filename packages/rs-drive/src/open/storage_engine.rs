@@ -8,9 +8,9 @@
 //! RocksDB alone, and a configuration that names LigninDB is refused at the open.
 //!
 //! A database is opened here only where its directory holds a database of the engine the
-//! configuration names, or, for the database of the node, none of either engine. What
-//! the entries of a directory say it holds is told as GroveDB tells it
-//! (`EitherEngine::found_at`).
+//! configuration names, or, for the database of the node, where there is no directory or
+//! an empty one, an empty `lost+found` aside. What the entries of a directory say it holds
+//! is told as GroveDB tells it (`EitherEngine::found_at`).
 
 use crate::config::{DriveConfig, LigninDbSync, StorageEngine};
 use crate::drive::Drive;
@@ -169,9 +169,85 @@ impl ChosenAtTheOpen for EitherEngine {
     }
 }
 
+/// How many entries of a refused directory its refusal names.
+const ENTRIES_NAMED: usize = 5;
+
+/// The directory a new file system has at its root. A data directory at such a root has it
+/// from the start.
+const LOST_AND_FOUND: &str = "lost+found";
+
+/// Whether `path` is a directory named `lost+found` that holds nothing. A symbolic link of
+/// that name is not, nor is a directory that cannot be listed.
+fn is_an_empty_lost_and_found(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == LOST_AND_FOUND)
+        && std::fs::symlink_metadata(path).is_ok_and(|entry| entry.is_dir())
+        && std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Refuses the directory at `path` as the database of the node where it has entries and
+/// none of them says a database of either engine: a store that has lost the entries that
+/// say it, or a directory of something else, is not made a new database beside what it
+/// holds. A directory that is not there or is empty is let through, and so is one whose
+/// only entry is an empty `lost+found`. One whose entries say an engine, or that GroveDB
+/// cannot list, is let through for the open of the engine to answer as it did before.
+/// Nothing is opened or changed. The refusal names the path and some of the entries it
+/// lists.
+fn refuse_entries_that_say_no_database(path: &Path) -> Result<(), grovedb::Error> {
+    if !no_entry_says_a_database(path) {
+        return Ok(());
+    }
+    let unlisted = |error: std::io::Error| {
+        grovedb::Error::NotSupported(format!(
+            "the directory {} could not be listed ({error}): it is not opened as the \
+             database of the node",
+            path.display()
+        ))
+    };
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(error) if not_found(&error) => return Ok(()),
+        Err(error) => return Err(unlisted(error)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(unlisted)?;
+        if !is_an_empty_lost_and_found(&entry.path()) {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    names.sort();
+    let named = names
+        .iter()
+        .take(ENTRIES_NAMED)
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = match names.len().saturating_sub(ENTRIES_NAMED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let lost_and_found = match names.iter().any(|name| name == LOST_AND_FOUND) {
+        true => format!(" (`{LOST_AND_FOUND}` counts unless it is an empty directory)"),
+        false => String::new(),
+    };
+    Err(grovedb::Error::NotSupported(format!(
+        "the directory {} is not empty and no entry of it says a database of RocksDB or \
+         LigninDB: it holds {named}{more}{lost_and_found}. It is not opened as the database \
+         of the node, and no database is made in it",
+        path.display()
+    )))
+}
+
 /// Opens the database at `path` as `role`, on the engine and with the options that
-/// `config` names.
+/// `config` names. As the database of the node, a directory that has entries and none
+/// that says a database is refused before the engine is asked.
 pub(crate) fn open_grove(path: &Path, config: &DriveConfig, role: Role) -> Result<GroveDb, Error> {
+    if role == Role::Live {
+        refuse_entries_that_say_no_database(path)?;
+    }
     let engine = <DefaultEngine as ChosenAtTheOpen>::open_for(path, config, role)?;
     Ok(GroveDb::from_engine(engine))
 }
@@ -272,9 +348,9 @@ const LIGNINDB_MANIFEST: &str = "MANIFEST";
 /// or a deletion of a checkpoint left that was cut short:
 ///
 /// - a directory under the name a checkpoint of a height is built under. LigninDB then
-///   removes it only where it lists nothing but what a creation puts there, its lock file
-///   and the directory the checkpoint is built in. One that lists anything else is
-///   refused by the removal and stays as it was, or
+///   removes it only where it lists nothing but what a creation puts there, its lock
+///   file, empty, and the directory the checkpoint is built in. One that lists anything
+///   else is refused by the removal and stays as it was, or
 /// - a directory named after a height that holds a file with the name of a deletion's
 ///   mark and nothing with the name of the manifest. LigninDB then removes it only where
 ///   the mark holds a manifest.
@@ -866,6 +942,37 @@ mod tests {
         );
     }
 
+    /// A database of RocksDB under a name with the ending LigninDB builds a checkpoint
+    /// under is opened as under any other name. Where the engine is chosen at the open, a
+    /// path of such a name that holds no database is refused for RocksDB, and nothing is
+    /// made or written there: LigninDB may be building a checkpoint under it.
+    #[test]
+    fn a_database_of_rocksdb_under_the_staging_ending_is_opened_and_none_is_made_there() {
+        let engine = StorageEngine::RocksDb;
+        let directory = tempfile::tempdir().expect("a directory");
+        let made = directory.path().join("db");
+        drop(Drive::open(&made, Some(on(engine))).expect("a database"));
+        let renamed = directory.path().join(format!("db{CREATING_SUFFIX}"));
+        std::fs::rename(&made, &renamed).expect("the database under the ending");
+        let (drive, _) = Drive::open(&renamed, Some(on(engine))).expect("the database again");
+        assert_eq!(drive.storage_engine(), engine);
+        drop(drive);
+
+        if !the_engine_is_chosen_at_the_open() {
+            return;
+        }
+        let none = directory.path().join(format!("none{CREATING_SUFFIX}"));
+        assert!(Drive::open(&none, Some(on(engine))).is_err());
+        assert!(!none.exists(), "a refused open made the directory");
+        let empty = directory.path().join(format!("empty{CREATING_SUFFIX}"));
+        std::fs::create_dir(&empty).expect("an empty directory");
+        assert!(Drive::open(&empty, Some(on(engine))).is_err());
+        assert!(
+            contents(&empty).is_empty(),
+            "a refused open wrote to the directory"
+        );
+    }
+
     #[test]
     fn a_checkpoint_is_not_made_where_there_is_none() {
         for engine in engines() {
@@ -883,6 +990,198 @@ mod tests {
                 contents(&empty).is_empty(),
                 "the open wrote to the directory on {engine}"
             );
+        }
+    }
+
+    /// The database of the node is made where there is no directory and where there is an
+    /// empty one, on the engine the configuration names.
+    #[test]
+    fn a_missing_or_empty_directory_is_made_the_database_of_the_node() {
+        for engine in engines() {
+            let directory = tempfile::tempdir().expect("a directory");
+            let missing = directory.path().join("db");
+            let (drive, _) = Drive::open(&missing, Some(on(engine))).expect("a new database");
+            assert_eq!(drive.storage_engine(), engine);
+
+            let empty = directory.path().join("empty");
+            std::fs::create_dir(&empty).expect("an empty directory");
+            let (drive, _) = Drive::open(&empty, Some(on(engine))).expect("a new database");
+            assert_eq!(drive.storage_engine(), engine);
+        }
+    }
+
+    /// A directory that has entries and none that says a database is not opened as the
+    /// database of the node on either engine, and nothing below it is changed: one that
+    /// holds an unrelated file alone, one that holds an unrelated directory, and one that
+    /// holds what a store keeps beside the entries that say it, a lock file and a directory
+    /// of checkpoints, after those entries are gone.
+    #[test]
+    fn a_directory_with_entries_and_no_database_is_refused_and_left_as_it_was() {
+        type Fill = fn(&Path);
+        let cases: [(&str, &str, Fill); 3] = [
+            ("an unrelated file", "notes.txt", |path| {
+                std::fs::write(path.join("notes.txt"), b"not a database").expect("a file");
+            }),
+            ("an unrelated directory", "backup", |path| {
+                std::fs::create_dir(path.join("backup")).expect("a directory");
+                std::fs::write(path.join("backup").join("part"), b"a part").expect("a file");
+            }),
+            ("what a store keeps beside its database", "LOCK", |path| {
+                std::fs::write(path.join("LOCK"), b"").expect("a lock file");
+                let checkpoint = path.join("checkpoints").join("7");
+                std::fs::create_dir_all(&checkpoint).expect("a directory of checkpoints");
+                std::fs::write(checkpoint.join("part"), b"a part").expect("a file");
+            }),
+        ];
+        for engine in engines() {
+            for (case, entry, fill) in cases {
+                let directory = tempfile::tempdir().expect("a directory");
+                let path = directory.path().join("db");
+                std::fs::create_dir(&path).expect("the directory");
+                fill(&path);
+                let before = contents(&path);
+
+                let Err(refused) = Drive::open(&path, Some(on(engine))) else {
+                    panic!("a directory with {case} was opened on {engine}");
+                };
+                assert!(
+                    matches!(refused, Error::GroveDB(_)),
+                    "unexpected error: {refused:?}"
+                );
+                let told = refused.to_string();
+                assert!(
+                    told.contains(&path.display().to_string()) && told.contains(entry),
+                    "the refusal does not name the path and `{entry}`: {told}"
+                );
+                assert!(
+                    Drive::open_grovedb(&path, &on(engine)).is_err(),
+                    "a directory with {case} was opened alone on {engine}"
+                );
+                assert!(
+                    contents(&path) == before,
+                    "the refused open changed a directory with {case} on {engine}"
+                );
+            }
+        }
+    }
+
+    /// A store of either engine whose entries that say a database are gone is not opened
+    /// as the database of the node, and what it has left is not changed.
+    #[test]
+    fn a_store_that_lost_the_entries_that_say_it_is_refused_and_left_as_it_was() {
+        let says_a_database = |name: &str| {
+            ["CURRENT", "IDENTITY", LIGNINDB_MANIFEST, DELETING_FILE_NAME].contains(&name)
+                || ["wal", "seg", "val", "table"].contains(&name)
+                || name.starts_with("MANIFEST-")
+                || name.starts_with("OPTIONS-")
+                || name.ends_with(".sst")
+        };
+        for engine in engines() {
+            let directory = tempfile::tempdir().expect("a directory");
+            let path = directory.path().join("db");
+            drop(Drive::open(&path, Some(on(engine))).expect("a database"));
+            for entry in std::fs::read_dir(&path).expect("the entries") {
+                let entry = entry.expect("an entry").path();
+                let name = entry.file_name().and_then(|name| name.to_str());
+                if name.is_some_and(says_a_database) {
+                    match entry.is_dir() {
+                        true => std::fs::remove_dir_all(&entry),
+                        false => std::fs::remove_file(&entry),
+                    }
+                    .expect("the entry removed");
+                }
+            }
+            assert!(no_entry_says_a_database(&path), "on {engine}");
+            let before = contents(&path);
+            assert!(!before.is_empty(), "the store left nothing on {engine}");
+
+            assert!(
+                Drive::open(&path, Some(on(engine))).is_err(),
+                "a store that lost the entries that say it was opened on {engine}"
+            );
+            assert!(
+                contents(&path) == before,
+                "the refused open changed what the store left on {engine}"
+            );
+        }
+    }
+
+    /// A directory whose only entry is an empty `lost+found`, as at the root of a new file
+    /// system, is made the database of the node, and the `lost+found` is left there.
+    #[test]
+    fn an_empty_lost_and_found_is_no_entry() {
+        for engine in engines() {
+            let directory = tempfile::tempdir().expect("a directory");
+            let path = directory.path().join("db");
+            std::fs::create_dir_all(path.join(LOST_AND_FOUND)).expect("an empty lost+found");
+
+            let (drive, _) = Drive::open(&path, Some(on(engine))).expect("a new database");
+            assert_eq!(drive.storage_engine(), engine);
+            assert!(
+                contents(&path.join(LOST_AND_FOUND)).is_empty(),
+                "the lost+found changed on {engine}"
+            );
+        }
+    }
+
+    /// A `lost+found` that holds anything is an entry: a directory with it and no entry
+    /// that says a database is refused, the refusal says why it counts, and nothing below
+    /// the directory is changed.
+    #[test]
+    fn a_lost_and_found_that_holds_files_is_an_entry() {
+        for engine in engines() {
+            let directory = tempfile::tempdir().expect("a directory");
+            let path = directory.path().join("db");
+            std::fs::create_dir_all(path.join(LOST_AND_FOUND)).expect("a lost+found");
+            std::fs::write(path.join(LOST_AND_FOUND).join("#1234"), b"a part").expect("a file");
+            let before = contents(&path);
+
+            let Err(refused) = Drive::open(&path, Some(on(engine))) else {
+                panic!("a directory with a lost+found that holds a file was opened on {engine}");
+            };
+            let told = refused.to_string();
+            assert!(
+                told.contains(&format!("`{LOST_AND_FOUND}` counts")),
+                "the refusal does not say why `{LOST_AND_FOUND}` counts: {told}"
+            );
+            assert!(
+                contents(&path) == before,
+                "the refused open changed the directory on {engine}"
+            );
+        }
+    }
+
+    /// A refusal names some of the entries of a directory and says how many it leaves out.
+    #[test]
+    fn a_refusal_names_some_entries_and_counts_the_rest() {
+        let directory = tempfile::tempdir().expect("a directory");
+        for at in 0..ENTRIES_NAMED + 2 {
+            std::fs::write(directory.path().join(format!("file-{at}")), b"").expect("a file");
+        }
+        let Err(refused) = refuse_entries_that_say_no_database(directory.path()) else {
+            panic!("the directory was let through");
+        };
+        let told = refused.to_string();
+        assert!(
+            told.contains("`file-0`") && told.contains("and 2 more"),
+            "{told}"
+        );
+        assert!(!told.contains(&format!("file-{}", ENTRIES_NAMED)), "{told}");
+    }
+
+    /// A database of either engine, with what a node keeps beside it in its directory, is
+    /// opened on its engine as before.
+    #[test]
+    fn a_database_with_entries_of_the_node_beside_it_is_opened_as_before() {
+        for engine in engines() {
+            let directory = tempfile::tempdir().expect("a directory");
+            let path = directory.path().join("db");
+            drop(Drive::open(&path, Some(on(engine))).expect("a database"));
+            std::fs::create_dir_all(path.join("checkpoints").join("6")).expect("a directory");
+            std::fs::write(path.join("notes.txt"), b"a file of the node").expect("a file");
+
+            let (drive, _) = Drive::open(&path, Some(on(engine))).expect("the database again");
+            assert_eq!(drive.storage_engine(), engine);
         }
     }
 }

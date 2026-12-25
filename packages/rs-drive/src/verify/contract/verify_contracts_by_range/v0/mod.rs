@@ -1,14 +1,12 @@
-use super::DataContractsByRangePage;
+use super::{DataContractsByRangeBytesPage, DataContractsByRangePage};
 use crate::drive::contract::paths::{
     all_contracts_global_root_path, contract_root_path_vec, contract_storage_path_vec,
 };
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
 use crate::error::Error;
-use crate::verify::bounded_decode::decode_proof_data_contract;
+use crate::verify::contract::ProvedContractBytes;
 use crate::verify::RootHash;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::DataContract;
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
 use grovedb::{Element, GroveDb};
@@ -17,8 +15,9 @@ use grovedb::{Element, GroveDb};
 /// that keeps history, the history subtree whose key `0` references the latest revision.
 const CONTRACT_STORAGE_KEY: &[u8] = &[0];
 
-/// One verified page row: the contract id and the contract (absent in ids-only pages).
-type PageRow = (Identifier, Option<DataContract>);
+/// One verified page row: the contract id and the bytes of the contract, not read (absent in
+/// ids-only pages).
+type PageRow = (Identifier, Option<ProvedContractBytes>);
 
 impl Drive {
     /// Verifies one page of the contract enumeration.
@@ -36,6 +35,41 @@ impl Drive {
         ids_only: bool,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, DataContractsByRangePage), Error> {
+        let (root_hash, page_bytes) = Self::verify_contracts_by_range_bytes_v0(
+            proof,
+            start_at,
+            limit,
+            ids_only,
+            platform_version,
+        )?;
+
+        // The computed proof root is authenticated by the caller, after this returns: the
+        // contracts are built before that, each under the bounds of a proof's contract
+        let page = page_bytes
+            .into_iter()
+            .map(|(contract_id, contract_bytes)| {
+                let contract = contract_bytes
+                    .map(|bytes| bytes.into_contract_proved_under(contract_id, platform_version))
+                    .transpose()?;
+                Ok((contract_id, contract))
+            })
+            .collect::<Result<DataContractsByRangePage, Error>>()?;
+
+        Ok((root_hash, page))
+    }
+
+    /// Verifies one page of the contract enumeration and gives the bytes of each contract,
+    /// not read. Every check of [`Self::verify_contracts_by_range_v0`] that reads no
+    /// contract runs here; that a contract carries the id of the subtree it was proved
+    /// under is checked when it is built ([`ProvedContractBytes::into_contract_proved_under`]).
+    #[inline(always)]
+    pub(super) fn verify_contracts_by_range_bytes_v0(
+        proof: &[u8],
+        start_at: Option<([u8; 32], bool)>,
+        limit: u16,
+        ids_only: bool,
+        platform_version: &PlatformVersion,
+    ) -> Result<(RootHash, DataContractsByRangeBytesPage), Error> {
         let path_query = if ids_only {
             Self::fetch_contract_ids_by_range_query(start_at, limit)
         } else {
@@ -51,7 +85,7 @@ impl Drive {
             )));
         }
 
-        let mut page: DataContractsByRangePage = Vec::with_capacity(proved_key_values.len());
+        let mut page: DataContractsByRangeBytesPage = Vec::with_capacity(proved_key_values.len());
 
         for (path, key, maybe_element) in proved_key_values {
             let element = maybe_element.ok_or_else(|| {
@@ -65,7 +99,7 @@ impl Drive {
             let row = if ids_only {
                 ids_only_row(path, key, element)?
             } else {
-                contract_row(path, key, element, platform_version)?
+                contract_row(path, key, element)?
             };
 
             check_row_order(&page, &row.0, start_at)?;
@@ -132,13 +166,9 @@ fn ids_only_row(path: Vec<Vec<u8>>, key: Vec<u8>, element: Element) -> Result<Pa
 /// - a contract that keeps history: path `[contracts root, id, 0]`, key `0`, the latest
 ///   revision item the proof dereferenced.
 ///
-/// The decoded contract must carry the id of the subtree it was proved under.
-fn contract_row(
-    path: Vec<Vec<u8>>,
-    key: Vec<u8>,
-    element: Element,
-    platform_version: &PlatformVersion,
-) -> Result<PageRow, Error> {
+/// The contract must carry the id of the subtree it was proved under, which is checked when
+/// it is built from the bytes this gives.
+fn contract_row(path: Vec<Vec<u8>>, key: Vec<u8>, element: Element) -> Result<PageRow, Error> {
     if key.as_slice() != CONTRACT_STORAGE_KEY {
         return Err(Error::Proof(ProofError::CorruptedProof(
             "a contract page row is not keyed by the contract storage key".to_string(),
@@ -169,16 +199,11 @@ fn contract_row(
     let contract_id = identifier_from_bytes(contract_id_bytes.clone())?;
 
     let serialized_contract = element.into_item_bytes().map_err(Error::from)?;
-    let contract = decode_proof_data_contract(&serialized_contract, platform_version)?;
 
-    if contract.id() != contract_id {
-        return Err(Error::Proof(ProofError::CorruptedProof(
-            "a proved contract does not carry the id of the subtree it was proved under"
-                .to_string(),
-        )));
-    }
-
-    Ok((contract_id, Some(contract)))
+    Ok((
+        contract_id,
+        Some(ProvedContractBytes::new(serialized_contract)),
+    ))
 }
 
 fn identifier_from_bytes(bytes: Vec<u8>) -> Result<Identifier, Error> {
@@ -321,6 +346,64 @@ mod tests {
             past_end.is_empty(),
             "start_after the last id is an empty page"
         );
+    }
+
+    /// The verifier that builds nothing gives the root the building verifier gives, and each
+    /// row's bytes: built under the row's id, they are the contracts the building verifier
+    /// gives. Built under another id, they are refused, as the building verifier refuses a
+    /// contract proved under a subtree that is not its own.
+    #[test]
+    fn should_give_the_bytes_of_each_proved_row_and_the_same_root_without_building_it() {
+        let (drive, ids) = setup_contracts(MIXED_LAYOUTS);
+        let platform_version = PlatformVersion::latest();
+        let proof = drive
+            .prove_contracts_by_range(None, 100, false, None, platform_version)
+            .expect("expected to prove the page");
+
+        let (root_hash, built) =
+            Drive::verify_contracts_by_range(&proof, None, 100, false, platform_version)
+                .expect("expected to verify the page");
+        let (bytes_root_hash, bytes) =
+            Drive::verify_contracts_by_range_bytes(&proof, None, 100, false, platform_version)
+                .expect("expected to verify the page");
+
+        assert_eq!(bytes_root_hash, root_hash);
+        assert_eq!(bytes.len(), ids.len());
+        let another_id = Identifier::from([0xee; 32]);
+        let from_bytes = bytes
+            .into_iter()
+            .map(|(contract_id, bytes)| {
+                let bytes = bytes.expect("a full page row carries the contract's bytes");
+                let error = bytes
+                    .clone()
+                    .into_contract_proved_under(another_id, platform_version)
+                    .expect_err("the contract was proved under its own id");
+                assert!(
+                    matches!(&error, Error::Proof(_)),
+                    "expected a proof error, got {error:?}"
+                );
+                let contract = bytes
+                    .into_contract_proved_under(contract_id, platform_version)
+                    .expect("expected the bytes to build the contract");
+                (contract_id, Some(contract))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(from_bytes, built);
+
+        // An ids-only page has no bytes
+        let ids_only_proof = drive
+            .prove_contracts_by_range(None, 100, true, None, platform_version)
+            .expect("expected to prove the page");
+        let (_, ids_only) = Drive::verify_contracts_by_range_bytes(
+            &ids_only_proof,
+            None,
+            100,
+            true,
+            platform_version,
+        )
+        .expect("expected to verify the page");
+        assert_eq!(ids_only.len(), ids.len());
+        assert!(ids_only.iter().all(|(_, bytes)| bytes.is_none()));
     }
 
     #[test]

@@ -26,7 +26,19 @@
 #[macro_export]
 macro_rules! delegate_transport_request_variant {
     ($request:ty, $response:ty, $($variant:ident),+) => {
-        impl $crate::platform::query::WireQuery for $request {}
+        impl $crate::platform::query::WireQuery for $request {
+            fn declines_proof(&self) -> bool {
+                use $request::*;
+
+                match self {
+                    $(
+                        $variant(request) => {
+                            $crate::platform::query::WireQuery::declines_proof(request)
+                        }
+                    )*
+                }
+            }
+        }
 
         impl $crate::platform::dapi::transport::TransportRequest for $request {
 
@@ -42,6 +54,16 @@ macro_rules! delegate_transport_request_variant {
                 match self {
                     $(
                         $variant(request) => request.method_name(),
+                    )*
+                }
+            }
+
+            fn lacks_version(&self) -> bool {
+                use $request::*;
+
+                match self {
+                    $(
+                        $variant(request) => request.lacks_version(),
                     )*
                 }
             }

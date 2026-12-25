@@ -1,6 +1,7 @@
 use dpp::data_contract::DataContract;
 
 use crate::drive::Drive;
+use crate::fees::op::LowLevelDriveOperation;
 
 use crate::drive::document::index_uniqueness::internal::validate_uniqueness_of_data::{
     UniquenessOfDataRequestUpdateType, UniquenessOfDataRequestV1,
@@ -28,6 +29,7 @@ use dpp::version::PlatformVersion;
 impl Drive {
     /// Validate that a document create transition action would be unique in the state
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn validate_document_create_transition_action_uniqueness_v1(
         &self,
         contract: &DataContract,
@@ -35,6 +37,7 @@ impl Drive {
         document_create_transition: &DocumentCreateTransitionAction,
         owner_id: Identifier,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let required_fields = document_type.required_fields();
@@ -121,6 +124,11 @@ impl Drive {
             data: document_create_transition.data(),
             update_type: UniquenessOfDataRequestUpdateType::NewDocument,
         };
-        self.validate_uniqueness_of_data(request.into(), transaction, platform_version)
+        self.validate_uniqueness_of_data_add_to_operations(
+            request.into(),
+            transaction,
+            drive_operations,
+            platform_version,
+        )
     }
 }

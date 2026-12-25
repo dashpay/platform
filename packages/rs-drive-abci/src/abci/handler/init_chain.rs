@@ -1,6 +1,13 @@
+#[cfg(feature = "mocks")]
+use crate::abci::app::FullAbciApplication;
 use crate::abci::app::{BlockExecutionApplication, PlatformApplication, TransactionalApplication};
 use crate::error::Error;
 use crate::rpc::core::CoreRPCLike;
+#[cfg(feature = "mocks")]
+use crate::rpc::core::MockCoreRPCLike;
+#[cfg(feature = "mocks")]
+use dpp::dashcore::Network;
+use drive::grovedb::Transaction;
 use tenderdash_abci::proto::abci as proto;
 
 pub fn init_chain<'a, A, C>(
@@ -11,22 +18,61 @@ where
     A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
     C: CoreRPCLike,
 {
+    initialize(app, request, |request, tx| {
+        app.platform().init_chain(request, tx)
+    })
+}
+
+#[cfg(feature = "mocks")]
+impl FullAbciApplication<'_, MockCoreRPCLike> {
+    /// Strategy chains choose a private genesis while exercising the configured
+    /// network's quorum, reward and upgrade rules throughout block execution.
+    pub fn mimic_init_chain(
+        &self,
+        request: proto::RequestInitChain,
+    ) -> Result<proto::ResponseInitChain, Error> {
+        initialize(self, request, |request, tx| {
+            self.platform
+                .init_chain_for_network(request, tx, Network::Regtest)
+        })
+    }
+}
+
+fn initialize<'a, A, C>(
+    app: &A,
+    request: proto::RequestInitChain,
+    execute: impl FnOnce(
+        proto::RequestInitChain,
+        &Transaction,
+    ) -> Result<proto::ResponseInitChain, Error>,
+) -> Result<proto::ResponseInitChain, Error>
+where
+    A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
+    C: CoreRPCLike,
+{
     app.start_transaction();
 
-    let transaction_guard = app.transaction().read().unwrap();
+    let transaction_guard = app
+        .transaction()
+        .read()
+        .expect("poisoned only after a panic, which stops the node");
     let transaction = transaction_guard
         .as_ref()
-        .expect("transaction must be started");
+        .expect("start_transaction just above sets the transaction");
 
     // We need to drop the block execution context just in case init chain had already been called
-    let block_context = app.block_execution_context().write().unwrap().take(); //drop the block execution context
+    let block_context = app
+        .block_execution_context()
+        .write()
+        .expect("poisoned only after a panic, which stops the node")
+        .take(); //drop the block execution context
     if block_context.is_some() {
         tracing::warn!("block context was present during init chain, dropping it");
     }
 
     let chain_id = request.chain_id.to_string();
 
-    let response = app.platform().init_chain(request, transaction)?;
+    let response = execute(request, transaction)?;
 
     app.platform().drive.grove.set_savepoint(transaction)?;
 
@@ -93,6 +139,7 @@ mod tests {
             )
             .expect("should create default platform state"),
             proposer_results: None,
+            consensus_params_record: None,
         });
 
         app.block_execution_context

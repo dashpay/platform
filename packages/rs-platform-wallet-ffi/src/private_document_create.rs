@@ -20,9 +20,11 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 
 use dpp::identity::Purpose;
+#[cfg(any(test, feature = "shielded"))]
+use platform_wallet::PrivateDocumentSenderAuth;
 use platform_wallet::{
     private_document_create_fee, private_document_recipient_key_choices,
-    PrivateDocumentEntryCreated, PrivateDocumentRecipientKey, PrivateDocumentSenderAuth,
+    PrivateDocumentEntryCreated, PrivateDocumentRecipientKey,
 };
 
 use crate::error::*;
@@ -163,6 +165,7 @@ impl From<PrivateDocumentEntryCreated> for PrivateDocumentEntryCreatedFFI {
 
 /// The sender authentication `auth_mode` names: 0 anonymous, 1 deniable MAC.
 /// A signed entry (2, as an opened entry reports DashPay's) is not created.
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) fn sender_auth(
     auth_mode: u8,
 ) -> Result<PrivateDocumentSenderAuth, PlatformWalletFFIResult> {
@@ -182,7 +185,9 @@ pub(crate) fn sender_auth(
 }
 
 /// The SDK of the manager `handle`, or the invalid-handle result.
-fn manager_sdk(handle: Handle) -> Result<std::sync::Arc<dash_sdk::Sdk>, PlatformWalletFFIResult> {
+pub(crate) fn manager_sdk(
+    handle: Handle,
+) -> Result<std::sync::Arc<dash_sdk::Sdk>, PlatformWalletFFIResult> {
     PLATFORM_WALLET_MANAGER_STORAGE
         .with_item(handle, |manager| manager.sdk_arc())
         .ok_or_else(|| {
@@ -195,7 +200,7 @@ fn manager_sdk(handle: Handle) -> Result<std::sync::Arc<dash_sdk::Sdk>, Platform
 
 /// What a host should know after a read here panicked: nothing was sent or
 /// kept, so asking again is safe.
-const READ_PANIC_GUIDANCE: &str = "Nothing was sent or kept; ask again.";
+pub(crate) const READ_PANIC_GUIDANCE: &str = "Nothing was sent or kept; ask again.";
 
 /// The keys of the identity `identity_id`, as the network proves it now,
 /// that an entry of any private document type may be sealed to: its enabled
@@ -223,6 +228,7 @@ pub unsafe extern "C" fn platform_wallet_manager_private_document_recipient_keys
     catch_panic_to_code(
         "private document recipient keys",
         PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
         READ_PANIC_GUIDANCE,
         || {
             check_ptr!(identity_id);
@@ -293,6 +299,7 @@ pub unsafe extern "C" fn platform_wallet_manager_private_document_create_fee(
     catch_panic_to_code(
         "private document create fee",
         PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
         READ_PANIC_GUIDANCE,
         || {
             check_ptr!(data_contract_id);

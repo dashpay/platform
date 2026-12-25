@@ -54,6 +54,7 @@ import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 
 /**
  * Give up a DPNS name the identity holds: delete it (the name becomes free)
@@ -550,9 +551,12 @@ internal object GiveUpNameUi {
         else -> GiveUpNamePhase.Failed(error.messageOrType())
     }
 
-    fun submitFailure(error: Throwable): GiveUpNameSubmitFailure = when (error) {
-        is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed ->
-            GiveUpNameSubmitFailure.Unconfirmed(error.messageOrType())
+    fun submitFailure(error: Throwable): GiveUpNameSubmitFailure = when {
+        paymentMayHaveGoneThrough(error) -> GiveUpNameSubmitFailure.Unconfirmed(error.messageOrType())
+        else -> submitRefusal(error)
+    }
+
+    private fun submitRefusal(error: Throwable): GiveUpNameSubmitFailure = when (error) {
         is DashSdkError.PlatformWallet.ProtocolVersionNotActive ->
             GiveUpNameSubmitFailure.Failed("Not available on this network yet. $NOT_AVAILABLE_EXPLANATION")
         is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion ->

@@ -55,11 +55,85 @@ describe('DataContract', () => {
     });
   });
 
+  describe('namingIntegerTypes()', () => {
+    // The `type` each property of the withdrawal type declares, by name
+    function types(dataContract: InstanceType<typeof wasm.DataContract>): Record<string, unknown> {
+      const { properties } = (dataContract.toJSON() as {
+        documentSchemas: { withdrawal: { properties: Record<string, { type: unknown }> } },
+      }).documentSchemas.withdrawal;
+      return Object.fromEntries(Object.entries(properties).map(([name, property]) => [name, property.type]));
+    }
+
+    it('should name the type each integer property is stored as', () => {
+      const latest = PlatformVersion.latest();
+      // Built with the default config, which sizes an integer by its bounds
+      const dataContract = new wasm.DataContract({
+        ownerId: object.ownerId,
+        identityNonce: BigInt(2),
+        schemas: object.documentSchemas,
+        definitions: null,
+        fullValidation: false,
+      });
+      expect(types(dataContract).coreFeePerByte).to.equal('integer');
+
+      const named = dataContract.namingIntegerTypes(latest);
+
+      expect(types(named)).to.deep.equal({
+        transactionIndex: 'u64',
+        transactionSignHeight: 'u64',
+        amount: 'u64',
+        coreFeePerByte: 'u32',
+        pooling: 'u8',
+        outputScript: 'array',
+        status: 'u8',
+      });
+      expect(named.id.toBase58()).to.equal(dataContract.id.toBase58());
+      // Naming again changes nothing
+      expect(types(named.namingIntegerTypes(latest))).to.deep.equal(types(named));
+    });
+
+    it('should name every integer i64 in a contract that does not size them', () => {
+      // Read at protocol version 1, whose config has no `sizedIntegerTypes`
+      const dataContract = wasm.DataContract.fromJSON(json, false, new PlatformVersion(1));
+
+      const named = dataContract.namingIntegerTypes(PlatformVersion.latest());
+
+      expect(types(named).coreFeePerByte).to.equal('i64');
+      expect(types(named).pooling).to.equal('i64');
+    });
+
+    it('should let a contract written before be carried by a transition of the latest version', () => {
+      const latest = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, false, latest);
+      // The config a network at the latest version registers, which is checked first
+      dataContract.rebuildAt(latest);
+
+      expect(() => new wasm.DataContractCreateTransition(dataContract, BigInt(1), latest))
+        .to.throw(/names no type a value is stored as/);
+
+      const transition = new wasm.DataContractCreateTransition(
+        dataContract.namingIntegerTypes(latest),
+        BigInt(1),
+        latest,
+      );
+      expect(transition.toJSON().dataContract.$formatVersion).to.equal('3');
+    });
+
+    it('should refuse to name integer types below protocol version 16', () => {
+      const version15 = new PlatformVersion(15);
+      const dataContract = wasm.DataContract.fromJSON(json, false, version15);
+
+      expect(() => dataContract.namingIntegerTypes(version15)).to.throw();
+    });
+  });
+
   describe('fromBytes()', () => {
     it('should allow to convert DataContract to bytes and from bytes', () => {
       const [dataContractBytes] = dataContractsBytes;
 
-      const dataContract = wasm.DataContract.fromJSON(json, true);
+      // Written at the protocol version it is built at: the fixture holds protocol version
+      // 1's bytes
+      const dataContract = wasm.DataContract.fromJSON(json, true, new PlatformVersion(1));
 
       expect(dataContract.toBytes(new PlatformVersion(1))).to.deep.equal(fromHexString(dataContractBytes));
 
@@ -82,9 +156,10 @@ describe('DataContract', () => {
         false,
         new PlatformVersion(1),
       );
-      const dataContractFromValue = wasm.DataContract.fromJSON(json, true);
+      const dataContractFromValue = wasm.DataContract.fromJSON(json, true, new PlatformVersion(1));
 
-      expect(dataContractFromBytes.toObject()).to.deep.equal(dataContractFromValue.toObject());
+      expect(dataContractFromBytes.toObject(new PlatformVersion(1)))
+        .to.deep.equal(dataContractFromValue.toObject(new PlatformVersion(1)));
     });
 
     it('should allow to create DataContract from bytes with full validation and without version', () => {
@@ -102,7 +177,7 @@ describe('DataContract', () => {
 
   describe('fromObject()', () => {
     it('should allow to create DataContract from object produced by toObject', () => {
-      const originalContract = wasm.DataContract.fromJSON(json, true);
+      const originalContract = wasm.DataContract.fromJSON(json, true, new PlatformVersion(1));
       const objectRepresentation = originalContract.toObject(new PlatformVersion(1));
 
       const reconstructedContract = wasm.DataContract.fromObject(
@@ -145,7 +220,7 @@ describe('DataContract', () => {
 
   describe('toJSON()', () => {
     it('should allow to get json', () => {
-      const dataContract = wasm.DataContract.fromJSON(json, true);
+      const dataContract = wasm.DataContract.fromJSON(json, true, new PlatformVersion(1));
 
       expect(dataContract.toJSON(new PlatformVersion(1))).to.deep.equal(json);
     });
@@ -223,7 +298,9 @@ describe('DataContract', () => {
 
   describe('setConfig()', () => {
     it('should allow to set config', () => {
-      const dataContract = wasm.DataContract.fromJSON(json, true);
+      // Edited at the protocol version it is read at: one of protocol versions 1 to 8 is
+      // held in another structure than one read at 9 or later.
+      const dataContract = wasm.DataContract.fromJSON(json, true, new PlatformVersion(1));
 
       const oldConfig = dataContract.config;
 
@@ -232,6 +309,253 @@ describe('DataContract', () => {
       dataContract.setConfig(newConfig, new PlatformVersion(1));
 
       expect(dataContract.config).to.deep.equal(newConfig);
+    });
+
+    it('should throw and leave the contract unchanged when its schemas do not build under the config', () => {
+      const platformVersion = PlatformVersion.latest();
+      // A version 0 config does not size integer properties, so `maximum: 1.5` reads as a
+      // 64-bit integer's bound; sized, it is no integer bound at all.
+      const dataContract = wasm.DataContract.fromJSON({
+        ...json,
+        documentSchemas: {
+          note: {
+            type: 'object',
+            properties: {
+              rating: { type: 'integer', maximum: 1.5, position: 0 },
+            },
+            additionalProperties: false,
+          },
+        },
+      }, true, platformVersion);
+
+      const configBefore = dataContract.config;
+      const jsonBefore = dataContract.toJSON(platformVersion);
+      const bytesBefore = dataContract.toBytes(platformVersion);
+
+      expect(() => dataContract.setConfig(
+        { ...configBefore, sizedIntegerTypes: true },
+        platformVersion,
+      )).to.throw().with.property('name', 'Protocol');
+
+      expect(dataContract.config).to.deep.equal(configBefore);
+      expect(dataContract.toJSON(platformVersion)).to.deep.equal(jsonBefore);
+      expect(dataContract.toBytes(platformVersion)).to.deep.equal(bytesBefore);
+    });
+
+    it('should keep the values of the fields a config leaves out', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      dataContract.setConfig({ keepsHistory: true, documentsMutableContractDefault: false }, platformVersion);
+      const configBefore = dataContract.config;
+      expect(configBefore.keepsHistory).to.equal(true);
+      expect(configBefore.documentsMutableContractDefault).to.equal(false);
+
+      // Only the field to change: every other keeps its value, not its default
+      dataContract.setConfig({ canBeDeleted: true }, platformVersion);
+
+      expect(dataContract.config).to.deep.equal({ ...configBefore, canBeDeleted: true });
+    });
+
+    it('should take an undefined field as one left out, and null as a field to remove', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const moderation = {
+        banlist: true, suspensions: false, moderators: { $type: 'contractOwner' }, warnings: false,
+      };
+      dataContract.setConfig({ moderation }, platformVersion);
+      const moderated = dataContract.config;
+      expect(moderated.moderation).to.be.an('object');
+
+      // An option the caller never set: the declaration stays
+      const options: { moderation?: object } = {};
+      dataContract.setConfig({ canBeDeleted: true, moderation: options.moderation }, platformVersion);
+      expect(dataContract.config).to.deep.equal({ ...moderated, canBeDeleted: true });
+
+      // A record is one whatever its prototype: an instance of a class, a record with a
+      // prototype of its own or with none. An unset field of each is a field left out
+      class Settings {
+        readonly = true;
+
+        moderation: object | undefined = undefined;
+      }
+      const inheriting = Object.assign(Object.create({ inherited: true }), {
+        readonly: false, moderation: undefined,
+      });
+      const bare = Object.assign(Object.create(null), { readonly: true, moderation: undefined });
+      [new Settings(), inheriting, bare].forEach((record) => {
+        dataContract.setConfig(record, platformVersion);
+        expect(dataContract.config).to.deep.equal({
+          ...moderated, canBeDeleted: true, readonly: record.readonly,
+        });
+      });
+      dataContract.setConfig({ readonly: false }, platformVersion);
+
+      // An explicit null removes it
+      dataContract.setConfig({ moderation: null }, platformVersion);
+      expect(dataContract.config.moderation ?? null).to.equal(null);
+      expect(dataContract.config.canBeDeleted).to.equal(true);
+    });
+
+    it('should refuse an array or a Map of settings, and leave the contract usable after a refusal', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const configBefore = dataContract.config;
+
+      // Not records: what can be iterated is a list to the reader, and is refused
+      [[['canBeDeleted', true]], new Map([['canBeDeleted', true]])].forEach((notARecord) => {
+        expect(() => dataContract.setConfig(notARecord as never, platformVersion))
+          .to.throw(/must be a record of settings/);
+        expect(dataContract.config).to.deep.equal(configBefore);
+      });
+
+      // An entry named `__proto__` is an entry of the patch, which the config passes over
+      const withProtoEntry = JSON.parse('{ "__proto__": { "canBeDeleted": true }, "readonly": true }');
+      dataContract.setConfig(withProtoEntry, platformVersion);
+      expect(dataContract.config).to.deep.equal({ ...configBefore, readonly: true });
+
+      // A field whose getter throws is an error, after which the contract still answers
+      const throwing = Object.defineProperty({}, 'canBeDeleted', {
+        enumerable: true,
+        get() { throw new Error('unreadable'); },
+      });
+      expect(() => dataContract.setConfig(throwing, platformVersion)).to.throw();
+      expect(dataContract.config).to.deep.equal({ ...configBefore, readonly: true });
+      dataContract.setConfig({ readonly: false }, platformVersion);
+      expect(dataContract.config).to.deep.equal(configBefore);
+
+      // A record with an iterator of its own is a list to the reader too, and refused
+      const iterable = {
+        canBeDeleted: true,
+        * [Symbol.iterator]() { yield ['canBeDeleted', true]; },
+      };
+      expect(() => dataContract.setConfig(iterable as never, platformVersion))
+        .to.throw(/must be a record of settings/);
+      expect(dataContract.config).to.deep.equal(configBefore);
+
+      // An object that cannot be asked is an error, after which the contract still answers:
+      // a proxy that has been revoked, and one that says once that it can be iterated and
+      // throws when asked again
+      const { proxy: revoked, revoke } = Proxy.revocable({}, {});
+      revoke();
+      let asked = 0;
+      const askedOnce = new Proxy({}, {
+        has(target, key) {
+          if (key !== Symbol.iterator) {
+            return key in target;
+          }
+          asked += 1;
+          if (asked > 1) {
+            throw new Error('asked again');
+          }
+          return true;
+        },
+      });
+      [revoked, askedOnce].forEach((unreadable) => {
+        expect(() => dataContract.setConfig(unreadable as never, platformVersion)).to.throw();
+        expect(dataContract.config).to.deep.equal(configBefore);
+      });
+      expect(asked).to.equal(1);
+
+      // A field that the getter of an earlier one removes is a field left out
+      const removing: Record<string, unknown> = {};
+      Object.defineProperty(removing, 'readonly', {
+        enumerable: true,
+        get() {
+          delete removing.canBeDeleted;
+          return true;
+        },
+      });
+      removing.canBeDeleted = true;
+      dataContract.setConfig(removing, platformVersion);
+      expect(dataContract.config).to.deep.equal({ ...configBefore, readonly: true });
+    });
+
+    it('should keep the generation of a config given back, and raise it only for a field that needs it', () => {
+      // A contract registered at protocol version 1 to 8 holds a config of generation 0. Its
+      // document types and the format of its documents follow that generation, so an edit
+      // that asks for nothing newer leaves it.
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const configBefore = dataContract.config;
+      expect(configBefore.$formatVersion).to.equal('0');
+
+      dataContract.setConfig({ ...configBefore, canBeDeleted: !configBefore.canBeDeleted }, platformVersion);
+
+      expect(dataContract.config).to.deep.equal({ ...configBefore, canBeDeleted: !configBefore.canBeDeleted });
+
+      dataContract.setConfig({ sizedIntegerTypes: true }, platformVersion);
+
+      expect(dataContract.config.$formatVersion).to.equal('1');
+      expect(dataContract.config.sizedIntegerTypes).to.equal(true);
+      expect(dataContract.config.canBeDeleted).to.equal(!configBefore.canBeDeleted);
+    });
+
+    it('should refuse sizedIntegerTypes where the protocol version has no such config field', () => {
+      // Protocol version 8 reads config version 0, which has no `sizedIntegerTypes`: asked
+      // for, it is refused rather than dropped while the rest of the config is set.
+      const platformVersion = new PlatformVersion(8);
+      const dataContract = wasm.DataContract.fromJSON(json, true, platformVersion);
+      const configBefore = dataContract.config;
+      const bytesBefore = dataContract.toBytes(platformVersion);
+
+      expect(() => dataContract.setConfig(
+        { ...configBefore, canBeDeleted: !configBefore.canBeDeleted, sizedIntegerTypes: true },
+        platformVersion,
+      )).to.throw(/sizedIntegerTypes/);
+
+      expect(dataContract.config).to.deep.equal(configBefore);
+      expect(dataContract.toBytes(platformVersion)).to.deep.equal(bytesBefore);
+    });
+
+    it('should keep integer properties unsized when the config leaves sizedIntegerTypes out', () => {
+      const platformVersion = PlatformVersion.latest();
+      // A version 0 config has no `sizedIntegerTypes`, so the contract's own config does not
+      // carry the key. Read with the default it would size `count` as a one-byte integer and
+      // change how the contract's documents are written. The config stays version 0, which
+      // holds no sizing.
+      const dataContract = wasm.DataContract.fromJSON({
+        ...json,
+        documentSchemas: {
+          note: {
+            type: 'object',
+            properties: {
+              count: {
+                type: 'integer', minimum: 0, maximum: 255, position: 0,
+              },
+            },
+            additionalProperties: false,
+          },
+        },
+      }, true, platformVersion);
+      const configBefore = dataContract.config;
+      expect(configBefore).to.not.have.property('sizedIntegerTypes');
+
+      dataContract.setConfig(
+        { ...configBefore, canBeDeleted: !configBefore.canBeDeleted },
+        platformVersion,
+      );
+
+      expect(dataContract.config.canBeDeleted).to.equal(!configBefore.canBeDeleted);
+      expect(dataContract.config.$formatVersion).to.equal('0');
+      expect(dataContract.config).to.not.have.property('sizedIntegerTypes');
+
+      // Sizing is turned on only where the config asks for it
+      dataContract.setConfig({ ...dataContract.config, sizedIntegerTypes: true }, platformVersion);
+
+      expect(dataContract.config.sizedIntegerTypes).to.equal(true);
+    });
+
+    it('should refuse to edit a contract read in another structure than the version reads', () => {
+      // Read at the latest protocol version, the contract is not edited at protocol version 1.
+      const dataContract = wasm.DataContract.fromJSON(json, true);
+      const configBefore = dataContract.config;
+
+      expect(() => dataContract.setConfig(
+        { ...configBefore, canBeDeleted: !configBefore.canBeDeleted },
+        new PlatformVersion(1),
+      )).to.throw(/read the contract at protocol version 1 first/);
+
+      expect(dataContract.config).to.deep.equal(configBefore);
     });
   });
 
@@ -294,6 +618,108 @@ describe('DataContract', () => {
       };
 
       expect(schemas).to.deep.equal(expectedSchema);
+    });
+  });
+
+  describe('a contract whole at a protocol version', () => {
+    // One document type, `note`, with an integer property bounded 0..255: a 64-bit integer
+    // while integer properties are unsized, and a one-byte integer sized.
+    const counterNote = {
+      note: {
+        type: 'object',
+        properties: {
+          count: {
+            type: 'integer', minimum: 0, maximum: 255, position: 0,
+          },
+        },
+        additionalProperties: false,
+      },
+    };
+
+    const builtAt = (platformVersion: InstanceType<typeof wasm.PlatformVersion>) => (
+      new wasm.DataContract({
+        ownerId: object.ownerId,
+        identityNonce: BigInt(2),
+        schemas: counterNote,
+        definitions: null,
+        fullValidation: true,
+        platformVersion,
+      })
+    );
+
+    it('should write a contract at the protocol version it was built at and read it back as itself', () => {
+      const platformVersion = PlatformVersion.latest();
+      const dataContract = builtAt(platformVersion);
+
+      const bytes = dataContract.toBytes(platformVersion);
+      const readBack = wasm.DataContract.fromBytes(bytes, false, platformVersion);
+
+      expect(readBack.config).to.deep.equal(dataContract.config);
+      expect(readBack.toBytes(platformVersion)).to.deep.equal(bytes);
+    });
+
+    it('should refuse to write a contract where the protocol version cannot carry it whole', () => {
+      const dataContract = builtAt(PlatformVersion.latest());
+      expect(dataContract.config.sizedIntegerTypes).to.equal(true);
+
+      const platformVersion = new PlatformVersion(8);
+      const writers = [
+        () => dataContract.toBytes(platformVersion),
+        () => dataContract.toHex(platformVersion),
+        () => dataContract.toBase64(platformVersion),
+        () => dataContract.toObject(platformVersion),
+        () => dataContract.toJSON(platformVersion),
+      ];
+
+      writers.forEach((write) => {
+        let thrown: { name?: string, kind?: number, message?: string } | undefined;
+        try {
+          write();
+        } catch (error) {
+          thrown = error as typeof thrown;
+        }
+        expect(thrown?.name).to.equal('DataContractNotWhole');
+        expect(thrown?.kind).to.equal(wasm.WasmDppErrorKind.DataContractNotWhole);
+        // The kinds released before it keep their numbers
+        expect(wasm.WasmDppErrorKind.Generic).to.equal(4);
+        expect(wasm.WasmDppErrorKind.DataContractNotWhole).to.equal(5);
+        expect(thrown?.message).to.match(/not whole at protocol version 8/);
+        expect(thrown?.message).to.match(/sizedIntegerTypes/);
+        expect(thrown?.message).to.match(/rebuildAt/);
+      });
+    });
+
+    it('should rebuild a contract of protocol version 1 at the latest protocol version', () => {
+      const first = new PlatformVersion(1);
+      const latest = PlatformVersion.latest();
+      const dataContract = builtAt(first);
+      const configBefore = dataContract.config;
+      expect(configBefore.$formatVersion).to.equal('0');
+
+      dataContract.rebuildAt(latest);
+
+      // The lowest config generation the version registers, every value kept, and integer
+      // properties left unsized
+      const { $formatVersion, sizedIntegerTypes, ...values } = dataContract.config;
+      const { $formatVersion: formatBefore, ...valuesBefore } = configBefore;
+      expect(formatBefore).to.equal('0');
+      expect($formatVersion).to.equal('1');
+      expect(sizedIntegerTypes).to.equal(false);
+      expect(values).to.deep.equal(valuesBefore);
+
+      const bytes = dataContract.toBytes(latest);
+      expect(wasm.DataContract.fromBytes(bytes, false, latest).toBytes(latest)).to.deep.equal(bytes);
+    });
+
+    it('should refuse a rebuild the protocol version cannot hold and leave the contract unchanged', () => {
+      const latest = PlatformVersion.latest();
+      const dataContract = builtAt(latest);
+      const bytesBefore = dataContract.toBytes(latest);
+
+      expect(() => dataContract.rebuildAt(new PlatformVersion(8)))
+        .to.throw(/sizedIntegerTypes/).with.property('name', 'DataContractNotWhole');
+
+      expect(dataContract.toBytes(latest)).to.deep.equal(bytesBefore);
     });
   });
 

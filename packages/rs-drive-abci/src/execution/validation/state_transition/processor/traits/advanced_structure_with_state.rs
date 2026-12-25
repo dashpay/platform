@@ -69,9 +69,12 @@ impl StateTransitionStructureKnownInStateValidationV0 for StateTransition {
                         "action must be a identity create transition action",
                     )));
                 };
+                // A transition in the legacy form carries the proofs of possession and
+                // authorizes itself
                 st.validate_advanced_structure_from_state_for_identity_create_transition(
                     identity_create_action,
                     signable_bytes,
+                    self,
                     execution_context,
                     platform_version,
                 )
@@ -111,6 +114,7 @@ impl StateTransitionStructureKnownInStateValidationV0 for StateTransition {
                 st.validate_advanced_structure_from_state_for_identity_create_from_addresses_transition(
                     identity_create_from_addresses_action,
                     signable_bytes,
+                    self,
                     execution_context,
                     platform_version,
                 )

@@ -78,8 +78,8 @@ final class DashModelMigrationTests: XCTestCase {
         XCTAssertTrue(log.contains("route=\"historical-v2-to-v3\""))
         XCTAssertTrue(log.contains("source_version=\"2.0.0\""))
         XCTAssertTrue(log.contains("source_checksum=\"\(sourceChecksum)\""))
-        XCTAssertTrue(log.contains("target_version=\"5.0.0\""))
-        XCTAssertTrue(log.contains("route=\"labelled-current-v5\""))
+        XCTAssertTrue(log.contains("target_version=\"7.0.0\""))
+        XCTAssertTrue(log.contains("route=\"labelled-current-v7\""))
         XCTAssertEqual(log.components(separatedBy: "event=store_open_succeeded").count - 1, 2)
         XCTAssertFalse(log.contains("event=store_open_failed"))
         XCTAssertFalse(log.contains(directory.path))
@@ -95,7 +95,7 @@ final class DashModelMigrationTests: XCTestCase {
         let updatedLog = try String(contentsOf: session.appendingPathComponent("swift/run.log"), encoding: .utf8)
         XCTAssertTrue(updatedLog.contains("route=\"new-store\""))
         let failure = try XCTUnwrap(updatedLog.split(separator: "\n").first { $0.contains("event=store_open_failed") })
-        XCTAssertTrue(failure.contains("target_version=\"5.0.0\""))
+        XCTAssertTrue(failure.contains("target_version=\"7.0.0\""))
         XCTAssertTrue(failure.contains("error_code="))
         XCTAssertFalse(updatedLog.contains(directory.path))
         XCTAssertFalse(updatedLog.contains("private-invalid-store-content"))
@@ -106,7 +106,7 @@ final class DashModelMigrationTests: XCTestCase {
     /// either way. Labels whose route is undecidable without that probe
     /// (accepted V1 versus the bridge, historical V2 versus a beta layout)
     /// keep failing closed, leaving the store untouched.
-    func testCurrentV5RouteNeverDependsOnTheSchemaIdentityProbe() throws {
+    func testCurrentV7RouteNeverDependsOnTheSchemaIdentityProbe() throws {
         struct ProbeUnavailable: Error {}
         let failingProbe: (any VersionedSchema.Type) throws -> DashLegacySchemaBridge.Identity = { _ in
             throw ProbeUnavailable()
@@ -117,7 +117,7 @@ final class DashModelMigrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let current = directory.appendingPathComponent("current.store")
         try autoreleasepool { _ = try DashModelContainer.create(url: current) }
-        XCTAssertEqual(try DashLegacySchemaBridge.identity(at: current).versions, ["5.0.0"])
+        XCTAssertEqual(try DashLegacySchemaBridge.identity(at: current).versions, ["7.0.0"])
         let plan = try DashModelContainer.migrationPlan(
             at: current, defaultPlan: DashMigrationPlan.self, identity: failingProbe)
         XCTAssertTrue(ObjectIdentifier(plan) == ObjectIdentifier(DashMigrationPlan.self))
@@ -368,6 +368,8 @@ final class DashModelMigrationTests: XCTestCase {
             throw StoreUnreadable()
         }
         defer { sqlite3_close(database) }
+        // The container that wrote the store may still be closing it.
+        sqlite3_busy_timeout(database, 10_000)
         var statement: OpaquePointer?
         let query = "SELECT tbl_name, name, sql FROM sqlite_master WHERE type = 'index'"
         XCTAssertEqual(sqlite3_prepare_v2(database, query, -1, &statement, nil), SQLITE_OK)
@@ -513,7 +515,7 @@ final class DashModelMigrationTests: XCTestCase {
         try v1Container?.mainContext.save()
         v1Container = nil
 
-        let v2Schema = Schema(versionedSchema: DashSchemaV5.self)
+        let v2Schema = Schema(versionedSchema: DashSchemaV7.self)
         let v2Configuration = ModelConfiguration(
             "DashKeyLimitsMigrationTest",
             schema: v2Schema,
@@ -590,7 +592,7 @@ final class DashModelMigrationTests: XCTestCase {
         try v1Container?.mainContext.save()
         v1Container = nil
 
-        let v2Schema = Schema(versionedSchema: DashSchemaV5.self)
+        let v2Schema = Schema(versionedSchema: DashSchemaV7.self)
         let v2Configuration = ModelConfiguration(
             "DashContractBoundsKindMigrationTest",
             schema: v2Schema,
@@ -635,15 +637,43 @@ final class DashModelMigrationTests: XCTestCase {
         }
     }
 
+    /// V7 adds one optional contact-request column, two optional asset-lock
+    /// columns, post-quantum addresses, wallet transaction accounting and
+    /// the two pending operation tables to the published V6.
+    func testV7AddsAccountReferenceAndPostQuantumAddressesToPublishedV6() throws {
+        let v6 = Schema(versionedSchema: DashSchemaV6.self)
+        let v7 = Schema(versionedSchema: DashSchemaV7.self)
+        XCTAssertEqual(
+            Set(v7.entities.map(\.name)).symmetricDifference(v6.entities.map(\.name)),
+            ["PersistentPendingOperation", "PersistentPendingOperationGate",
+             "PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting"])
+        let name = "PersistentDashpayContactRequest"
+        let published = try XCTUnwrap(v6.entities.first { $0.name == name })
+        let added = try XCTUnwrap(v7.entities.first { $0.name == name })
+        XCTAssertEqual(
+            Set(added.attributesByName.keys).symmetricDifference(published.attributesByName.keys),
+            ["externalAccountReference"])
+        XCTAssertEqual(added.attributesByName["externalAccountReference"]?.isOptional, true)
+        let publishedLock = try XCTUnwrap(v6.entities.first { $0.name == "PersistentAssetLock" })
+        let addedLock = try XCTUnwrap(v7.entities.first { $0.name == "PersistentAssetLock" })
+        XCTAssertEqual(
+            Set(addedLock.attributesByName.keys).symmetricDifference(publishedLock.attributesByName.keys),
+            ["identityRecipient", "platformAddressRecipients"])
+        XCTAssertEqual(addedLock.attributesByName["identityRecipient"]?.isOptional, true)
+        XCTAssertEqual(addedLock.attributesByName["platformAddressRecipients"]?.isOptional, true)
+    }
+
     /// V5 adds the payment-address, locked-outpoint and private-contact
-    /// entities. Payment addresses live in their own table, preserving the
-    /// published V4 profile columns.
+    /// entities, and V7 adds addresses and accounting. Payment addresses
+    /// live in their own table, preserving the published V4 profile columns.
     func testV5AddsPaymentAddressesAndPrivateContactEntitiesToPublishedV4() throws {
         let v4 = Schema(versionedSchema: DashSchemaV4.self)
         let current = DashModelContainer.schema
         XCTAssertEqual(
             Set(current.entities.map(\.name)).subtracting(v4.entities.map(\.name)),
             ["PersistentDashpayPaymentAddresses", "PersistentLockedOutpoint",
+             "PersistentPendingOperation", "PersistentPendingOperationGate",
+             "PersistentPlatformP2pqkhAddress", "PersistentTransactionAccounting",
              "PersistentPrivateContactRequestsPosition", "PersistentPrivateShieldedAddress"])
         XCTAssertEqual(Set(v4.entities.map(\.name)).subtracting(current.entities.map(\.name)), [])
         for name in ["PersistentDashpayProfile", "PersistentDashpayContactProfile"] {
@@ -770,8 +800,9 @@ final class DashModelMigrationTests: XCTestCase {
             context.insert(type)
             context.insert(index)
             try context.save()
-            // Snapshot committed rows before releasing the writer: its teardown
-            // can checkpoint the WAL and contend with the backup's source read lock.
+            // Read the store before releasing its container, here and below: the
+            // container's teardown checkpoints the WAL under an exclusive lock, and
+            // `DashLegacyStoreSQLite` fails at once on a locked store.
             try withExtendedLifetime((container, context)) {
                 try DashLegacyStoreSQLite.copy(from: url, to: before)
             }
@@ -795,8 +826,10 @@ final class DashModelMigrationTests: XCTestCase {
             try context.save()
             index.name = "retained"
             try context.save()
+            try withExtendedLifetime((container, context)) {
+                try DashLegacyStoreSQLite.validatePreservation(from: before, to: url)
+            }
         }
-        try DashLegacyStoreSQLite.validatePreservation(from: before, to: url)
     }
 
     /// Local diagnostic only. The input never enters test resources, attachments
@@ -814,8 +847,12 @@ final class DashModelMigrationTests: XCTestCase {
         let migrated = directory.appendingPathComponent("migrated.store")
         try DashLegacyStoreSQLite.copy(from: source, to: before)
         try DashLegacyStoreSQLite.copy(from: before, to: migrated)
-        try autoreleasepool { _ = try DashModelContainer.create(url: migrated) }
-        try DashLegacyStoreSQLite.validatePreservation(from: before, to: migrated)
+        try autoreleasepool {
+            let container = try DashModelContainer.create(url: migrated)
+            try withExtendedLifetime(container) {
+                try DashLegacyStoreSQLite.validatePreservation(from: before, to: migrated)
+            }
+        }
         let walletId: Data = try autoreleasepool {
             let container = try DashModelContainer.create(url: migrated)
             let context = container.mainContext
@@ -837,6 +874,7 @@ final class DashModelMigrationTests: XCTestCase {
     func testHistoricalV2AddsDefaultsAndPreservesDocumentRelationships() throws {
         let (directory, url) = try copyFixture(Self.fixtures[1])
         defer { try? FileManager.default.removeItem(at: directory) }
+        let before = directory.appendingPathComponent("before.store")
         try autoreleasepool {
             let schema = Schema(versionedSchema: DashSchemaV2.self)
             let container = try ModelContainer(for: schema, configurations: [
@@ -850,9 +888,11 @@ final class DashModelMigrationTests: XCTestCase {
             container.mainContext.insert(type)
             container.mainContext.insert(index)
             try container.mainContext.save()
+            // Before the container is released, as in the V1 test above.
+            try withExtendedLifetime(container) {
+                try DashLegacyStoreSQLite.copy(from: url, to: before)
+            }
         }
-        let before = directory.appendingPathComponent("before.store")
-        try DashLegacyStoreSQLite.copy(from: url, to: before)
         try autoreleasepool {
             let container = try DashModelContainer.create(url: url)
             let context = container.mainContext
@@ -870,8 +910,10 @@ final class DashModelMigrationTests: XCTestCase {
             XCTAssertEqual(index.documentType?.persistentModelID, type.persistentModelID)
             XCTAssertEqual(type.indices?.count, 1)
             XCTAssertEqual(index.properties, ["name"])
+            try withExtendedLifetime((container, context)) {
+                try DashLegacyStoreSQLite.validatePreservation(from: before, to: url)
+            }
         }
-        try DashLegacyStoreSQLite.validatePreservation(from: before, to: url)
         try autoreleasepool {
             let container = try DashModelContainer.create(url: url)
             let index = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<PersistentIndex>()).first)

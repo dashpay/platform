@@ -18,6 +18,10 @@ pub(crate) mod get_fetch;
 mod insert;
 #[cfg(feature = "server")]
 mod migration;
+#[cfg(feature = "server")]
+pub use migration::{
+    ContractKeptInState, ContractsRewrittenAsDefinitions, KEPT_CONTRACTS_REPORTED,
+};
 /// The banlist and the suspension list a moderated contract keeps.
 pub mod moderation;
 #[cfg(feature = "server")]
@@ -54,6 +58,9 @@ pub use get_fetch::ContractFetchOutcome;
 /// How many contracts to fetch at once. This is an arbitrary number and is needed to prevent
 /// the server from being overloaded with requests.
 pub const MAX_CONTRACT_HISTORY_FETCH_LIMIT: u16 = 10;
+
+#[cfg(all(test, feature = "server"))]
+mod large_contract_tests;
 
 #[cfg(feature = "server")]
 #[cfg(test)]
@@ -1830,10 +1837,6 @@ mod tests {
 
     #[test]
     fn test_insert_contract_too_big_error() {
-        // The max_serialized_size in the current platform version is 65000 bytes.
-        // To trigger the ContractTooBig error, we need to construct a DataContract whose
-        // serialized representation exceeds this limit. We achieve this by adding many
-        // document types, each with many properties, to inflate the serialized size.
         use crate::error::contract::DataContractError;
 
         let drive = setup_drive_with_initial_state_structure(None);
@@ -1842,10 +1845,7 @@ mod tests {
         let mut contract = get_dashpay_contract_fixture(None, 0, 1).data_contract_owned();
         contract.config_mut().set_readonly(false);
 
-        // Add many document types with many string properties to inflate the size.
-        // The max_serialized_size is 65000 bytes. We use 100 document types, each
-        // with 100 properties using 62-char names (within the 1-64 char schema limit),
-        // to push well past that threshold.
+        // Long property names put the serialized contract well above the storage cap.
         for i in 0..100 {
             let mut properties = String::from("{");
             for j in 0..100 {

@@ -34,7 +34,9 @@ use dash_sdk::platform::transition::contract_fee_claim::ClaimedContractFees;
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::prelude::Identifier;
-use platform_wallet::{ContractFeeClaimEligibility, ModeratorsPotTeam, PlatformWalletError};
+use platform_wallet::{
+    panicked_payment_class, ContractFeeClaimEligibility, ModeratorsPotTeam, PlatformWalletError,
+};
 use rs_sdk_ffi::{contract_fee_pot_json, SignerHandle, VTableSigner};
 use serde_json::{json, Value as JsonValue};
 
@@ -144,6 +146,19 @@ unsafe fn write_json(
     Ok(())
 }
 
+/// [`write_json`] for the outcome of a claim that already paid out: a
+/// failure to write it is a handback failure.
+///
+/// # Safety
+/// `out_json` must be a valid, writable pointer.
+unsafe fn write_paid_json(
+    json: JsonValue,
+    out_json: *mut *mut c_char,
+) -> Result<(), PlatformWalletFFIResult> {
+    *out_json = paid_output_c_string(json.to_string(), "the claim JSON contained an interior NUL")?;
+    Ok(())
+}
+
 /// Pay out `pot` of `contract_id`, signed by `claimant_identity_id`, an
 /// identity this wallet holds, via the external `signer_handle`.
 ///
@@ -203,6 +218,8 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_claim(
     catch_panic_to_code(
         "platform_wallet_contract_fee_claim",
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The write may be broadcast before the panic: maybe sent, never retried.
+        Some(panicked_payment_class()),
         CLAIM_PANIC_GUIDANCE,
         || unsafe {
             contract_fee_claim_inner(
@@ -256,7 +273,7 @@ unsafe fn contract_fee_claim_inner(
     let result = unwrap_option_or_return!(option);
     let json = unwrap_result_or_return!(result);
 
-    unwrap_result_or_return!(write_json(json, out_json));
+    unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
 }
 
@@ -300,6 +317,7 @@ pub unsafe extern "C" fn platform_wallet_contract_fee_claim_eligibility(
     catch_panic_to_code(
         "platform_wallet_contract_fee_claim_eligibility",
         PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
         ELIGIBILITY_PANIC_GUIDANCE,
         || unsafe { contract_fee_claim_eligibility_inner(wallet_handle, contract_id, out_json) },
     )

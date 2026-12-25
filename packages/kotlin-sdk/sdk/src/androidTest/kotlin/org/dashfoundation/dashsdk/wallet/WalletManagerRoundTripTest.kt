@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.wallet
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -11,9 +12,15 @@ import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.config.SdkConfig
 import org.dashfoundation.dashsdk.ffi.VerdictRoundTestHook
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.WalletTransaction
+import org.dashfoundation.dashsdk.persistence.encodeOutPointHex
+import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
+import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
+import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
+import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
+import org.dashfoundation.dashsdk.persistence.makeOutpoint
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.security.WalletStorage
-import org.dashfoundation.dashsdk.services.ShieldedService
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -113,6 +120,59 @@ class WalletManagerRoundTripTest {
             val match = reloaded.wallet(forWalletId = walletId)
             assertNotNull("the created wallet is restored by id", match)
             assertTrue(walletId.contentEquals(match!!.walletId))
+        }
+    }
+
+    /**
+     * The asset-lock sidecars through the REAL native load path: a manager
+     * over the Room handler attests bits 13, 14 and 18, and a reload hands
+     * each stored row's operation UUID and identity recipient to Rust through
+     * the `onLoadAssetLock*` trampolines, so the tracked-lock list reports
+     * the recorded recipient — and an unbound top-up recording none as
+     * unassigned. A malformed trampoline (wrong width, wrong descriptor, a
+     * missing row read as "none") fails the load or loses the recipient here.
+     */
+    @Test
+    fun assetLockSidecarsRoundTripThroughAReload() = runBlocking {
+        val walletId: ByteArray
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            walletId = manager.createWallet(
+                mnemonic = testMnemonic,
+                name = "sidecar-round-trip",
+                createDefaultAccounts = true,
+            ).walletId
+            val capabilities = manager.persistenceCapabilities
+            assertTrue(capabilities.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_OPERATION_IDS))
+            assertTrue(capabilities.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_SHIELDED_RECIPIENTS))
+            assertTrue(capabilities.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_IDENTITY_RECIPIENTS))
+        }
+
+        val lockTxid = ByteArray(32) { 0x22 }
+        val recipient = ByteArray(32) { 0x33 }
+        fun row(vout: Int, identityRecipient: ByteArray?, operationId: ByteArray?) = AssetLockEntity(
+            outPointHex = encodeOutPointHex(makeOutpoint(lockTxid, vout)),
+            walletId = walletId,
+            transactionBytes = MINIMAL_TRANSACTION,
+            fundingTypeRaw = TrackedAssetLock.FundingType.IDENTITY_TOP_UP_NOT_BOUND.raw,
+            identityIndexRaw = 0,
+            amountDuffs = 100_000,
+            statusRaw = TrackedAssetLock.Status.BROADCAST.raw,
+            operationId = operationId,
+            identityRecipientId = identityRecipient,
+        )
+        db.assetLockDao().upsert(row(0, recipient, ByteArray(16) { 0x44 }))
+        db.assetLockDao().upsert(row(1, null, null))
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            reloaded.loadPersistedWallets()
+            val locks = reloaded.trackedIdentityRecoveryAssetLocks(walletId)
+                .filter { it.outpointTxid.contentEquals(lockTxid) }
+                .sortedBy { it.outpointVout }
+            assertEquals(listOf(0, 1), locks.map { it.outpointVout })
+            assertTrue(recipient.contentEquals(locks[0].identityRecipient))
+            assertEquals(false, locks[0].identityRecipientUnassigned)
+            assertNull(locks[1].identityRecipient)
+            assertTrue(locks[1].identityRecipientUnassigned)
         }
     }
 
@@ -288,6 +348,86 @@ class WalletManagerRoundTripTest {
     }
 
     /**
+     * A persisted payment without a memo restores with the memo absent: the
+     * optional-field reader keeps a Java null as "no value".
+     */
+    @Test
+    fun aPaymentWithoutAMemoRestoresWithTheMemoAbsent() = runBlocking {
+        val identityId = ByteArray(32) { 42 }
+        val walletId = createWalletWithPersistedPayment(identityId, memo = null)
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            reloaded.loadPersistedWallets()
+            val managed = reloaded.wallet(forWalletId = walletId)
+            assertNotNull("wallet restored", managed)
+            val payments = org.json.JSONArray(managed!!.dashpay.payments(identityId)!!)
+            assertEquals(1, payments.length())
+            assertTrue("memo stays absent", !payments.getJSONObject(0).has("memo"))
+        }
+    }
+
+    /**
+     * A persisted memo containing U+0000 cannot cross as a C string. The load
+     * must fail rather than restore the payment with its memo dropped, and no
+     * wallet may be published from the failed load.
+     */
+    @Test
+    fun aPaymentMemoWithANulFailsTheLoadInsteadOfDroppingTheMemo() = runBlocking {
+        val identityId = ByteArray(32) { 42 }
+        val walletId = createWalletWithPersistedPayment(identityId, memo = "pay\u0000rent")
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            val failure = runCatching { reloaded.loadPersistedWallets() }.exceptionOrNull()
+            assertTrue(
+                "load must fail with a DashSdkError, got $failure",
+                failure is org.dashfoundation.dashsdk.errors.DashSdkError,
+            )
+            assertTrue("no wallet published", reloaded.wallets.value.isEmpty())
+            assertNull(reloaded.wallet(forWalletId = walletId))
+        }
+    }
+
+    /**
+     * Create a wallet that owns one identity and persist one Sent payment
+     * row for it with [memo], shaped as the persist path lands it.
+     */
+    private suspend fun createWalletWithPersistedPayment(
+        identityId: ByteArray,
+        memo: String?,
+    ): ByteArray = PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+        val walletId = manager.createWallet(
+            mnemonic = testMnemonic,
+            name = "memo-restore",
+            createDefaultAccounts = true,
+        ).walletId
+        db.identityDao().upsert(
+            org.dashfoundation.dashsdk.persistence.entities.IdentityEntity(
+                identityId = identityId,
+                balance = 1_000,
+                revision = 1,
+                networkRaw = Network.TESTNET.ffiValue,
+                walletId = walletId,
+                identityIndex = 0,
+            ),
+        )
+        db.dashpayDao().upsertPayments(
+            listOf(
+                org.dashfoundation.dashsdk.persistence.entities.DashpayPaymentEntity(
+                    networkRaw = Network.TESTNET.ffiValue,
+                    ownerIdentityId = identityId,
+                    counterpartyIdentityId = ByteArray(32) { 43 },
+                    amountDuffs = 1_000,
+                    directionRaw = 0, // Sent
+                    statusRaw = 1, // Confirmed
+                    txid = "cd".repeat(32),
+                    memo = memo,
+                ),
+            ),
+        )
+        walletId
+    }
+
+    /**
      * Create, bind, reload and bind again with a shielded store configured,
      * through JNI and the Room persistence callbacks. With a store
      * configured, each of these calls restores the wallet's private
@@ -332,130 +472,47 @@ class WalletManagerRoundTripTest {
     }
 
     /**
-     * The ordinary shielded accounts of a wallet are read from Rust through
-     * JNI, and outlive a Clear: the Clear drops the wallet's registration on
-     * the coordinator, not the keys Rust holds for it. Bound again with the
-     * list read back, the wallet has the accounts it had before.
-     *
-     * Starts no shielded sync. It uses this class's SDK fixture like the
-     * tests around it.
+     * A resync goes through JNI and leaves the wallets as they were: both stay
+     * bound with their own accounts, the one it was called for and the one that
+     * shares its shielded scan. Starts no sync loop.
      */
     @Test
-    fun shieldedOrdinaryAccountsOutliveAClearAndBindAgain() = runBlocking {
+    fun resyncKeepsEveryWalletAndItsShieldedAccounts() = runBlocking {
         assumeTrue("the native library has no shielded support", Sdk.hasShielded())
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val storeDir = File(context.cacheDir, "shielded-accounts-${System.nanoTime()}")
+        val storeDir = File(context.cacheDir, "resync-${System.nanoTime()}")
         assertTrue(storeDir.mkdirs())
         try {
             PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
                 manager.configureShielded(File(storeDir, "shielded.sqlite").absolutePath)
-                val walletId = manager.createWallet(
-                    mnemonic = testMnemonic,
-                    name = "shielded-accounts",
-                    createDefaultAccounts = true,
-                ).walletId
-                assertEquals(
-                    "a wallet never bound holds no shielded accounts",
-                    emptyList<Int>(),
-                    manager.shieldedOrdinaryAccounts(walletId),
-                )
-
-                manager.bindShielded(walletId, listOf(2, 1))
-                assertEquals(listOf(1, 2), manager.shieldedOrdinaryAccounts(walletId))
-
-                manager.clearShieldedStorage()
-                val held = manager.shieldedOrdinaryAccounts(walletId)
-                assertEquals("the accounts outlive the Clear", listOf(1, 2), held)
-
-                manager.bindShielded(walletId, held)
-                assertEquals(listOf(1, 2), manager.shieldedOrdinaryAccounts(walletId))
-            }
-        } finally {
-            storeDir.deleteRecursively()
-        }
-    }
-
-    /**
-     * After a Clear's reset, [ShieldedService] registers every loaded wallet
-     * other than the displayed one again, each with the accounts Rust holds
-     * for it. A wallet bound with other accounts used to come back with the
-     * default account 0 only (dashpay/platform#5989).
-     *
-     * Two things are checked for the other wallet: that it is registered
-     * again with its ledger restored (Rust announces its balance state as
-     * ready; the keys alone would not show that, since they outlive the
-     * reset), and that the accounts of that registration are the ones it
-     * had.
-     *
-     * The reset is run directly and then the service's fleet pass, which is
-     * what a Clear runs between its Room wipe and its sync restart, so no
-     * shielded sync loop is started. It uses this class's SDK fixture like
-     * the tests around it.
-     */
-    @Test
-    fun shieldedClearRegistersAnotherWalletAgainWithItsOwnAccounts() = runBlocking {
-        assumeTrue("the native library has no shielded support", Sdk.hasShielded())
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val storeDir = File(context.cacheDir, "shielded-clear-accounts-${System.nanoTime()}")
-        assertTrue(storeDir.mkdirs())
-        val storePath = File(storeDir, "shielded.sqlite").absolutePath
-        val service = ShieldedService(db)
-        try {
-            PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
-                manager.configureShielded(storePath)
-                val displayed = manager.createWallet(
-                    mnemonic = testMnemonic,
-                    name = "shielded-clear-displayed",
-                    createDefaultAccounts = true,
-                ).walletId
-                val other = manager.createWallet(
-                    mnemonic = otherTestMnemonic,
-                    name = "shielded-clear-other",
-                    createDefaultAccounts = true,
-                ).walletId
-                val otherKey = shieldedBalanceKey(other)
-
-                service.bind(manager, displayed, storePath)
-                assertTrue("the displayed wallet is bound", service.isBound.value)
-                assertTrue(service.bindEngine(manager, other, storePath, listOf(2, 1)))
-                assertEquals(listOf(1, 2), manager.shieldedOrdinaryAccounts(other))
-                // Announced as registered first, so that each change below
-                // is one Rust reports on its own.
-                withTimeout(stateWaitMs) {
-                    manager.shieldedBalances.first {
-                        val state = it[otherKey]?.state
-                        state != null && state != ShieldedLocalBalanceState.Unbound
-                    }
+                val accounts = mapOf(testMnemonic to listOf(0), otherTestMnemonic to listOf(1, 2))
+                val wallets = accounts.map { (mnemonic, bound) ->
+                    val walletId = manager.createWallet(
+                        mnemonic = mnemonic,
+                        name = "resync",
+                        createDefaultAccounts = true,
+                    ).walletId
+                    manager.bindShielded(walletId, bound)
+                    walletId to bound
                 }
 
-                // The reset drops the registration: Rust announces the
-                // wallet as unbound, while its keys still name its accounts.
-                manager.clearShieldedStorage()
-                withTimeout(stateWaitMs) {
-                    manager.shieldedBalances.first {
-                        it[otherKey]?.state == ShieldedLocalBalanceState.Unbound
-                    }
+                manager.resyncWallet(wallets.first().first)
+
+                for ((walletId, bound) in wallets) {
+                    val state = withTimeout(stateWaitMs) {
+                        manager.shieldedBalances.first {
+                            it[shieldedBalanceKey(walletId)]?.state is ShieldedLocalBalanceState.Ready
+                        }
+                    }.getValue(shieldedBalanceKey(walletId)).state as ShieldedLocalBalanceState.Ready
+                    assertEquals(bound.toSet(), state.snapshot.accounts.keys)
+                    assertNotNull("the wallet row stays", db.walletDao().getByWalletId(walletId))
                 }
-                assertEquals(listOf(1, 2), manager.shieldedOrdinaryAccounts(other))
-
-                assertTrue(service.registerOtherWalletsAgain(manager, storePath))
-
-                // Ready, not just no longer unbound: a registration whose
-                // ledger failed to restore reads as incomplete.
-                val rebound = withTimeout(stateWaitMs) {
-                    manager.shieldedBalances.first {
-                        it[otherKey]?.state is ShieldedLocalBalanceState.Ready
-                    }
-                }.getValue(otherKey).state as ShieldedLocalBalanceState.Ready
-                assertEquals(
-                    "the coordinator registers the other wallet with the accounts it had",
-                    setOf(1, 2),
-                    rebound.snapshot.accounts.keys,
+                assertTrue(
+                    "an unknown wallet is refused",
+                    runCatching { manager.resyncWallet(ByteArray(32)) }.isFailure,
                 )
-                assertEquals(listOf(1, 2), manager.shieldedOrdinaryAccounts(other))
             }
         } finally {
-            service.close()
             storeDir.deleteRecursively()
         }
     }
@@ -685,6 +742,150 @@ class WalletManagerRoundTripTest {
         } finally {
             storeDir.deleteRecursively()
         }
+    }
+
+    /**
+     * The per-wallet accounting slots through the REAL native load path
+     * (dashpay/platform#7352). The store is what an app that kept only the
+     * shared row left behind: wallet A paid wallet B 0.01 DASH, and the
+     * shared row holds B's values. At the next load Rust reads each wallet's
+     * history through `onLoadCoreHistoryForAccounting`, computes that
+     * wallet's side and writes it through `onPersistTransactionAccounting`
+     * and `onPersistCoreHistoryAccounted`. A dropped slot, a drifted
+     * descriptor or a mis-packed column leaves a side unknown or wrong here.
+     */
+    @Test
+    fun theLoadBackfillGivesEachWalletItsOwnSideOfAPayment() = runBlocking {
+        val walletA: ByteArray
+        val walletB: ByteArray
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            walletA = manager.createWallet(testMnemonic, name = "payer", createDefaultAccounts = true).walletId
+            walletB = manager.createWallet(otherTestMnemonic, name = "payee", createDefaultAccounts = true).walletId
+        }
+        val payer = receiveAddresses(walletA, 2)
+        val payee = receiveAddresses(walletB, 1).single()
+
+        // Someone else funds A; A pays B from that coin, with change.
+        val funding = transaction(makeOutpoint(ByteArray(32) { 0x11 }, 0), listOf(payer[0] to 1_100_000L))
+        val fundingTxid = txidOf(funding)
+        val payment = transaction(
+            makeOutpoint(fundingTxid, 0),
+            listOf(payee to 1_000_000L, payer[1] to 77_400L),
+        )
+        val paymentTxid = txidOf(payment)
+        for ((txid, body) in listOf(fundingTxid to funding, paymentTxid to payment)) {
+            db.transactionDao().upsert(
+                TransactionEntity(
+                    txid = txid,
+                    transactionData = body,
+                    context = 2,
+                    blockHeight = BLOCK_HEIGHT,
+                    blockHash = ByteArray(32) { 0x22 },
+                    transactionTypeKind = 0,
+                    netAmount = 1_000_000,
+                    direction = 0,
+                    firstSeen = 1,
+                ),
+            )
+        }
+        seedCoin(walletA, fundingTxid, 0, 1_100_000, payer[0], spentBy = paymentTxid)
+        seedCoin(walletB, paymentTxid, 0, 1_000_000, payee)
+        seedCoin(walletA, paymentTxid, 1, 77_400, payer[1])
+        suspend fun side(walletId: ByteArray): WalletTransaction =
+            requireNotNull(db.transactionDao().observeWalletTransaction(walletId, paymentTxid).first())
+        assertNull("no side is known before the load", side(walletA).netAmount)
+        assertNull(side(walletB).netAmount)
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { it.loadPersistedWallets() }
+
+        val sent = side(walletA)
+        assertEquals(-1_022_600L, sent.netAmount)
+        assertEquals(WalletTransaction.DIRECTION_OUTGOING, sent.direction)
+        assertEquals(22_600L, sent.fee)
+        val received = side(walletB)
+        assertEquals(1_000_000L, received.netAmount)
+        assertEquals(WalletTransaction.DIRECTION_INCOMING, received.direction)
+        assertNull("B did not fund it, so B cannot know the fee", received.fee)
+        for (walletId in listOf(walletA, walletB)) {
+            assertTrue(db.walletDao().getByWalletId(walletId)!!.transactionAccountingBackfilled)
+        }
+    }
+
+    /** The first [count] BIP44 receive addresses stored for [walletId]. */
+    private suspend fun receiveAddresses(walletId: ByteArray, count: Int): List<CoreAddressEntity> {
+        val bip44 = db.accountDao().observeByWallet(walletId).first().single {
+            it.accountType == 0 && it.standardTag == 0 && it.accountIndex == 0
+        }
+        return db.coreAddressDao().observeByAccount(bip44.id).first()
+            .filter { it.poolTypeTag == 0 }
+            .sortedBy { it.addressIndex }
+            .take(count)
+            .also { assertEquals(count, it.size) }
+    }
+
+    /** A confirmed coin row as the changeset callbacks leave it. */
+    @Suppress("LongParameterList")
+    private suspend fun seedCoin(
+        walletId: ByteArray,
+        txid: ByteArray,
+        vout: Int,
+        amount: Long,
+        address: CoreAddressEntity,
+        spentBy: ByteArray? = null,
+    ) = db.txoDao().upsert(
+        TxoEntity(
+            outpoint = makeOutpoint(txid, vout),
+            vout = vout,
+            amount = amount,
+            address = address.address,
+            scriptPubKey = p2pkhScript(address.address),
+            height = BLOCK_HEIGHT,
+            isConfirmed = true,
+            isSpent = spentBy != null,
+            walletId = walletId,
+            txid = txid,
+            spendingTxid = spentBy,
+            spendingInputIndex = spentBy?.let { 0 },
+            accountId = address.accountId,
+            coreAddressId = address.address,
+        ),
+    )
+
+    /** A version 1 transaction, consensus encoded: one unsigned input, P2PKH outputs. */
+    private fun transaction(input: ByteArray, outputs: List<Pair<CoreAddressEntity, Long>>): ByteArray =
+        java.io.ByteArrayOutputStream().apply {
+            write(byteArrayOf(1, 0, 0, 0)) // version, type
+            write(1) // input count
+            write(input) // previous txid and output index
+            write(0) // script length
+            write(ByteArray(4) { 0xFF.toByte() }) // sequence
+            write(outputs.size)
+            for ((address, amount) in outputs) {
+                write(ByteArray(8) { i -> (amount ushr (8 * i)).toByte() })
+                val script = p2pkhScript(address.address)
+                write(script.size)
+                write(script)
+            }
+            write(ByteArray(4)) // lock time
+        }.toByteArray()
+
+    /** Wire-order txid: the double SHA-256 of a classic transaction's bytes. */
+    private fun txidOf(transaction: ByteArray): ByteArray {
+        val sha = MessageDigest.getInstance("SHA-256")
+        return sha.digest(sha.digest(transaction))
+    }
+
+    /** OP_DUP OP_HASH160 <hash of a base58check P2PKH address> OP_EQUALVERIFY OP_CHECKSIG. */
+    private fun p2pkhScript(address: String): ByteArray {
+        val alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+        val value = address.fold(java.math.BigInteger.ZERO) { sum, c ->
+            sum.multiply(java.math.BigInteger.valueOf(58))
+                .add(java.math.BigInteger.valueOf(alphabet.indexOf(c).toLong()))
+        }
+        // Version byte (140 on testnet), 20-byte hash, 4-byte checksum.
+        val bytes = value.toByteArray().takeLast(25).toByteArray()
+        return byteArrayOf(0x76, 0xA9.toByte(), 0x14) + bytes.copyOfRange(1, 21) +
+            byteArrayOf(0x88.toByte(), 0xAC.toByte())
     }
 
     /**
@@ -945,3 +1146,13 @@ class WalletManagerRoundTripTest {
         const val BLOCK_HEIGHT = 1_000
     }
 }
+
+/**
+ * A consensus-decodable classic transaction (version 1, one input, one
+ * OP_RETURN output, lock time 0): the load path decodes a tracked lock's
+ * transaction and fails on bytes it cannot parse.
+ */
+private val MINIMAL_TRANSACTION: ByteArray = byteArrayOf(1, 0, 0, 0, 1) +
+    ByteArray(32) { 0x11 } + byteArrayOf(0, 0, 0, 0, 0, -1, -1, -1, -1) +
+    byteArrayOf(1) + byteArrayOf(-96, -122, 1, 0, 0, 0, 0, 0) + byteArrayOf(1, 0x6a) +
+    byteArrayOf(0, 0, 0, 0)

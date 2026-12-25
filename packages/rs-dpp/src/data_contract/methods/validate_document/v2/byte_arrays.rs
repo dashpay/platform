@@ -67,7 +67,7 @@ impl BytesReading {
 /// A property named in `transient_fields` is not read: a write drops its value, by its
 /// top-level name, before the document is built, so the serializer never reads it and
 /// whatever the schema check passes there is accepted, as before this check.
-pub(super) fn unreadable_byte_array(
+pub(in super::super) fn unreadable_byte_array(
     declared: &IndexMap<String, DocumentProperty>,
     transient_fields: &BTreeSet<String>,
     properties: &Value,

@@ -178,6 +178,8 @@ pub(crate) mod stored_index_entry;
 /// stores, binding one document's index projections into one logical row
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod index_only_row_commitment;
+#[cfg(any(feature = "server", feature = "verify"))]
+mod index_only_values;
 
 /// The entry payload of an indexOnly document type: the value slot after
 /// the row commitment, its encoding and its fee-estimation bounds.

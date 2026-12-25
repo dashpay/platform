@@ -1,6 +1,21 @@
 #[cfg(test)]
 mod batch_transition_tests {
     use crate::address_funds::AddressWitness;
+    use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
+    use crate::tokens::gas_fees_paid_by::GasFeesPaidBy;
+    use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, PlatformSerializableWithPlatformVersion, Signable};
+    use crate::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::codes::ErrorWithCode;
+    use crate::consensus::ConsensusError;
+    use crate::state_transition::batch_transition::document_index_only_delete_transition::DocumentIndexOnlyDeleteTransitionV0;
+    use crate::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+    use crate::state_transition::batch_transition::token_claim_to_pool_transition::TokenClaimToPoolTransitionV0;
+    use crate::state_transition::batch_transition::token_mint_transition::TokenMintTransitionV0;
+    use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
+    use crate::state_transition::split_form::{DecodedStateTransition, SplitStateTransition, verify_identity_key_entry, StateTransitionForm};
+    use crate::state_transition::GetDataContractSecurityLevelRequirementFn;
+    use platform_version::version::mocks::v8_test::TEST_PLATFORM_V8;
     use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use crate::identity::signer::Signer;
     use crate::identity::SecurityLevel;
@@ -13,6 +28,10 @@ mod batch_transition_tests {
     use crate::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransition;
     use crate::state_transition::batch_transition::batched_transition::document_purchase_transition::v0::DocumentPurchaseTransitionV0;
     use crate::state_transition::batch_transition::batched_transition::document_purchase_transition::DocumentPurchaseTransition;
+    use crate::state_transition::batch_transition::batched_transition::document_erase_transition::v0::DocumentEraseTransitionV0;
+    use crate::state_transition::batch_transition::batched_transition::document_replace_transition::v0::DocumentReplaceTransitionV0;
+    use crate::state_transition::batch_transition::batched_transition::document_transfer_transition::v0::DocumentTransferTransitionV0;
+    use crate::state_transition::batch_transition::batched_transition::document_update_price_transition::v0::DocumentUpdatePriceTransitionV0;
     use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
     use crate::state_transition::batch_transition::batched_transition::document_transition_action_type::{
         DocumentTransitionActionType, DocumentTransitionActionTypeGetter,
@@ -43,14 +62,21 @@ mod batch_transition_tests {
     use crate::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
     use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
     use crate::state_transition::batch_transition::{
-        BatchTransition, BatchTransitionV0, BatchTransitionV1,
+        BatchTransition, BatchTransitionV0, BatchTransitionV1, TokenClaimToPoolTransition,
     };
     use crate::state_transition::StateTransitionLike;
     use crate::state_transition::StateTransition;
-    use crate::ProtocolError;
+    use crate::{NonConsensusError, ProtocolError};
     use crate::data_contract::associated_token::token_distribution_key::TokenDistributionType;
     use async_trait::async_trait;
     use platform_value::{BinaryData, Identifier};
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::accessors::DocumentTypeV1Setters;
+    use crate::data_contract::document_type::DocumentType;
+    use crate::tokens::token_amount_on_contract_token::DocumentActionTokenCost;
+    use crate::state_transition::StateTransitionSigningOptions;
+    use crate::document::{Document, DocumentV0};
+    use crate::tests::fixtures::get_dashpay_contract_fixture;
     use platform_version::version::PlatformVersion;
     use rand::SeedableRng;
     use std::collections::BTreeMap;
@@ -144,6 +170,8 @@ mod batch_transition_tests {
             amount: 1_000,
             recipient_id: Identifier::new([0xEE; 32]),
             actions: vec![make_pool_action(nullifier)],
+            anchor: [9; 32],
+            proof: vec![1],
             ..Default::default()
         }))
     }
@@ -162,6 +190,8 @@ mod batch_transition_tests {
                     TokenShieldedPayment {
                         amount: 5,
                         actions: vec![make_pool_action(nullifier)],
+                        anchor: [9; 32],
+                        proof: vec![1],
                         ..Default::default()
                     },
                 ))),
@@ -195,6 +225,114 @@ mod batch_transition_tests {
             signature_public_key_id: 0,
             signature: BinaryData::default(),
         }
+    }
+
+    #[test]
+    fn should_measure_a_legacy_batch_with_a_v0_claim_before_proving() {
+        let batch = |proof, signature| {
+            let claim = TokenClaimToPoolTransitionV0 {
+                base: make_token_base(2),
+                actions: vec![make_pool_action([1; 32]), make_pool_action([2; 32])],
+                proof,
+                ..Default::default()
+            };
+            let mut batch = make_batch_v1(vec![
+                BatchedTransition::Token(make_token_transfer_transition(1)),
+                BatchedTransition::Token(TokenTransition::ClaimToPool(
+                    TokenClaimToPoolTransition::V0(claim),
+                )),
+            ]);
+            batch.signature = signature;
+            BatchTransition::V1(batch)
+        };
+        let unsigned = batch(vec![], BinaryData::default());
+        let estimate = unsigned
+            .legacy_archive_bytes(KeyType::ECDSA_SECP256K1)
+            .unwrap();
+        let signed = StateTransition::Batch(batch(vec![1; 2720 + 2272 * 2], vec![2; 65].into()));
+        assert_eq!(
+            estimate.tx_bytes,
+            signed.serialize_to_bytes().unwrap().len() as u64
+        );
+        assert_eq!(estimate.declared_witness_bytes, 0);
+    }
+
+    #[test]
+    fn should_hold_a_sponsored_batch_with_a_bundle_to_the_unsponsored_floor() {
+        let mut v = PlatformVersion::latest().clone();
+        v.fee_version.batch_rewind_fee = 101;
+        let bytes = ArchiveBytes {
+            tx_bytes: 200,
+            declared_witness_bytes: 5191,
+        };
+        let mut document = make_document_with_shielded_payment(1, [7; 32]);
+        let DocumentTransition::Delete(DocumentDeleteTransition::V0(delete)) = &mut document else {
+            unreachable!()
+        };
+        let DocumentBaseTransition::V1(base) = &mut delete.base else {
+            unreachable!()
+        };
+        let Some(TokenPaymentInfo::V1(payment)) = &mut base.token_payment_info else {
+            unreachable!()
+        };
+        payment.gas_fees_paid_by = GasFeesPaidBy::ContractOwner;
+        let mut other = base.clone();
+        other.token_payment_info = Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
+            gas_fees_paid_by: GasFeesPaidBy::ContractOwner,
+            ..Default::default()
+        }));
+        let mut batch = make_batch_v1(vec![
+            BatchedTransition::Document(document),
+            BatchedTransition::Document(DocumentTransition::Delete(DocumentDeleteTransition::V0(
+                DocumentDeleteTransitionV0 {
+                    base: DocumentBaseTransition::V1(other),
+                },
+            ))),
+        ]);
+        batch.user_fee_increase = 17;
+        let batch = BatchTransition::V1(batch);
+        assert!(batch.requests_gas_sponsorship());
+        let raw = 2 * v
+            .fee_version
+            .state_transition_min_fees
+            .document_batch_sub_transition
+            + 62_000_000;
+        let required = raw + raw * 17 / 100 + 101 + archive_fee(bytes, &v).unwrap();
+        for balance in [0, required - 1, required] {
+            assert_eq!(
+                batch
+                    .validate_batch_fee_floor_v2(balance, bytes, &v)
+                    .unwrap()
+                    .is_valid(),
+                balance == required
+            );
+        }
+    }
+
+    #[test]
+    fn should_keep_purchase_principal_and_rewind_out_of_the_floor_increase() {
+        let mut v = PlatformVersion::latest().clone();
+        v.fee_version.batch_rewind_fee = 31;
+        let mut batch = make_batch_v1(vec![
+            BatchedTransition::Document(make_purchase_transition(1, 101)),
+            BatchedTransition::Document(make_purchase_transition(2, 103)),
+        ]);
+        batch.user_fee_increase = 100;
+        let batch = BatchTransition::V1(batch);
+        let required = 204
+            + 31
+            + 4 * v
+                .fee_version
+                .state_transition_min_fees
+                .document_batch_sub_transition;
+        assert!(!batch
+            .validate_batch_fee_floor_v2(required - 1, ArchiveBytes::default(), &v)
+            .unwrap()
+            .is_valid());
+        assert!(batch
+            .validate_batch_fee_floor_v2(required, ArchiveBytes::default(), &v)
+            .unwrap()
+            .is_valid());
     }
 
     #[derive(Debug)]
@@ -783,6 +921,110 @@ mod batch_transition_tests {
         assert_eq!(purposes, vec![Purpose::AUTHENTICATION]);
     }
 
+    /// Every token action, alone in a batch: only a transfer or a claim may also be signed by a
+    /// TRANSFER key. Any other batch, `None`, takes AUTHENTICATION only.
+    #[test]
+    fn v1_signing_key_purposes_pin_every_lone_token_action_and_any_other_batch() {
+        use crate::identity::Purpose;
+        use TokenTransitionActionType::*;
+
+        let authentication_or_transfer = [Purpose::AUTHENTICATION, Purpose::TRANSFER];
+        let authentication = [Purpose::AUTHENTICATION];
+        let expected: [(TokenTransitionActionType, &[Purpose]); 18] = [
+            (Burn, &authentication),
+            (Mint, &authentication),
+            (Transfer, &authentication_or_transfer),
+            (Freeze, &authentication),
+            (Unfreeze, &authentication),
+            (DestroyFrozenFunds, &authentication),
+            (Claim, &authentication_or_transfer),
+            (EmergencyAction, &authentication),
+            (ConfigUpdate, &authentication),
+            (DirectPurchase, &authentication),
+            (SetPriceForDirectPurchase, &authentication),
+            (Shield, &authentication),
+            (MintToPool, &authentication),
+            (BurnFromPool, &authentication),
+            (ClaimToPool, &authentication),
+            (DirectPurchaseToPool, &authentication),
+            (Unshield, &authentication),
+            (ShieldedTransfer, &authentication),
+        ];
+        for (action, purposes) in expected {
+            assert_eq!(
+                BatchTransitionV1::signing_key_purposes(Some(action)),
+                purposes,
+                "a batch holding only a {action} transition"
+            );
+        }
+        assert_eq!(
+            BatchTransitionV1::signing_key_purposes(None),
+            authentication
+        );
+    }
+
+    /// The version 1 `purpose_requirement` body consensus shipped with (protocol 9 onwards),
+    /// frozen: the version that answers from `signing_key_purposes` must give every batch the
+    /// same purposes in the same order.
+    fn shipped_v1_purpose_requirement(batch: &BatchTransitionV1) -> Vec<Purpose> {
+        if batch.transitions_len() == 1 {
+            if let Some(first) = batch.first_transition() {
+                if first.as_transition_token_claim().is_some()
+                    || first.as_transition_token_transfer().is_some()
+                {
+                    return vec![Purpose::AUTHENTICATION, Purpose::TRANSFER];
+                }
+            }
+        }
+
+        vec![Purpose::AUTHENTICATION]
+    }
+
+    /// Every batch shape: each token action and document action alone, two tokens, a token and
+    /// a document either way round, and none.
+    #[test]
+    fn should_keep_v1_purpose_requirement_as_shipped_for_every_batch() {
+        use crate::identity::identity_public_key::contract_bounds::batched_transition_tests::{
+            documents, tokens,
+        };
+        use crate::state_transition::StateTransitionIdentitySigned;
+
+        let mut cases: Vec<Vec<BatchedTransition>> = tokens()
+            .into_iter()
+            .map(|token| vec![BatchedTransition::Token(token)])
+            .collect();
+        assert_eq!(cases.len(), 18);
+        cases.extend(
+            documents()
+                .into_iter()
+                .map(|document| vec![BatchedTransition::Document(document)]),
+        );
+        cases.push(vec![]);
+        for token in tokens() {
+            cases.push(vec![
+                BatchedTransition::Token(token.clone()),
+                BatchedTransition::Token(token.clone()),
+            ]);
+            cases.push(vec![
+                BatchedTransition::Token(token.clone()),
+                BatchedTransition::Document(make_delete_transition(2)),
+            ]);
+            cases.push(vec![
+                BatchedTransition::Document(make_delete_transition(2)),
+                BatchedTransition::Token(token),
+            ]);
+        }
+
+        for transitions in cases {
+            let batch = make_batch_v1(transitions);
+            assert_eq!(
+                batch.purpose_requirement(),
+                shipped_v1_purpose_requirement(&batch),
+                "{batch:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn signing_single_token_transfer_accepts_critical_authentication_key() {
         let platform_version = PlatformVersion::latest();
@@ -836,17 +1078,19 @@ mod batch_transition_tests {
         let platform_version = PlatformVersion::latest();
         let key = critical_transfer_key(platform_version);
 
-        let err = sign_token_transfer_batch_with_key(
-            &key,
-            vec![
-                BatchedTransition::Token(make_token_transfer_transition(1)),
-                BatchedTransition::Token(make_token_burn_transition(2, 100)),
-            ],
-        )
-        .await
-        .expect_err("transfer keys are only allowed for single transfer or claim batches");
+        for second in [
+            make_token_transfer_transition(2),
+            make_token_burn_transition(2, 100),
+        ] {
+            let err = sign_token_transfer_batch_with_key(
+                &key,
+                vec![make_token_transfer_transition(1).into(), second.into()],
+            )
+            .await
+            .expect_err("transfer keys are only allowed for single transfer or claim batches");
 
-        assert!(matches!(err, ProtocolError::WrongPublicKeyPurposeError(_)));
+            assert!(matches!(err, ProtocolError::WrongPublicKeyPurposeError(_)));
+        }
     }
 
     #[test]
@@ -1395,6 +1639,799 @@ mod batch_transition_tests {
         let second = iter.next().unwrap();
         assert!(matches!(second, BatchedTransitionRef::Token(_)));
         assert!(iter.next().is_none());
+    }
+
+    // -----------------------------------------------------------------------
+    // Batch signatures and wire checks
+    // -----------------------------------------------------------------------
+
+    #[derive(Debug)]
+    struct BatchSigner([u8; 32]);
+
+    #[async_trait]
+    impl Signer<IdentityPublicKey> for BatchSigner {
+        async fn sign(
+            &self,
+            _: &IdentityPublicKey,
+            data: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            Ok(dashcore::signer::sign(data, &self.0)?.to_vec().into())
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _: &IdentityPublicKey,
+            _: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            panic!("a batch takes one identity signature")
+        }
+
+        fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    async fn sign_batch_from_transitions(
+        items: Vec<BatchedTransition>,
+        signer: &impl Signer<IdentityPublicKey>,
+        key: &IdentityPublicKey,
+        form: StateTransitionForm,
+        version: &PlatformVersion,
+    ) -> Result<StateTransition, ProtocolError> {
+        let owner = Identifier::new([2; 32]);
+        let requirement = None::<GetDataContractSecurityLevelRequirementFn>;
+        match form {
+            StateTransitionForm::Legacy => {
+                let signed = BatchTransition::new_from_transitions(
+                    items,
+                    owner,
+                    7,
+                    signer,
+                    key,
+                    requirement,
+                    version,
+                )
+                .await?;
+                assert_eq!(
+                    signed.signature().unwrap(),
+                    &signer
+                        .sign(key, &signed.signable_bytes().unwrap())
+                        .await
+                        .unwrap()
+                );
+                Ok(signed)
+            }
+            StateTransitionForm::Split => {
+                let raw = BatchTransition::new_from_transitions_split(
+                    items,
+                    owner,
+                    7,
+                    signer,
+                    key,
+                    requirement,
+                    version,
+                )
+                .await?;
+                assert_eq!(raw.form(), StateTransitionForm::Split);
+                let DecodedStateTransition::Split(SplitStateTransition::V0(decoded)) =
+                    raw.decode(Some(key.key_type()), version).unwrap()
+                else {
+                    panic!("expected a split batch")
+                };
+                assert!(decoded.witness_present);
+                assert_ne!(raw.id(), decoded.transition.transaction_id().unwrap());
+                verify_identity_key_entry(
+                    &decoded.signed_part,
+                    key.key_type(),
+                    key.data().as_slice(),
+                    decoded.transition.signature().unwrap().as_slice(),
+                )
+                .unwrap();
+                Ok(decoded.transition)
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn should_reject_batch_from_transitions_without_v1_serialization() {
+        let version = PlatformVersion::get(1).unwrap();
+        let key = critical_authentication_key(PlatformVersion::latest());
+        for (form, expected_method) in [
+            (
+                StateTransitionForm::Legacy,
+                "BatchTransition::new_from_transitions",
+            ),
+            (
+                StateTransitionForm::Split,
+                "BatchTransition::new_from_transitions_split",
+            ),
+        ] {
+            let items = vec![
+                wire_token(make_token_transfer_transition(1), 0xaa),
+                wire_token(make_token_transfer_transition(2), 0xaa),
+            ];
+            let error = sign_batch_from_transitions(items, &TestSigner, &key, form, version)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                ProtocolError::UnknownVersionMismatch { received: 0, known_versions, method }
+                    if known_versions == [1] && method == expected_method
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_reject_an_empty_batch_from_transitions() {
+        let key = critical_authentication_key(PlatformVersion::latest());
+        for (form, version) in [
+            (StateTransitionForm::Legacy, PlatformVersion::latest()),
+            (StateTransitionForm::Split, &TEST_PLATFORM_V8),
+        ] {
+            let error = sign_batch_from_transitions(vec![], &TestSigner, &key, form, version)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                ProtocolError::NonConsensusError(NonConsensusError::StateTransitionCreationError(message))
+                    if message == "a batch requires at least one transition"
+            ));
+        }
+    }
+
+    fn batch_signer(purpose: Purpose) -> (IdentityPublicKey, BatchSigner) {
+        let (key, secret) = IdentityPublicKey::random_key_with_known_attributes(
+            17,
+            &mut rand::rngs::StdRng::seed_from_u64(43),
+            purpose,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_SECP256K1,
+            None,
+            PlatformVersion::latest(),
+        )
+        .unwrap();
+        (key, BatchSigner(secret))
+    }
+
+    #[tokio::test]
+    async fn should_check_legacy_claim_version_before_signing() {
+        let (key, signer) = batch_signer(Purpose::AUTHENTICATION);
+        let item = TokenTransition::ClaimToPool(TokenClaimToPoolTransition::V1(Default::default()));
+        for form in [StateTransitionForm::Legacy, StateTransitionForm::Split] {
+            let result = sign_batch_from_transitions(
+                vec![item.clone().into()],
+                &signer,
+                &key,
+                form,
+                PlatformVersion::get(15).unwrap(),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(ProtocolError::StateTransitionError(_))),
+                "{result:?}"
+            );
+        }
+        sign_batch_from_transitions(
+            vec![item.into()],
+            &signer,
+            &key,
+            StateTransitionForm::Legacy,
+            PlatformVersion::latest(),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn should_accept_a_transfer_key_for_one_token_transfer_but_reject_it_for_two() {
+        let (key, signer) = batch_signer(Purpose::TRANSFER);
+        for (form, version) in [
+            (StateTransitionForm::Legacy, PlatformVersion::latest()),
+            (StateTransitionForm::Split, &TEST_PLATFORM_V8),
+        ] {
+            let mut items = vec![wire_token(make_token_transfer_transition(1), 0xaa)];
+            let signed = sign_batch_from_transitions(items.clone(), &signer, &key, form, version)
+                .await
+                .unwrap();
+            let StateTransition::Batch(BatchTransition::V1(batch)) = &signed else {
+                panic!("expected a V1 batch")
+            };
+            assert_eq!(batch.transitions, items);
+            assert_eq!(batch.signature_public_key_id, key.id());
+
+            items.push(wire_token(make_token_transfer_transition(2), 0xaa));
+            let error = sign_batch_from_transitions(items, &signer, &key, form, version)
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                ProtocolError::WrongPublicKeyPurposeError(_)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_sign_the_whole_batch_in_the_chosen_form_with_one_eligible_key() {
+        let version = PlatformVersion::latest();
+        let owner = Identifier::new([2; 32]);
+        let (key, signer) = batch_signer(Purpose::AUTHENTICATION);
+        let items = vec![
+            make_delete_transition(1).into(),
+            wire_token(make_token_transfer_transition(2), 0xaa),
+        ];
+        for (form, pv) in [
+            (StateTransitionForm::Legacy, version),
+            (StateTransitionForm::Split, &TEST_PLATFORM_V8),
+        ] {
+            for bad_key in [
+                critical_transfer_key(version),
+                high_authentication_key(version),
+            ] {
+                let error = sign_batch_from_transitions(items.clone(), &signer, &bad_key, form, pv)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(
+                    error,
+                    ProtocolError::WrongPublicKeyPurposeError(_)
+                        | ProtocolError::InvalidSignaturePublicKeySecurityLevelError(_)
+                ));
+            }
+            let signed = sign_batch_from_transitions(items.clone(), &signer, &key, form, pv)
+                .await
+                .unwrap();
+            let StateTransition::Batch(BatchTransition::V1(batch)) = &signed else {
+                panic!("expected a V1 batch")
+            };
+            assert_eq!(batch.transitions, items);
+            assert_eq!(batch.signature_public_key_id, 17);
+            assert_eq!(batch.user_fee_increase, 7);
+            assert_eq!(batch.owner_id, owner);
+        }
+    }
+
+    /// Every way to build a signed document action asks the payment about the key.
+    #[test]
+    fn should_hold_a_key_only_to_payments_of_actions_their_type_charges_for() {
+        let version = PlatformVersion::latest();
+        let high = high_authentication_key(version);
+        let contract =
+            get_dashpay_contract_fixture(None, 0, version.protocol_version).data_contract_owned();
+        let free = contract
+            .document_type_for_name("profile")
+            .expect("profile")
+            .to_owned_document_type();
+        let base = DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+            id: Identifier::new([1; 32]),
+            identity_contract_nonce: 1,
+            document_type_name: "profile".to_string(),
+            data_contract_id: contract.id(),
+            token_payment_info: Some(
+                TokenPaymentInfoV0 {
+                    payment_token_contract_id: Some(Identifier::new([9; 32])),
+                    ..Default::default()
+                }
+                .into(),
+            ),
+        });
+        let base = || base.clone();
+        let (revision, price, data) = (2, 1, BTreeMap::new());
+        type SetCost = fn(&mut DocumentType, Option<DocumentActionTokenCost>);
+        let deletion: SetCost = DocumentTypeV1Setters::set_document_deletion_token_cost;
+        // Each action, and the cost of its type that charges it
+        let actions: [(DocumentTransition, Option<SetCost>); 8] = [
+            (
+                DocumentTransition::Create(
+                    DocumentCreateTransitionV0 {
+                        base: base(),
+                        entropy: [0; 32],
+                        data: data.clone(),
+                        prefunded_voting_balance: None,
+                    }
+                    .into(),
+                ),
+                Some(DocumentTypeV1Setters::set_document_creation_token_cost),
+            ),
+            (
+                DocumentTransition::Replace(
+                    DocumentReplaceTransitionV0 {
+                        base: base(),
+                        revision,
+                        data: data.clone(),
+                    }
+                    .into(),
+                ),
+                Some(DocumentTypeV1Setters::set_document_replacement_token_cost),
+            ),
+            (
+                DocumentTransition::Delete(DocumentDeleteTransitionV0 { base: base() }.into()),
+                Some(deletion),
+            ),
+            (
+                DocumentTransition::IndexOnlyDelete(
+                    DocumentIndexOnlyDeleteTransitionV0 { base: base(), data }.into(),
+                ),
+                Some(deletion),
+            ),
+            (
+                DocumentTransition::Transfer(
+                    DocumentTransferTransitionV0 {
+                        base: base(),
+                        revision,
+                        recipient_owner_id: Identifier::new([8; 32]),
+                    }
+                    .into(),
+                ),
+                Some(DocumentTypeV1Setters::set_document_transfer_token_cost),
+            ),
+            (
+                DocumentTransition::UpdatePrice(
+                    DocumentUpdatePriceTransitionV0 {
+                        base: base(),
+                        revision,
+                        price,
+                    }
+                    .into(),
+                ),
+                Some(DocumentTypeV1Setters::set_document_price_update_token_cost),
+            ),
+            (
+                DocumentTransition::Purchase(
+                    DocumentPurchaseTransitionV0 {
+                        base: base(),
+                        revision,
+                        price,
+                    }
+                    .into(),
+                ),
+                Some(DocumentTypeV1Setters::set_document_purchase_token_cost),
+            ),
+            (
+                DocumentTransition::Erase(DocumentEraseTransitionV0 { base: base() }.into()),
+                None,
+            ),
+        ];
+        let all_costs: [SetCost; 6] = [
+            DocumentTypeV1Setters::set_document_creation_token_cost,
+            DocumentTypeV1Setters::set_document_replacement_token_cost,
+            deletion,
+            DocumentTypeV1Setters::set_document_transfer_token_cost,
+            DocumentTypeV1Setters::set_document_price_update_token_cost,
+            DocumentTypeV1Setters::set_document_purchase_token_cost,
+        ];
+        for (action, own_cost) in actions {
+            let case = action.to_string();
+            let batch: BatchTransition = make_batch_v1(vec![action.into()]).into();
+            let admits = |document_type: Option<&DocumentType>| {
+                batch
+                    .verify_token_payment_signing_key(
+                        &high,
+                        |contract_id, name| {
+                            assert_eq!((contract_id, name), (contract.id(), "profile"));
+                            document_type.map(DocumentType::as_ref)
+                        },
+                        StateTransitionSigningOptions::default(),
+                        version,
+                    )
+                    .is_ok()
+            };
+            assert!(admits(Some(&free)), "{case}: free");
+            assert!(!admits(None), "{case}: type not known");
+            // Charged for its own action, then for every other
+            let mut own = free.clone();
+            let mut others = free.clone();
+            for set_cost in all_costs {
+                set_cost(&mut others, Some(DocumentActionTokenCost::default()));
+            }
+            if let Some(set_cost) = own_cost {
+                set_cost(&mut own, Some(DocumentActionTokenCost::default()));
+                set_cost(&mut others, None);
+            }
+            assert_eq!(admits(Some(&own)), own_cost.is_none(), "{case}: charged");
+            assert!(admits(Some(&others)), "{case}: other actions charged");
+        }
+    }
+
+    #[tokio::test]
+    async fn should_not_build_a_payment_due_in_another_contracts_token_signed_below_critical() {
+        let version = PlatformVersion::latest();
+        let key = high_authentication_key(version);
+        let contract =
+            get_dashpay_contract_fixture(None, 0, version.protocol_version).data_contract_owned();
+        let free = contract
+            .document_type_for_name("profile")
+            .expect("profile")
+            .to_owned_document_type();
+        let document = || {
+            Document::V0(DocumentV0 {
+                revision: Some(1),
+                ..Default::default()
+            })
+        };
+        let external: TokenPaymentInfo = TokenPaymentInfoV0 {
+            payment_token_contract_id: Some(Identifier::new([9; 32])),
+            ..Default::default()
+        }
+        .into();
+        let payment = || Some(external.clone());
+        let base = DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+            id: Identifier::new([1; 32]),
+            identity_contract_nonce: 1,
+            document_type_name: "profile".to_string(),
+            data_contract_id: contract.id(),
+            token_payment_info: payment(),
+        });
+        let items: Vec<BatchedTransition> =
+            vec![DocumentTransition::Delete(DocumentDeleteTransitionV0 { base }.into()).into()];
+
+        let recipient = Identifier::new([8; 32]);
+        let signer = &TestSigner;
+        type SetCost = fn(&mut DocumentType, Option<DocumentActionTokenCost>);
+        let costs: [(&str, SetCost); 6] = [
+            (
+                "create",
+                DocumentTypeV1Setters::set_document_creation_token_cost,
+            ),
+            (
+                "replace",
+                DocumentTypeV1Setters::set_document_replacement_token_cost,
+            ),
+            (
+                "delete",
+                DocumentTypeV1Setters::set_document_deletion_token_cost,
+            ),
+            (
+                "transfer",
+                DocumentTypeV1Setters::set_document_transfer_token_cost,
+            ),
+            (
+                "update price",
+                DocumentTypeV1Setters::set_document_price_update_token_cost,
+            ),
+            (
+                "purchase",
+                DocumentTypeV1Setters::set_document_purchase_token_cost,
+            ),
+        ];
+        // A type charging for one action at a time, then for none
+        for charged in costs.into_iter().map(Some).chain([None]) {
+            let mut document_type = free.clone();
+            if let Some((_, set_cost)) = charged {
+                set_cost(&mut document_type, Some(DocumentActionTokenCost::default()));
+            }
+            let profile = document_type.as_ref();
+            let results = [
+                (
+                    "create",
+                    BatchTransition::new_document_creation_transition_from_document(
+                        document(),
+                        profile,
+                        [0; 32],
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "replace",
+                    BatchTransition::new_document_replacement_transition_from_document(
+                        document(),
+                        profile,
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "delete",
+                    BatchTransition::new_document_deletion_transition_from_document(
+                        document(),
+                        profile,
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "transfer",
+                    BatchTransition::new_document_transfer_transition_from_document(
+                        document(),
+                        profile,
+                        recipient,
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "update price",
+                    BatchTransition::new_document_update_price_transition_from_document(
+                        document(),
+                        profile,
+                        1,
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "purchase",
+                    BatchTransition::new_document_purchase_transition_from_document(
+                        document(),
+                        profile,
+                        recipient,
+                        1,
+                        &key,
+                        1,
+                        0,
+                        payment(),
+                        signer,
+                        version,
+                        None,
+                    )
+                    .await,
+                ),
+                (
+                    "from transitions",
+                    BatchTransition::new_from_transitions(
+                        items.clone(),
+                        recipient,
+                        0,
+                        signer,
+                        &key,
+                        Some(|_, _: String| Ok(SecurityLevel::HIGH)),
+                        version,
+                    )
+                    .await,
+                ),
+            ];
+            for (built_by, result) in results {
+                // Built from transitions, the type is not known, so the payment is taken as due
+                let refused = built_by == "from transitions"
+                    || charged.is_some_and(|(action, _)| action == built_by);
+                let charged = charged.map(|(action, _)| action);
+                if refused {
+                    assert!(
+                        matches!(
+                            &result,
+                            Err(ProtocolError::InvalidSignaturePublicKeySecurityLevelError(error))
+                                if error.allowed_key_security_levels() == vec![SecurityLevel::CRITICAL]
+                        ),
+                        "{built_by}, charging for {charged:?}: {result:?}"
+                    );
+                } else {
+                    assert!(
+                        result.is_ok(),
+                        "{built_by}, charging for {charged:?}: {result:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn should_require_the_strongest_document_level_before_signing() {
+        let version = PlatformVersion::latest();
+        let mut second = make_base_transition(2);
+        second.set_document_type_name("critical".to_owned());
+        let items = vec![
+            make_delete_transition(1).into(),
+            DocumentTransition::Delete(DocumentDeleteTransitionV0 { base: second }.into()).into(),
+        ];
+        for (requirement, accepted) in [
+            (SecurityLevel::HIGH, true),
+            (SecurityLevel::CRITICAL, false),
+        ] {
+            let result = BatchTransition::new_from_transitions(
+                items.clone(),
+                Identifier::new([2; 32]),
+                0,
+                &TestSigner,
+                &high_authentication_key(version),
+                Some(|_, name: String| {
+                    Ok(if name == "critical" {
+                        requirement
+                    } else {
+                        SecurityLevel::MEDIUM
+                    })
+                }),
+                version,
+            )
+            .await;
+            assert_eq!(result.is_ok(), accepted, "{result:?}");
+        }
+    }
+
+    fn wire_token(mut token: TokenTransition, contract: u8) -> BatchedTransition {
+        let base = token.base_mut();
+        base.set_data_contract_id(Identifier::new([contract; 32]));
+        base.set_token_id(base.calculate_token_id());
+        token.into()
+    }
+
+    fn check_both_bodies(batch: BatchTransition, expected: Option<(u32, Option<u16>)>) {
+        let mut version = PlatformVersion::latest().clone();
+        version.system_limits.max_transitions_in_documents_batch = 4;
+        for digests in [None, Some(&BTreeMap::new())] {
+            let result = batch
+                .validate_base_structure_with_group_digests(digests, &version)
+                .unwrap();
+            assert_eq!(
+                result.errors.len(),
+                usize::from(expected.is_some()),
+                "{:?}",
+                result.errors
+            );
+            for error in result.errors {
+                let (code, index) = expected.unwrap();
+                assert_eq!(error.code(), code);
+                let ConsensusError::BasicError(basic) = &error else {
+                    panic!("expected a basic error, got {error:?}")
+                };
+                let actual_index = match (code, basic) {
+                    (10429, BasicError::NonIncreasingBatchNonceError(e)) => Some(e.item_index()),
+                    (10430, BasicError::MultipleBatchShieldedBundlesError(e)) => {
+                        Some(e.item_index())
+                    }
+                    (10431, BasicError::BatchDocumentEraseError(e)) => Some(e.item_index()),
+                    (10432, BasicError::BatchMintMissingRecipientError(e)) => Some(e.item_index()),
+                    (10401, BasicError::DuplicateDocumentTransitionsWithIdsError(_))
+                    | (10412, BasicError::MaxDocumentsTransitionsExceededError(_)) => None,
+                    _ => panic!("unexpected batch error: {error:?}"),
+                };
+                assert_eq!(actual_index, index);
+                let bytes = error
+                    .serialize_to_bytes_with_platform_version(&version)
+                    .unwrap();
+                let decoded = ConsensusError::deserialize_from_bytes_untrusted(&bytes).unwrap();
+                assert_eq!(decoded, error);
+            }
+        }
+    }
+
+    #[test]
+    fn should_reject_empty_and_oversized_v1_batches_at_a_raised_cap() {
+        let mut version = PlatformVersion::latest().clone();
+        let cap = 2;
+        version.system_limits.max_transitions_in_documents_batch = cap;
+        let empty = BatchTransition::V1(make_batch_v1(vec![]));
+        let oversized = BatchTransition::V1(make_batch_v1(
+            (1..=u64::from(cap) + 1)
+                .map(|nonce| make_delete_transition(nonce).into())
+                .collect(),
+        ));
+        for digests in [None, Some(&BTreeMap::new())] {
+            let result = empty
+                .validate_base_structure_with_group_digests(digests, &version)
+                .unwrap();
+            assert!(matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::DocumentTransitionsAreAbsentError(_)
+                )]
+            ));
+            let result = oversized
+                .validate_base_structure_with_group_digests(digests, &version)
+                .unwrap();
+            assert!(matches!(result.errors.as_slice(), [
+                ConsensusError::BasicError(BasicError::MaxDocumentsTransitionsExceededError(error))
+            ] if error.max_transitions() == cap));
+        }
+    }
+
+    #[test]
+    fn should_share_the_wire_nonce_sequence_between_documents_and_tokens() {
+        for nonce in [1, 2, 3] {
+            let batch = make_batch_v1(vec![
+                make_delete_transition(2).into(),
+                wire_token(make_token_burn_transition(1, 10), 0xbb),
+                wire_token(make_token_burn_transition(nonce, 10), 0xaa),
+            ]);
+            check_both_bodies(batch.into(), (nonce <= 2).then_some((10429, Some(2))));
+        }
+        let batch: BatchTransition =
+            make_batch_v0(vec![make_delete_transition(1), make_delete_transition(2)]).into();
+        let mut previous = PlatformVersion::get(15).unwrap().clone();
+        previous.system_limits.max_transitions_in_documents_batch = 4;
+        assert!(batch.validate_base_structure(&previous).unwrap().is_valid());
+        check_both_bodies(batch, Some((10412, None)));
+    }
+
+    #[test]
+    fn should_count_shielded_document_payments_and_pool_operations_together() {
+        let payment: BatchedTransition = make_document_with_shielded_payment(1, [1; 32]).into();
+        let pool = wire_token(make_token_unshield_transition(2, [2; 32]), 0xbb);
+        for item in [&payment, &pool] {
+            assert_eq!(
+                item.shielded_actions(),
+                item.borrow_as_ref().shielded_actions()
+            );
+            check_both_bodies(
+                make_batch_v1(vec![item.clone(), make_delete_transition(3).into()]).into(),
+                None,
+            );
+        }
+        check_both_bodies(
+            make_batch_v1(vec![payment, pool]).into(),
+            Some((10430, Some(1))),
+        );
+    }
+
+    #[test]
+    fn should_allow_deletes_but_require_standalone_erase_and_explicit_batch_mint_recipient() {
+        let delete: BatchedTransition = make_delete_transition(2).into();
+        let index_delete = DocumentTransition::IndexOnlyDelete(
+            DocumentIndexOnlyDeleteTransitionV0 {
+                base: make_base_transition(3),
+                ..Default::default()
+            }
+            .into(),
+        );
+        check_both_bodies(
+            make_batch_v1(vec![delete.clone(), index_delete.into()]).into(),
+            None,
+        );
+        for (index, items) in [
+            (0, vec![make_erase_transition(1).into(), delete.clone()]),
+            (1, vec![delete.clone(), make_erase_transition(3).into()]),
+        ] {
+            check_both_bodies(make_batch_v1(items).into(), Some((10431, Some(index))));
+        }
+        for recipient in [None, Some(Identifier::new([6; 32]))] {
+            let mint = wire_token(
+                TokenTransition::Mint(
+                    TokenMintTransitionV0 {
+                        base: make_token_base(3),
+                        amount: 5,
+                        issued_to_identity_id: recipient,
+                        public_note: None,
+                    }
+                    .into(),
+                ),
+                0xbb,
+            );
+            check_both_bodies(make_batch_v1(vec![mint.clone()]).into(), None);
+            check_both_bodies(
+                make_batch_v1(vec![delete.clone(), mint]).into(),
+                recipient.is_none().then_some((10432, Some(1))),
+            );
+        }
+        let duplicate: BatchTransition = make_batch_v1(vec![delete.clone(), delete]).into();
+        assert!(matches!(
+            duplicate
+                .validate_base_structure(PlatformVersion::latest())
+                .unwrap()
+                .errors
+                .as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::MaxDocumentsTransitionsExceededError(_)
+            )]
+        ));
+        check_both_bodies(duplicate, Some((10401, None)));
     }
 
     // -----------------------------------------------------------------------

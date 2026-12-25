@@ -147,7 +147,7 @@ public final class PersistentIdentity {
     /// `PersistentDPNSName.isOwned == false`. A transfer to another identity in
     /// the same wallet instead rebinds the schema's single unique-name row to
     /// the current owner. Owned-name surfaces use
-    /// `PersistentDPNSName.predicate(identityId:)`.
+    /// `PersistentDPNSName.predicate(identityId:network:)`.
     @Relationship(deleteRule: .cascade, inverse: \PersistentDPNSName.identity)
     public var dpnsNames: [PersistentDPNSName] = []
 
@@ -663,6 +663,27 @@ extension PersistentIdentity {
             context.rollback()
             throw error
         }
+    }
+
+    /// Deletes the identity `identityId` from `context`, children first as
+    /// `deleteChildrenFirst(_:in:)` does, when the store has a row for it.
+    /// Returns whether there was one.
+    ///
+    /// A failed read throws, so it is never taken as "no row": a caller that
+    /// deletes the identity's Keychain items once its row is gone must not go
+    /// on when the row could not be looked up.
+    @discardableResult
+    public static func deleteChildrenFirst(
+        identityId: Data,
+        in context: ModelContext
+    ) throws -> Bool {
+        let target = identityId
+        let descriptor = FetchDescriptor<PersistentIdentity>(
+            predicate: #Predicate { $0.identityId == target }
+        )
+        guard let row = try context.fetch(descriptor).first else { return false }
+        try deleteChildrenFirst(row, in: context)
+        return true
     }
 }
 

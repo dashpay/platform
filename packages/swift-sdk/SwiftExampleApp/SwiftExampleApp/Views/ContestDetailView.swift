@@ -40,6 +40,8 @@ struct ContestDetailView: View {
     // MARK: - Vote-casting state
     /// Presents the masternode vote sheet.
     @State private var showVoteSheet = false
+    /// Presents the vote sheet for one of the wallet's own masternodes.
+    @State private var showWalletMasternodeVoteSheet = false
     /// In-flight broadcast guard.
     @State private var isCastingVote = false
     /// Result banner shown after a cast attempt (success or the
@@ -140,6 +142,27 @@ struct ContestDetailView: View {
             )
             .environmentObject(appState)
         }
+        .sheet(isPresented: $showWalletMasternodeVoteSheet) {
+            if let walletId = viewerWalletId {
+                WalletMasternodeVoteSheet(
+                    contestName: contestName,
+                    contenders: sortedContenders,
+                    walletId: walletId,
+                    isCasting: isCastingVote,
+                    onSubmit: { choice, proTxHash in
+                        await castWalletMasternodeVote(
+                            choice: choice, walletId: walletId, proTxHash: proTxHash)
+                    }
+                )
+                .environmentObject(walletManager)
+            }
+        }
+    }
+
+    /// The wallet the viewing identity belongs to.
+    private var viewerWalletId: Data? {
+        guard let identityData = currentIdentityData else { return nil }
+        return identities.first { $0.identityId == identityData }?.wallet?.walletId
     }
 
     // MARK: - Sections
@@ -318,6 +341,15 @@ struct ContestDetailView: View {
                 Label("Cast Vote…", systemImage: "hand.raised.fill")
             }
             .disabled(appState.sdk == nil || isCastingVote)
+
+            Button {
+                voteResultMessage = nil
+                showWalletMasternodeVoteSheet = true
+            } label: {
+                Label("Vote with a Wallet Masternode…", systemImage: "key.horizontal.fill")
+            }
+            .disabled(viewerWalletId == nil || isCastingVote)
+            .accessibilityIdentifier("contestVote.walletMasternode")
 
             // Contested-resource votes are masternode-only. Spell that
             // out so a regular-wallet user understands what the sheet
@@ -535,6 +567,48 @@ struct ContestDetailView: View {
             voteResultMessage = "Vote rejected: \(error.localizedDescription)"
             voteResultIsError = true
             showVoteSheet = false
+        }
+    }
+}
+
+extension ContestDetailView {
+    /// Cast the vote as one of the wallet's own masternodes. The wallet
+    /// finds the masternode's registered voting key among its own, derives
+    /// it and signs inside Rust; no key is read or held here.
+    fileprivate func castWalletMasternodeVote(
+        choice: ContestedResourceVoteChoice,
+        walletId: Data,
+        proTxHash: Data
+    ) async {
+        isCastingVote = true
+        defer { isCastingVote = false }
+
+        do {
+            let keyIndex = try await walletManager.castMasternodeContestedResourceVote(
+                walletId: walletId,
+                proTxHash: proTxHash,
+                dataContractId: DPNSVotePoll.contractId,
+                documentTypeName: DPNSVotePoll.documentTypeName,
+                indexName: DPNSVotePoll.indexName,
+                indexValues: DPNSVotePoll.indexValues(normalizedLabel: contestName),
+                choice: choice
+            )
+            voteResultMessage = "Vote accepted by Platform, signed with the wallet's voting key \(keyIndex)."
+            voteResultIsError = false
+            showWalletMasternodeVoteSheet = false
+            await refreshVoteState()
+        } catch let error where PaymentFailure.holdsSubmission(after: error) {
+            let detail = error.localizedDescription
+            // The vote may be recorded: say so instead of "rejected", and
+            // refresh so the tallies can be checked before voting again.
+            voteResultMessage = "Vote outcome unconfirmed. It may have been recorded; check the tallies before voting again. \(detail)"
+            voteResultIsError = true
+            showWalletMasternodeVoteSheet = false
+            await refreshVoteState()
+        } catch {
+            voteResultMessage = "Vote rejected: \(error.localizedDescription)"
+            voteResultIsError = true
+            showWalletMasternodeVoteSheet = false
         }
     }
 }

@@ -5,6 +5,7 @@
 use crate::common;
 
 use common::fresh_persister;
+use key_wallet::bip32::ChildIndex;
 use platform_wallet_storage::sqlite::migrations as mig;
 
 /// every embedded migration corresponds to a file in `migrations/`.
@@ -752,7 +753,7 @@ fn tc049_legacy_standard_row_with_bip32_blob_still_loads() {
     // The blob says BIP32; the column will say the pre-split `standard`.
     let entry = AccountRegistrationEntry {
         account_type: AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP32Account,
         },
         account_xpub: xpub,
@@ -837,7 +838,7 @@ fn tc050_legacy_standard_row_is_reconciled_by_the_reader_not_the_writer() {
     ).unwrap()).unwrap();
     let entry = AccountRegistrationEntry {
         account_type: AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         account_xpub: xpub,

@@ -10,6 +10,7 @@ import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.hexToByteArray
 import org.dashfoundation.dashsdk.persistence.toHex
+import java.security.MessageDigest
 
 /**
  * Stores masternode voting private keys so a vote can be signed by the wallet manager's
@@ -89,10 +90,130 @@ class MasternodeVotingKeyStore private constructor(
      */
     @JvmSynthetic
     internal suspend fun store(identityId: ByteArray, privateKey: ByteArray): String {
-        val address = votingAddressForTesting?.invoke(privateKey) ?: votingAddress(privateKey)
-        val identifier = identifierFor(identityId, address)
+        val identifier = identifierOfKey(identityId, privateKey)
         storage.storePrivateKey(identifier, privateKey, ownerWalletId = null)
         return identifier
+    }
+
+    /**
+     * The identifier [identityId]'s voting entry for the 32-byte voting [privateKey] has, the
+     * one [assignToIdentity] and [storeIfAbsent] record: its voting address comes from Rust.
+     * [privateKey] stays the caller's to zero.
+     */
+    fun identifierOfKey(identityId: ByteArray, privateKey: ByteArray): String =
+        identifierFor(identityId, votingAddressForTesting?.invoke(privateKey) ?: votingAddress(privateKey))
+
+    /**
+     * Store the 32-byte voting [privateKey] as [identityId]'s voting key on [networkRaw] only
+     * when the identity's row names none. The Android counterpart of Swift
+     * `KeychainManager.storeSpecialKeyIfAbsent(_:identityId:keyType:)` with `.voting`: a stored
+     * key is never replaced or deleted, so storing cannot lose a key.
+     *
+     * - The row names no key: the key is stored and recorded ([assignToIdentity]), then the
+     *   identity's other entries are removed ([removeStaleEntries]); [MasternodeKeyStoreOutcome.Stored].
+     * - The row names this key (the same identifier, so the same voting address):
+     *   [MasternodeKeyStoreOutcome.AlreadyStored], with nothing written while its entry still
+     *   reads. An entry that no longer reads is written again from [privateKey] (the repair
+     *   [assignToIdentity] makes for the same key), and the result is
+     *   [MasternodeKeyStoreOutcome.Stored].
+     * - The row names another key: it is kept, nothing is written, and the result is
+     *   [MasternodeKeyStoreOutcome.Conflicting] with the SHA-256 digest of the kept key, so a
+     *   caller can name the key a user agrees to replace without holding it.
+     * - The kept key or the slot cannot be read or written (a closed authentication window
+     *   under `KeySecurityPolicy.AUTH_GATED` included): [MasternodeKeyStoreOutcome.Failed].
+     *
+     * When another writer changes the row between the read and the write, the slot is compared
+     * again with what the row names then, as Swift compares a slot its add found filled.
+     *
+     * On Android the voting key belongs to the identity's row (see the class comment), so the
+     * row must already be stored on [networkRaw], by the host or by
+     * [org.dashfoundation.dashsdk.voting.storeLoadedIdentity].
+     *
+     * @throws MasternodeIdentityNotStoredException when no row of [identityId] is stored on
+     *   [networkRaw]; nothing is written.
+     * @throws IllegalStateException when the calling thread is in a Room transaction.
+     */
+    suspend fun storeIfAbsent(
+        database: DashDatabase,
+        identityId: ByteArray,
+        networkRaw: Int,
+        privateKey: ByteArray,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): MasternodeKeyStoreOutcome {
+        refuseInTransaction(database, "storeIfAbsent")
+        val entered = identifierOfKey(identityId, privateKey)
+        val row = database.identityDao().getByIdentityId(identityId)?.takeIf { it.networkRaw == networkRaw }
+            ?: throw MasternodeIdentityNotStoredException()
+        val current = row.votingPrivateKeyIdentifier
+        return try {
+            when {
+                current == null -> fillEmptySlot(database, identityId, networkRaw, privateKey, entered, nowMillis)
+                current.equals(entered, ignoreCase = true) ->
+                    if (storage.isPrivateKeyDecryptable(current)) {
+                        MasternodeKeyStoreOutcome.AlreadyStored(current)
+                    } else {
+                        repairSameKey(database, identityId, networkRaw, privateKey, current, entered, nowMillis)
+                    }
+                else -> conflicting(current)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            MasternodeKeyStoreOutcome.Failed
+        }
+    }
+
+    private suspend fun fillEmptySlot(
+        database: DashDatabase,
+        identityId: ByteArray,
+        networkRaw: Int,
+        privateKey: ByteArray,
+        entered: String,
+        nowMillis: Long,
+    ): MasternodeKeyStoreOutcome =
+        when (val assignment = assignToIdentity(database, identityId, networkRaw, privateKey, null, nowMillis)) {
+            is VotingKeyAssignment.Assigned -> {
+                // A failed cleanup is retried by the next one; the key is stored either way.
+                removeStaleEntries(database, identityId)
+                MasternodeKeyStoreOutcome.Stored(assignment.identifier)
+            }
+            is VotingKeyAssignment.Changed -> compareAgain(assignment.currentIdentifier, entered)
+        }
+
+    private suspend fun repairSameKey(
+        database: DashDatabase,
+        identityId: ByteArray,
+        networkRaw: Int,
+        privateKey: ByteArray,
+        current: String,
+        entered: String,
+        nowMillis: Long,
+    ): MasternodeKeyStoreOutcome =
+        when (val assignment = assignToIdentity(database, identityId, networkRaw, privateKey, current, nowMillis)) {
+            is VotingKeyAssignment.Assigned -> {
+                removeStaleEntries(database, identityId)
+                MasternodeKeyStoreOutcome.Stored(assignment.identifier)
+            }
+            is VotingKeyAssignment.Changed -> compareAgain(assignment.currentIdentifier, entered)
+        }
+
+    /** What the slot holds after another writer changed it: never written over. */
+    private suspend fun compareAgain(current: String?, entered: String): MasternodeKeyStoreOutcome = when {
+        current == null -> MasternodeKeyStoreOutcome.Failed
+        current.equals(entered, ignoreCase = true) && storage.isPrivateKeyDecryptable(current) ->
+            MasternodeKeyStoreOutcome.AlreadyStored(current)
+        current.equals(entered, ignoreCase = true) -> MasternodeKeyStoreOutcome.Failed
+        else -> conflicting(current)
+    }
+
+    /** [MasternodeKeyStoreOutcome.Conflicting] with the kept key's digest, or failed when it does not read. */
+    private suspend fun conflicting(kept: String): MasternodeKeyStoreOutcome {
+        val key = storage.retrievePrivateKey(kept) ?: return MasternodeKeyStoreOutcome.Failed
+        return try {
+            MasternodeKeyStoreOutcome.Conflicting(MessageDigest.getInstance("SHA-256").digest(key))
+        } finally {
+            key.fill(0)
+        }
     }
 
     /**
@@ -410,6 +531,25 @@ class MasternodeVotingKeyStore private constructor(
          */
         fun votingAddressOfIdentifier(identifier: String): ByteArray = parse(identifier).second
 
+        /**
+         * The voting key identifier the row of [identityId] on [networkRaw] names: the key a
+         * stored-key vote for that identity signs with
+         * (`PlatformWalletManager.withStoredMasternodeVotingKey(identityId)`). Null when no
+         * row of the identity is stored on [networkRaw] or the row names no voting key. No key
+         * is read. Swift finds the key by identity id alone (`KeychainSigner.readStoredVotingKey`);
+         * on Android the identity's row names it.
+         *
+         * @param identityId the loaded masternode or evonode identity's 32-byte id.
+         * @param networkRaw the `Network.ffiValue` the identity is loaded on.
+         * @throws IllegalArgumentException when [identityId] is not 32 bytes.
+         */
+        suspend fun storedIdentifierOf(database: DashDatabase, identityId: ByteArray, networkRaw: Int): String? {
+            require(identityId.size == 32) { "identityId must be 32 bytes, got ${identityId.size}" }
+            return database.identityDao().getByIdentityId(identityId)
+                ?.takeIf { it.networkRaw == networkRaw }
+                ?.votingPrivateKeyIdentifier
+        }
+
         private fun parse(identifier: String): Pair<ByteArray, ByteArray> {
             val parts = identifier.lowercase().split('.')
             require(
@@ -453,3 +593,43 @@ sealed interface VotingKeyAssignment {
      */
     data class Changed(val currentIdentifier: String?) : VotingKeyAssignment
 }
+
+/**
+ * What [MasternodeVotingKeyStore.storeIfAbsent] did. Port of Swift
+ * `KeychainManager.SpecialKeyStoreOutcome` (without its replace-only case).
+ */
+sealed interface MasternodeKeyStoreOutcome {
+    /** The slot was empty and now holds the key, under [identifier]. */
+    data class Stored(val identifier: String) : MasternodeKeyStoreOutcome
+
+    /** The slot already held this key, under [identifier]; nothing was written. */
+    data class AlreadyStored(val identifier: String) : MasternodeKeyStoreOutcome
+
+    /**
+     * The slot holds a different key, which was kept; nothing was written. [storedKeyDigest]
+     * is the SHA-256 digest of the kept key.
+     */
+    class Conflicting(val storedKeyDigest: ByteArray) : MasternodeKeyStoreOutcome {
+        override fun equals(other: Any?): Boolean =
+            other is Conflicting && storedKeyDigest.contentEquals(other.storedKeyDigest)
+
+        override fun hashCode(): Int = storedKeyDigest.contentHashCode()
+
+        override fun toString(): String = "Conflicting"
+    }
+
+    /** The slot could not be read or written. */
+    data object Failed : MasternodeKeyStoreOutcome
+}
+
+/**
+ * No row of the masternode or evonode identity a voting key was given for is stored on the
+ * manager's network, so the key has nowhere to be recorded
+ * ([MasternodeVotingKeyStore.storeIfAbsent]). Store the identity first, for example with
+ * `MasternodeVotingKeyStore.storeLoadedIdentity`.
+ */
+class MasternodeIdentityNotStoredException :
+    IllegalStateException(
+        "No row of this masternode identity is stored on this network, so its voting key " +
+            "cannot be stored. Store the loaded identity first.",
+    )

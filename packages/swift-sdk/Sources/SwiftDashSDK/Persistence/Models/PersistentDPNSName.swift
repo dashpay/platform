@@ -263,16 +263,23 @@ extension PersistentDPNSName {
 // MARK: - Queries
 
 extension PersistentDPNSName {
-    /// Predicate filtering DPNS labels currently owned by a specific
-    /// identity. Retained sold/transferred history rows deliberately do not
-    /// match. Traverses the `identity` relationship to
-    /// match its `identityId` — safe because the relationship is
-    /// non-optional and SwiftData's predicate engine handles
-    /// non-optional one-hop traversal cleanly.
-    public static func predicate(identityId: Data) -> Predicate<PersistentDPNSName> {
+    /// Predicate filtering the DPNS labels one identity currently owns on
+    /// one network. The network is required because the SwiftData
+    /// container is shared by the managers of every network and an
+    /// identity row can be shared across networks, so the identity alone
+    /// would also match the name rows another network stored for it.
+    /// Retained sold/transferred history rows deliberately do not match.
+    /// Traverses the `identity` relationship to match its `identityId`,
+    /// which is safe because the relationship is non-optional and
+    /// SwiftData's predicate engine handles non-optional one-hop
+    /// traversal cleanly.
+    public static func predicate(identityId: Data, network: Network) -> Predicate<PersistentDPNSName> {
         let target = identityId
+        let networkRaw = network.rawValue
         return #Predicate<PersistentDPNSName> { name in
-            name.identity.identityId == target && name.isOwned == true
+            name.networkRaw == networkRaw
+                && name.identity.identityId == target
+                && name.isOwned == true
         }
     }
 }

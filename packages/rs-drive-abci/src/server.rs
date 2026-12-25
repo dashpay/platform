@@ -4,13 +4,20 @@
 use crate::abci::app::shadow::{open_shadow_platform, Shadow, ShadowError};
 use crate::abci::app::CheckTxAbciApplication;
 use crate::abci::app::ConsensusAbciApplication;
+use crate::abci::config::AbciConfig;
 use crate::config::PlatformConfig;
 use crate::platform_types::platform::Platform;
 use crate::query::QueryService;
 use crate::rpc::core::DefaultCoreRPC;
 use std::sync::Arc;
+use tenderdash_abci::{RequestDispatcher, ServerBuilder};
 use tokio::runtime::Runtime;
 use tokio_util::sync::CancellationToken;
+
+fn consensus_server_builder<A: RequestDispatcher>(app: A, config: &AbciConfig) -> ServerBuilder<A> {
+    ServerBuilder::new(app, &config.consensus_bind_address)
+        .with_max_message_size(config.consensus_max_message_size)
+}
 
 /// Starts gRPC and ABCI servers to serve Query, CheckTx and Consensus applications
 ///
@@ -90,7 +97,7 @@ pub fn start(
         None => app,
     };
 
-    let server = tenderdash_abci::ServerBuilder::new(app, &config.abci.consensus_bind_address)
+    let server = consensus_server_builder(app, &config.abci)
         .with_cancel_token(cancel.clone())
         .with_runtime(runtime.handle().clone())
         .build()
@@ -146,3 +153,6 @@ mod tests {
         assert!(!cancel.is_cancelled());
     }
 }
+
+#[cfg(all(test, unix))]
+mod socket_tests;

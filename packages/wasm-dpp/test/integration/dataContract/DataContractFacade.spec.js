@@ -8,6 +8,7 @@ const { default: loadWasmDpp } = require('../../..');
 let {
   DashPlatformProtocol, DataContract, ValidationResult,
   DataContractFactory, DataContractCreateTransition, DataContractUpdateTransition,
+  getLatestProtocolVersion,
 } = require('../../..');
 
 describe('DataContractFacade', () => {
@@ -20,19 +21,24 @@ describe('DataContractFacade', () => {
   before(async () => {
     ({
       DashPlatformProtocol, DataContract, ValidationResult, DataContractFactory,
-      DataContractCreateTransition, DataContractUpdateTransition,
+      DataContractCreateTransition, DataContractUpdateTransition, getLatestProtocolVersion,
     } = await loadWasmDpp());
   });
 
   beforeEach(async function beforeEach() {
     stateTransitionMock = createStateRepositoryMock(this.sinon);
-    dpp = new DashPlatformProtocol({ generate: () => crypto.randomBytes(32) }, 1);
+    // The contract is built at the protocol version its transitions are built at.
+    // A newer contract's `sizedIntegerTypes` has no place in a version 1 transition,
+    // and building one is refused.
+    const protocolVersion = 1;
 
-    dataContract = await getDataContractFixture();
+    dpp = new DashPlatformProtocol({ generate: () => crypto.randomBytes(32) }, protocolVersion);
+
+    dataContract = await getDataContractFixture(undefined, protocolVersion);
     rawDataContract = dataContract.toObject();
 
     dataContractFactory = new DataContractFactory(
-      1,
+      protocolVersion,
       { generate: () => crypto.randomBytes(32) },
     );
   });
@@ -89,6 +95,27 @@ describe('DataContractFacade', () => {
       expect(result).to.be.an.instanceOf(DataContractCreateTransition);
 
       expect(result.toObject()).to.deep.equal(stateTransition.toObject());
+    });
+
+    it('should throw an Error naming rebuildAt for a config the network does not register', () => {
+      const latest = getLatestProtocolVersion();
+      const networkDpp = new DashPlatformProtocol(
+        { generate: () => crypto.randomBytes(32) },
+        latest,
+      );
+
+      // Built at protocol version 1: a config whose `$formatVersion` is "0"
+      expect(dataContract.getConfig().$formatVersion).to.equal('0');
+      expect(() => networkDpp.dataContract.createDataContractCreateTransition(dataContract))
+        .to.throw(Error, /does not register a config of generation 0.*rebuildAt/);
+      expect(() => networkDpp.dataContract
+        .createDataContractUpdateTransition(dataContract, BigInt(1)))
+        .to.throw(Error, /does not register a config of generation 0.*rebuildAt/);
+
+      dataContract.rebuildAt(latest);
+
+      expect(networkDpp.dataContract.createDataContractCreateTransition(dataContract))
+        .to.be.an.instanceOf(DataContractCreateTransition);
     });
   });
 

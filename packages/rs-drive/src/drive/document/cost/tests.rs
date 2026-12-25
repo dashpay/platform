@@ -15,12 +15,23 @@ use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use crate::util::test_helpers::setup_contract;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
+use dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
 use dpp::data_contract::DataContractFactory;
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{DocumentV0Getters, DocumentV0Setters};
 use dpp::fee::fee_result::FeeResult;
 use dpp::platform_value::{platform_value, Identifier};
+use dpp::serialization::{PlatformSerializable, Signable};
+use dpp::state_transition::batch_transition::batched_transition::document_transition::{
+    DocumentTransition, DocumentTransitionV0Methods,
+};
+use dpp::state_transition::batch_transition::batched_transition::{
+    BatchedTransition, DocumentCreateTransition,
+};
+use dpp::state_transition::batch_transition::BatchTransitionV1;
+use dpp::state_transition::StateTransition;
+use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use std::borrow::Cow;
 
 /// The elements inserting `document` writes.
@@ -474,6 +485,356 @@ fn note_document(contract: &DataContract) -> Document {
     document.set("code", Value::Text("n-1".to_string()));
     document.set("text", Value::Text("a note about a trip".to_string()));
     document
+}
+
+#[test]
+fn should_price_transient_fields_in_archive_without_storing_them() {
+    let platform_version = PlatformVersion::latest();
+    let contract = contract_with(platform_value!({
+        "note": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "maxLength": 60, "position": 0 },
+                "hint": { "type": "string", "maxLength": 60, "position": 1 }
+            },
+            "transient": ["hint"],
+            "required": ["text", "hint"],
+            "additionalProperties": false
+        }
+    }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let assumptions = CostAssumptions::new(platform_version);
+    let quote = |length| {
+        document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::from([(
+                "hint".to_string(),
+                FieldChoice {
+                    length: Some(length),
+                    ..Default::default()
+                },
+            )]),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+    };
+    let short = quote(10);
+    let long = quote(20);
+    assert_eq!(long.cost.document_bytes, short.cost.document_bytes);
+    assert_eq!(long.cost.storage_bytes, short.cost.storage_bytes);
+    assert_eq!(
+        long.archive_credits.expect("long archive quote"),
+        short.archive_credits.expect("short archive quote") + 10 * 6_750
+    );
+}
+
+#[test]
+fn should_refuse_an_archive_quote_for_an_unmodeled_default_batch_version() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let mut platform_version = PlatformVersion::latest().clone();
+    platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .batch_state_transition
+        .default_current_version = 0;
+
+    let result = document_type_create_cost_with_archive(
+        &contract,
+        note,
+        &BTreeMap::new(),
+        &CostAssumptions::new(&platform_version),
+        &platform_version,
+    );
+    assert!(matches!(
+        result,
+        Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            received: 0,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn should_include_signed_batch_archive_cost_in_the_document_create_total() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote_archive = |key_type, platform_version| {
+        let mut assumptions = CostAssumptions::new(platform_version);
+        assumptions.signature_key_type = key_type;
+        let quote = document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::new(),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote");
+        let total = quote.total_credits();
+        let subtotal = quote.cost.total_credits();
+        let new_values = total.new_values - subtotal.new_values;
+        let known_values = total.known_values - subtotal.known_values;
+        assert_eq!(new_values, known_values);
+        assert_eq!(quote.archive_credits, Some(new_values));
+        new_values
+    };
+
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(quote_archive(KeyType::ECDSA_SECP256K1, version_15), 0);
+
+    let latest = PlatformVersion::latest();
+    let (document, _) =
+        sized_document(&contract, note, &BTreeMap::new(), latest).expect("sized document");
+    let create = DocumentCreateTransition::from_document(
+        document.clone(),
+        note,
+        [0; 32],
+        None,
+        1,
+        latest,
+        None,
+        None,
+    )
+    .expect("document create transition");
+    for (key_type, signature_bytes) in [
+        (KeyType::ECDSA_SECP256K1, 65),
+        (KeyType::ML_DSA_65, 3309),
+        (KeyType::ML_DSA_65_HASH256, 3309 + 1952),
+        (KeyType::SLH_DSA_SHA2_128S, 7856),
+    ] {
+        let signed: StateTransition = BatchTransitionV1 {
+            owner_id: document.owner_id(),
+            transitions: vec![BatchedTransition::Document(create.clone().into())],
+            signature: vec![1; signature_bytes].into(),
+            ..Default::default()
+        }
+        .into();
+        let bytes = signed.serialize_to_bytes().expect("signed legacy batch");
+        assert_eq!(quote_archive(key_type, latest), bytes.len() as u64 * 6_750);
+    }
+}
+
+/// From protocol version 16 the node charges an identity signature for hashing the signable
+/// bytes it is checked over: a double SHA-256 of their whole 64-byte blocks. The estimate
+/// prices it exactly, from the batch it builds, and a fee increase raises it with the rest of
+/// the processing. Protocol version 15 charges no such hash.
+#[test]
+fn should_price_the_hash_of_the_signed_bytes_from_protocol_version_16() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let quote = |user_fee_increase, platform_version| {
+        let mut assumptions = CostAssumptions::new(platform_version);
+        assumptions.user_fee_increase = user_fee_increase;
+        document_type_create_cost_with_archive(
+            &contract,
+            note,
+            &BTreeMap::new(),
+            &assumptions,
+            platform_version,
+        )
+        .expect("document create quote")
+        .cost
+    };
+    let hash_part = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "signedBytesHash")
+            .cloned()
+    };
+
+    let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+    assert_eq!(hash_part(&quote(0, version_15)), None);
+
+    let latest = PlatformVersion::latest();
+    let (document, _) =
+        sized_document(&contract, note, &BTreeMap::new(), latest).expect("sized document");
+    let create = DocumentCreateTransition::from_document(
+        document.clone(),
+        note,
+        [0; 32],
+        None,
+        1,
+        latest,
+        None,
+        None,
+    )
+    .expect("document create transition");
+    let signable_len = StateTransition::from(BatchTransitionV1 {
+        owner_id: document.owner_id(),
+        transitions: vec![BatchedTransition::Document(create.into())],
+        ..Default::default()
+    })
+    .signable_bytes()
+    .expect("signable bytes")
+    .len() as u64;
+    let hashing = &latest.fee_version.hashing;
+    let expected = hashing.single_sha256_base + hashing.sha256_per_block * (signable_len / 64);
+    assert!(signable_len >= 64);
+
+    let plain = quote(0, latest);
+    let part = hash_part(&plain).expect("the hash of the signed bytes");
+    assert!(part.exact);
+    assert_eq!(part.credits.new_values, expected);
+    assert_eq!(part.credits.known_values, expected);
+
+    // A 100% fee increase adds the same again, in the fee increase part.
+    let doubled = quote(100, latest);
+    assert_eq!(hash_part(&doubled), Some(part));
+    let increase = |cost: &DocumentCreateCost| {
+        cost.processing
+            .iter()
+            .find(|part| part.code == "feeIncrease")
+            .expect("the fee increase")
+            .credits
+            .new_values
+    };
+    assert_eq!(increase(&doubled), plain.processing_credits().new_values);
+}
+
+#[test]
+fn should_price_required_token_payment_and_action_fee_agreement_bytes() {
+    let platform_version = PlatformVersion::latest();
+    let token_contract_id = [8u8; 32];
+    let mut schema = note_schema();
+    schema
+        .insert(
+            "tokenCost".to_string(),
+            platform_value!({
+                "create": { "contractId": token_contract_id.to_vec(), "tokenPosition": 2, "amount": 10 }
+            }),
+        )
+        .expect("token cost");
+    schema
+        .insert(
+            "actionFees".to_string(),
+            platform_value!({ "pricing": "fixed", "create": { "owner": 1000u64, "moderators": 500u64 } }),
+        )
+        .expect("action fees");
+    let contract = contract_with(platform_value!({ "note": schema }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let choices = BTreeMap::new();
+    let quote = document_type_create_cost_with_archive(
+        &contract,
+        note,
+        &choices,
+        &CostAssumptions::new(platform_version),
+        platform_version,
+    )
+    .expect("document create quote");
+    let (document, _) =
+        sized_document(&contract, note, &choices, platform_version).expect("sized document");
+
+    let mut create: DocumentTransition = DocumentCreateTransition::from_document(
+        document.clone(),
+        note,
+        [0; 32],
+        Some(
+            TokenPaymentInfoV0 {
+                payment_token_contract_id: Some(token_contract_id.into()),
+                token_contract_position: 2,
+                ..Default::default()
+            }
+            .into(),
+        ),
+        1,
+        platform_version,
+        None,
+        None,
+    )
+    .expect("document create transition")
+    .into();
+    create
+        .base_mut()
+        .try_set_action_fee_agreement(
+            DocumentActionFeeAgreementV0 {
+                owner: 1000,
+                moderators: 500,
+                fee_multiplier: None,
+            }
+            .into(),
+        )
+        .expect("action fee agreement");
+    let signed: StateTransition = BatchTransitionV1 {
+        owner_id: document.owner_id(),
+        transitions: vec![BatchedTransition::Document(create)],
+        signature: vec![1; 65].into(),
+        ..Default::default()
+    }
+    .into();
+    let bytes = signed.serialize_to_bytes().expect("signed legacy batch");
+    assert_eq!(quote.archive_credits, Some(bytes.len() as u64 * 6_750));
+}
+
+/// A key type that does not exist at the version priced signs nothing there, so its signature
+/// is not quoted: an ECDSA_P384 key at protocol version 15 is refused, and priced at 16.
+#[test]
+fn should_refuse_a_signing_key_type_that_does_not_exist_at_the_version_priced() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let document = note_document(&contract);
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let latest = PlatformVersion::latest();
+
+    let mut assumptions = CostAssumptions::new(version_15);
+    assumptions.signature_key_type = KeyType::ECDSA_P384;
+    assert!(matches!(
+        document_create_cost(&contract, note, &document, &assumptions, version_15),
+        Err(Error::Drive(DriveError::InvalidInput(message))) if message.contains("ECDSA_P384")
+    ));
+
+    let mut assumptions = CostAssumptions::new(latest);
+    assumptions.signature_key_type = KeyType::ECDSA_P384;
+    document_create_cost(&contract, note, &document, &assumptions, latest)
+        .expect("an ECDSA_P384 signature is priced from protocol version 16");
+
+    // An ML_DSA_44 key exists from the same version, and its signature is priced below an
+    // ML_DSA_65 key's, by the difference of their two entries of the signature fee table.
+    let mut assumptions = CostAssumptions::new(version_15);
+    assumptions.signature_key_type = KeyType::ML_DSA_44;
+    assert!(matches!(
+        document_create_cost(&contract, note, &document, &assumptions, version_15),
+        Err(Error::Drive(DriveError::InvalidInput(message))) if message.contains("ML_DSA_44")
+    ));
+    let signature_part = |key_type: KeyType| {
+        let mut assumptions = CostAssumptions::new(latest);
+        assumptions.signature_key_type = key_type;
+        let cost = document_create_cost(&contract, note, &document, &assumptions, latest)
+            .unwrap_or_else(|error| panic!("a {key_type} signature is priced at 16: {error}"));
+        let parts: Vec<_> = cost
+            .processing
+            .iter()
+            .filter(|part| part.code == "signature")
+            .collect();
+        assert_eq!(parts.len(), 1, "{key_type}");
+        assert!(parts[0].exact, "{key_type}");
+        parts[0].credits
+    };
+    let ml_dsa_44_signature = signature_part(KeyType::ML_DSA_44);
+    let signature_fees = &latest.fee_version.signature;
+    assert_eq!(
+        (
+            ml_dsa_44_signature.new_values,
+            ml_dsa_44_signature.known_values
+        ),
+        (
+            signature_fees.verify_signature_ml_dsa_44,
+            signature_fees.verify_signature_ml_dsa_44
+        )
+    );
+    assert_ne!(ml_dsa_44_signature, signature_part(KeyType::ML_DSA_65));
+    assert!(signature_fees.verify_signature_ml_dsa_44 < signature_fees.verify_signature_ml_dsa_65);
+
+    // A key type every version has is priced at 15 as before.
+    document_create_cost(
+        &contract,
+        note,
+        &document,
+        &CostAssumptions::new(version_15),
+        version_15,
+    )
+    .expect("an ECDSA_SECP256K1 signature is priced at 15");
 }
 
 #[test]

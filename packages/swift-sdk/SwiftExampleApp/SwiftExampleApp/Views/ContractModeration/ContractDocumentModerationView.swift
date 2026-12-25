@@ -300,7 +300,7 @@ struct ContractDocumentModerationView: View {
 
     private func delete() {
         guard case let (wallet, moderatorId, contractId, documentIdBytes, reason)? = prepare() else { return }
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: appState.currentNetwork)
         let contractIdBase58 = scope.contractId
         let documentTypeName = documentTypeName
         run(.delete) {
@@ -326,7 +326,7 @@ struct ContractDocumentModerationView: View {
 
     private func changeFields() {
         guard case let (wallet, moderatorId, contractId, documentIdBytes, reason)? = prepare() else { return }
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: appState.currentNetwork)
         let documentTypeName = documentTypeName
         let fieldsJSON = fieldsJSON
         run(.changeFields) {
@@ -344,7 +344,7 @@ struct ContractDocumentModerationView: View {
 
     private func proposeSettledDeletion() {
         guard case let (wallet, moderatorId, contractId, documentIdBytes, reason)? = prepare() else { return }
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: appState.currentNetwork)
         let documentTypeName = documentTypeName
         run(.proposeSettledDeletion) {
             proposal = try await wallet.proposeSettledContractDocumentDeletion(

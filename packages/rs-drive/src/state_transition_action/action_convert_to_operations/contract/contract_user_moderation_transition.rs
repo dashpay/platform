@@ -4,6 +4,7 @@ use crate::drive::contract::moderation::types::{
 };
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::state_transition_action::action_convert_to_operations::in_the_owners_name::written_in_the_owners_name;
 use crate::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
 use crate::state_transition_action::contract::contract_user_moderation::v0::{
     ContractDocumentChangeContext, ContractDocumentDeletionContext,
@@ -323,25 +324,19 @@ impl DriveHighLevelOperationConverter for ContractUserModerationTransitionAction
                             "a document field change action must carry what its validation built",
                         )))?;
                         // The document is updated the way a replace updates it, every index and
-                        // aggregate of its type included. Its storage flags name whoever holds
-                        // its storage: the holder the validation read (protocol version 15 on),
-                        // or else its owner, as a replace's do. So the change hands the document
-                        // to nobody: the moderator pays for the bytes the change adds, and a
-                        // refund of the document's storage stays with whoever it was due to. The
-                        // document's owner still keys its `$ownerId` index paths.
-                        let owner_id = document.owner_id();
-                        let storage_flags = StorageFlags::new_single_epoch(
-                            epoch.index,
-                            Some(storage_holder_id.unwrap_or(owner_id).to_buffer()),
-                        );
+                        // aggregate of its type included, in its owner's name: its storage flags
+                        // name the holder the validation read (protocol version 15 on), or else
+                        // its owner, and the moderator pays for the bytes the change adds.
+                        // `written_in_the_owners_name` builds exactly the document info a field
+                        // change is written with at every protocol version selecting this
+                        // conversion; the replace and price update conversions of protocol
+                        // version 16 share it, so a change to it changes these writes too
                         operations.push(DocumentOperation(DocumentOperationType::UpdateDocument {
-                            owned_document_info: OwnedDocumentInfo {
-                                document_info: DocumentOwnedInfo((
-                                    document,
-                                    Some(Cow::Owned(storage_flags)),
-                                )),
-                                owner_id: Some(owner_id.to_buffer()),
-                            },
+                            owned_document_info: written_in_the_owners_name(
+                                document,
+                                storage_holder_id,
+                                epoch,
+                            ),
                             contract_info: DataContractInfo::DataContractFetchInfo(
                                 data_contract_fetch_info,
                             ),

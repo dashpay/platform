@@ -40,10 +40,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let demo_hash = STANDARD.encode("demo-transaction-hash");
 
     // Validate a transaction with CheckTx (tenderdash will likely reject our dummy payload).
-    print_result("check_tx", client.check_tx(demo_tx.clone()).await);
+    print_result("check_tx", client.check_tx(&demo_tx, None).await);
 
     // Try broadcasting the same transaction.
-    print_result("broadcast_tx", client.broadcast_tx(demo_tx.clone()).await);
+    print_result("broadcast_tx", client.broadcast_tx(&demo_tx, None).await);
 
     // Search for the transaction in the mempool and committed blocks.
     print_result("unconfirmed_tx", client.unconfirmed_tx(&demo_hash).await);

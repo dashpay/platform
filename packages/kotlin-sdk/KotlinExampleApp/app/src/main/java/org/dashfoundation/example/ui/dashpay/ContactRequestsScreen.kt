@@ -111,7 +111,8 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // The automatic refreshes made since the wallet's private payments were
     // last read restored (`PrivatePaymentsRecovery.recheckDelayMs`).
     var readinessRechecks by remember { mutableStateOf(0) }
-    // What the last private-store refresh has to tell the user, if anything.
+    // What the last refresh of the requests that come privately has to tell the
+    // user, if anything.
     var privateRefreshNotice by remember { mutableStateOf<String?>(null) }
 
     // Prune the optimistic-removal overlay against the backing query: keep a
@@ -313,7 +314,12 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                         // The DashPay sync settles a public request awaiting
                         // its outcome first, so the reload reads what it decided.
                         attachOrStartSync(m)
-                        wallet?.let { privateRefreshNotice = syncPrivateContactRequests(it, m) }
+                        wallet?.let { w ->
+                            privateRefreshNotice = listOfNotNull(
+                                syncPrivateContactRequests(w, m),
+                                syncKeyExchangeContactRequests(w, m),
+                            ).joinToString("\n").ifEmpty { null }
+                        }
                         pendingReadVersion++
                     }
                     isRefreshing = false

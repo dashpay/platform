@@ -13,7 +13,7 @@ pub use crate::request_settings::AppliedRequestSettings;
 use crate::{CanRetry, RequestSettings, Uri};
 use dapi_grpc::mock::Mockable;
 pub use futures::future::BoxFuture;
-pub use grpc::{older_query_version_refusal, OlderQueryVersionRefusal};
+pub use grpc::{exceeds_message_size_limit, older_query_version_refusal, OlderQueryVersionRefusal};
 use std::any;
 use std::fmt::Debug;
 use std::time::Duration;
@@ -56,6 +56,13 @@ pub(crate) fn grpc_web_base_url(uri: &str) -> &str {
     uri.trim_end_matches('/')
 }
 
+/// The source of the status an attempt fails with when it got no complete response within its
+/// deadline ([AppliedRequestSettings::attempt_deadline]). The client raises that status
+/// itself, and the source marks it as one no node answered ([CanRetry::is_unanswered]).
+#[derive(Debug, thiserror::Error)]
+#[error("the attempt's deadline passed without a complete response")]
+pub(crate) struct AttemptDeadlineExceeded;
+
 /// Request-specific disposition of a failed dispatched attempt.
 #[derive(Debug, Clone, Copy)]
 pub struct RequestErrorClassification {
@@ -89,6 +96,18 @@ pub trait TransportRequest: Clone + Send + Sync + Debug + Mockable {
 
     /// gRPC method name
     fn method_name(&self) -> &'static str;
+
+    /// Whether the request's message declares a version and the request carries none, as a
+    /// default-constructed one does. Every node refuses such a request, and the node that
+    /// serves queries does so with a status that reads as its own fault: the node is banned
+    /// and the request sent to the next. [DapiClient](crate::DapiClient) refuses it with
+    /// INVALID_ARGUMENT instead, without sending it.
+    ///
+    /// `false` for a request whose message declares no version, and for one nodes serve
+    /// without a version.
+    fn lacks_version(&self) -> bool {
+        false
+    }
 
     /// When the request asks a proof of nothing (an empty id list), the INVALID_ARGUMENT
     /// message every node refuses it with. [DapiClient](crate::DapiClient) then refuses it
@@ -186,6 +205,12 @@ impl CanRetry for TransportError {
             TransportError::Grpc(status) => status.is_node_busy(),
         }
     }
+
+    fn is_unanswered(&self) -> bool {
+        match self {
+            TransportError::Grpc(status) => status.is_unanswered(),
+        }
+    }
 }
 
 /// Serialization of [TransportError].
@@ -250,7 +275,7 @@ pub trait TransportClient: Send + Sized {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dapi_grpc::tonic::Code;
+    use dapi_grpc::tonic::{Code, Status};
 
     #[test]
     fn test_grpc_web_base_url_joins_request_path_with_one_slash() {
@@ -310,6 +335,31 @@ mod tests {
                 "Expected code {:?} to be retryable",
                 code
             );
+        }
+    }
+
+    #[test]
+    fn should_tell_a_message_over_a_size_limit_from_other_statuses() {
+        use dapi_grpc::tonic::Status;
+        let over = [
+            Status::out_of_range(
+                "Error, decoded message length too large: found 5000000 bytes, the limit is: 4194304 bytes",
+            ),
+            Status::resource_exhausted(
+                "Error decompressing: size limit, of 4194304 bytes, exceeded while decompressing message",
+            ),
+        ];
+        for status in over {
+            assert!(exceeds_message_size_limit(&status), "{status:?}");
+            assert!(!status.can_retry(), "{status:?}");
+        }
+        let other = [
+            Status::out_of_range("offset out of range"),
+            Status::resource_exhausted("429"),
+            Status::internal("Error, decoded message length too large"),
+        ];
+        for status in other {
+            assert!(!exceeds_message_size_limit(&status), "{status:?}");
         }
     }
 
@@ -401,6 +451,57 @@ mod tests {
         let unavailable = TransportError::Grpc(dapi_grpc::tonic::Status::unavailable("down"));
         assert!(unavailable.rate_limit_ban_duration().is_none());
         assert!(unavailable.can_retry());
+    }
+
+    /// A status read from a node's response has no source. One the client built from a
+    /// failure of its own keeps the failure as its source, and only a failure that shows the
+    /// node did not answer makes the status unanswered.
+    #[test]
+    fn should_tell_an_unanswered_attempt_from_a_status_a_node_sent() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("cannot decode the response")]
+        struct Undecodable;
+
+        let mut undecodable = Status::internal("cannot decode the response");
+        undecodable.set_source(std::sync::Arc::new(Undecodable));
+        let answered = [
+            Status::unavailable("no healthy upstream"),
+            Status::deadline_exceeded("the node gave up"),
+            Status::internal("failed"),
+            Status::not_found("absent"),
+            // A source of another kind does not make an answer unanswered.
+            undecodable,
+            Status::from_error(Box::new(Undecodable)),
+        ];
+        for status in answered {
+            assert!(!status.is_unanswered(), "{status:?}");
+            assert!(!TransportError::Grpc(status).is_unanswered());
+        }
+
+        let io_error = || {
+            std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by peer",
+            )
+        };
+        #[derive(Debug, thiserror::Error)]
+        #[error("request failed")]
+        struct Wrapper(#[source] std::io::Error);
+        let mut deadline = Status::deadline_exceeded("no complete response within 10s");
+        deadline.set_source(std::sync::Arc::new(AttemptDeadlineExceeded));
+        let unanswered = [
+            Status::from_error(Box::new(io_error())),
+            // The failure is found anywhere in the source chain.
+            Status::from_error(Box::new(Wrapper(io_error()))),
+            Status::from_error(Box::new(dapi_grpc::tonic::TimeoutExpired(()))),
+            deadline,
+        ];
+        for status in unanswered {
+            assert!(status.is_unanswered(), "{status:?}");
+            let error = TransportError::Grpc(status);
+            assert!(error.is_unanswered());
+            assert!(error.clone().is_unanswered(), "a clone keeps the source");
+        }
     }
 
     #[test]

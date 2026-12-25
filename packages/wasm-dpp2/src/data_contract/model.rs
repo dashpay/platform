@@ -3,6 +3,7 @@ use crate::block::BlockInfoWasm;
 #[cfg(feature = "validation")]
 use crate::consensus_error::ConsensusErrorWasm;
 use crate::data_contract::DocumentWasm;
+use crate::data_contract::document_type_access::{DocumentTypeAccessJs, access_to_js};
 use crate::data_contract::document_type_distinct_from::{
     DocumentPropertyDistinctFromArrayJs, DocumentPropertyDistinctFromMapJs,
     distinct_from_for_document_type,
@@ -14,6 +15,9 @@ use crate::data_contract::document_type_encryption::{
 use crate::data_contract::document_type_immutability::{
     DocumentTypeImmutablePropertiesJs, DocumentTypeImmutablePropertiesMapJs,
     immutable_properties_for_document_type,
+};
+use crate::data_contract::document_type_permissions::{
+    DocumentPermissionsJs, DocumentPermissionsMapJs, permissions_for_document_type,
 };
 use crate::data_contract::document_type_property_constraints::{
     DocumentPropertyConstraintArrayJs, DocumentPropertyConstraintMapJs,
@@ -48,6 +52,7 @@ use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::document_type::access::DocumentTypeAccess;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::property_constraints::StoredVersion;
 use dpp::data_contract::errors::DataContractError;
@@ -65,16 +70,13 @@ use dpp::platform_value::string_encoding::Encoding::{Base64, Hex};
 use dpp::platform_value::string_encoding::{decode, encode};
 use dpp::platform_value::{Value, ValueMap};
 use dpp::prelude::{Identifier, IdentityNonce};
-use dpp::serialization::{
-    PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
-    PlatformSerializableWithPlatformVersion,
-};
+use dpp::serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted;
 use dpp::version::{PlatformVersion, TryIntoPlatformVersioned};
-use js_sys::{Object, Reflect};
+use js_sys::{Object, Reflect, Symbol};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::{JsCast, JsValue};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,9 +133,115 @@ export interface DataContractJSON {
 }
 
 /**
+ * The contract a DataContractCreateTransition or DataContractUpdateTransition carries, as a
+ * plain object, told apart by its `$formatVersion`. Through protocol version 15 a transition
+ * carries format version 0 or 1: the document types as `documentSchemas` and the shared
+ * definitions as `schemaDefs`, JSON schemas. From protocol version 16 it carries format version
+ * 3: the same declarations as typed definitions, `documentDefinitions` and `definitions`, each
+ * written as the schema it declares. A standalone contract and a query's answer are always a
+ * `DataContractObject`.
+ */
+export type CarriedDataContractObject =
+    | CarriedSchemasDataContractObject
+    | CarriedDefinitionsDataContractObject;
+
+/**
+ * The fields every carried contract object has, as `toObject()` writes them: plain data, not
+ * the live classes. Identifiers are bytes, the 64-bit time fields `bigint` and the epochs
+ * numbers, a field the contract leaves out `undefined`, and the config, each group and each
+ * token a plain object (a group's members keyed by base58 identifier). Format version 0
+ * (before protocol version 9) carries no time fields, groups, tokens, keywords or description.
+ */
+export interface CarriedDataContractObjectFields {
+    id: Uint8Array;
+    ownerId: Uint8Array;
+    version: number;
+    config: { $formatVersion: string; [key: string]: unknown };
+    createdAt?: bigint;
+    updatedAt?: bigint;
+    createdAtBlockHeight?: bigint;
+    updatedAtBlockHeight?: bigint;
+    createdAtEpoch?: number;
+    updatedAtEpoch?: number;
+    groups?: Record<string, {
+        $formatVersion: string;
+        members: Record<string, number>;
+        requiredPower: number;
+    }>;
+    tokens?: Record<string, { $formatVersion: string; [key: string]: unknown }>;
+    keywords?: string[];
+    description?: string;
+}
+
+/** A carried contract in format version 0 or 1, its document types as schemas. */
+export interface CarriedSchemasDataContractObject extends CarriedDataContractObjectFields {
+    $formatVersion: "0" | "1";
+    documentSchemas: Record<string, object>;
+    schemaDefs?: Record<string, object>;
+}
+
+/** A carried contract in format version 3 (protocol version 16), its document types as typed definitions. */
+export interface CarriedDefinitionsDataContractObject extends CarriedDataContractObjectFields {
+    $formatVersion: "3";
+    documentDefinitions: Record<string, object>;
+    definitions?: Record<string, object>;
+}
+
+/**
+ * What the `fromObject()` of a contract create or update transition reads as its carried
+ * contract: a `CarriedDataContractObject`, with what the reader defaults or takes as absent
+ * left out or `null`: the config (a default config is taken) and the shared definitions
+ * (`schemaDefs` or `definitions`).
+ */
+export type CarriedDataContractObjectInput =
+    | (Omit<CarriedSchemasDataContractObject, "config" | "schemaDefs"> & {
+        config?: CarriedDataContractObjectFields["config"];
+        schemaDefs?: Record<string, object> | null;
+    })
+    | (Omit<CarriedDefinitionsDataContractObject, "config" | "definitions"> & {
+        config?: CarriedDataContractObjectFields["config"];
+        definitions?: Record<string, object> | null;
+    });
+
+/** CarriedDataContractObject serialized as JSON (with string identifiers). */
+export type CarriedDataContractJSON =
+    | CarriedSchemasDataContractJSON
+    | CarriedDefinitionsDataContractJSON;
+
+/** A carried contract in format version 0 or 1, as JSON. */
+export interface CarriedSchemasDataContractJSON extends DataContractJSON {
+    $formatVersion: "0" | "1";
+    schemaDefs?: Record<string, object> | null;
+}
+
+/** A carried contract in format version 3 (protocol version 16), as JSON. */
+export interface CarriedDefinitionsDataContractJSON {
+    $formatVersion: "3";
+    id: string;
+    ownerId: string;
+    version: number;
+    documentDefinitions: Record<string, object>;
+    definitions?: Record<string, object> | null;
+    config?: DataContractConfig;
+    groups?: Record<number, object>;
+    tokens?: Record<number, object>;
+    [key: string]: unknown;
+}
+
+/**
  * DataContract configuration.
  */
 export interface DataContractConfig {
+    /**
+     * The config's generation, as `DataContract.config` gives it. A contract is given
+     * `"0"` by protocol versions 1 to 8, `"1"` from protocol version 9 and `"2"` from 14 by
+     * default, but an earlier generation is kept where it is still registered, so read the
+     * value and do not infer it from when the contract was registered. A network from
+     * protocol version 12 does not take a `"0"` in an update: call `rebuildAt` first.
+     * Not needed in a config given to the constructor or to `setConfig`, which passes it
+     * over: the generation follows what the config declares.
+     */
+    $formatVersion?: string;
     canBeDeleted: boolean;
     readonly: boolean;
     keepsHistory: boolean;
@@ -143,11 +251,91 @@ export interface DataContractConfig {
     requiresIdentityEncryptionBoundedKey?: number;
     requiresIdentityDecryptionBoundedKey?: number;
     /**
+     * Whether each integer property takes the size its bounds allow rather than 64 bits
+     * (config version 1 and later, protocol version 9). Absent from a version 0 config.
+     * Left out of a config given to `setConfig`, the contract keeps its own.
+     */
+    sizedIntegerTypes?: boolean;
+    /**
      * Contract moderation (protocol version 14): the banlist, suspension list and/or warning
      * list the contract keeps and who may edit them. Absent for an unmoderated contract.
      */
     moderation?: ContractModerationConfig;
+    /**
+     * The contract's shared roles (config version 3, protocol version 16), by name, which the
+     * `permissions` of its document types name as `@<name>`. Absent when the contract declares
+     * none. A contract update may not add, remove or change a role, and compares them as
+     * declared, number forms and key order included, which a role read here does not always
+     * keep (a whole number written as a float reads as an integer, and an object lists
+     * integer-like keys first). So leave `roles` out of a config given to `setConfig` for an
+     * update: the contract keeps its own.
+     */
+    roles?: Record<string, ContractRole>;
 }
+
+/**
+ * The fields of a contract's config to change, as `DataContract.setConfig` takes them.
+ * A field left out, or `undefined`, keeps the contract's value. `null` is taken by the
+ * fields that may be absent: it removes `moderation`, the `roles` or a bounded key
+ * requirement, and for `sizedIntegerTypes` it keeps the contract's value, as leaving it out
+ * does. A flag that is always present does not take `null`.
+ */
+export type DataContractConfigPatch = {
+    [Field in Exclude<
+        keyof DataContractConfig,
+        | "requiresIdentityEncryptionBoundedKey"
+        | "requiresIdentityDecryptionBoundedKey"
+        | "sizedIntegerTypes"
+        | "moderation"
+        | "roles"
+    >]?: DataContractConfig[Field] | undefined;
+} & {
+    requiresIdentityEncryptionBoundedKey?: number | null | undefined;
+    requiresIdentityDecryptionBoundedKey?: number | null | undefined;
+    sizedIntegerTypes?: boolean | null | undefined;
+    moderation?: ContractModerationConfig | null | undefined;
+    roles?: Record<string, ContractRole> | null | undefined;
+};
+
+/**
+ * One leaf of a shared role: the acting identity holds the role when a document of
+ * `documentType` is found for it, in this contract or in the one `contractId` names. It is
+ * the grammar of an `ownerRefersTo` declaration without `type`, which is inferred from the
+ * document type, read with `$actorId`, the identity signing the transition, where that
+ * names the writer:
+ *
+ * - `findBy`, a unique index of `documentType`: each key a property of it (or its
+ *   `$ownerId` or `$creatorId`), each value `'$actorId'` or a property of the document
+ *   acted on, read from the stored document on every action but a create;
+ * - `findBy: { $id: <property> }`, the document whose id an identifier property of the
+ *   document acted on holds, with a `where` entry valued `'$actorId'`;
+ * - `inList`, a typed array of identifiers the actor must be an element of.
+ *
+ * `where` holds what the document found must meet, as a `refersTo` `where` does, with
+ * `'$actorId'` in place of `'$ownerId'` for the writer.
+ */
+export type ContractRoleLeaf = {
+    /** Base58, or the 32 bytes as numbers, as the role declares it. */
+    contractId?: string | number[];
+    documentType: string;
+    findBy?: Record<string, string>;
+    where?: DocumentReferenceWhere;
+    inList?: string;
+};
+
+/**
+ * A shared role's declaration: a leaf, or every (`allOf`) or any (`anyOf`) of several.
+ */
+export type ContractRoleDeclaration =
+    | ContractRoleLeaf
+    | { anyOf: ContractRoleDeclaration[] }
+    | { allOf: ContractRoleDeclaration[] };
+
+/**
+ * A shared role of a contract, as `config.roles` holds it: its declaration, with the role's
+ * own `$formatVersion`.
+ */
+export type ContractRole = { $formatVersion: "0" } & ContractRoleDeclaration;
 
 /**
  * Who may ban, suspend and warn identities on a moderated contract: the owner alone, the owner
@@ -293,6 +481,66 @@ pub fn tokens_configuration_from_js_value(
     }
 
     Ok(result)
+}
+
+/// The config patch `record` as its reader takes it: a copy of a record without the entries
+/// whose value is `undefined`, which are fields the caller did not give.
+///
+/// A record is what the patch reader reads as one: any object that cannot be iterated,
+/// whatever its prototype, so a plain record, an instance of a class and a record made in
+/// another realm are all copied. An object that can be iterated, an array or a `Map` among
+/// them, is refused here: the reader takes it as a list, which is no patch. A value that is
+/// no object is returned as it is, for the reader to refuse.
+///
+/// The copy takes each enumerable own entry named by a string as an own data property, so
+/// an entry named `__proto__` is an entry and not the copy's prototype. Every read of the
+/// caller's object is one that can fail without unwinding through Rust: a failure is
+/// returned as an error, and the contract the caller holds stays usable. The reader is then
+/// given the copy, whose own entries are plain data.
+fn without_undefined_entries(record: JsValue) -> WasmDppResult<JsValue> {
+    let unreadable = |_: JsValue| WasmDppError::invalid_argument("the config cannot be read");
+    if !record.is_object() {
+        return Ok(record);
+    }
+    if Reflect::has(&record, &Symbol::iterator().into()).map_err(unreadable)? {
+        return Err(WasmDppError::invalid_argument(
+            "the config must be a record of settings, not a list or a map",
+        ));
+    }
+    let given = Object::new();
+    for key in Reflect::own_keys(&record).map_err(unreadable)?.iter() {
+        if !key.is_string() {
+            continue;
+        }
+        let descriptor =
+            Reflect::get_own_property_descriptor(record.unchecked_ref::<Object>(), &key)
+                .map_err(unreadable)?;
+        // An entry the getter of an earlier one removed is no longer an entry
+        if descriptor.is_undefined() {
+            continue;
+        }
+        let enumerable = Reflect::get(&descriptor, &JsValue::from_str("enumerable"))
+            .map_err(unreadable)?
+            .is_truthy();
+        if !enumerable {
+            continue;
+        }
+        let value = Reflect::get(&record, &key).map_err(unreadable)?;
+        if value.is_undefined() {
+            continue;
+        }
+        let entry = Object::new();
+        for (attribute, set) in [
+            ("value", value),
+            ("enumerable", JsValue::TRUE),
+            ("writable", JsValue::TRUE),
+            ("configurable", JsValue::TRUE),
+        ] {
+            Reflect::set(&entry, &JsValue::from_str(attribute), &set).map_err(unreadable)?;
+        }
+        Reflect::define_property(&given, &key, &entry).map_err(unreadable)?;
+    }
+    Ok(given.into())
 }
 
 #[wasm_bindgen(js_class = DataContract)]
@@ -489,12 +737,56 @@ impl DataContractWasm {
         Self::from_bytes_internal(bytes, full_validation, platform_version.into())
     }
 
+    /// The contract's bytes at `platformVersion`, refused unless the contract is whole there:
+    /// read back at that version without full validation, as
+    /// `fromBytes(bytes, false, platformVersion)` reads them, they are a copy of this
+    /// contract, its document types included. Through protocol version 14 a contract built
+    /// with full validation checks documents with the schema as it was compiled then, for as
+    /// long as that very object is used; a copy of it, and the contract read back, compile
+    /// the schema again and can decide a document otherwise, where a pattern is larger than
+    /// one of their two size limits allows. That is no part of what is saved. Throws
+    /// an error of kind `DataContractNotWhole`, naming the part, where the version cannot
+    /// carry something the contract declares (tokens, groups, keywords, a description or
+    /// `sizedIntegerTypes` before protocol version 9, moderation before 14) or builds other
+    /// document types from it. Write at a version that carries the contract whole, or call
+    /// `rebuildAt` first. `toHex`, `toBase64`, `toObject` and `toJSON` refuse the same.
+    ///
+    /// The check is of the bytes. `toObject` and `toJSON` refuse a contract that is not
+    /// whole and then give what it declares as a JavaScript value, which is not read back:
+    /// JavaScript lists integer-like keys in ascending order and has one number type, so a
+    /// schema can come back from an object with members in another order or a bound of
+    /// another integer type. To save a contract and reopen it as itself, use the bytes.
     #[wasm_bindgen(js_name = "toBytes")]
     pub fn to_bytes(
         &self,
         #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<Vec<u8>> {
         self.to_bytes_internal(platform_version.into())
+    }
+
+    /// This contract with each integer property naming the type it is stored
+    /// as, for a contract written before protocol version 16.
+    ///
+    /// From protocol version 16 a property names its integer type (`"type":
+    /// "u16"`), and a contract create or update built from a schema that still
+    /// says `"type": "integer"` for a stored value is refused. A schema written
+    /// before left the type to its `minimum`, `maximum` and `enum`, and to the
+    /// config's `sizedIntegerTypes`. This returns the contract with those types
+    /// named, so that it builds the document types it built before; `toJSON`
+    /// of the result is the contract source to keep. A contract that names its
+    /// types already is returned unchanged.
+    ///
+    /// Throws below protocol version 16, where a name is no type.
+    #[wasm_bindgen(js_name = "namingIntegerTypes")]
+    pub fn naming_integer_types(
+        &self,
+        #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
+    ) -> WasmDppResult<DataContractWasm> {
+        let platform_version = PlatformVersionWasm::try_from(platform_version)?;
+        Ok(self
+            .0
+            .naming_integer_types(&platform_version.into())?
+            .into())
     }
 
     #[wasm_bindgen(js_name = "toHex")]
@@ -525,6 +817,7 @@ impl DataContractWasm {
         #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<DataContractObjectJs> {
         let pv: PlatformVersion = platform_version.try_into()?;
+        self.0.ensure_whole_at(&pv)?;
         // Honor the caller-supplied platform version (see `to_json`).
         let format: DataContractInSerializationFormat =
             self.0.clone().try_into_platform_versioned(&pv)?;
@@ -566,7 +859,9 @@ impl DataContractWasm {
             .config()
             .to_object()
             .map_err(|e| WasmDppError::serialization(format!("config: {}", e)))?;
-        let js_value = serialization::platform_value_to_object(&value)?;
+        // A role names the properties of its membership type as keys, which may be any
+        // property name
+        let js_value = serialization::platform_value_to_object_with_own_keys(&value)?;
         Ok(js_value.into())
     }
 
@@ -635,25 +930,59 @@ impl DataContractWasm {
         Ok(())
     }
 
+    /// Makes this the contract a reader at `platformVersion` builds from what it declares:
+    /// the step that takes a contract to another protocol version before it is written there
+    /// or registered on a network at that version. A config of the first generation is raised
+    /// to the lowest one that version registers, every value kept and integer properties left
+    /// as they are. Throws an error of kind `DataContractNotWhole`, leaving the contract as it
+    /// was, where that version cannot hold something the contract declares.
+    #[wasm_bindgen(js_name = "rebuildAt")]
+    pub fn rebuild_at(
+        &mut self,
+        #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
+    ) -> WasmDppResult<()> {
+        let platform_version: PlatformVersion = platform_version.try_into()?;
+        self.0.rebuild_at(&platform_version)?;
+        Ok(())
+    }
+
+    /// Changes the config and rebuilds the document types from it, which are compiled from
+    /// the config too. `config` names the fields to change: each field it gives replaces the
+    /// contract's, and every other keeps its value, so both a whole config and a part of one
+    /// can be given. A field given as `undefined` is a field left out; `null` removes a field
+    /// that may be absent, such as `moderation`. Leaving `sizedIntegerTypes` out keeps the
+    /// contract's integer properties as they are, and the config keeps its `$formatVersion`
+    /// unless a field given needs a later one. Throws, leaving the contract as it was, where
+    /// the document types do not build under the result or `platformVersion` cannot hold it.
+    ///
+    /// An edit does not prepare a contract for a network: a config whose `$formatVersion` is
+    /// `"0"` keeps it, and a network from protocol version 12 does not take one in an update.
+    /// Read `config.$formatVersion` to tell, not when the contract was registered, and call
+    /// `rebuildAt` with the network's protocol version first.
     #[wasm_bindgen(js_name = "setConfig")]
     pub fn set_config(
         &mut self,
-        config: DataContractConfigJs,
+        #[wasm_bindgen(unchecked_param_type = "DataContractConfigPatch")] config: JsValue,
         #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<()> {
-        let config: JsValue = config.into();
-        let platform_version = PlatformVersionWasm::try_from(platform_version)?;
+        let platform_version: PlatformVersion = platform_version.try_into()?;
+        // An `undefined` entry is a field the caller did not give. Read as it is, it would
+        // arrive as a null, which removes the field.
+        let config = without_undefined_entries(config)?;
 
         let config_value: Value = serde_wasm_bindgen::from_value(config)
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
 
-        let config = DataContractConfig::from_value(config_value, &platform_version.into())?;
-
-        self.0.set_config(config);
+        self.0
+            .patch_config_and_rebuild_document_types(config_value, &platform_version)?;
 
         Ok(())
     }
 
+    /// Replaces the document schemas together with the definitions (`$defs`) they are compiled
+    /// against: definitions given replace the contract's, and without any the schemas are
+    /// compiled against the contract's own, which it keeps. Throws, leaving the contract as it
+    /// was, where they do not compile.
     #[wasm_bindgen(js_name = "setSchemas")]
     pub fn set_schemas(
         &mut self,
@@ -676,7 +1005,7 @@ impl DataContractWasm {
             .transpose()
             .map_err(|err| WasmDppError::serialization(err.to_string()))?;
 
-        self.0.set_document_schemas(
+        self.0.replace_document_schemas(
             schema,
             definitions,
             full_validation,
@@ -753,6 +1082,7 @@ impl DataContractWasm {
         platform_version: PlatformVersionLikeJs,
     ) -> WasmDppResult<DataContractJSONJs> {
         let pv: PlatformVersion = platform_version.try_into()?;
+        self.0.ensure_whole_at(&pv)?;
         // Honor the caller-supplied platform version: route through the
         // versioned serialization format so the wire shape (V0 vs V1) is
         // controlled by the caller, not by global thread-local state used by
@@ -927,6 +1257,100 @@ impl DataContractWasm {
         Ok(JsValue::from(map).into())
     }
 
+    /// The `permissions` of one document type (protocol version 16): its rules
+    /// in name order, each with the subjects it is for, the actions it grants,
+    /// the top-level fields a create or a replace it grants may write, and its
+    /// `when` as the schema declares it, and the shared roles of
+    /// `config.roles` the rules name.
+    ///
+    /// Returns `undefined` for a document type that declares no `permissions`,
+    /// whose access follows its shortcut keywords: the owner's implicit
+    /// rights, `creationRestrictionMode`, and `ownerRefersTo` or
+    /// `creatorRefersTo`. A type declaring an empty object has no rules and
+    /// grants nothing, creation included. Throws when the contract has no
+    /// document type by that name.
+    ///
+    /// Discovery only: whether an identity holds a role, and whether a `when`
+    /// reading a total holds, is read from state, so only the platform decides
+    /// an action. A refused one fails with `DocumentActionNotPermittedError`
+    /// (code 40156, `DocumentPermissionErrorCode`).
+    #[wasm_bindgen(js_name = "documentTypePermissions")]
+    pub fn document_type_permissions(
+        &self,
+        #[wasm_bindgen(js_name = "documentTypeName")] document_type_name: String,
+    ) -> WasmDppResult<DocumentPermissionsJs> {
+        let document_type = self
+            .0
+            .document_type_optional_for_name(document_type_name.as_str())
+            .ok_or_else(|| {
+                WasmDppError::invalid_argument(format!(
+                    "document type '{document_type_name}' not found in contract"
+                ))
+            })?;
+
+        Ok(match permissions_for_document_type(document_type)? {
+            Some(permissions) => JsValue::from(permissions).into(),
+            None => JsValue::UNDEFINED.into(),
+        })
+    }
+
+    /// The `permissions` of every document type that declares them, keyed by
+    /// document type name, as `documentTypePermissions` gives them. A type
+    /// declaring an empty object is listed with no rules; a type declaring
+    /// none is left out, so an empty `Map` means no document type of the
+    /// contract declares `permissions`.
+    #[wasm_bindgen(getter = "documentPermissions")]
+    pub fn document_permissions(&self) -> WasmDppResult<DocumentPermissionsMapJs> {
+        let map = js_sys::Map::new();
+
+        for (name, document_type) in self.0.document_types() {
+            if let Some(permissions) = permissions_for_document_type(document_type.as_ref())? {
+                map.set(&JsValue::from_str(name), &permissions.into());
+            }
+        }
+
+        Ok(JsValue::from(map).into())
+    }
+
+    /// Who may do what on one document type, read-only: its rules, the roles they
+    /// name, the shortcut keywords no rule says, the data keywords that read the
+    /// writer, and its moderator abilities.
+    ///
+    /// On a type with `permissions` (protocol version 16) the rules are the
+    /// declared ones and `source` is `'permissions'`. On a type without them
+    /// `source` is `'shortcuts'` and the rules are what its keywords mean: the
+    /// owner replaces, deletes, erases, transfers and reprices and anyone buys,
+    /// where the type can; `creationRestrictionMode` gives the create rule; an
+    /// `ownerRefersTo` or `creatorRefersTo` in membership form becomes a role
+    /// named for the keyword, which the create rule names and, for
+    /// `ownerRefersTo`, a replace rule with the owner check. A keyword no rule
+    /// says is listed in `withoutRuleEquivalent` with why, and keeps deciding.
+    ///
+    /// `platformVersion` selects the role grammar a shortcut type's roles are
+    /// derived with; left out, the version this build prefers. A version without
+    /// document permissions derives no role. Throws when the contract has no
+    /// document type by that name.
+    ///
+    /// Discovery only: whether an identity holds a role, and whether a `when`
+    /// reading a total holds, is read from state, so only the platform decides an
+    /// action.
+    #[wasm_bindgen(js_name = "documentTypeAccess")]
+    pub fn document_type_access(
+        &self,
+        #[wasm_bindgen(js_name = "documentTypeName")] document_type_name: String,
+        #[wasm_bindgen(js_name = "platformVersion")] platform_version: Option<
+            PlatformVersionLikeJs,
+        >,
+    ) -> WasmDppResult<DocumentTypeAccessJs> {
+        let platform_version: PlatformVersion = platform_version
+            .map(PlatformVersionWasm::try_from)
+            .transpose()?
+            .unwrap_or_default()
+            .into();
+        let access = DocumentTypeAccess::of(&self.0, &document_type_name, &platform_version)?;
+        Ok(JsValue::from(access_to_js(&access)?).into())
+    }
+
     /// The first `propertyConstraints` rule `document` breaks, in name order,
     /// evaluated with the same code consensus runs on a create or replace: its
     /// properties, its owner for `$ownerId`, the revision the write records for
@@ -953,6 +1377,15 @@ impl DataContractWasm {
     /// revision after its own, the only one consensus accepts on a replace;
     /// on a create revision 1 and the device clock.
     ///
+    /// `signerIdentityId` is the identity named to sign the write, as the
+    /// transition builders' `signerIdentityId` names it: one the document
+    /// type's `permissions` grant a replace of another identity's document. A
+    /// rule reads the identity the write is signed as as `$actorId` (protocol
+    /// version 16): on a create the document's owner, whoever is named; on a
+    /// replace the identity named, or the owner of `document`. Not told which
+    /// write it is (`storedDocument` left `undefined`), a rule reading
+    /// `$actorId` is judged only when no other identity is named.
+    ///
     /// A pre-check, so an app can refuse a document before paying for a
     /// transition consensus would refuse with
     /// `DocumentPropertyConstraintViolatedError` (code 10422). It judges the
@@ -968,7 +1401,10 @@ impl DataContractWasm {
             unchecked_param_type = "Document | null | undefined"
         )]
         stored_document: JsValue,
+        #[wasm_bindgen(js_name = "signerIdentityId")] signer_identity_id: Option<IdentifierLikeJs>,
     ) -> WasmDppResult<DocumentPropertyConstraintViolationJs> {
+        let signer: Option<Identifier> =
+            signer_identity_id.map(Identifier::try_from).transpose()?;
         let document_contract_id: Identifier = document.data_contract_id.into();
         if document_contract_id != self.0.id() {
             return Err(WasmDppError::invalid_argument(format!(
@@ -1004,7 +1440,7 @@ impl DataContractWasm {
             Some(StoredVersion::of_document(&stored.document))
         };
 
-        Ok(check_property_constraints(document_type, &document.document, stored)?.into())
+        Ok(check_property_constraints(document_type, &document.document, stored, signer)?.into())
     }
 
     /// Whether `newContract` is an update of this contract the platform
@@ -1032,6 +1468,14 @@ impl DataContractWasm {
     /// exists, that group members, identities named by token configurations
     /// and appointed moderators exist, that references into other contracts
     /// resolve, and the signature, nonce and fees.
+    ///
+    /// From protocol version 16 the verdict depends on how this contract was
+    /// obtained. Call it on the contract fetched with a proof, which holds
+    /// the typed definitions the platform stores and is judged by the rules
+    /// the platform applies. A copy rebuilt with `fromJSON` or `fromBytes`,
+    /// or one fetched without a proof, holds JSON schemas and is judged by
+    /// the rules of protocol version 15, which can refuse an update the
+    /// platform accepts.
     ///
     /// `blockInfo` is the block the update would be executed in; only its
     /// time is read. `undefined` lets the device clock stand in for it.
@@ -1246,9 +1690,7 @@ impl DataContractWasm {
     fn to_bytes_internal(&self, platform_version: JsValue) -> WasmDppResult<Vec<u8>> {
         let platform_version = PlatformVersionWasm::try_from(platform_version)?;
 
-        let rs_data_contract: DataContract = self.0.clone();
-
-        Ok(rs_data_contract.serialize_to_bytes_with_platform_version(&platform_version.into())?)
+        Ok(self.0.serialize_whole_to_bytes(&platform_version.into())?)
     }
 }
 

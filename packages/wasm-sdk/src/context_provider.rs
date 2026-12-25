@@ -505,17 +505,6 @@ impl QuorumContext {
             Self::Verified(context) => context.remove_known_contract(id),
         }
     }
-
-    pub(crate) fn add_known_token_configuration(
-        &self,
-        token_id: Identifier,
-        config: TokenConfiguration,
-    ) {
-        match self {
-            Self::Trusted(context) => context.add_known_token_configuration(token_id, config),
-            Self::Verified(context) => context.add_known_token_configuration(token_id, config),
-        }
-    }
 }
 
 #[cfg(test)]

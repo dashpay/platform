@@ -26,6 +26,8 @@
 //! which a wrong key passes about once in 256 attempts and then returns garbage; a caller that
 //! must tell the two apart has to recognise its plaintext.
 
+use dpp::dashcore::key::rand::rngs::StdRng;
+use dpp::dashcore::key::rand::{RngCore, SeedableRng};
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::{
     DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentTypeRef, EncryptedFor,
@@ -35,15 +37,14 @@ use dpp::document::{property_names, Document, DocumentV0Getters};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::contract_bounds::DocumentTypeBoundsCheck;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::ecdsa_secp256k1_point_matches_key_data;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose};
 use dpp::platform_value::btreemap_extensions::{
     BTreeValueMapInsertionPathHelper, BTreeValueMapPathHelper,
 };
 use dpp::platform_value::{Identifier, Value};
-use dpp::secp256k1::rand::rngs::StdRng;
-use dpp::secp256k1::rand::{RngCore, SeedableRng};
-use dpp::secp256k1::{PublicKey, SecretKey};
 use platform_encryption::{decrypt_aes_256_cbc, derive_shared_key_ecdh, encrypt_aes_256_cbc};
+use secp256k1::{PublicKey, SecretKey};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -426,34 +427,43 @@ fn select_declared_keys<'a>(
 
     let sender_requirements = key_requirements_naming(document_type, &declaration.sender_key);
     let sender_public_key = PublicKey::from_secret_key(sender_private_key);
-    let sender_public_key_bytes = sender_public_key.serialize();
     let no_sender_key = |reason: String| EncryptedForError::NoSuitableKey {
         identity_id: sender.id(),
         role: EncryptionKeyRole::Sender,
         reason,
     };
-    let sender_key = sender
-        .public_keys()
-        .values()
-        .find(|key| {
-            key.key_type() == KeyType::ECDSA_SECP256K1
-                && key.data().as_slice() == sender_public_key_bytes.as_slice()
-        })
-        .ok_or_else(|| {
-            no_sender_key("the private key given is not one of its ECDSA_SECP256K1 keys".into())
-        })?;
-    if let Some(reason) = why_unfit(
-        sender_key,
-        &sender_requirements,
-        &[Purpose::ENCRYPTION],
-        contract_id,
-        document_type.name(),
-    ) {
-        return Err(no_sender_key(format!(
-            "the key of the private key given, {}, {reason}",
-            sender_key.id()
-        )));
-    }
+    // The sender's keys of this point, matched as dpp's ownership check matches them: held
+    // compressed (33 bytes) or uncompressed (65 bytes). An identity can hold the point twice,
+    // in both encodings, a retired entry disabled beside its replacement, so the sender key is
+    // the first of them that fits.
+    let sender_point = sender_public_key.serialize();
+    let mut keys_of_the_point = sender.public_keys().values().filter(|key| {
+        key.key_type() == KeyType::ECDSA_SECP256K1
+            && ecdsa_secp256k1_point_matches_key_data(&sender_point, key.data().as_slice())
+    });
+    let first_of_the_point = keys_of_the_point.next().ok_or_else(|| {
+        no_sender_key("the private key given is not one of its ECDSA_SECP256K1 keys".into())
+    })?;
+    let unfit = |key: &IdentityPublicKey| {
+        why_unfit(
+            key,
+            &sender_requirements,
+            &[Purpose::ENCRYPTION],
+            contract_id,
+            document_type.name(),
+        )
+    };
+    let sender_key = match unfit(first_of_the_point) {
+        None => first_of_the_point,
+        Some(reason) => keys_of_the_point
+            .find(|key| unfit(key).is_none())
+            .ok_or_else(|| {
+                no_sender_key(format!(
+                    "the key of the private key given, {}, {reason}",
+                    first_of_the_point.id()
+                ))
+            })?,
+    };
 
     if declaration.recipient_key == declaration.sender_key {
         if recipient.id() != sender.id() {

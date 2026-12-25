@@ -1,5 +1,6 @@
 //! Core wallet functionality: balance, UTXOs, addresses, transaction history.
 
+use crate::WalletResult;
 use std::sync::Arc;
 
 use super::balance::WalletBalance;
@@ -8,6 +9,7 @@ use super::generation::WalletGeneration;
 use dashcore::Address as DashAddress;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::address_pool::KeySource;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
@@ -16,28 +18,31 @@ use key_wallet_manager::WalletManager;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
+use crate::outbox::Outbox;
+use crate::wallet::ledger::{WalletLedger, WalletRead, WalletWrite};
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 /// Core wallet providing UTXO, balance, and address functionality.
-///
-/// This is a lightweight handle — all mutable state lives in the shared
-/// `WalletManager<PlatformWalletInfo>` behind an `Arc<RwLock<…>>`.
-/// The handle holds `Arc` references and is cheaply `Clone`able.
-///
-/// `B` is the concrete transaction-broadcaster type. The generic
-/// parameter lets broadcast calls dispatch statically instead of
-/// through a `dyn` vtable.
 pub struct CoreWallet<B: TransactionBroadcaster + ?Sized> {
     pub(crate) sdk: Arc<dash_sdk::Sdk>,
+    #[cfg(test)]
     pub(crate) wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     pub(crate) wallet_id: WalletId,
-    /// Injected broadcaster — delegates to SPV or DAPI depending on how
-    /// the wallet was constructed by `PlatformWalletManager`.
     pub(crate) broadcaster: Arc<B>,
-    /// This handle's wallet *generation*: the lock-free balance the UI reads and
-    /// that generation's lifecycle gate, in the one `Arc` every handle to the
-    /// generation shares.
     generation: Arc<WalletGeneration>,
+    ledger: Arc<WalletLedger>,
+    /// The operations this wallet sent and does not know the outcome of. A store of its own
+    /// until the manager hands the wallet its own ([`Self::with_outbox`]).
+    pub(crate) outbox: Arc<Outbox>,
+}
+
+enum AddressBranch {
+    Receive,
+    Change,
+}
+
+fn not_in_manager() -> PlatformWalletError {
+    PlatformWalletError::WalletNotFound("Wallet not found in wallet manager".to_string())
 }
 
 impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
@@ -48,13 +53,33 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         broadcaster: Arc<B>,
         generation: Arc<WalletGeneration>,
     ) -> Self {
+        let ledger = Arc::new(WalletLedger::new(
+            Arc::clone(&wallet_manager),
+            wallet_id,
+            Arc::clone(&generation),
+        ));
         Self {
             sdk,
+            #[cfg(test)]
             wallet_manager,
             wallet_id,
             broadcaster,
             generation,
+            ledger,
+            outbox: Arc::new(Outbox::in_memory()),
         }
+    }
+
+    /// The owner of this registration's state: the one way wallet code reads or changes it.
+    pub(crate) fn ledger(&self) -> &Arc<WalletLedger> {
+        &self.ledger
+    }
+
+    /// The wallet keeping its pending operations in `outbox`, the manager's: one store for every
+    /// wallet of the manager, purged of a wallet's records when the wallet is removed.
+    pub(crate) fn with_outbox(mut self, outbox: Arc<Outbox>) -> Self {
+        self.outbox = outbox;
+        self
     }
 
     /// Lock-free balance snapshot for UI reads.
@@ -62,10 +87,9 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         self.generation.balance()
     }
 
-    /// Wallet id this `CoreWallet` operates on. Exposed so FFI
-    /// callers that need to construct a per-call `Signer` (e.g.
-    /// `MnemonicResolverCoreSigner`) can thread the same wallet id
-    /// the resolver callback will receive.
+    /// Wallet id this `CoreWallet` operates on. Exposed so FFI callers that need to construct a
+    /// per-call `Signer` (e.g. `MnemonicResolverCoreSigner`) can thread the same wallet id the
+    /// resolver callback will receive.
     pub fn wallet_id(&self) -> WalletId {
         self.wallet_id
     }
@@ -73,52 +97,55 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// Whether `self` and `other` are handles to the same wallet *generation* —
     /// the same logical wallet AND the same live in-memory instance.
     ///
-    /// Two aliases of one generation (the `Arc<PlatformWallet>` clones handed
-    /// out by `PlatformWalletManager::get_wallet`) share the per-generation
-    /// [`Arc<WalletGeneration>`](WalletGeneration); a wallet removed and
-    /// re-created under the same `wallet_id` gets a fresh one. `Arc::ptr_eq` on
-    /// it therefore distinguishes generations that `wallet_id` — and the shared
-    /// multi-wallet `WalletManager` `Arc` — alone cannot (both are equal across a
-    /// remove-then-recreate). While either handle is held that `Arc` cannot be
-    /// freed, so its address can never be reused for a different generation,
-    /// which makes the pointer comparison sound (the same soundness argument the
-    /// registry already relies on for `Arc::ptr_eq` on the manager).
-    ///
-    /// This is the single generation identity shared by BOTH deferred-payment
-    /// paths — the registry-token path
-    /// ([`SignedPaymentRegistry`](crate::SignedPaymentRegistry))
-    /// and the V2 finalized-transaction handle path —
-    /// so neither acts on a re-created wallet's `ReservationSet` while an old
-    /// handle still names the old generation.
+    /// Two aliases of one generation (the `Arc<PlatformWallet>` clones handed out by
+    /// `PlatformWalletManager::get_wallet`) share the per-generation
+    /// [`Arc<WalletGeneration>`](WalletGeneration); a wallet removed and re-created under the same
+    /// `wallet_id` gets a fresh one. `Arc::ptr_eq` on it therefore distinguishes generations that
+    /// `wallet_id` — and the shared multi-wallet `WalletManager` `Arc` — alone cannot (both are
+    /// equal across a remove-then-recreate). While either handle is held that `Arc` cannot be
+    /// freed, so its address can never be reused for a different generation, which makes the
+    /// pointer comparison sound (the same soundness argument the registry already relies on for
+    /// `Arc::ptr_eq` on the manager).
     pub fn is_same_generation<O: TransactionBroadcaster + ?Sized>(
         &self,
         other: &CoreWallet<O>,
     ) -> bool {
         self.wallet_id == other.wallet_id
-            && Arc::ptr_eq(&self.wallet_manager, &other.wallet_manager)
+            && self.ledger.shares_registry_with(&other.ledger)
             && Arc::ptr_eq(&self.generation, &other.generation)
     }
 
-    /// This handle's [`WalletGeneration`] `Arc` — the generation-identity marker
-    /// (see [`is_same_generation`](Self::is_same_generation)). The manager stores
-    /// the same `Arc` in `PlatformWalletInfo.generation`, so a
-    /// reservation-cleanup path can, **under the manager lock**, compare this
-    /// against the wallet currently registered under `wallet_id` and act only if
-    /// they are the same generation — binding a validate-then-mutate to one lock
-    /// hold and refusing to touch a generation re-created under the same id.
     pub(crate) fn generation(&self) -> &Arc<WalletGeneration> {
         &self.generation
+    }
+
+    pub(crate) async fn read_info(&self) -> WalletResult<WalletRead<'_>> {
+        self.ledger.read().await
+    }
+
+    pub(crate) async fn write_info(&self) -> WalletResult<WalletWrite<'_>> {
+        self.ledger.write().await
+    }
+
+    pub(crate) async fn try_asset_lock_dispatch_guard(
+        &self,
+    ) -> WalletResult<RwLockReadGuard<'_, ()>> {
+        let refused = || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id));
+        let guard = self.generation.try_payment_guard().ok_or_else(refused)?;
+        self.is_current_generation()
+            .await
+            .then_some(guard)
+            .ok_or_else(refused)
     }
 
     /// Enter THIS generation's lifecycle gate as a payment operation — see
     /// [`WalletGeneration::payment_guard`].
     ///
-    /// Every path that publishes an ownership handle for this generation (a
-    /// registry token, a V2 finalized-transaction handle) or pushes one of its
-    /// transactions to the network must hold this across both its
-    /// [`is_current_generation`](Self::is_current_generation) check and the
-    /// action that check authorizes. Without it the check is a bare
-    /// point-in-time observation and a teardown can complete in the gap.
+    /// Every path that publishes an ownership handle for this generation (a registry token, a V2
+    /// finalized-transaction handle) or pushes one of its transactions to the network must hold
+    /// this across both its [`is_current_generation`](Self::is_current_generation) check and the
+    /// action that check authorizes. Without it the check is a bare point-in-time observation and a
+    /// teardown can complete in the gap.
     ///
     /// Scoped to this generation, so holding it across a slow SPV send blocks
     /// only this wallet's teardown — never an unrelated wallet's.
@@ -126,13 +153,12 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         self.generation.payment_guard().await
     }
 
-    /// This handle's per-generation identity marker, cloned — for tests (and
-    /// downstream FFI-crate tests via `test-utils`) that build a finalized
+    /// This handle's per-generation identity marker, cloned — for tests (and downstream FFI-crate
+    /// tests via `test-utils`) that build a finalized
     /// [`SignedCoreTransaction`](crate::SignedCoreTransaction) with
-    /// [`new_for_test`](crate::SignedCoreTransaction::new_for_test) and must
-    /// stamp it with the SAME generation they then register it against, exactly
-    /// as the production `finalize_transaction` path binds a token to the
-    /// finalizing wallet.
+    /// [`new_for_test`](crate::SignedCoreTransaction::new_for_test) and must stamp it with the SAME
+    /// generation they then register it against, exactly as the production `finalize_transaction`
+    /// path binds a token to the finalizing wallet.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn test_generation_marker(&self) -> Arc<WalletGeneration> {
         Arc::clone(&self.generation)
@@ -143,18 +169,14 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         account_type: AccountTypePreference,
         account_index: u32,
         gap_limit: u32,
-    ) -> Result<(), PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
-        let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
-            PlatformWalletError::WalletNotFound("Wallet not found in wallet manager".to_string())
-        })?;
+    ) -> WalletResult<()> {
+        let mut state = self.ledger.write().await.map_err(|_| not_in_manager())?;
+        let (wallet, info) = state.wallet_and_info_mut();
 
-        // Gap limits are a per-account setting, so a set-naming DashPay
-        // selector (identity-wide / all) has no single target here.
-        // A caller-argument error, not a lookup miss — the FFI boundary rejects
-        // the same class with its invalid-parameter code, so classify it the
-        // same way here rather than telling a host the wallet is missing.
-        let concrete = account_type.account_type(account_index).ok_or_else(|| {
+        let index = ChildIndex::new(account_index).map_err(|e| {
+            PlatformWalletError::InvalidParameter(format!("account index {account_index}: {e}"))
+        })?;
+        let concrete = account_type.account_type(index).ok_or_else(|| {
             PlatformWalletError::InvalidParameter(format!(
                 "{account_type:?} names a set of accounts; set a gap limit per account"
             ))
@@ -189,141 +211,50 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub async fn next_receive_address_for_account(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
-        let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
-            crate::error::PlatformWalletError::WalletNotFound(
-                "Wallet not found in wallet manager".to_string(),
-            )
-        })?;
-
-        let xpub = wallet
-            .accounts
-            .standard_bip44_accounts
-            .get(&account_index)
-            .map(|a| a.account_xpub)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 account {} not found",
-                    account_index
-                ))
-            })?;
-
-        let account = info
-            .core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get_mut(&account_index)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 managed account {} not found",
-                    account_index
-                ))
-            })?;
-
-        account
-            .next_receive_address(Some(&xpub))
-            .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+    ) -> WalletResult<DashAddress> {
+        let state = self.ledger.write().await;
+        self.next_address(state, account_index, AddressBranch::Receive)
     }
 
     /// Blocking version of `next_receive_address_for_account`.
     pub fn next_receive_address_for_account_blocking(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
-        let mut wm = self.wallet_manager.blocking_write();
-        let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
-            crate::error::PlatformWalletError::WalletNotFound(
-                "Wallet not found in wallet manager".to_string(),
-            )
-        })?;
-
-        let xpub = wallet
-            .accounts
-            .standard_bip44_accounts
-            .get(&account_index)
-            .map(|a| a.account_xpub)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 account {} not found",
-                    account_index
-                ))
-            })?;
-
-        let account = info
-            .core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get_mut(&account_index)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 managed account {} not found",
-                    account_index
-                ))
-            })?;
-
-        account
-            .next_receive_address(Some(&xpub))
-            .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+    ) -> WalletResult<DashAddress> {
+        let state = self.ledger.blocking_write();
+        self.next_address(state, account_index, AddressBranch::Receive)
     }
 
     /// Get the next unused BIP-44 internal (change) address for a specific account.
     pub async fn next_change_address_for_account(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
-        let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
-            crate::error::PlatformWalletError::WalletNotFound(
-                "Wallet not found in wallet manager".to_string(),
-            )
-        })?;
-
-        let xpub = wallet
-            .accounts
-            .standard_bip44_accounts
-            .get(&account_index)
-            .map(|a| a.account_xpub)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 account {} not found",
-                    account_index
-                ))
-            })?;
-
-        let account = info
-            .core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get_mut(&account_index)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(format!(
-                    "BIP-44 managed account {} not found",
-                    account_index
-                ))
-            })?;
-
-        account
-            .next_change_address(Some(&xpub))
-            .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+    ) -> WalletResult<DashAddress> {
+        let state = self.ledger.write().await;
+        self.next_address(state, account_index, AddressBranch::Change)
     }
 
     /// Blocking version of `next_change_address_for_account`.
     pub fn next_change_address_for_account_blocking(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
-        let mut wm = self.wallet_manager.blocking_write();
-        let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
-            crate::error::PlatformWalletError::WalletNotFound(
-                "Wallet not found in wallet manager".to_string(),
-            )
-        })?;
+    ) -> WalletResult<DashAddress> {
+        let state = self.ledger.blocking_write();
+        self.next_address(state, account_index, AddressBranch::Change)
+    }
 
-        let xpub = wallet
-            .accounts
-            .standard_bip44_accounts
-            .get(&account_index)
+    fn next_address(
+        &self,
+        state: WalletResult<WalletWrite<'_>>,
+        account_index: u32,
+        branch: AddressBranch,
+    ) -> WalletResult<DashAddress> {
+        let mut state = state.map_err(|_| not_in_manager())?;
+        let (wallet, info) = state.wallet_and_info_mut();
+
+        let index = ChildIndex::new(account_index).ok();
+        let xpub = index
+            .and_then(|index| wallet.accounts.standard_bip44_accounts.get(&index))
             .map(|a| a.account_xpub)
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
@@ -332,11 +263,13 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 ))
             })?;
 
-        let account = info
-            .core_wallet
-            .accounts
-            .standard_bip44_accounts
-            .get_mut(&account_index)
+        let account = index
+            .and_then(|index| {
+                info.core_wallet
+                    .accounts
+                    .standard_bip44_accounts
+                    .get_mut(&index)
+            })
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
                     "BIP-44 managed account {} not found",
@@ -344,9 +277,11 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 ))
             })?;
 
-        account
-            .next_change_address(Some(&xpub))
-            .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+        match branch {
+            AddressBranch::Receive => account.next_receive_address(Some(&xpub)),
+            AddressBranch::Change => account.next_change_address(Some(&xpub)),
+        }
+        .map_err(|error| PlatformWalletError::AddressOperation(error.to_string()))
     }
 
     /// Get the network from the SDK.
@@ -354,23 +289,9 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         self.sdk.network
     }
 
-    /// Current last-processed block height for this wallet, or `None` if the
-    /// wallet is no longer present in the manager.
-    ///
-    /// This is the clock the funding reservation is actually stamped with:
-    /// `finalize_transaction` / `build_signed` reserve the selected inputs at
-    /// `set_current_height(last_processed_height())`, and key-wallet's
-    /// `ReservationSet` TTL sweeps entries relative to a later build's
-    /// `last_processed_height`. It is therefore the correct — and monotonic —
-    /// clock for the deferred-payment
-    /// [`SignedPaymentRegistry`](crate::SignedPaymentRegistry) to bound a token's
-    /// lifetime against that TTL. `synced_height` is a different clock that can
-    /// regress during a rescan, so measuring the reservation's age against it
-    /// could let a token outlive its reservation.
     pub(crate) async fn last_processed_height(&self) -> Option<u32> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_and_info(&self.wallet_id)
-            .map(|(_, info)| info.core_wallet.last_processed_height())
+        let state = self.ledger.read().await.ok()?;
+        Some(state.core_wallet.last_processed_height())
     }
 
     /// Whether the generation this handle names is STILL the one registered
@@ -387,18 +308,14 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// * **Re-created** under the same id. `wallet_id` and the manager `Arc` are
     ///   preserved; only the `WalletGeneration` `Arc` is fresh.
     ///
-    /// Both cases mean the same thing to a deferred payment: the accounts —
-    /// and therefore the `ReservationSet` holding its funding inputs — that this
-    /// handle names are no longer the wallet's live state, so acting on them
-    /// would spend against state the manager no longer owns. Callers that must
-    /// be atomic against a concurrent teardown take
-    /// [`generation_payment_guard`](Self::generation_payment_guard) around the
-    /// check and the action it gates; on its own this is a point-in-time
-    /// observation.
+    /// Both cases mean the same thing to a deferred payment: the accounts — and therefore the
+    /// `ReservationSet` holding its funding inputs — that this handle names are no longer the
+    /// wallet's live state, so acting on them would spend against state the manager no longer owns.
+    /// Callers that must be atomic against a concurrent teardown take
+    /// [`generation_payment_guard`](Self::generation_payment_guard) around the check and the action
+    /// it gates; on its own this is a point-in-time observation.
     pub async fn is_current_generation(&self) -> bool {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .is_some_and(|info| Arc::ptr_eq(&info.generation, self.generation()))
+        self.ledger.is_current().await
     }
 }
 
@@ -410,17 +327,17 @@ impl<B: TransactionBroadcaster + ?Sized> std::fmt::Debug for CoreWallet<B> {
     }
 }
 
-// Manual `Clone` impl: the derive would add a `where B: Clone`
-// bound, but `Arc<B>` clones without cloning `B` itself, so we
-// don't want that bound. `B: ?Sized` is enough.
 impl<B: TransactionBroadcaster + ?Sized> Clone for CoreWallet<B> {
     fn clone(&self) -> Self {
         Self {
             sdk: Arc::clone(&self.sdk),
+            #[cfg(test)]
             wallet_manager: Arc::clone(&self.wallet_manager),
             wallet_id: self.wallet_id,
             broadcaster: Arc::clone(&self.broadcaster),
             generation: Arc::clone(&self.generation),
+            ledger: Arc::clone(&self.ledger),
+            outbox: Arc::clone(&self.outbox),
         }
     }
 }
@@ -432,22 +349,41 @@ mod tests {
     use key_wallet::account::account_type::StandardAccountType;
 
     use super::WalletGeneration;
-    use crate::test_support::{funded_wallet_manager, AlwaysOkBroadcaster};
+    use crate::test_support::{funded_spv_core_wallet, funded_wallet_manager, AlwaysOkBroadcaster};
     use crate::wallet::core::CoreWallet;
 
-    /// The single generation identity both deferred-payment paths share:
-    /// aliases of one generation share the per-generation `WalletGeneration` `Arc` (same
-    /// generation), while a wallet re-created under the same `wallet_id` and the
-    /// same multi-wallet `WalletManager` `Arc` but a fresh generation `Arc` is a
-    /// DIFFERENT generation. Neither `wallet_id` nor the manager `Arc` alone can
-    /// tell them apart — the generation `Arc` is what distinguishes them, closing
-    /// the gap where an old handle could act through the old generation while a
-    /// new generation selected the same inputs.
+    #[tokio::test]
+    async fn should_select_the_same_address_branches_for_blocking_and_async_callers() {
+        let (core, _) = funded_spv_core_wallet(StandardAccountType::BIP44Account).await;
+        let receive = core.next_receive_address_for_account(0).await.unwrap();
+        let change = core.next_change_address_for_account(0).await.unwrap();
+        assert_ne!(receive, change);
+        let async_error = core.next_receive_address_for_account(42).await.unwrap_err();
+        tokio::task::spawn_blocking(move || {
+            assert_eq!(
+                core.next_receive_address_for_account_blocking(0).unwrap(),
+                receive
+            );
+            assert_eq!(
+                core.next_change_address_for_account_blocking(0).unwrap(),
+                change
+            );
+            assert_eq!(
+                core.next_receive_address_for_account_blocking(42)
+                    .unwrap_err()
+                    .to_string(),
+                async_error.to_string()
+            );
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn is_same_generation_distinguishes_recreation_from_aliases() {
         let (manager, wallet_id, generation, _signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
         let broadcaster = Arc::new(AlwaysOkBroadcaster);
 
         let generation_a = CoreWallet::new(
@@ -458,16 +394,10 @@ mod tests {
             Arc::clone(&generation),
         );
 
-        // A clone is an alias of the SAME generation (shares the generation Arc).
         let alias = generation_a.clone();
-        assert!(
-            generation_a.is_same_generation(&alias),
-            "aliases of one generation must compare equal"
-        );
+        assert!(generation_a.is_same_generation(&alias));
         assert!(alias.is_same_generation(&generation_a));
 
-        // A re-created generation: SAME manager Arc + SAME wallet_id, fresh
-        // per-generation `WalletGeneration` Arc.
         let generation_b = CoreWallet::new(
             sdk,
             Arc::clone(&manager),
@@ -475,17 +405,22 @@ mod tests {
             broadcaster,
             Arc::new(WalletGeneration::new()),
         );
-        assert!(
-            !generation_a.is_same_generation(&generation_b),
-            "a re-created generation must NOT match, despite equal wallet_id + manager"
-        );
-        // Sanity: it is ONLY the generation Arc that differs — wallet_id and the
-        // manager Arc are identical, so those checks alone could not tell the
-        // two generations apart.
+        assert!(!generation_a.is_same_generation(&generation_b));
         assert_eq!(generation_a.wallet_id(), generation_b.wallet_id());
         assert!(Arc::ptr_eq(
             &generation_a.wallet_manager,
             &generation_b.wallet_manager
         ));
+        manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet_id)
+            .unwrap()
+            .generation = Arc::clone(generation_b.generation());
+        assert!(generation_a.read_info().await.is_err());
+        assert!(alias.write_info().await.is_err());
+        assert!(generation_a.try_asset_lock_dispatch_guard().await.is_err());
+        assert!(generation_b.read_info().await.is_ok());
+        assert!(generation_b.write_info().await.is_ok());
     }
 }

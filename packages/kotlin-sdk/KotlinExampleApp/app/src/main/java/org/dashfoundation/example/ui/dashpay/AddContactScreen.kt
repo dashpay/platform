@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -267,11 +268,19 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     LaunchedEffect(recipientHex) {
         val recipient = resolvedRecipient
         val w = wallet
+        // The profile is only a preview: one the wallet cannot read (a field
+        // holding a NUL, say) leaves the screen without it.
         previewProfile = if (recipient != null && w != null) {
-            parseDashPayProfile(
-                w.dashpay.getContactProfile(idBytes, recipient)
-                    ?: w.dashpay.getProfile(recipient),
-            )
+            try {
+                parseDashPayProfile(
+                    w.dashpay.getContactProfile(idBytes, recipient)
+                        ?: w.dashpay.getProfile(recipient),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
         } else {
             null
         }

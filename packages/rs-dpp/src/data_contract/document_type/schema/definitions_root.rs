@@ -155,7 +155,7 @@ pub(crate) fn follow_json_pointer<'a>(root: &'a Value, pointer: &str) -> Option<
 }
 
 /// A JSON pointer segment with `~1` read as `/` and `~0` as `~`.
-fn unescape(segment: &str) -> Cow<'_, str> {
+pub(crate) fn unescape(segment: &str) -> Cow<'_, str> {
     if segment.contains('~') {
         Cow::Owned(segment.replace("~1", "/").replace("~0", "~"))
     } else {
@@ -165,7 +165,7 @@ fn unescape(segment: &str) -> Cow<'_, str> {
 
 /// An array index in a JSON pointer segment, as the document validator reads one: decimal
 /// digits with no sign and no leading zero.
-fn array_index(segment: &str) -> Option<usize> {
+pub(crate) fn array_index(segment: &str) -> Option<usize> {
     if segment.starts_with('+') || (segment.starts_with('0') && segment.len() != 1) {
         None
     } else {

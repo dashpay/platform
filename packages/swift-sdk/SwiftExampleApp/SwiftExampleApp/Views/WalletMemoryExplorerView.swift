@@ -917,7 +917,12 @@ struct WalletMemoryDetailView: View {
         coreState = walletManager.coreWalletState(for: walletId)
         identityWalletState = walletManager.identityWalletState(for: walletId)
         providerState = walletManager.platformAddressProviderState(for: walletId)
-        trackedAssetLocks = walletManager.trackedAssetLocks(for: walletId)
+        do {
+            trackedAssetLocks = try walletManager.trackedAssetLocks(for: walletId)
+        } catch {
+            errors.append("Tracked asset locks failed: \(error.localizedDescription)")
+            trackedAssetLocks = []
+        }
         instantSendLocks = walletManager.instantSendLockTxids(for: walletId)
         outOfWalletIds = walletManager.identityManagerOutOfWalletIds(for: walletId)
         walletIdentityRows = walletManager.identityManagerWalletIdentities(for: walletId)

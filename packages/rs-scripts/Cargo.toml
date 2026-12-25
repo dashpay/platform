@@ -19,6 +19,10 @@ path = "src/bin/register_contract.rs"
 name = "load-test"
 path = "src/bin/load_test.rs"
 
+[[bin]]
+name = "protocol-16-features"
+path = "src/bin/protocol_16_features.rs"
+
 [dependencies]
 dpp = { path = "../rs-dpp", features = ["system_contracts", "json-conversion", "state-transition-signing", "random-documents"] }
 dapi-grpc = { path = "../dapi-grpc", features = ["client"] }
@@ -38,3 +42,4 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "ti
 tonic = { version = "0.14.2", features = ["channel", "transport", "tls-native-roots", "tls-webpki-roots", "tls-ring"], default-features = false }
 ureq = "3.3"
 rand = "0.8"
+async-trait = "0.1"
