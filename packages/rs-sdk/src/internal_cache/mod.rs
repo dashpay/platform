@@ -199,6 +199,10 @@ pub(crate) struct IdentityContractPair {
 pub(crate) struct NonceCache {
     reservations: Reservations,
     asked_back_identity_nonces: StdMutex<AskedBackNonces>,
+    /// The highest block a read made for a nonce asked back was proved at. An
+    /// SDK built without a height tolerance keeps no mark of its own
+    /// ([`Sdk::last_seen_height`]), and these reads are still held to one.
+    asked_back_read_height: AtomicU64,
     /// Where callers keep batches signed earlier, read before an identity-contract nonce is
     /// handed out.
     persisted_sources: PersistedBatchSources,
@@ -220,6 +224,7 @@ impl Default for NonceCache {
         Self {
             reservations: Default::default(),
             asked_back_identity_nonces: Default::default(),
+            asked_back_read_height: AtomicU64::new(0),
             persisted_sources: Default::default(),
             identity_nonces: Mutex::new(LruCache::new(DEFAULT_NONCE_CACHE_SIZE)),
             contract_nonces: Mutex::new(LruCache::new(DEFAULT_NONCE_CACHE_SIZE)),
@@ -370,10 +375,10 @@ impl NonceCache {
     /// was used meanwhile, by the transition that held it or by another
     /// client, is never signed again. A response from a node that is behind
     /// decides nothing: one proved at a block below the highest this SDK has
-    /// taken an answer from ([`Sdk::last_seen_height`]), or showing a lower
-    /// nonce than the cache has seen Platform hold. It could show a nonce
-    /// unused that the later state has used, so nothing is handed out on it
-    /// and nothing is forgotten.
+    /// taken an answer from ([`Sdk::last_seen_height`]) or an earlier read
+    /// made here was proved at, or showing a lower nonce than the cache has
+    /// seen Platform hold. It could show a nonce unused that the later state
+    /// has used, so nothing is handed out on it and nothing is forgotten.
     ///
     /// The entry of the identity is reconciled with that read as with any
     /// other. When a nonce is handed out, it keeps the higher of its own and
@@ -417,8 +422,12 @@ impl NonceCache {
         let mut entries = self.identity_nonces.lock().await;
         let cached = entries.peek(&identity_id).copied();
         // Proved at a block below one this SDK already took an answer from, or
-        // showing a lower nonce than Platform was seen to hold.
-        let lagging = metadata.height < sdk.last_seen_height()
+        // below an earlier read made here, or showing a lower nonce than
+        // Platform was seen to hold.
+        let read_before = self
+            .asked_back_read_height
+            .fetch_max(metadata.height, AtomicOrdering::AcqRel);
+        let lagging = metadata.height < sdk.last_seen_height().max(read_before)
             || cached.is_some_and(|entry| entry.last_fetched_platform_nonce > platform_nonce);
         let reservation_id = next_reservation_id();
         let nonce = if lagging {
@@ -487,7 +496,7 @@ impl NonceCache {
             AskedBack::NotAsked => None,
         };
         let request_settings = settings.request_settings;
-        Self::get_or_fetch_nonce(
+        let handed_out = Self::get_or_fetch_nonce(
             &self.identity_nonces,
             identity_id,
             bump_first,
@@ -514,7 +523,17 @@ impl NonceCache {
                 Ok(nonce)
             },
         )
-        .await
+        .await?;
+        // The usual path can hand out a nonce that waits to be asked back: on
+        // a read from a node that is behind, or with a cache that holds
+        // nothing of the identity. It is the same hand-out, so the nonce does
+        // not go to a second transition as one asked back.
+        if let (nonce, Some(reservation)) = &handed_out {
+            if let Some(waiting @ None) = self.asked_back().get_mut(&(identity_id, *nonce)) {
+                *waiting = Some((Instant::now(), reservation.id));
+            }
+        }
+        Ok(handed_out)
     }
 
     /// Get or fetch identity-contract nonce from cache, querying Platform via
@@ -2050,6 +2069,54 @@ mod nonce_cache_tests {
         assert_eq!(sdk.nonce_cache.asked_back().len(), 1);
         sdk.mock()
             .set_response_height_for::<IdentityNonceFetcher, _>(identity_id, 100);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+    }
+
+    /// A node that is behind answers a transition of an identity the cache
+    /// holds nothing of, and the usual path hands out the very nonce that
+    /// waits to be asked back. That is its hand-out: the next transition is
+    /// not handed the same nonce as one asked back.
+    #[tokio::test]
+    async fn should_not_hand_out_twice_a_nonce_asked_back_that_the_usual_path_handed_out() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(10).await;
+        let other = Identifier::from([8; 32]);
+        store_identity_nonce(&mut sdk, other, 3).await;
+        sdk.mock().set_response_height(100);
+        assert_eq!(next_identity_nonce(&sdk, other).await, 4);
+        assert_eq!(sdk.last_seen_height(), 100);
+        sdk.mock()
+            .set_response_height_for::<IdentityNonceFetcher, _>(identity_id, 99);
+
+        sdk.reuse_identity_nonce(identity_id, 11);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 11);
+        sdk.mock()
+            .set_response_height_for::<IdentityNonceFetcher, _>(identity_id, 100);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 12);
+    }
+
+    /// An SDK built without a height tolerance keeps no mark of the blocks its
+    /// answers were proved at. A read for a nonce asked back is still held to
+    /// the earlier reads made for one.
+    #[tokio::test]
+    async fn should_hold_reads_for_a_nonce_asked_back_to_their_own_height_mark() {
+        let mut sdk = crate::SdkBuilder::new_mock()
+            .with_height_tolerance(None)
+            .build()
+            .unwrap();
+        let identity_id = Identifier::from([7; 32]);
+        store_identity_nonce(&mut sdk, identity_id, 10 | not_seen(10, 6)).await;
+        sdk.mock().set_response_height(100);
+        sdk.reuse_identity_nonce(identity_id, 6);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+        assert_eq!(sdk.last_seen_height(), 0);
+        let_asked_back_nonces_settle(&sdk);
+        sdk.mock().set_response_height(99);
+
+        sdk.reuse_identity_nonce(identity_id, 6);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 11);
+        sdk.mock().set_response_height(100);
         assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
     }
 
