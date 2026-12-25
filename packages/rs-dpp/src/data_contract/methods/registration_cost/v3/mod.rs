@@ -1,10 +1,12 @@
 use crate::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
 use crate::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
 use crate::data_contract::associated_token::token_distribution_rules::accessors::v1::TokenDistributionRulesV1Getters;
+use crate::data_contract::document_type::definition::DocumentTypeDefinition;
 use crate::data_contract::document_type::property_names::INDICES;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::fee::Credits;
 use platform_value::Value;
+use platform_version::version::fee::data_contract_registration::FeeDataContractRegistrationVersion;
 use platform_version::version::PlatformVersion;
 
 /// The key that makes an index contested.
@@ -25,9 +27,28 @@ impl DataContractInSerializationFormat {
     /// Every index of a contract that registers parses, so such a contract costs here what it
     /// costs under generation 2. An index that does not parse is billed as well, and the
     /// contract is refused once it is parsed.
+    ///
+    /// A contract in format version 3 is billed the same from its typed definitions: an index
+    /// is contested when it declares `contested`, otherwise unique when it declares `unique` as
+    /// `true`, which is what the index of the schema it writes back to declares.
     pub(super) fn registration_cost_v3(&self, platform_version: &PlatformVersion) -> Credits {
         let fee_version = &platform_version.fee_version.data_contract_registration;
         let mut cost = fee_version.base_contract_registration_fee;
+
+        if let Some(document_definitions) = self.document_definitions() {
+            for definition in document_definitions.values() {
+                cost = cost.saturating_add(fee_version.document_type_registration_fee);
+                let DocumentTypeDefinition::V0(definition) = definition;
+                for index in definition.indices.iter().flatten() {
+                    cost = cost.saturating_add(base_index_fee(
+                        index.contested.is_some(),
+                        index.unique == Some(true),
+                        fee_version,
+                    ));
+                }
+            }
+            return self.token_and_keyword_cost(cost, fee_version);
+        }
 
         for document_type_schema in self.document_schemas().values() {
             cost = cost.saturating_add(fee_version.document_type_registration_fee);
@@ -53,17 +74,19 @@ impl DataContractInSerializationFormat {
                         _ => unique,
                     }
                 });
-                let base_index_fee = if contested {
-                    fee_version.document_type_base_contested_index_registration_fee
-                } else if unique {
-                    fee_version.document_type_base_unique_index_registration_fee
-                } else {
-                    fee_version.document_type_base_non_unique_index_registration_fee
-                };
-                cost = cost.saturating_add(base_index_fee);
+                cost = cost.saturating_add(base_index_fee(contested, unique, fee_version));
             }
         }
 
+        self.token_and_keyword_cost(cost, fee_version)
+    }
+
+    /// `cost`, with the fees of the contract's tokens and keywords added.
+    fn token_and_keyword_cost(
+        &self,
+        mut cost: Credits,
+        fee_version: &FeeDataContractRegistrationVersion,
+    ) -> Credits {
         for token_config in self.tokens().values() {
             cost = cost.saturating_add(fee_version.token_registration_fee);
 
@@ -98,6 +121,21 @@ impl DataContractInSerializationFormat {
             .saturating_mul(self.keywords().len() as u64);
 
         cost.saturating_add(keyword_cost)
+    }
+}
+
+/// The base fee of an index, contested or unique as it declares.
+fn base_index_fee(
+    contested: bool,
+    unique: bool,
+    fee_version: &FeeDataContractRegistrationVersion,
+) -> Credits {
+    if contested {
+        fee_version.document_type_base_contested_index_registration_fee
+    } else if unique {
+        fee_version.document_type_base_unique_index_registration_fee
+    } else {
+        fee_version.document_type_base_non_unique_index_registration_fee
     }
 }
 

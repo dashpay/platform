@@ -121,6 +121,7 @@ where
                     }
 
                     StateTransitionExecutionResult::PaidConsensusError {
+                        item_index: None,
                         error: first_consensus_error,
                         actual_fees,
                         // v0 carries an empty map: paid-invalid effects are unrecorded pre-v13 (the
@@ -248,6 +249,7 @@ where
                 // recording is the pre-existing behavior gated by
                 // `store_address_balances_to_recent_block_storage`, so it is left untouched.
                 StateTransitionExecutionResult::PaidConsensusError {
+                    item_index: None,
                     error: payment_consensus_error,
                     actual_fees,
                     address_balance_changes: BTreeMap::new(),

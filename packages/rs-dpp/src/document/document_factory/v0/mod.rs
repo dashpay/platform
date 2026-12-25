@@ -624,6 +624,7 @@ mod test {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         };
         let document = Document::V0(document_v0);
 
@@ -742,6 +743,7 @@ mod test {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let mut nonce_counter = BTreeMap::new();

@@ -4,6 +4,7 @@ pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
+pub mod v5;
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveVoteMethodVersions {
@@ -15,6 +16,21 @@ pub struct DriveVoteMethodVersions {
     pub fetch: DriveVoteFetchMethodVersions,
     /// Yes/no polls: the decision polls under the votes tree's `d` branch (protocol version 15).
     pub yes_no: DriveVoteYesNoMethodVersions,
+    pub emergency_switch: DriveVoteEmergencySwitchMethodVersions,
+}
+
+/// The storage of the emergency switches: each evonode's flip of a switch and each switch's
+/// status. Every method is `None` (not active) before protocol version 16.
+#[derive(Clone, Debug, Default)]
+pub struct DriveVoteEmergencySwitchMethodVersions {
+    pub register_emergency_switch_flip: OptionalFeatureVersion,
+    pub fetch_emergency_switch_flip: OptionalFeatureVersion,
+    pub fetch_emergency_switch_flips: OptionalFeatureVersion,
+    pub prove_emergency_switch_flips: OptionalFeatureVersion,
+    pub fetch_emergency_switch_statuses: OptionalFeatureVersion,
+    pub prove_emergency_switch_statuses: OptionalFeatureVersion,
+    pub store_emergency_switch_status: OptionalFeatureVersion,
+    pub remove_emergency_switch_flips_given_by_identities: OptionalFeatureVersion,
 }
 
 /// The methods of the yes/no poll kind. All of them are new in protocol version 15 and `None`
@@ -49,6 +65,9 @@ pub struct DriveVoteFetchMethodVersions {
     /// `None` before protocol version 15, where a contested create names its poll as the
     /// block's protocol version writes its index values, whatever version opened the contest.
     pub fetch_contest_opening_protocol_version: OptionalFeatureVersion,
+    /// Tells whether a vote poll is listed under the end date of the polls their end left open.
+    /// `None` (not active) before protocol version 15, which is the first to leave one open.
+    pub is_vote_poll_left_open: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -77,6 +96,9 @@ pub struct DriveVoteCleanupMethodVersions {
     /// Removes finished polls of every kind from the end date index. `None` (not active) before
     /// protocol version 15.
     pub remove_vote_poll_end_date_query_operations: OptionalFeatureVersion,
+    /// Removes the end dates that list no vote poll. `None` (not active) before protocol version
+    /// 14, which is the first to remove them.
+    pub remove_empty_vote_poll_end_dates: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

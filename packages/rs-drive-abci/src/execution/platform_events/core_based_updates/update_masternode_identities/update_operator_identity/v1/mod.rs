@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -198,7 +199,9 @@ where
                 Identity::create_basic_identity(operator_identifier, platform_version)?;
             identity.add_public_keys(Self::get_operator_identity_keys(
                 pub_key_operator_change.clone(),
-                new_payout_address,
+                // Inert for every protocol version selecting this generation: generation 0 of the
+                // key builder takes the 20 bytes back out.
+                new_payout_address.map(MasternodePayout::P2pkh),
                 new_platform_node_id,
                 platform_version,
             )?);
@@ -372,6 +375,7 @@ where
 mod tests {
     use crate::error::execution::ExecutionError;
     use crate::error::Error;
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
@@ -427,10 +431,10 @@ mod tests {
                     revocation_reason: 0,
                     owner_address: Some([0x46; 20]),
                     voting_address: [0x47; 20],
-                    payout_address: Some([0x48; 20]),
+                    payout_address: Some(stored_payout_address([0x48; 20])),
                     payouts: None,
                     pub_key_operator: PUB_KEY_OPERATOR.to_vec(),
-                    operator_payout_address: stored_payout,
+                    operator_payout_address: stored_payout.map(stored_payout_address),
                     platform_node_id: Some(NODE_ID),
                     #[allow(deprecated)]
                     legacy_platform_p2p_port: None,
@@ -513,7 +517,7 @@ mod tests {
                 &BlockInfo::default(),
                 true,
                 None,
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).expect("PV15"),
             )
             .expect("expected to add the operator identity");
     }
@@ -531,7 +535,7 @@ mod tests {
         payout: Option<Option<[u8; 20]>>,
         platform_node_id: Option<[u8; 20]>,
     ) -> Result<usize, Error> {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let transaction = platform.drive.grove.start_transaction();
         let mut drive_operations = vec![];
         platform.update_operator_identity_v1(
@@ -575,7 +579,7 @@ mod tests {
             .fetch_full_identity(
                 Identifier::create_operator_identifier(&PRO_TX_HASH, pub_key_operator).to_buffer(),
                 None,
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).expect("PV15"),
             )
             .expect("expected to fetch the operator identity")
             .map(|identity| {
@@ -594,7 +598,7 @@ mod tests {
             .fetch_full_identity(
                 operator_identifier().to_buffer(),
                 None,
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).expect("PV15"),
             )
             .expect("expected to fetch the operator identity")
             .expect("expected the operator identity")
@@ -851,7 +855,7 @@ mod tests {
                 &BlockInfo::default(),
                 true,
                 None,
-                PlatformVersion::latest(),
+                PlatformVersion::get(15).expect("PV15"),
             )
             .expect("expected to add the operator identity");
 

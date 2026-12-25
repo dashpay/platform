@@ -13,7 +13,6 @@ use dapi_grpc::platform::v0::get_document_history_response::{
 use dpp::check_validation_result_with_data;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
 use drive::query::document_history_drive_query::{
@@ -106,11 +105,16 @@ impl<C> Platform<C> {
             };
             // The signature authenticates the history proof root.
             let proof = self
-                .response_proof_v0(platform_state, proof, GroveDBToUse::Current)?
+                .response_proof(
+                    platform_state,
+                    proof,
+                    GroveDBToUse::Current,
+                    platform_version,
+                )?
                 .1;
             ResponseResult::Proof(proof)
         } else {
-            let history = match self.drive.fetch_document_history(
+            let history = match self.drive.fetch_document_history_serialized(
                 &query,
                 document_type,
                 None,
@@ -127,17 +131,12 @@ impl<C> Platform<C> {
             let entries = history
                 .entries
                 .into_iter()
-                .map(|entry| {
-                    Ok(Entry {
-                        time_ms: entry.time_ms,
-                        revision: entry.revision,
-                        document: entry
-                            .document
-                            .serialize(document_type, contract, platform_version)
-                            .map_err(Error::Protocol)?,
-                    })
+                .map(|entry| Entry {
+                    time_ms: entry.time_ms,
+                    revision: entry.revision,
+                    document: entry.document_bytes,
                 })
-                .collect::<Result<Vec<_>, Error>>()?;
+                .collect();
             ResponseResult::History(History {
                 entries,
                 lifecycle: history.lifecycle.map(|lifecycle| Lifecycle {
@@ -158,7 +157,11 @@ impl<C> Platform<C> {
         Ok(QueryValidationResult::new_with_data(
             GetDocumentHistoryResponseV1 {
                 result: Some(result),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             },
         ))
     }

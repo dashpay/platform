@@ -13,6 +13,7 @@ use crate::serialization::ValueConvertible;
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::{Display, From};
+use platform_serialization_derive::PlatformSplitContent;
 use platform_value::Identifier;
 use platform_version::version::PlatformVersion;
 #[cfg(feature = "serde-conversion")]
@@ -25,6 +26,8 @@ pub use v0::*;
     derive(Serialize, Deserialize),
     serde(tag = "$formatVersion")
 )]
+#[derive(PlatformSplitContent)]
+#[platform_split(embedded)]
 pub enum DocumentReplaceTransition {
     #[display("V0({})", "_0")]
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]

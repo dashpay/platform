@@ -107,7 +107,7 @@ final class IdentityKeyContractBoundsTests: XCTestCase {
         _ upserts: [PlatformWalletPersistenceHandler.IdentityKeyEntrySnapshot]
     ) {
         handler.beginChangeset(walletId: walletId)
-        handler.persistIdentityKeys(walletId: walletId, upserts: upserts, removed: [])
+        XCTAssertNoThrow(try handler.persistIdentityKeys(walletId: walletId, upserts: upserts, removed: []))
         XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
     }
 
@@ -298,7 +298,7 @@ final class IdentityKeyContractBoundsTests: XCTestCase {
             contractBounds: .contractGroup(id: boundId))
 
         let observed: (kind: UInt8, id: Data, hasDocumentType: Bool) =
-            ManagedPlatformWallet.withPubkeyFFIArray(
+            try ManagedPlatformWallet.withPubkeyFFIArray(
                 [pubkey], buffers: [publicKeyData]
             ) { rows, count in
                 guard let rows = rows, count == 1 else {

@@ -27,7 +27,7 @@ use drive::state_transition_action::batch::batched_transition::BatchedTransition
 /// document is fetched, so the mempool refuses a barred owner's replace as a block does. Added in
 /// place to the shipped transformer at protocol version 14 and inert before it: the gate, and so
 /// a bar, exist only from protocol version 14.
-pub(super) fn judge_barred_replace(
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) fn judge_barred_replace(
     contract: &DataContract,
     result: &ConsensusValidationResult<BatchedTransitionAction>,
     stored: &Document,
@@ -47,8 +47,13 @@ pub(super) fn judge_barred_replace(
         .document_type_optional_for_name(action.base().document_type_name())
         .and_then(|document_type| {
             document_type.retracted_when().map(|condition| {
-                let (data, system) = action
-                    .condition_inputs(owner_id, Some(&StoredSystemValues::of_document(stored)));
+                // The barred owner signs its own replace. `retractedWhen` never reads the
+                // actor (registration refuses it there)
+                let (data, system) = action.condition_inputs(
+                    owner_id,
+                    owner_id,
+                    Some(&StoredSystemValues::of_document(stored)),
+                );
                 condition.holds(&data, &system).unwrap_or(false)
             })
         })

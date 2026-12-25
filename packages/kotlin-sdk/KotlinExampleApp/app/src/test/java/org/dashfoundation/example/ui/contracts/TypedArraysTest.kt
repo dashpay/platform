@@ -127,6 +127,54 @@ class TypedArraysTest {
     private val identifierA = Base58.encode(ByteArray(32) { 1 })
     private val identifierB = Base58.encode(ByteArray(32) { 2 })
 
+    /** A typed array property whose elements are declared as [items]. */
+    private fun arrayOf(items: JsonObject): JsonObject = buildJsonObject {
+        put("type", "array")
+        put("items", items)
+        put("maxItems", 4)
+        put("position", 0)
+    }
+
+    @Test
+    fun shouldReadAnElementThatNamesItsIntegerTypeWithTheBoundsItDeclares() {
+        // Protocol version 16: the elements name the type they are stored as
+        val unbounded = documentTypedArray("n", arrayOf(buildJsonObject { put("type", "u8") }))!!
+        assertEquals(TypedArrayItem.IntegerItem(null, null, null, "u8"), unbounded.items)
+        assertEquals("u8", unbounded.items.label)
+
+        // The bounds are the ones the schema declares
+        val bounded = documentTypedArray(
+            "n",
+            arrayOf(
+                buildJsonObject {
+                    put("type", "i16")
+                    put("minimum", -5)
+                    put("maximum", 40)
+                },
+            ),
+        )!!
+        assertEquals(
+            TypedArrayItem.IntegerItem(BigInteger.valueOf(-5), BigInteger.valueOf(40), null, "i16"),
+            bounded.items,
+        )
+        assertTrue(typedArrayElement(bounded.items, "40") is TypedArrayElement.Valid)
+        assertTrue(typedArrayElement(bounded.items, "41") is TypedArrayElement.Invalid)
+
+        // The range of the named type is DPP's to hold: the form sends the value on
+        assertTrue(typedArrayElement(unbounded.items, "300") is TypedArrayElement.Valid)
+    }
+
+    @Test
+    fun shouldTakeEveryIntegerTypeNameAndIntegerAsAWholeNumber() {
+        for (name in listOf("u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64")) {
+            assertTrue(name, isIntegerSchemaType(name))
+        }
+        // A contract registered before protocol version 16 says `integer`, of no type
+        assertTrue(isIntegerSchemaType("integer"))
+        assertTrue(!isIntegerSchemaType("number"))
+        assertTrue(!isIntegerSchemaType(null))
+    }
+
     @Test
     fun shouldReadEveryElementKindWithItsBounds() {
         assertEquals(

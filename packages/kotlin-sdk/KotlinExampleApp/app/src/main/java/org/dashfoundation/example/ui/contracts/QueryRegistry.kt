@@ -1,17 +1,23 @@
 package org.dashfoundation.example.ui.contracts
 
+import kotlinx.serialization.json.Json
 import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.queries.ContractGroupInfo
+import org.dashfoundation.dashsdk.queries.NodeTransitionStatus
+import org.dashfoundation.dashsdk.queries.OwnerTransactionsInBlock
+import org.dashfoundation.dashsdk.queries.PlatformBlockList
+import org.dashfoundation.dashsdk.queries.TransitionStatusByHash
+import org.dashfoundation.dashsdk.queries.finalizedEpochInfos
+import org.dashfoundation.dashsdk.queries.platformStatus
 import org.dashfoundation.example.ui.identity.decode32ByteHex
 
 /**
  * The runnable platform-query registry — the Kotlin counterpart of the
  * `QueryDefinition` lists in `PlatformQueriesView.swift` and the
  * `queriesToTest` catalog in `DiagnosticsView.swift`. Every query the
- * Kotlin SDK's read surface bridges today (Wave-1A/1B/2C) has one entry
- * here; the handful of iOS rows still awaiting their JNI exports
- * (data-contract history/multiple, current/finalized epoch, identity token
- * infos, platform status) stay tracked in `PARITY.md` rather than as dead
- * rows.
+ * app offers has one entry here. A few iOS rows are not ported although the
+ * Kotlin SDK has their read, such as several contracts by id and the identity
+ * token infos.
  *
  * Address queries (`getAddressInfo` / `getAddressesInfos`) live on their
  * own [AddressQueriesScreen] as in iOS, so they are not registry rows.
@@ -41,13 +47,25 @@ internal class QueryDefinition(
      * below protocol version 15.
      */
     val runsInDiagnostics: Boolean = true,
+    /**
+     * A note the form shows before anything is sent, as for the transition status reads,
+     * which send a hash to the app's nodes (`QueryDetailView.swift`'s `queryDetail.privacyNote`).
+     */
+    val privacyNote: String? = null,
+    /**
+     * True clears the result when an input is edited or the SDK replaced, and drops a read
+     * that completes after either: the block and transition status reads, whose answers would
+     * otherwise sit beside an edited height, identity or hash (`QueryDetailView.swift`'s
+     * `inputBoundQueries`).
+     */
+    val resultFollowsInputs: Boolean = false,
     val execute: suspend (Sdk, Map<String, String>) -> String?,
 )
 
 /**
  * Testnet fixtures — the exact values `DiagnosticsView.swift` uses in its
  * `TestData` struct (themselves lifted from the WASM SDK docs for
- * cross-SDK consistency).
+ * cross-SDK consistency), and the countable type, which Swift has no query for.
  */
 internal object QueryTestData {
     const val TEST_IDENTITY_ID = "5DbLwAxGBzUzo81VewMUwn4b5P4bpv9FNFybi25XB5Bk"
@@ -59,6 +77,12 @@ internal object QueryTestData {
     const val TEST_DOCUMENT_TYPE = "domain"
     const val TEST_DOCUMENT_ID = "7NYmEKQsYtniQRUmxwdPGeVcirMoPh5ZPyAKz8BWFy3r"
     const val TEST_USERNAME = "therealslimshaddy5"
+
+    // The Document History system contract, on every network. A count needs a countable document
+    // type, which DPNS's `domain` is not: the SDK refuses a count it cannot verify.
+    const val COUNTABLE_CONTRACT_ID = "6voHRaoiPcfmMhbqCA9dixH98xcgPQ9UEcuaXjpVu3LD"
+    const val COUNTABLE_DOCUMENT_TYPE = "transfer"
+
     const val TEST_TOKEN_ID = "Hqyu8WcRwXCTwbNxdga4CN5gsVEGc67wng4TFzceyLUv"
     const val TEST_GROUP_CONTRACT_ID = "49PJEnNx7ReCitzkLdkDNr4s6RScGsnNexcdSZJ1ph5N"
     const val TEST_ACTION_ID = "6XJzL6Qb8Zhwxt4HFwh8NAn7q1u4dwdoUf8EmgzDudFZ"
@@ -75,8 +99,12 @@ internal object QueryTestData {
     const val GROUP_STATUS_ACTIVE = "0"
     const val KEY_PURPOSES_CSV = "0,1,2,3"
 
-    // GroveDB diagnostic path — the identities subtree root.
-    const val PATH_ELEMENTS_JSON = "[\"identities\"]"
+    // GroveDB diagnostic read, `GroveDBPathElementsView.swift`'s preset: the DPNS contract
+    // (its id in hex) under the `DataContractDocuments` root, byte 0x40. A read at the root
+    // itself (an empty path) fails proof verification.
+    const val PATH_ELEMENTS_PATH_JSON = "[\"40\"]"
+    const val PATH_ELEMENTS_KEYS_JSON =
+        "[\"e668c659af66aee1e72c186dde7b5b7e0a1d712a09c40d5721f622bf53c53155\"]"
 }
 
 internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
@@ -218,6 +246,29 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         inputs = listOf(QueryInput("contractId", "Contract ID", required = true)),
         diagnosticInputs = mapOf("contractId" to QueryTestData.DPNS_CONTRACT_ID),
     ) { sdk, inputs -> sdk.contracts.fetchJson(inputs.getValue("contractId")) },
+    // `QueryDetailView.swift`'s getDataContractHistory, with its input names. Its Offset input
+    // is left out: Platform refuses an offset on a proved read, which this is.
+    QueryDefinition(
+        name = "getDataContractHistory",
+        label = "Get Data Contract History",
+        description = "Get the version history of a data contract: its newest stored versions, " +
+            "oldest first. Empty for a contract that does not keep history.",
+        inputs = listOf(
+            QueryInput("id", "Data Contract ID", required = true),
+            QueryInput("limit", "Limit", required = false, placeholder = "1 to 10"),
+            QueryInput(
+                "startAtMs", "Start At (milliseconds)", required = false,
+                placeholder = "Start from specific timestamp",
+            ),
+        ),
+        diagnosticInputs = mapOf("id" to QueryTestData.CONTRACT_WITH_HISTORY, "limit" to "10"),
+    ) { sdk, inputs ->
+        sdk.contracts.fetchHistory(
+            contractId = inputs.getValue("id"),
+            limit = optionalWholeNumber(inputs, "limit", "Limit")?.toIntOrThrow("Limit")?.toUInt(),
+            startAtMs = optionalWholeNumber(inputs, "startAtMs", "Start At")?.toULong(),
+        )
+    },
     QueryDefinition(
         name = "getDataContractWithSerialization",
         label = "Get Data Contract with Serialization",
@@ -265,6 +316,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
                 placeholder = "[{\"field\":\"...\",\"ascending\":true}]",
             ),
             QueryInput("limit", "Limit", required = false, placeholder = "25"),
+            QueryInput("startAfter", "Start After (base58 id)", required = false),
         ),
         diagnosticInputs = mapOf(
             "contractId" to QueryTestData.DPNS_CONTRACT_ID,
@@ -279,6 +331,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
                 whereJson = inputs["where"]?.takeIf { it.isNotBlank() },
                 orderByJson = inputs["orderBy"]?.takeIf { it.isNotBlank() },
                 limit = inputs["limit"]?.trim()?.toIntOrNull() ?: 0,
+                startAfter = inputs["startAfter"]?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
     },
@@ -308,18 +361,18 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
     QueryDefinition(
         name = "countDocuments",
         label = "Count Documents",
-        description = "Count documents of a contract's document type (aggregate).",
+        description = "Count documents of a contract's countable document type (aggregate).",
         inputs = listOf(
             QueryInput("contractId", "Contract ID", required = true),
-            QueryInput("documentType", "Document Type", required = true, placeholder = "domain"),
+            QueryInput("documentType", "Document Type", required = true, placeholder = "transfer"),
             QueryInput(
                 "where", "Where (JSON)", required = false,
                 placeholder = "[{\"field\":\"...\",\"operator\":\"==\",\"value\":\"...\"}]",
             ),
         ),
         diagnosticInputs = mapOf(
-            "contractId" to QueryTestData.DPNS_CONTRACT_ID,
-            "documentType" to QueryTestData.TEST_DOCUMENT_TYPE,
+            "contractId" to QueryTestData.COUNTABLE_CONTRACT_ID,
+            "documentType" to QueryTestData.COUNTABLE_DOCUMENT_TYPE,
         ),
     ) { sdk, inputs ->
         sdk.contracts.fetch(inputs.getValue("contractId")).use { contract ->
@@ -381,11 +434,20 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
     QueryDefinition(
         name = "getContestedResources",
         label = "Get Contested Resources",
-        description = "List contested resources for a contract/document-type/index.",
+        description = "List the contested values of one index property: the one after the start " +
+            "index values. Without them that is the first property, for DPNS the parent domain.",
         inputs = listOf(
             QueryInput("contractId", "Contract ID", required = true),
             QueryInput("documentType", "Document Type", required = true, placeholder = "domain"),
             QueryInput("indexName", "Index Name", required = true, placeholder = "parentNameAndLabel"),
+            QueryInput(
+                "startIndexValues", "Start Index Values (JSON)", required = false,
+                placeholder = "[\"dash\"] lists the contested names",
+            ),
+            QueryInput(
+                "endIndexValues", "End Index Values (JSON)", required = false,
+                placeholder = "Values after the listed property",
+            ),
             QueryInput("count", "Count", required = false, placeholder = "5"),
         ),
         diagnosticInputs = mapOf(
@@ -399,6 +461,8 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
             contractId = inputs.getValue("contractId"),
             documentTypeName = inputs.getValue("documentType"),
             indexName = inputs.getValue("indexName"),
+            startIndexValuesJson = inputs["startIndexValues"]?.ifBlank { null },
+            endIndexValuesJson = inputs["endIndexValues"]?.ifBlank { null },
             count = inputs["count"]?.trim()?.toIntOrNull() ?: 0,
         )
     },
@@ -410,7 +474,10 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
             QueryInput("contractId", "Contract ID", required = true),
             QueryInput("documentType", "Document Type", required = true, placeholder = "domain"),
             QueryInput("indexName", "Index Name", required = true, placeholder = "parentNameAndLabel"),
-            QueryInput("indexValues", "Index Values (JSON)", required = true),
+            QueryInput(
+                "indexValues", "Index Values (JSON)", required = true,
+                placeholder = "[\"dash\", \"a11ce\"]; 0x label: [\"dash\", \"\\\\0xf0rd\"]",
+            ),
             QueryInput("resultType", "Result Type (0/1/2)", required = false, placeholder = "2"),
             QueryInput("count", "Count", required = false, placeholder = "5"),
         ),
@@ -440,7 +507,10 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
             QueryInput("contractId", "Contract ID", required = true),
             QueryInput("documentType", "Document Type", required = true, placeholder = "domain"),
             QueryInput("indexName", "Index Name", required = true, placeholder = "parentNameAndLabel"),
-            QueryInput("indexValues", "Index Values (JSON)", required = true),
+            QueryInput(
+                "indexValues", "Index Values (JSON)", required = true,
+                placeholder = "[\"dash\", \"a11ce\"]; 0x label: [\"dash\", \"\\\\0xf0rd\"]",
+            ),
             QueryInput("contestantId", "Contestant ID", required = true),
             QueryInput("count", "Count", required = false, placeholder = "5"),
         ),
@@ -720,6 +790,15 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
     },
 
     // ── Epoch & Block ─────────────────────────────────────────────────────
+    // `QueryDetailView.swift`'s getCurrentEpoch, also in `DiagnosticsView.swift`'s Run All.
+    QueryDefinition(
+        name = "getCurrentEpoch",
+        label = "Get Current Epoch",
+        description = "Get information about the current epoch",
+        inputs = emptyList(),
+    ) { sdk, _ ->
+        sdk.system.currentEpoch()
+    },
     QueryDefinition(
         name = "getEpochsInfo",
         label = "Get Epochs Info",
@@ -733,6 +812,27 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         sdk.system.epochsInfo(
             startEpoch = inputs["startEpoch"]?.takeIf { it.isNotBlank() },
             count = inputs["count"]?.trim()?.toIntOrNull() ?: 0,
+        )
+    },
+    // `QueryDetailView.swift`'s getFinalizedEpochInfos, with its input names. Ascending unless told
+    // otherwise, where Swift descends: a descending read without a start epoch is refused.
+    QueryDefinition(
+        name = "getFinalizedEpochInfos",
+        label = "Get Finalized Epoch Info",
+        description = "Epochs that ended, with the blocks, fees and rewards each closed with. " +
+            "Never lists the running one.",
+        inputs = listOf(
+            QueryInput("startEpoch", "Start Epoch", required = false),
+            QueryInput("count", "Count", required = false),
+            QueryInput("ascending", "Ascending Order", required = false, placeholder = "true, or false for newest first"),
+        ),
+        // As `DiagnosticsView.swift` runs it: the first epoch
+        diagnosticInputs = mapOf("count" to "1"),
+    ) { sdk, inputs ->
+        sdk.finalizedEpochInfos(
+            startEpoch = optionalWholeNumber(inputs, "startEpoch", "Start Epoch"),
+            count = optionalWholeNumber(inputs, "count", "Count")?.toIntOrThrow("Count") ?: 0,
+            ascending = optionalBoolean(inputs, "ascending", "Ascending Order") ?: true,
         )
     },
     QueryDefinition(
@@ -749,7 +849,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         ),
     ) { sdk, inputs ->
         sdk.evonodes.proposedEpochBlocksByIds(
-            epoch = inputs.getValue("epoch").trim().toIntOrNull() ?: 0,
+            epoch = requiredWholeNumber(inputs, "epoch", "Epoch").toIntOrThrow("Epoch"),
             idsJson = inputs.getValue("ids"),
         )
     },
@@ -769,10 +869,49 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         ),
     ) { sdk, inputs ->
         sdk.evonodes.proposedEpochBlocksByRange(
-            epoch = inputs.getValue("epoch").trim().toIntOrNull() ?: 0,
+            epoch = requiredWholeNumber(inputs, "epoch", "Epoch").toIntOrThrow("Epoch"),
             limit = inputs["limit"]?.trim()?.toIntOrNull() ?: 0,
             startAfter = inputs["startAfter"]?.takeIf { it.isNotBlank() },
         )
+    },
+
+    // Blocks (protocol version 15): the Block Explorer is the full flow; these rows return
+    // the JSON rs-sdk-ffi writes, decoded and written back
+    QueryDefinition(
+        name = "getBlocks",
+        label = "Get Blocks",
+        description = "Up to 10 consecutive blocks with every state transition and its " +
+            "result, proved by the block's quorum signature (protocol version 15).",
+        inputs = listOf(
+            QueryInput("startHeight", "Start Height", required = true, placeholder = "The first block's height, from 1"),
+            QueryInput("count", "Count", required = true, placeholder = "1 to 10"),
+        ),
+        runsInDiagnostics = false,
+        resultFollowsInputs = true,
+    ) { sdk, inputs ->
+        val blocks = sdk.blocks.getBlocks(
+            startHeight = requiredWholeNumber(inputs, "startHeight", "Start Height"),
+            count = requiredWholeNumber(inputs, "count", "Count").toIntOrThrow("Count"),
+        )
+        CatalogJson.encodeToString(PlatformBlockList.serializer(), blocks)
+    },
+    QueryDefinition(
+        name = "getOwnerTransactionsInBlock",
+        label = "Get Owner Transactions In Block",
+        description = "An identity's state transitions in one block: each proved, the list " +
+            "not proved complete (protocol version 15).",
+        inputs = listOf(
+            QueryInput("height", "Block Height", required = true),
+            QueryInput("ownerId", "Identity ID", required = true, placeholder = "Base58 identity id"),
+        ),
+        runsInDiagnostics = false,
+        resultFollowsInputs = true,
+    ) { sdk, inputs ->
+        val answer = sdk.blocks.getOwnerTransactionsInBlock(
+            height = requiredWholeNumber(inputs, "height", "Block Height"),
+            ownerId = inputs.getValue("ownerId"),
+        )
+        CatalogJson.encodeToString(OwnerTransactionsInBlock.serializer(), answer)
     },
 
     // ── Token ─────────────────────────────────────────────────────────────
@@ -956,8 +1095,34 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
             actionId = inputs.getValue("actionId"),
         )
     },
+    // `QueryDetailView.swift`'s getContractGroupInfo. A proved absence is shown as Swift's
+    // `SDKError.notFound` message, apart from a group that could not be read.
+    QueryDefinition(
+        name = "getContractGroupInfo",
+        label = "Get Contract Group Info",
+        description = "Get the owner, admins, name and description of a contract group",
+        inputs = listOf(
+            QueryInput(
+                "contractGroupId",
+                "Contract Group ID",
+                required = true,
+                placeholder = "Base58 encoded ID",
+            ),
+        ),
+    ) { sdk, inputs ->
+        val info = checkNotNull(
+            sdk.groups.contractGroupInfo(inputs.getValue("contractGroupId").trim()),
+        ) { "Contract group not found" }
+        CatalogJson.encodeToString(ContractGroupInfo.serializer(), info)
+    },
 
     // ── System & Utility ──────────────────────────────────────────────────
+    QueryDefinition(
+        name = "getStatus",
+        label = "Get Status",
+        description = "The network, its protocol version and the current Platform and Core heights.",
+        inputs = emptyList(),
+    ) { sdk, _ -> sdk.platformStatus() },
     QueryDefinition(
         name = "getTotalCreditsInPlatform",
         label = "Get Total Credits in Platform",
@@ -984,17 +1149,79 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         label = "Get GroveDB Path Elements",
         description = "Fetch raw GroveDB elements by path (diagnostic).",
         inputs = listOf(
-            QueryInput("path", "Path (JSON array)", required = true),
-            QueryInput("keys", "Keys (JSON array)", required = false),
+            QueryInput("path", "Path (JSON array)", required = true, placeholder = "[\"40\"]"),
+            QueryInput("keys", "Keys (JSON array)", required = true, placeholder = "Hex bytes or plain text"),
         ),
-        diagnosticInputs = mapOf("path" to QueryTestData.PATH_ELEMENTS_JSON),
+        diagnosticInputs = mapOf(
+            "path" to QueryTestData.PATH_ELEMENTS_PATH_JSON,
+            "keys" to QueryTestData.PATH_ELEMENTS_KEYS_JSON,
+        ),
     ) { sdk, inputs ->
         sdk.system.groveDbPathElements(
             pathJson = inputs.getValue("path"),
-            keysJson = inputs["keys"]?.takeIf { it.isNotBlank() },
+            keysJson = inputs.getValue("keys"),
         )
     },
+    // Transition status (protocol version 15): the Transition Status Checker is the full flow
+    QueryDefinition(
+        name = "getRecentStateTransitionStatus",
+        label = "Get Recent State Transition Status (unproved)",
+        description = "Public transitions only: the hash goes to the app's nodes. What one " +
+            "node says of a transition hash: committed, pending or unknown. Unproved, one " +
+            "node's word (protocol version 15).",
+        inputs = listOf(
+            QueryInput("transitionHash", "State Transition Hash", required = true, placeholder = "64 hex characters"),
+        ),
+        runsInDiagnostics = false,
+        privacyNote = TransitionStatusPrivacy.NOTE,
+        resultFollowsInputs = true,
+    ) { sdk, inputs ->
+        val status = sdk.blocks.getRecentStateTransitionStatus(inputs.getValue("transitionHash"))
+        CatalogJson.encodeToString(NodeTransitionStatus.serializer(), status)
+    },
+    QueryDefinition(
+        name = "getStateTransitionStatusByHash",
+        label = "Check State Transition Status",
+        description = "Public transitions only: the hash goes to the app's nodes. A " +
+            "transition hash's status, proved by its block when the node says committed; " +
+            "otherwise the node's unproved word (protocol version 15).",
+        inputs = listOf(
+            QueryInput("transitionHash", "State Transition Hash", required = true, placeholder = "64 hex characters"),
+        ),
+        runsInDiagnostics = false,
+        privacyNote = TransitionStatusPrivacy.NOTE,
+        resultFollowsInputs = true,
+    ) { sdk, inputs ->
+        val status = sdk.blocks.getStateTransitionStatusByHash(inputs.getValue("transitionHash"))
+        CatalogJson.encodeToString(TransitionStatusByHash.serializer(), status)
+    },
 )
+
+/** Writes a decoded block or status answer back as the snake_case JSON rs-sdk-ffi wrote. */
+private val CatalogJson = Json
+
+/** The form input [key] read as a whole number, refused with its [label] otherwise. */
+private fun requiredWholeNumber(inputs: Map<String, String>, key: String, label: String): Long =
+    inputs[key]?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
+        ?: throw IllegalArgumentException("$label must be a whole number")
+
+/** The form input [key] as [requiredWholeNumber] reads it, or null when it is left empty. */
+internal fun optionalWholeNumber(inputs: Map<String, String>, key: String, label: String): Long? =
+    if (inputs[key].isNullOrBlank()) null else requiredWholeNumber(inputs, key, label)
+
+/** The form input [key] read as true or false, null when it is left empty, refused with its [label] otherwise. */
+internal fun optionalBoolean(inputs: Map<String, String>, key: String, label: String): Boolean? =
+    when (inputs[key]?.trim()?.lowercase()) {
+        null, "" -> null
+        "true" -> true
+        "false" -> false
+        else -> throw IllegalArgumentException("$label must be true or false")
+    }
+
+/** This whole number as an Int, refused with its [label] when it does not fit. */
+private fun Long.toIntOrThrow(label: String): Int =
+    takeIf { it <= Int.MAX_VALUE }?.toInt()
+        ?: throw IllegalArgumentException("$label must be a whole number")
 
 /**
  * A decision proposal listing page (yes/no or multiple choice) as text: its size, then one

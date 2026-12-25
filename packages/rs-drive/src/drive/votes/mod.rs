@@ -20,6 +20,9 @@ pub type PreviousVoteCount = u16;
 
 #[cfg(feature = "server")]
 mod cleanup;
+/// Storage of the emergency switches
+#[cfg(any(feature = "server", feature = "verify"))]
+pub mod emergency_switch;
 #[cfg(all(feature = "server", any(test, feature = "structure")))]
 pub(crate) mod structure;
 
@@ -60,6 +63,10 @@ impl TreePath for Vote {
             // contract's index.
             Vote::YesNoVote(_) => Err(ProtocolError::VoteError(
                 "a yes/no vote has no tree path under a contract".to_string(),
+            )),
+            // A flip of an emergency switch is stored by switch and evonode, under no contract.
+            Vote::EmergencySwitchVote(_) => Err(ProtocolError::VoteError(
+                "a vote on an emergency switch has no tree path under a contract".to_string(),
             )),
         }
     }

@@ -58,6 +58,7 @@ struct DashPayTabView: View {
     // Own-profile state for the header card (wallet-cache read, same
     // pattern as IdentityDetailView's DashPay Profile section).
     @State private var ownProfile: DashPayProfile?
+    @ObservedObject private var profileSaveHolds = DashPayProfileSaveHolds.shared
     @State private var showProfileView = false
     @State private var showProfileEditor = false
     @State private var pendingEditorAfterProfileView = false
@@ -69,6 +70,9 @@ struct DashPayTabView: View {
     /// hadn't cached yet never gets nagged to register one.
     @State private var showRegisterName = false
     @State private var usernameResolvedIds: Set<Data> = []
+    /// Identities the wallet said lack a key for key exchanges, which contact
+    /// requests go through from protocol version 16.
+    @State private var keyExchangeKeysMissingIds: Set<Data> = []
     /// Surfaces a failed/declined "finish setup" unlock so the banner tap
     /// isn't a silent no-op (wrong seed, or a watch-only wallet with no
     /// Keychain mnemonic).
@@ -323,8 +327,13 @@ struct DashPayTabView: View {
                         DashPayProfileEditorView(
                             identityId: identity.identityId,
                             walletId: identity.wallet?.walletId,
+                            network: identity.network,
                             existing: ownProfile,
-                            onSaved: { saved in
+                            onSaved: { [savedFor = identity.identityId] saved in
+                                // A save that ends after the tab switched
+                                // identity must not show its profile as the
+                                // new identity's, nor seed that one's editor.
+                                guard activeIdentity?.identityId == savedFor else { return }
                                 ownProfile = saved
                             }
                         )
@@ -372,6 +381,11 @@ struct DashPayTabView: View {
         }
         .environmentObject(contactMeta)
         .onAppear { tabVisible = true; refreshSyncCadence() }
+        .onChange(of: profileSaveHolds.releases(for: activeIdentity?.identityId)) { _, _ in
+            // A profile save ended with its outcome known: the next edit
+            // starts from the profile as the wallet holds it now.
+            loadOwnProfileFromCache()
+        }
         .onDisappear { tabVisible = false; refreshSyncCadence() }
         .onChange(of: scenePhase) { _, phase in
             refreshSyncCadence()
@@ -405,6 +419,7 @@ struct DashPayTabView: View {
             _ = try? await walletManager.dashPaySyncNow()
             loadOwnProfileFromCache()
             await resolveUsernameIfNeeded(for: activeIdentity)
+            await resolveKeyExchangeKeys(for: activeIdentity)
         }
         .onChange(of: walletManager.dashPaySyncIsSyncing) { _, syncing in
             // Re-read the own-profile cache after every completed
@@ -456,6 +471,16 @@ struct DashPayTabView: View {
                 profileHeaderCard(identity: identity)
 
                 usernamePromptCard(identity: identity)
+
+                if keyExchangeKeysMissingIds.contains(identity.identityId) {
+                    KeyExchangeKeysCard(
+                        identity: identity,
+                        onAdded: { [added = identity.identityId] in
+                            keyExchangeKeysMissingIds.remove(added)
+                        }
+                    )
+                    .id(identity.identityId)
+                }
 
                 dashPayBalanceRow(identity: identity)
 
@@ -818,7 +843,10 @@ struct DashPayTabView: View {
                 publicMessage: persisted.publicMessage,
                 avatarUrl: persisted.avatarUrl,
                 avatarHash: persisted.avatarHash,
-                avatarFingerprint: persisted.avatarFingerprint
+                avatarFingerprint: persisted.avatarFingerprint,
+                corePaymentAddress: persisted.corePaymentAddress,
+                platformPaymentAddress: persisted.platformPaymentAddress,
+                shieldedAddress: persisted.shieldedAddress
             )
         }
     }
@@ -858,6 +886,23 @@ struct DashPayTabView: View {
         } catch {
             // Unverified (offline / transient) — leave unresolved so a
             // later pass retries rather than nagging on a guess.
+        }
+    }
+
+    /// Ask the wallet whether the active identity lacks a key for key
+    /// exchanges, for `KeyExchangeKeysCard`. Rust answers no where the network
+    /// has none. A failed read leaves the last answer; the next visit to the
+    /// tab asks again.
+    private func resolveKeyExchangeKeys(for identity: PersistentIdentity?) async {
+        guard let identity, let walletId = identity.wallet?.walletId,
+              let wallet = walletManager.wallet(for: walletId) else { return }
+        let identityId = identity.identityId
+        guard let needsKeys = try? await wallet.identityNeedsKeyExchangeKeys(identityId: identityId)
+        else { return }
+        if needsKeys {
+            keyExchangeKeysMissingIds.insert(identityId)
+        } else {
+            keyExchangeKeysMissingIds.remove(identityId)
         }
     }
 
@@ -1005,7 +1050,7 @@ private struct AddViaQRSheet: View {
                     errorMessage = "No wallet loaded for this identity."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 _ = try await wallet.sendContactRequestFromQR(
                     senderIdentityId: identity.identityId,
                     uri: trimmed,
@@ -1014,7 +1059,7 @@ private struct AddViaQRSheet: View {
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = PlatformRefusalText.describe(error)
             }
         }
     }

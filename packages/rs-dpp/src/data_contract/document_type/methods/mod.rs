@@ -453,6 +453,51 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
         }
     }
 
+    /// Whether two documents of this type holding the properties `a` and `b` store the same
+    /// ones, the type's transient properties left out: each holds every property the other
+    /// does, and each declared property is stored the same, its two values encoded as the
+    /// document serializer encodes them, so an integer a `number` property stores as the same
+    /// float matches it and a negative zero does not match zero. A value holding an object
+    /// member the type does not declare, at any depth, matches nothing: the serializer would
+    /// leave the member out, so this type, such as a copy of the contract from before an
+    /// update added the member, cannot tell what was stored for it. Nor does a value naming a
+    /// member twice, at any depth: the serializer would keep one of the two, and document
+    /// validation refuses such a write. A property the type does
+    /// not declare, a `$` key such as `$price` included, is compared by value. A proof
+    /// verifier rebuilds the document a create or a replace wrote and compares it with the
+    /// proved one this way, as the document stores it.
+    fn stores_the_same_properties(
+        &self,
+        a: &BTreeMap<String, Value>,
+        b: &BTreeMap<String, Value>,
+    ) -> bool {
+        let transient = self.transient_fields();
+        let kept = |properties: &'_ BTreeMap<String, Value>| {
+            properties
+                .iter()
+                .filter(|(field, _)| !transient.contains(*field))
+                .count()
+        };
+        kept(a) == kept(b)
+            && a.iter()
+                .filter(|(field, _)| !transient.contains(*field))
+                .all(|(field, value)| {
+                    b.get(field)
+                        .is_some_and(|other| match self.properties().get(field) {
+                            Some(property) => {
+                                let stores_all_of = |value: &Value| {
+                                    property.property_type.declares_every_member(value)
+                                        && value.first_repeated_text_key().is_none()
+                                };
+                                stores_all_of(value)
+                                    && stores_all_of(other)
+                                    && property.stores_the_same(value, other)
+                            }
+                            None => value.equal_underlying_data(other),
+                        })
+                })
+    }
+
     /// `fill_generated_properties` (`replace_present` false) and
     /// `regenerate_generated_properties` (`replace_present` true).
     fn generate_properties(
@@ -1129,9 +1174,10 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
             .max_size
         {
             0 => self.max_size_v0(platform_version),
+            1 => self.max_size_v1(platform_version),
             version => Err(ProtocolError::UnknownVersionMismatch {
                 method: "max_size".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             }),
         }
@@ -1545,7 +1591,12 @@ pub trait DocumentTypeV0Methods: DocumentTypeV0Getters + DocumentTypeV0MethodsVe
 mod tests {
     use super::*;
     use crate::data_contract::config::DataContractConfig;
-    use crate::data_contract::document_type::{DocumentType, CONTRACT_VERSION_STAMP_MAX_SIZE};
+    use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
+    use crate::data_contract::document_type::{
+        DocumentType, CONTRACT_VERSION_STAMP_MAX_SIZE, EDITOR_ID_SIZE, MAX_BASE58_INDEX_KEY_LENGTH,
+        MAX_INDEX_SIZE,
+    };
+    use crate::data_contract::errors::DataContractError;
     use platform_value::{platform_value, Identifier};
 
     /// Build a document type from a schema using latest platform version.
@@ -1574,6 +1625,112 @@ mod tests {
             platform_version,
         )
         .expect("should build doc type")
+    }
+
+    // --------------------------------------------------------------
+    // DocumentTypeBasicMethods::stores_the_same_properties
+    // --------------------------------------------------------------
+
+    /// Properties are compared as their type stores them: an integer for a `number`, a byte
+    /// array in either form and a nested `number` sent as an integer store the same, a
+    /// negative zero does not store as zero, transient properties are left out, and a property
+    /// the type does not declare is compared by value.
+    #[test]
+    fn should_compare_properties_by_what_their_type_stores() {
+        let reading = build_doc_type(
+            "reading",
+            platform_value!({
+                "type": "object",
+                "properties": {
+                    "amount": {"type": "number", "position": 0},
+                    "digest": {"type": "array", "byteArray": true, "maxItems": 32, "position": 1},
+                    "meta": {
+                        "type": "object",
+                        "position": 2,
+                        "properties": {"level": {"type": "number", "position": 0}},
+                        "required": ["level"],
+                        "additionalProperties": false,
+                    },
+                    "draft": {"type": "string", "maxLength": 20, "position": 3},
+                },
+                "transient": ["draft"],
+                "additionalProperties": false,
+            }),
+        );
+        let level = |value: Value| Value::Map(vec![(Value::Text("level".to_string()), value)]);
+        let properties = |entries: Vec<(&str, Value)>| -> BTreeMap<String, Value> {
+            entries
+                .into_iter()
+                .map(|(field, value)| (field.to_string(), value))
+                .collect()
+        };
+        let stored = properties(vec![
+            ("amount", Value::Float(5.0)),
+            ("digest", Value::Bytes(vec![1, 2, 3])),
+            ("meta", level(Value::Float(2.0))),
+            ("$price", Value::U64(10)),
+        ]);
+        let written = properties(vec![
+            ("amount", Value::U64(5)),
+            (
+                "digest",
+                Value::Array(vec![Value::U8(1), Value::U8(2), Value::U8(3)]),
+            ),
+            ("meta", level(Value::U64(2))),
+            ("$price", Value::U32(10)),
+            ("draft", Value::Text("never stored".to_string())),
+        ]);
+        assert!(reading.stores_the_same_properties(&stored, &written));
+        assert!(reading.stores_the_same_properties(&written, &stored));
+
+        let zero = |amount: f64| {
+            let mut zero = stored.clone();
+            zero.insert("amount".to_string(), Value::Float(amount));
+            zero
+        };
+        assert!(reading.stores_the_same_properties(&zero(-0.0), &zero(-0.0)));
+        assert!(
+            !reading.stores_the_same_properties(&zero(0.0), &zero(-0.0)),
+            "a negative zero is stored apart from zero"
+        );
+
+        // A member the type does not declare, which the serializer would leave out, as a copy
+        // of the contract from before an update that added it reads
+        let with_undeclared_member = Value::Map(vec![
+            (Value::Text("level".to_string()), Value::Float(2.0)),
+            (
+                Value::Text("unit".to_string()),
+                Value::Text("kg".to_string()),
+            ),
+        ]);
+        // A member named twice, of which the serializer would keep one
+        let with_repeated_member = Value::Map(vec![
+            (Value::Text("level".to_string()), Value::Float(1.0)),
+            (Value::Text("level".to_string()), Value::Float(2.0)),
+        ]);
+        for (field, value) in [
+            ("amount", Some(Value::U64(6))),
+            ("digest", None),
+            ("meta", Some(level(Value::Float(2.5)))),
+            ("meta", Some(with_undeclared_member)),
+            ("meta", Some(with_repeated_member)),
+            ("$price", Some(Value::U64(11))),
+            ("note", Some(Value::Text("undeclared".to_string()))),
+        ] {
+            let mut changed = written.clone();
+            match value {
+                Some(value) => changed.insert(field.to_string(), value),
+                None => changed.remove(field),
+            };
+            assert!(
+                !reading.stores_the_same_properties(&stored, &changed),
+                "{field} changed"
+            );
+            assert!(
+                !reading.stores_the_same_properties(&changed, &stored),
+                "{field} changed, the other way round"
+            );
+        }
     }
 
     // --------------------------------------------------------------
@@ -1697,6 +1854,135 @@ mod tests {
                 .expect("estimated")
                 + CONTRACT_VERSION_STAMP_MAX_SIZE
         );
+    }
+
+    // --------------------------------------------------------------
+    // DocumentTypeV0Methods::max_size
+    // --------------------------------------------------------------
+
+    /// A string of 20000 characters without `maxBytes` counts as `u16::MAX`
+    /// bytes toward the largest size, as a string without `maxLength` does,
+    /// from protocol version 15. Generation 0, which protocol version 14
+    /// selects, fails on the overflow.
+    #[test]
+    fn should_hold_a_string_past_16383_characters_at_u16_max_in_the_largest_size() {
+        let platform_version = PlatformVersion::latest();
+        let long = build_doc_type("note", note_schema(long_text()));
+        let unbounded = build_doc_type(
+            "note",
+            note_schema(platform_value!({"type": "string", "position": 0})),
+        );
+        assert_eq!(
+            long.as_ref()
+                .max_size(platform_version)
+                .expect("the long string is sized"),
+            u16::MAX
+        );
+        assert_eq!(
+            unbounded
+                .as_ref()
+                .max_size(platform_version)
+                .expect("the unbounded string is sized"),
+            u16::MAX
+        );
+
+        let platform_version_14 = PlatformVersion::get(14).expect("expected version 14");
+        let long_14 = build_doc_type_at("note", note_schema(long_text()), platform_version_14);
+        assert!(matches!(
+            long_14.as_ref().max_size(platform_version_14),
+            Err(ProtocolError::Overflow(_))
+        ));
+    }
+
+    /// Below the cap both generations size every property alike, an object's
+    /// members and a typed array's elements included.
+    #[test]
+    fn should_size_bounded_properties_as_protocol_version_14_does() {
+        let platform_version_14 = PlatformVersion::get(14).expect("expected version 14");
+        let schema = platform_value!({
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "minLength": 3, "maxLength": 100, "position": 0},
+                "count": {"type": "integer", "minimum": 0, "maximum": 1000, "position": 1},
+                "data": {"type": "array", "byteArray": true, "maxItems": 64, "position": 2},
+                "meta": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "maxLength": 10, "position": 0},
+                        "rank": {"type": "integer", "minimum": 0, "maximum": 9, "position": 1},
+                    },
+                    "additionalProperties": false,
+                    "position": 3,
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string", "maxLength": 10},
+                    "maxItems": 4,
+                    "position": 4,
+                },
+            },
+            "additionalProperties": false,
+        });
+        let at_latest = build_doc_type("doc", schema.clone());
+        let at_14 = build_doc_type_at("doc", schema, platform_version_14);
+        let size = at_latest
+            .as_ref()
+            .max_size(PlatformVersion::latest())
+            .expect("sized");
+        assert_eq!(
+            size,
+            at_14.as_ref().max_size(platform_version_14).expect("sized")
+        );
+        // The title alone is 400 bytes, and nothing comes near the cap
+        assert!(size > 400 && size < 1024, "{size}");
+    }
+
+    /// A type with permissions records `$editorId` on a revision another identity wrote, so
+    /// both sizes count its bytes there, and on no other type. Protocol version 15 selects the
+    /// same generations and its parser reads no permissions, so every type is sized there as it
+    /// was before the bytes were counted.
+    #[test]
+    fn should_count_the_editor_id_only_on_a_type_with_permissions() {
+        let schema = |permissions: bool| {
+            let mut schema =
+                note_schema(platform_value!({"type": "string", "maxLength": 100, "position": 0}));
+            if permissions {
+                schema
+                    .insert(
+                        "permissions".to_string(),
+                        platform_value!({
+                            "anyoneEdits": {
+                                "roles": "$authenticated",
+                                "actions": ["replace"],
+                                "fields": ["*"],
+                            }
+                        }),
+                    )
+                    .expect("the schema is a map");
+            }
+            schema
+        };
+        let sizes = |permissions: bool, platform_version: &PlatformVersion| {
+            let note = build_doc_type_at("note", schema(permissions), platform_version);
+            (
+                note.permissions().is_some(),
+                note.max_size(platform_version).expect("sized"),
+                note.estimated_size(platform_version).expect("estimated"),
+            )
+        };
+        // 100 characters of up to 4 bytes; half of them, and the contract-version stamp
+        let (max, estimated) = (400, 200 + CONTRACT_VERSION_STAMP_MAX_SIZE);
+
+        let latest = PlatformVersion::latest();
+        assert_eq!(sizes(false, latest), (false, max, estimated));
+        assert_eq!(
+            sizes(true, latest),
+            (true, max + EDITOR_ID_SIZE, estimated + EDITOR_ID_SIZE)
+        );
+        let version_15 = PlatformVersion::get(15).expect("expected version 15");
+        for permissions in [false, true] {
+            assert_eq!(sizes(permissions, version_15), (false, max, estimated));
+        }
     }
 
     // --------------------------------------------------------------
@@ -2218,6 +2504,251 @@ mod tests {
             .as_ref()
             .deserialize_value_for_key("grade", &[1, 2], platform_version)
             .is_err());
+    }
+
+    // --------------------------------------------------------------
+    // serialize_value_for_key: identifiers written as base 58 text
+    // --------------------------------------------------------------
+
+    /// A `target` type with an identifier `target` and a list of identifiers `targets`, each
+    /// indexed.
+    fn target_schema() -> Value {
+        platform_value!({
+            "type": "object",
+            "indices": [
+                {"name": "byTarget", "properties": [{"target": "asc"}]},
+                {"name": "byTargets", "properties": [{"targets": "asc"}]},
+            ],
+            "properties": {
+                "target": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                    "position": 0,
+                },
+                "targets": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "byteArray": true,
+                        "minItems": 32,
+                        "maxItems": 32,
+                        "contentMediaType": "application/x.dash.dpp.identifier",
+                    },
+                    "maxItems": 4,
+                    "position": 1,
+                },
+            },
+            "additionalProperties": false,
+        })
+    }
+
+    /// The key an identifier index property gives `value` by decoding it in full, refused past
+    /// the longest index key, as every protocol version keyed it before identifier texts were
+    /// bounded.
+    fn decoded_index_key(value: &Value) -> Result<Vec<u8>, ProtocolError> {
+        let key = DocumentPropertyType::Identifier.encode_value_for_tree_keys(value)?;
+        if key.len() > MAX_INDEX_SIZE {
+            return Err(ProtocolError::DataContractError(
+                DataContractError::FieldRequirementUnmet(
+                    "value must be less than 256 bytes long".to_string(),
+                ),
+            ));
+        }
+        Ok(key)
+    }
+
+    /// The key `$ownerId` gives `value` by decoding it in full, refused unless it is 32 bytes,
+    /// as every protocol version keyed it before identifier texts were bounded.
+    fn decoded_system_identifier_key(value: &Value) -> Result<Vec<u8>, ProtocolError> {
+        let key = value
+            .to_identifier_bytes()
+            .map_err(ProtocolError::ValueError)?;
+        if key.len() != 32 {
+            return Err(ProtocolError::DataContractError(
+                DataContractError::FieldRequirementUnmet(
+                    "expected system value to be 32 bytes long".to_string(),
+                ),
+            ));
+        }
+        Ok(key)
+    }
+
+    /// Long identifier texts in two shapes, each as a text of 2,000 characters, short enough to
+    /// decode in full, and as one of a million, which a full decode would take minutes on: in
+    /// base 58, which decodes to far more than 255 bytes, and ending in `0`, which base 58 does
+    /// not write. Each pair is refused alike, as every text of its shape past the bounds is, so
+    /// a keying that decoded the long one would not finish a test run.
+    fn long_identifier_texts() -> [(Value, Value); 2] {
+        [
+            (
+                Value::Text("2".repeat(2_000)),
+                Value::Text("2".repeat(1_000_000)),
+            ),
+            (
+                Value::Text(format!("{}0", "2".repeat(1_999))),
+                Value::Text(format!("{}0", "2".repeat(999_999))),
+            ),
+        ]
+    }
+
+    /// A text too long to be any index key is refused with the error decoding it gives, by
+    /// every protocol version, without decoding it: base 58 decoding takes time quadratic in a
+    /// text's length.
+    #[test]
+    fn should_refuse_an_identifier_text_too_long_for_an_index_key_as_decoding_it_does() {
+        let document_type = build_doc_type("target", target_schema());
+        let document_type = document_type.as_ref();
+        for (decodable, value) in long_identifier_texts() {
+            let decoded = format!("{:?}", decoded_index_key(&decodable));
+            assert!(decoded.starts_with("Err("), "{decoded}");
+            assert_eq!(
+                format!(
+                    "{:?}",
+                    document_type.serialize_value_for_vote_poll_key("target", &decodable)
+                ),
+                decoded
+            );
+            assert_eq!(
+                format!(
+                    "{:?}",
+                    document_type.serialize_value_for_vote_poll_key("target", &value)
+                ),
+                decoded
+            );
+            for protocol_version in [13, 14, PlatformVersion::latest().protocol_version] {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("the protocol version");
+                // Generation 1 (protocol version 14) keys a list by each element
+                let names: &[&str] = if protocol_version >= 14 {
+                    &["target", "targets"]
+                } else {
+                    &["target"]
+                };
+                for name in names {
+                    for value in [&decodable, &value] {
+                        assert_eq!(
+                            format!(
+                                "{:?}",
+                                document_type.serialize_value_for_key(
+                                    name,
+                                    value,
+                                    platform_version
+                                )
+                            ),
+                            decoded,
+                            "{name} at {protocol_version}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A system identifier (`$ownerId`) keys only 32 bytes, and a text longer than any
+    /// identifier's base 58 form is refused with the error decoding it gives, without decoding
+    /// it.
+    #[test]
+    fn should_refuse_a_system_identifier_text_too_long_to_be_an_identifier_as_decoding_it_does() {
+        let document_type = build_doc_type("target", target_schema());
+        let document_type = document_type.as_ref();
+        for (decodable, value) in long_identifier_texts() {
+            let decoded = format!("{:?}", decoded_system_identifier_key(&decodable));
+            assert!(decoded.starts_with("Err("), "{decoded}");
+            for protocol_version in [13, 14, PlatformVersion::latest().protocol_version] {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("the protocol version");
+                for value in [&decodable, &value] {
+                    assert_eq!(
+                        format!(
+                            "{:?}",
+                            document_type.serialize_value_for_key(
+                                "$ownerId",
+                                value,
+                                platform_version
+                            )
+                        ),
+                        decoded,
+                        "at {protocol_version}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// For each count of leading `1`s, the text decoding to the fewest bytes is `1` that many
+    /// times, `2`, then `1`s (see `MAX_BASE58_INDEX_KEY_LENGTH`): one character past the bound,
+    /// every one of them decodes to more than an index key holds.
+    #[test]
+    fn should_decode_no_text_longer_than_the_bound_to_an_index_key() {
+        let length = MAX_BASE58_INDEX_KEY_LENGTH + 1;
+        for leading_ones in 0..=length {
+            let text = if leading_ones == length {
+                "1".repeat(length)
+            } else {
+                format!(
+                    "{}2{}",
+                    "1".repeat(leading_ones),
+                    "1".repeat(length - leading_ones - 1)
+                )
+            };
+            let decoded = bs58::decode(&text).into_vec().expect("a base 58 text");
+            assert!(
+                decoded.len() > MAX_INDEX_SIZE,
+                "{} leading ones",
+                leading_ones
+            );
+        }
+        let at_the_bound = format!("2{}", "1".repeat(MAX_BASE58_INDEX_KEY_LENGTH - 1));
+        assert_eq!(
+            bs58::decode(at_the_bound).into_vec().map(|key| key.len()),
+            Ok(MAX_INDEX_SIZE)
+        );
+    }
+
+    /// Texts at the bounds key as decoding them in full keys them: the longest a 32-byte
+    /// identifier is written in, one character more, an index key of 255 bytes from a text of
+    /// 349 characters, and one character more.
+    #[test]
+    fn should_key_identifier_texts_at_the_bounds_as_decoding_them_does() {
+        let document_type = build_doc_type("target", target_schema());
+        let document_type = document_type.as_ref();
+        let platform_version = PlatformVersion::latest();
+        let largest_identifier = Value::Text(bs58::encode([0xFF; 32]).into_string());
+        let past_largest_identifier = Value::Text(format!("2{}", "1".repeat(44)));
+        let largest_index_key = Value::Text(format!("2{}", "1".repeat(348)));
+        let past_largest_index_key = Value::Text(format!("2{}", "1".repeat(349)));
+        assert_eq!(
+            decoded_index_key(&largest_index_key)
+                .map(|key| key.len())
+                .ok(),
+            Some(255)
+        );
+        for value in [
+            &largest_identifier,
+            &past_largest_identifier,
+            &largest_index_key,
+            &past_largest_index_key,
+        ] {
+            assert_eq!(
+                format!(
+                    "{:?}",
+                    document_type.serialize_value_for_key("target", value, platform_version)
+                ),
+                format!("{:?}", decoded_index_key(value)),
+                "{value:?}"
+            );
+            assert_eq!(
+                format!(
+                    "{:?}",
+                    document_type.serialize_value_for_key("$ownerId", value, platform_version)
+                ),
+                format!("{:?}", decoded_system_identifier_key(value)),
+                "{value:?}"
+            );
+        }
     }
 
     // --------------------------------------------------------------

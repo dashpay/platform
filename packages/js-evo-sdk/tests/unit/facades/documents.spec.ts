@@ -398,6 +398,23 @@ describe('DocumentsFacade', () => {
 
       expect(documentTransferStub).to.be.calledOnceWithExactly(options);
     });
+
+    it('should pass a recipient equal to the owner through unchanged', async () => {
+      const ownerId = '6o4vL6YpPjamqnnPNpwNSspYJdhPpzYbXvAJ4PYH7Ack';
+      const ownedDocument = Object.create(wasmSDKPackage.Document.prototype);
+      Object.defineProperty(ownedDocument, 'ownerId', { value: ownerId });
+      const options = {
+        document: ownedDocument,
+        recipientId: ownerId,
+        identityKey,
+        signer,
+      };
+
+      await client.documents.transfer(options);
+
+      expect(documentTransferStub).to.be.calledOnceWithExactly(options);
+      expect(documentTransferStub.firstCall.args[0].recipientId).to.equal(ownedDocument.ownerId);
+    });
   });
 
   describe('purchase()', () => {
@@ -431,6 +448,136 @@ describe('DocumentsFacade', () => {
       await client.documents.setPrice(options);
 
       expect(documentSetPriceStub).to.be.calledOnceWithExactly(options);
+    });
+  });
+
+  describe('document revision on writes', () => {
+    const contractId = 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec';
+    const ownerId = '5mjGWa9mruHnLBht3ntBi8CZ6sNk3hZZsQMgTvgQobjS';
+    const documentId = '4mZmxva49PBb7BE7srw9o3gixvDfj1dAx1K6z4A7P9Ah';
+    const recipientId = '6o4vL6YpPjamqnnPNpwNSspYJdhPpzYbXvAJ4PYH7Ack';
+
+    // A document as Platform stores it: revision 1
+    async function fetchStoredDocument(): Promise<wasmSDKPackage.Document> {
+      getDocumentStub.resolves(new wasmSDKPackage.Document({
+        properties: { name: 'Card' },
+        documentTypeName: 'card',
+        dataContractId: contractId,
+        ownerId,
+        id: documentId,
+        revision: BigInt(1),
+      }));
+      const fetched = await client.documents.get(contractId, 'card', documentId);
+      expect(fetched).to.exist();
+      expect(fetched.revision).to.equal(BigInt(1));
+      return fetched;
+    }
+
+    const writes: Array<{
+      name: string;
+      stub: () => SinonStub;
+      call: (doc: wasmSDKPackage.Document) => Promise<void>;
+    }> = [
+      {
+        name: 'replace()',
+        stub: () => documentReplaceStub,
+        call: (doc) => client.documents.replace({ document: doc, identityKey, signer }),
+      },
+      {
+        name: 'transfer()',
+        stub: () => documentTransferStub,
+        call: (doc) => client.documents.transfer({
+          document: doc, recipientId, identityKey, signer,
+        }),
+      },
+      {
+        name: 'purchase()',
+        stub: () => documentPurchaseStub,
+        call: (doc) => client.documents.purchase({
+          document: doc, buyerId: recipientId, price: BigInt(1000), identityKey, signer,
+        }),
+      },
+      {
+        name: 'setPrice()',
+        stub: () => documentSetPriceStub,
+        call: (doc) => client.documents.setPrice({
+          document: doc, price: BigInt(1000), identityKey, signer,
+        }),
+      },
+    ];
+
+    writes.forEach(({ name, stub, call }) => {
+      it(`${name} should send the revision the caller set, without increasing it`, async () => {
+        const doc = await fetchStoredDocument();
+        doc.revision = (doc.revision ?? BigInt(0)) + BigInt(1);
+
+        await call(doc);
+
+        const [options] = stub().firstCall.args;
+        expect(options.document).to.equal(doc);
+        expect(options.document.revision).to.equal(BigInt(2));
+      });
+    });
+
+    it('delete() should send the document as fetched', async () => {
+      const doc = await fetchStoredDocument();
+
+      await client.documents.delete({ document: doc, identityKey, signer });
+
+      const [options] = documentDeleteStub.firstCall.args;
+      expect(options.document).to.equal(doc);
+      expect(options.document.revision).to.equal(BigInt(1));
+    });
+  });
+
+  describe('signing as an identity the permissions grant the action', () => {
+    // The editor signs a write of a document another identity owns, with its own key and
+    // nonce: the option must reach the SDK unchanged, or the batch is signed as the owner
+    const signerIdentityId = '6o4vL6YpPjamqnnPNpwNSspYJdhPpzYbXvAJ4PYH7Ack';
+    const recipientId = '5mjGWa9mruHnLBht3ntBi8CZ6sNk3hZZsQMgTvgQobjS';
+
+    const writes: Array<{
+      name: string;
+      stub: () => SinonStub;
+      call: () => Promise<void>;
+    }> = [
+      {
+        name: 'replace()',
+        stub: () => documentReplaceStub,
+        call: () => client.documents.replace({
+          document, identityKey, signer, signerIdentityId,
+        }),
+      },
+      {
+        name: 'delete()',
+        stub: () => documentDeleteStub,
+        call: () => client.documents.delete({
+          document, identityKey, signer, signerIdentityId,
+        }),
+      },
+      {
+        name: 'transfer()',
+        stub: () => documentTransferStub,
+        call: () => client.documents.transfer({
+          document, recipientId, identityKey, signer, signerIdentityId,
+        }),
+      },
+      {
+        name: 'setPrice()',
+        stub: () => documentSetPriceStub,
+        call: () => client.documents.setPrice({
+          document, price: BigInt(1000), identityKey, signer, signerIdentityId,
+        }),
+      },
+    ];
+
+    writes.forEach(({ name, stub, call }) => {
+      it(`${name} should pass the signer identity on`, async () => {
+        await call();
+
+        const [options] = stub().firstCall.args;
+        expect(options.signerIdentityId).to.equal(signerIdentityId);
+      });
     });
   });
 

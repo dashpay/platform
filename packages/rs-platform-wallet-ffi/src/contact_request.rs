@@ -214,6 +214,27 @@ pub unsafe extern "C" fn contact_request_get_created_at(
     PlatformWalletFFIResult::ok()
 }
 
+/// Whether the request came through a key exchange (`privateContactRequestV2`,
+/// protocol version 16; `ContactRequest::came_through_key_exchange`). It gives
+/// no Core address, so the wallet refuses a Core payment to its sender. A host
+/// offers a shielded payment instead only where
+/// `managed_identity_get_private_contact` says `has_shielded_address`: a
+/// request may carry none. False on an error.
+#[no_mangle]
+pub unsafe extern "C" fn contact_request_came_through_key_exchange(
+    request_handle: Handle,
+    out_through_key_exchange: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_through_key_exchange);
+    *out_through_key_exchange = false;
+
+    let option = CONTACT_REQUEST_STORAGE.with_item(request_handle, |request| {
+        request.came_through_key_exchange()
+    });
+    *out_through_key_exchange = unwrap_option_or_return!(option);
+    PlatformWalletFFIResult::ok()
+}
+
 /// Destroy contact request handle
 #[no_mangle]
 pub extern "C" fn contact_request_destroy(request_handle: Handle) -> PlatformWalletFFIResult {
@@ -436,8 +457,8 @@ mod tests {
             ))
             .expect("a wallet");
         let identity_id = Identifier::from([0xB2; 32]);
-        let key = dpp::secp256k1::PublicKey::from_secret_key(
-            &dpp::secp256k1::SecretKey::from_secret_bytes([4; 32]).expect("a secret key"),
+        let key = secp256k1::PublicKey::from_secret_key(
+            &secp256k1::SecretKey::from_secret_bytes([4; 32]).expect("a secret key"),
         );
         let identity = Identity::V0(IdentityV0 {
             id: identity_id,

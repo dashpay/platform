@@ -33,6 +33,7 @@ use dpp::dashcore_rpc::json::MasternodeListItem;
 use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::util::hash::hash_double;
+use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchStatus};
 use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
 
@@ -92,6 +93,14 @@ pub struct PlatformState {
     /// Which validator set entries the next store writes or deletes. Not part
     /// of the saved record.
     pub validator_set_changes: EntryChanges<QuorumHash>,
+
+    /// Where each emergency switch stands (protocol version 16), as the block's
+    /// evaluation left it, so the checks that refuse a gated state transition
+    /// read no storage. A switch nobody has voted on is not in the map: its
+    /// status is the default one. Not part of the saved record: the statuses
+    /// are in Drive, written in the block that changes them, and are read from
+    /// there when the state is loaded (`fetch_platform_state`).
+    pub emergency_switch_statuses: BTreeMap<EmergencySwitch, EmergencySwitchStatus>,
 }
 
 fn hex_encoded_validator_sets(validator_sets: &IndexMap<QuorumHash, ValidatorSet>) -> String {
@@ -215,6 +224,7 @@ impl PlatformState {
             heavy_fields_dirty: true,
             masternode_changes: EntryChanges::all(),
             validator_set_changes: EntryChanges::all(),
+            emergency_switch_statuses: Default::default(),
         };
 
         Ok(state)
@@ -327,7 +337,7 @@ impl TryFromPlatformVersioned<PlatformStateForSaving> for PlatformState {
             PlatformStateForSaving::V0(retired) => match retired {},
             PlatformStateForSaving::V1(v1) => {
                 match platform_version.drive_abci.structs.platform_state_structure {
-                    0 => Ok(PlatformState::from(v1)),
+                    0 => PlatformState::try_from(v1),
                     version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                         method:
                             "PlatformState::try_from_platform_versioned(PlatformStateForSavingV1)"
@@ -360,6 +370,7 @@ mod tests {
         use crate::test::fixture::platform_state::{
             PLATFORM_STATE_V3_TESTNET, PLATFORM_STATE_V8_DEVNET, PLATFORM_STATE_V8_DEVNET_SUPPORTED,
         };
+        use platform_version::error::PlatformVersionError;
         use platform_version::version::v3::PLATFORM_V3;
         use platform_version::version::v9::PLATFORM_V9;
         use std::ops::Deref;
@@ -401,6 +412,38 @@ mod tests {
                 )),
                 "079e5cb38c07a9e1818a4a71a40fe8936e7c93bf2fec39c7d346afa215b76679"
             );
+        }
+
+        #[test]
+        fn should_reject_a_saved_state_with_an_unknown_fee_version() {
+            fn is_unknown_version(error: &Error) -> bool {
+                matches!(
+                    error,
+                    Error::Protocol(ProtocolError::PlatformVersionError(
+                        PlatformVersionError::UnknownVersionError(_)
+                    ))
+                )
+            }
+
+            let bytes = hex::decode(PLATFORM_STATE_V8_DEVNET_SUPPORTED.deref()).unwrap();
+            let state = PlatformState::versioned_deserialize_trusted(&bytes, &PLATFORM_V9).unwrap();
+
+            let mut v1 = PlatformStateForSavingV1::try_from(&state).unwrap();
+            v1.previous_fee_versions.insert(7, 1);
+            assert!(PlatformState::try_from(v1.clone()).is_ok());
+            v1.previous_fee_versions.insert(7, u32::MAX);
+            let error = PlatformState::try_from(v1).expect_err("expected an error");
+            assert!(is_unknown_version(&error), "{error:?}");
+
+            let mut v2 = PlatformStateForSavingV2::from(&state);
+            v2.validator_set_quorum_hashes.clear();
+            v2.previous_fee_versions.insert(7, 1);
+            assert!(v2.clone().into_platform_state(vec![], vec![]).is_ok());
+            v2.previous_fee_versions.insert(7, u32::MAX);
+            let error = v2
+                .into_platform_state(vec![], vec![])
+                .expect_err("expected an error");
+            assert!(is_unknown_version(&error), "{error:?}");
         }
 
         #[test]

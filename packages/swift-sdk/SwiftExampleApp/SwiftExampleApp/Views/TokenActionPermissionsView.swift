@@ -11,10 +11,8 @@ import SwiftDashSDK
 //                          understands *why* they can't do this.
 // - `.hidden`             : the row is omitted from the list entirely.
 //                          Used when the action genuinely doesn't exist
-//                          for this token configuration (e.g. claim row
-//                          on a token that doesn't allow choosing
-//                          destination and the identity isn't the
-//                          designated recipient).
+//                          for this token configuration (e.g. direct
+//                          purchase on a token with no pricing rules).
 enum TokenActionPermission: Equatable {
     case allowed
     case denied(reason: String)
@@ -44,6 +42,7 @@ enum TokenActionPermission: Equatable {
 /// the rest fall in declaration order).
 enum TokenActionKind: String, CaseIterable, Identifiable {
     case transfer
+    case shield
     case mint
     case burn
     case freeze
@@ -56,6 +55,11 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
     case setDirectPurchasePrice
     case setConventions
     case updateMaxSupply
+    case updateTradeMode
+    case updateNewTokensDestination
+    case updateMintingDestinationChoice
+    case updateMainControlGroup
+    case updatePermissions
     case changeDistribution
 
     var id: String { rawValue }
@@ -63,6 +67,7 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .transfer: return "Transfer"
+        case .shield: return "Shield"
         case .mint: return "Mint"
         case .burn: return "Burn"
         case .freeze: return "Freeze"
@@ -75,6 +80,11 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
         case .setDirectPurchasePrice: return "Set Direct Purchase Price"
         case .setConventions: return "Set / Change Conventions"
         case .updateMaxSupply: return "Update Max Supply"
+        case .updateTradeMode: return "Update Trade Mode"
+        case .updateNewTokensDestination: return "Update Mint Destination"
+        case .updateMintingDestinationChoice: return "Update Mint Recipient Choice"
+        case .updateMainControlGroup: return "Update Main Control Group"
+        case .updatePermissions: return "Change Permissions"
         case .changeDistribution: return "Change Distribution Rules"
         }
     }
@@ -82,6 +92,7 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .transfer: return "Move tokens to another identity"
+        case .shield: return "Move tokens into the token's shielded pool"
         case .mint: return "Issue new tokens"
         case .burn: return "Destroy tokens you hold"
         case .freeze: return "Freeze a holder's balance"
@@ -94,6 +105,11 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
         case .setDirectPurchasePrice: return "Configure or disable the price for direct purchase"
         case .setConventions: return "Update token name / localizations"
         case .updateMaxSupply: return "Change the maximum supply"
+        case .updateTradeMode: return "Allow or stop marketplace trading"
+        case .updateNewTokensDestination: return "Change where newly minted tokens go"
+        case .updateMintingDestinationChoice: return "Let a mint name its recipient, or not"
+        case .updateMainControlGroup: return "Change the group that main-group rules refer to"
+        case .updatePermissions: return "Change who may do something, or who may change that rule"
         case .changeDistribution: return "Change perpetual / pre-programmed distribution"
         }
     }
@@ -101,6 +117,7 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .transfer: return "arrow.right.arrow.left"
+        case .shield: return "lock.shield"
         case .mint: return "plus.circle"
         case .burn: return "flame"
         case .freeze: return "snowflake"
@@ -113,6 +130,11 @@ enum TokenActionKind: String, CaseIterable, Identifiable {
         case .setDirectPurchasePrice: return "dollarsign.circle"
         case .setConventions: return "textformat"
         case .updateMaxSupply: return "chart.line.uptrend.xyaxis"
+        case .updateTradeMode: return "storefront"
+        case .updateNewTokensDestination: return "tray.and.arrow.down"
+        case .updateMintingDestinationChoice: return "arrow.triangle.branch"
+        case .updateMainControlGroup: return "person.3"
+        case .updatePermissions: return "person.badge.key"
         case .changeDistribution: return "slider.horizontal.3"
         }
     }
@@ -295,28 +317,38 @@ struct ResolvedTokenAction: Identifiable {
 /// pair. The result is already in display order; the caller just
 /// filters out `.hidden` rows and renders.
 enum TokenActionResolver {
+    /// Transfer always shows. It is denied for a token its contract
+    /// declares non-transferable and for a paused one.
+    ///
+    /// The non-transferable reason comes first because it is permanent: the
+    /// flag is fixed when the contract is created, so resuming the token
+    /// would not make a transfer possible. Platform always refuses such a
+    /// transfer (consensus 40726), which is why the row is disabled rather
+    /// than left to fail. When the stored contract cannot say (nil), the
+    /// row stays enabled and Platform decides.
+    static func resolveTransfer(token: PersistentToken) -> TokenActionPermission {
+        if token.isTransferable == false {
+            return .denied(reason: "Token is not transferable")
+        }
+        if token.isPaused {
+            return .denied(reason: "Token is paused")
+        }
+        return .allowed
+    }
+
     static func resolve(
         token: PersistentToken,
         identity: PersistentIdentity
     ) -> [ResolvedTokenAction] {
         let contract = token.dataContract
 
-        // Transfer always shows; gated on paused state and the
-        // (currently unmodelled) "transfer-restricted-to-X" rule.
-        // PersistentToken doesn't carry a transferRules field today,
-        // so the only signal we can act on is `isPaused`. Surface a
-        // TODO subtitle when we get into the unmodelled territory.
-        let transfer: TokenActionPermission = {
-            if token.isPaused {
-                return .denied(reason: "Token is paused")
-            }
-            // TODO: token transfer-restriction rules (per-identity / per-group)
-            // aren't on PersistentToken yet. When they land, evaluate them here.
-            return .allowed
-        }()
-
         var rows: [ResolvedTokenAction] = []
+        let transfer = resolveTransfer(token: token)
         rows.append(ResolvedTokenAction(kind: .transfer, permission: transfer))
+        // Shield moves the balance out of the identity like a transfer,
+        // so the row is gated the same way. Whether the token has a
+        // shielded pool is Rust's answer, asked by the form itself.
+        rows.append(ResolvedTokenAction(kind: .shield, permission: transfer))
 
         // Mint
         if token.canManuallyMint {
@@ -458,13 +490,9 @@ enum TokenActionResolver {
         }
 
         // Claim: perpetual / pre-programmed / once-per-identity
-        // distribution.
-        // Visibility rule from the prompt:
-        //   * If `mintingAllowChoosingDestination == false` AND identity is
-        //     not the designated `newTokensDestinationIdentity` -> hide.
-        //   * Otherwise show, enabled when this identity is the
-        //     designated recipient (we don't have per-slot
-        //     "next-in-line" data yet, so leave that as TODO).
+        // distribution. Always shown; enabled when this identity is a
+        // recipient of at least one of the kinds the token declares (see
+        // `resolveClaim`).
         let claim: TokenActionPermission = resolveClaim(token: token, identity: identity)
         rows.append(ResolvedTokenAction(kind: .claim, permission: claim))
 
@@ -503,16 +531,12 @@ enum TokenActionResolver {
             ))
         }
 
-        // Conventions
+        // Conventions. Not gated on the cached rule: the wallet builds the
+        // update from the live contract and Platform decides whether this
+        // identity may make the change.
         rows.append(ResolvedTokenAction(
             kind: .setConventions,
-            permission: TokenActionEvaluator.evaluate(
-                rule: token.conventionsChangeRules,
-                feature: "Conventions change",
-                identity: identity,
-                contract: contract,
-                token: token
-            )
+            permission: .allowed
         ))
 
         // Max supply
@@ -526,6 +550,27 @@ enum TokenActionResolver {
                 token: token
             )
         ))
+
+        // Marketplace trade mode. Not gated on the cached rule: the wallet
+        // builds the update from the live contract and Platform decides
+        // whether this identity may make the change, so a rule that changed
+        // since the contract was stored cannot lock the form.
+        rows.append(ResolvedTokenAction(
+            kind: .updateTradeMode,
+            permission: .allowed
+        ))
+
+        // The mint destination, the mint recipient choice, the main control
+        // group and the rules themselves. Not gated on the cached rules, for
+        // the same reason as the trade mode.
+        for kind in [
+            TokenActionKind.updateNewTokensDestination,
+            .updateMintingDestinationChoice,
+            .updateMainControlGroup,
+            .updatePermissions,
+        ] {
+            rows.append(ResolvedTokenAction(kind: kind, permission: .allowed))
+        }
 
         // Change distribution rules — `TokenDistributionChangeRules`
         // bundles four sub-rules. We pick perpetualDistributionRules
@@ -566,14 +611,68 @@ enum TokenActionResolver {
         return permission
     }
 
-    /// Whether `identity` is the recipient the contract pinned for newly
-    /// minted tokens, which is what makes a perpetual payout land on it.
-    static func isPinnedDistributionRecipient(
+    /// Whether `identity` may claim the token's perpetual distribution, or
+    /// nil when the token has none.
+    ///
+    /// Decided by the distribution's own `distributionRecipient`, the same
+    /// field Drive's wrong-claimant check compares: a contract-owner
+    /// recipient pays the contract's owner, an identity recipient pays that
+    /// identity. The minting settings (`newTokensDestinationIdentity`,
+    /// `mintingAllowChoosingDestination`) say where minted tokens go and
+    /// play no part in who may claim.
+    static func perpetualClaim(
         token: PersistentToken,
         identity: PersistentIdentity
-    ) -> Bool {
-        token.newTokensDestinationIdentity == identity.identityId
+    ) -> TokenActionPermission? {
+        guard let recipient = token.perpetualDistribution?.distributionRecipient else {
+            return nil
+        }
+        let notRecipient = TokenActionPermission.denied(
+            reason: "Not the designated distribution recipient"
+        )
+        let identityPrefix = TokenDistributionRecipient.identity("")
+        if recipient.hasPrefix(identityPrefix) {
+            let recipientBase58 = String(recipient.dropFirst(identityPrefix.count))
+            return !recipientBase58.isEmpty && recipientBase58 == identity.identityIdBase58
+                ? .allowed
+                : notRecipient
+        }
+        switch recipient {
+        case TokenDistributionRecipient.contractOwner.rawValue:
+            guard let ownerId = token.dataContract?.ownerId else {
+                return .denied(reason: "Distribution recipient (contract owner) unknown locally")
+            }
+            return ownerId == identity.identityId ? .allowed : notRecipient
+        case TokenDistributionRecipient.evonodesByParticipation.rawValue:
+            // Drive works out an evonode's share from chain state at submit
+            // time, and this app has no proof of which identities are
+            // evonodes, so it does not offer the claim: a wrong claim costs
+            // a fee. The identity type chosen in Load Identity is a label
+            // the user picks, not that proof, so it is deliberately not
+            // consulted here.
+            return .denied(
+                reason: "Distribution pays evonodes by participation; eligibility not evaluated by this app"
+            )
+        case legacyUnrecordedRecipient:
+            // Rows parsed before the parser read the `$type` map kept the
+            // `TokenPerpetualDistribution` init default, which never named
+            // a real recipient. Loading a contract that is already saved
+            // keeps its rows as they are, so only deleting the contract and
+            // loading it again re-parses the token. Deleting it also drops
+            // the documents saved locally under it (they stay on-chain), so
+            // the reason says so.
+            return .denied(
+                reason: "Distribution recipient not recorded; delete the contract and load it again "
+                    + "(this also clears its locally saved documents)"
+            )
+        default:
+            return .denied(reason: "Distribution recipient '\(recipient)' not recognised by this app")
+        }
     }
+
+    /// The `TokenPerpetualDistribution` init default, left on rows parsed
+    /// before the parser read the recipient's `$type` map.
+    private static let legacyUnrecordedRecipient = "AllEqualShare"
 
     /// Whether `identity` is named in any of the token's pre-programmed
     /// payout events.
@@ -609,8 +708,9 @@ enum TokenActionResolver {
     /// claim order (perpetual, then pre-programmed, then once-per-identity).
     ///
     /// A kind the token declares is not a kind this identity can claim: a
-    /// perpetual payout goes to the contract's pinned recipient and a
-    /// pre-programmed one to the identities its schedule names, so offering
+    /// perpetual payout goes to the distribution's own `distributionRecipient`
+    /// (not the minting destination) and a pre-programmed one to the
+    /// identities its schedule names, so offering
     /// either to anyone else buys a rejection at the user's expense. The
     /// list is therefore what the token declares narrowed by who is asking,
     /// and it is empty when the answer is "nothing".
@@ -623,8 +723,7 @@ enum TokenActionResolver {
         claims: OncePerIdentityClaimReading = OncePerIdentityClaimStore.shared
     ) -> [TokenDistributionType] {
         var claimable: [TokenDistributionType] = []
-        if token.perpetualDistribution != nil,
-           isPinnedDistributionRecipient(token: token, identity: identity) {
+        if perpetualClaim(token: token, identity: identity)?.isAllowed == true {
             claimable.append(.perpetual)
         }
         if token.preProgrammedDistribution != nil,
@@ -690,59 +789,40 @@ enum TokenActionResolver {
         token: PersistentToken,
         identity: PersistentIdentity
     ) -> TokenActionPermission {
-        let isDesignated = isPinnedDistributionRecipient(token: token, identity: identity)
-        let allowsChoosing = token.mintingAllowChoosingDestination
-        let hasPerpetual = token.perpetualDistribution != nil
+        let perpetual = perpetualClaim(token: token, identity: identity)
         let hasPreProgrammed = token.preProgrammedDistribution != nil
 
         // Match the rest of the screen's pattern: rows stay visible
-        // and surface a denial reason instead of disappearing —
+        // and surface a denial reason instead of disappearing:
         // freeze / unfreeze / destroy-frozen-funds all do this when
         // "no one is authorized." Hiding Claim outright made it look
         // like the screen was missing an action entirely.
         //
         // Drive's claim mechanic only fires against an actual
         // distribution schedule, so without one the token has
-        // nothing to claim — surface that as the disabled-state
+        // nothing to claim, so surface that as the disabled-state
         // reason rather than offering a tappable action that
         // would round-trip into a "no distribution" error.
-        if !hasPerpetual && !hasPreProgrammed {
+        if perpetual == nil && !hasPreProgrammed {
             return .denied(reason: "Token has no distribution schedule")
         }
 
+        if perpetual?.isAllowed == true {
+            return .allowed
+        }
+
         // Pre-programmed distributions pin their payouts to explicit
-        // recipient identities at each scheduled timestamp rather than
-        // to `newTokensDestinationIdentity` / `mintingAllowChoosingDestination`
-        // (both of which are minting-side concepts). Check recipient
-        // membership BEFORE the designated-recipient guards below, so a
-        // listed pre-programmed recipient isn't denied for not being the
-        // pinned mint destination. If this identity appears as a
-        // recipient in any scheduled event, let the Claim row open.
-        // We deliberately do NOT evaluate maturity or already-claimed
-        // status here — those are enforced on-chain by Drive when the
-        // claim state transition is submitted. Mirrors the Android fix
-        // in `TokenActionResolver.resolveClaim`.
-        if isPreProgrammedRecipient(token: token, identity: identity) {
+        // recipient identities at each scheduled timestamp. If this
+        // identity appears as a recipient in any scheduled event, let the
+        // Claim row open. We deliberately do NOT evaluate maturity or
+        // already-claimed status here; those are enforced on-chain by
+        // Drive when the claim state transition is submitted. Mirrors the
+        // Android fix in `TokenActionResolver.resolveClaim`.
+        if hasPreProgrammed && isPreProgrammedRecipient(token: token, identity: identity) {
             return .allowed
         }
 
-        // The contract doesn't let identities choose where new
-        // mints go AND this identity isn't the pinned recipient,
-        // so they'd never receive anything to claim.
-        if !allowsChoosing && !isDesignated {
-            return .denied(reason: "Not the designated distribution recipient")
-        }
-
-        if isDesignated {
-            return .allowed
-        }
-
-        // Allowed-to-choose-destination but not yet computed who's
-        // next-in-line for a perpetual slot, and not a listed
-        // pre-programmed recipient. Surface the limitation rather than
-        // blocking outright.
-        // TODO: query the next-in-line distribution slot for this identity.
-        return .denied(reason: "Distribution eligibility not yet evaluated")
+        return perpetual ?? .denied(reason: "Not a recipient of any pre-programmed release")
     }
 
     private static func resolveDirectPurchase(
@@ -786,58 +866,27 @@ struct TokenActionPermissionsView: View {
     @State private var pickedIdentity: PersistentIdentity?
     private let initialIdentity: PersistentIdentity?
 
-    /// Live balance for `(resolvedIdentity, token)`. Seeded from the
-    /// caller's `initialBalance` so the first paint isn't blank when
-    /// the parent screen already has the value, then refreshed via
-    /// `sdk.getIdentityTokenBalances` whenever the identity changes.
-    /// `PersistentTokenBalance` rows aren't reliably populated by the
-    /// time this screen opens, so we can't depend on them.
-    @State private var fetchedBalance: UInt64?
-    /// Monotonic counter for in-flight balance fetches. The previous
-    /// "compare identityId at start vs at end" guard didn't cover the
-    /// A → B → A case (an older A-fetch passes the equality check and
-    /// overwrites a newer one). Capture this at the top of every
-    /// refresh and reject any late assignment whose generation no
-    /// longer matches.
-    @State private var balanceFetchGeneration: Int = 0
-    /// Tracks which identity the current `fetchedBalance` belongs
-    /// to. The previous unconditional `fetchedBalance = nil` at the
-    /// top of every refresh wiped the parent-supplied
-    /// `initialBalance` before the async fetch returned and lost it
-    /// permanently on a failed fetch. Comparing against this marker
-    /// lets us only clear when the user has *actually* switched
-    /// identities — the case the clear was originally meant to guard
-    /// against. The `balanceFetchGeneration` counter still handles
-    /// the A→B→A overwrite race independently.
-    @State private var lastFetchedBalanceIdentityId: Data?
-    /// Mirrors `balanceFetchGeneration` for the on-chain pause-flag
-    /// reconciliation. Today the status `.task` only runs once per
-    /// view appearance, so a slow response can't be raced by a
-    /// fresher one — but adding a future trigger (pull-to-refresh,
-    /// post-action poll, etc.) without this guard would silently
-    /// reintroduce the same A→B→A overwrite bug the balance counter
-    /// exists to prevent.
+    /// Monotonic counter for the on-chain pause-flag reconciliation. Today
+    /// the status `.task` only runs once per view appearance, so a slow
+    /// response can't be raced by a fresher one; a future trigger
+    /// (pull-to-refresh, post-action poll) must not let an older response
+    /// overwrite a newer one.
     @State private var tokenStatusGeneration: Int = 0
 
     @EnvironmentObject var appState: AppState
+    @EnvironmentObject var walletManager: PlatformWalletManager
     @Environment(\.modelContext) private var modelContext
     @Query private var localIdentities: [PersistentIdentity]
+    /// The balances the token sync stores; `storedBalance` picks this token's.
+    @Query private var tokenBalanceRows: [PersistentTokenBalance]
 
     init(
         token: PersistentToken,
-        identity: PersistentIdentity? = nil,
-        initialBalance: UInt64? = nil
+        identity: PersistentIdentity? = nil
     ) {
         self.token = token
         self.initialIdentity = identity
         self._pickedIdentity = State(initialValue: identity)
-        self._fetchedBalance = State(initialValue: initialBalance)
-        // Seed the identity marker only when the parent gave us an
-        // `initialBalance` to seed from — otherwise the first refresh
-        // has nothing worth preserving and should clear normally.
-        self._lastFetchedBalanceIdentityId = State(
-            initialValue: initialBalance != nil ? identity?.identityId : nil
-        )
         // Filter to wallet-owned identities on the same network as
         // this token's parent contract; falls back to "any
         // wallet-owned" if the contract isn't loaded.
@@ -870,6 +919,19 @@ struct TokenActionPermissionsView: View {
 
     private var resolvedIdentity: PersistentIdentity? {
         pickedIdentity ?? localIdentities.first
+    }
+
+    /// The acting identity's stored balance of this token, which the wallet's
+    /// token sync keeps up to date. `nil` until one is stored.
+    private var storedBalance: UInt64? {
+        guard let identityId = resolvedIdentity?.identityId,
+              let sdk = appState.sdk,
+              let tokenId = IdentityTokenWatch.canonicalTokenId(
+                of: token, calculateTokenId: sdk.calculateTokenId(contractId:position:))
+        else { return nil }
+        return tokenBalanceRows.first {
+            $0.identityId == identityId && $0.tokenId == tokenId
+        }?.unsignedBalance
     }
 
     var body: some View {
@@ -944,6 +1006,29 @@ struct TokenActionPermissionsView: View {
                 }
             }
 
+            // Recorded events. A public read, so it needs no identity.
+            Section {
+                NavigationLink {
+                    TokenHistoryView(token: token, identity: resolvedIdentity)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.title3)
+                            .frame(width: 28)
+                            .foregroundColor(.accentColor)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("History")
+                                .font(.body)
+                            Text("Page through this token's recorded events")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .accessibilityIdentifier("tokenActions.history")
+            }
+
             // Action rows
             if let identity = resolvedIdentity {
                 Section("Actions") {
@@ -966,12 +1051,11 @@ struct TokenActionPermissionsView: View {
                 pickedIdentity = localIdentities.first
             }
         }
-        // Refresh the balance for whichever identity is resolved.
-        // `.task(id:)` re-runs when the user switches identity via the
-        // picker, so the value forwarded into Transfer/Burn always
-        // matches the current selection.
+        // Read the balances now, for whichever identity is resolved, so a
+        // change the token sync has not seen yet is stored and reaches
+        // Transfer, Shield and Burn.
         .task(id: resolvedIdentity?.identityId) {
-            await refreshTokenBalance()
+            await syncTokenBalance()
         }
         // Refresh the on-chain pause flag every time this screen
         // appears. `PersistentToken.isPaused` is otherwise only
@@ -987,62 +1071,19 @@ struct TokenActionPermissionsView: View {
         }
     }
 
-    private func refreshTokenBalance() async {
-        balanceFetchGeneration &+= 1
-        let gen = balanceFetchGeneration
-
-        let currentIdentityId = resolvedIdentity?.identityId
-
-        // Only drop the seeded/previous balance when the active
-        // identity actually changed. The previous unconditional
-        // clear wiped the parent-supplied `initialBalance` before
-        // the async fetch returned and lost it permanently on a
-        // failed fetch. The `balanceFetchGeneration` counter below
-        // still guards the A→B→A overwrite race that motivated the
-        // original clear.
-        if currentIdentityId != lastFetchedBalanceIdentityId {
-            await MainActor.run { self.fetchedBalance = nil }
-        }
-
-        guard let identity = resolvedIdentity, let sdk = appState.sdk else {
-            return
-        }
-
-        // `PersistentToken.id` is a SwiftData uniqueness key
-        // (`contractId + position.bigEndian`) — *not* the on-chain
-        // canonical token id. The SDK's balance lookup is keyed by
-        // the canonical id, so derive it via `calculateTokenId` here
-        // (same shape `IdentityDetailView` uses).
-        guard let position = UInt16(exactly: token.position) else { return }
-        let contractIdString = token.contractId.toBase58String()
+    /// Best effort: the stored balance stays when the pass fails.
+    private func syncTokenBalance() async {
+        guard let identityId = resolvedIdentity?.identityId, let sdk = appState.sdk else { return }
         do {
-            let canonicalTokenId = try sdk.calculateTokenId(
-                contractId: contractIdString,
-                position: position
+            try await IdentityTokenWatch.syncNow(
+                walletManager,
+                sdk: sdk,
+                in: modelContext,
+                network: appState.currentNetwork,
+                identityId: identityId
             )
-            let balances = try await sdk.getIdentityTokenBalances(
-                identityId: identity.identityIdBase58,
-                tokenIds: [canonicalTokenId]
-            )
-            await MainActor.run {
-                // Generation guards against A → B → A: an older
-                // A-fetch resolving after a fresher one would
-                // otherwise pass an identity-equality check and
-                // overwrite the newer value with stale data.
-                guard self.balanceFetchGeneration == gen else { return }
-                // Default missing entries to 0 — the SDK omits tokens
-                // the identity has never held.
-                self.fetchedBalance = balances[canonicalTokenId] ?? 0
-                // Stamp the marker so the next refresh on the same
-                // identity skips the clear-on-entry branch.
-                self.lastFetchedBalanceIdentityId = currentIdentityId
-            }
         } catch {
-            // Was previously a silent `catch { }`. Surface as a dev
-            // breadcrumb so failed fetches are at least observable
-            // from the console; per-action views still fall back to
-            // the persisted row when `fetchedBalance` stays nil.
-            print("⚠️ refreshTokenBalance failed for \(identity.identityIdBase58): \(error)")
+            SDKLogger.error("Failed to sync token balances: \(error.localizedDescription)")
         }
     }
 
@@ -1154,20 +1195,24 @@ struct TokenActionPermissionsView: View {
         _ row: ResolvedTokenAction,
         identity: PersistentIdentity
     ) -> some View {
-        // `fetchedBalance` is refreshed by `.task(id: resolvedIdentity)`
-        // so it's always for the identity the action will run as.
         switch row.kind {
         case .transfer:
             TokenTransferActionView(
                 token: token,
                 identity: identity,
-                initialBalance: fetchedBalance
+                initialBalance: storedBalance
+            )
+        case .shield:
+            TokenShieldActionView(
+                token: token,
+                identity: identity,
+                initialBalance: storedBalance
             )
         case .burn:
             TokenBurnActionView(
                 token: token,
                 identity: identity,
-                initialBalance: fetchedBalance
+                initialBalance: storedBalance
             )
         case .mint:
             TokenMintActionView(token: token, identity: identity)
@@ -1189,12 +1234,22 @@ struct TokenActionPermissionsView: View {
             TokenSetPriceActionView(token: token, identity: identity)
         case .updateMaxSupply:
             TokenUpdateMaxSupplyActionView(token: token, identity: identity)
-        case .setConventions, .changeDistribution:
-            // Set Conventions / Change Distribution editors are out of
-            // scope for the current wave — full localization tables
-            // and distribution-schedule editors aren't ready yet.
-            // Surface that explicitly so the row doesn't read like a
-            // bug.
+        case .updateTradeMode:
+            TokenUpdateTradeModeActionView(token: token, identity: identity)
+        case .updateNewTokensDestination:
+            TokenUpdateNewTokensDestinationActionView(token: token, identity: identity)
+        case .updateMintingDestinationChoice:
+            TokenUpdateMintingDestinationChoiceActionView(token: token, identity: identity)
+        case .updateMainControlGroup:
+            TokenUpdateMainControlGroupActionView(token: token, identity: identity)
+        case .updatePermissions:
+            TokenUpdateActionTakersActionView(token: token, identity: identity)
+        case .setConventions:
+            TokenUpdateConventionsActionView(token: token, identity: identity)
+        case .changeDistribution:
+            // No editor: Platform refuses a change of the perpetual
+            // distribution as an unsupported feature, and there is no
+            // configuration item for the pre-programmed one.
             TokenActionPlaceholderView(kind: row.kind, status: .deferredToFutureRelease)
         }
     }

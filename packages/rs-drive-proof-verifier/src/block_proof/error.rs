@@ -37,6 +37,10 @@ pub enum BlockProofError {
         height: u64,
     },
 
+    /// Tenderdash's block id hashing failed
+    #[error("a block id could not be hashed")]
+    BlockIdNotHashed,
+
     /// A height, round or quorum type no vote can carry
     #[error("block {height} has a {field} outside the range of a vote")]
     VoteFieldOutOfRange {
@@ -44,6 +48,54 @@ pub enum BlockProofError {
         height: u64,
         /// Which field is out of range
         field: &'static str,
+    },
+
+    /// A receipt needs both the signed block and the paths into that block.
+    #[error("the transaction receipt lacks a block or transaction proof")]
+    IncompleteReceipt,
+
+    /// The state and receipt must refer to the same chain.
+    #[error("the wait metadata and transaction receipt name different chains")]
+    ReceiptChainMismatch,
+
+    /// State may advance past execution, except when the two snapshots bracket execution.
+    #[error("state height {state} is inconsistent with transaction receipt height {receipt}")]
+    ReceiptHeightMismatch {
+        /// The state proof's height.
+        state: u64,
+        /// The executing block's height.
+        receipt: u64,
+    },
+
+    /// The state proof beside a receipt names another block than the receipt's.
+    #[error("the state proof is not of block {height}, the block of the transaction receipt")]
+    ReceiptBlockMismatch {
+        /// The height the receipt's header names
+        height: u64,
+    },
+
+    /// The proof of the state before the block names another block than the one the
+    /// receipt's header follows.
+    #[error(
+        "the state before the block is not of the block before block {height}, the block of the transaction receipt"
+    )]
+    ReceiptPreviousBlockMismatch {
+        /// The height the receipt's header names
+        height: u64,
+    },
+
+    /// An answer carries the state before the transition's block and no receipt, so nothing
+    /// shows the transition is in the block the two state proofs are around.
+    #[error(
+        "the wait answer carries the state before the block without the receipt that proves the transition is in that block"
+    )]
+    StateBeforeBlockWithoutReceipt,
+
+    /// The wait result contradicts the committed ABCI code.
+    #[error("the wait result disagrees with proved transaction code {code}")]
+    ReceiptResultMismatch {
+        /// The proved code.
+        code: u32,
     },
 
     /// A transaction is said to be at a position its block does not have
@@ -165,5 +217,23 @@ pub enum BlockProofError {
         height: u64,
         /// The transaction's place in the answer
         position: usize,
+    },
+
+    /// A message of a state transition subscription comes without a proof it must carry
+    #[error("the subscription message about block {height} has no {proof}")]
+    MissingSubscriptionProof {
+        /// The height the message names
+        height: u64,
+        /// Which proof is missing
+        proof: &'static str,
+    },
+
+    /// A checkpoint carries the proof of another block than the one at its height
+    #[error("a checkpoint at height {checkpoint} carries the proof of block {proved}")]
+    CheckpointProofMismatch {
+        /// The height the checkpoint names
+        checkpoint: u64,
+        /// The height the proved header names
+        proved: u64,
     },
 }

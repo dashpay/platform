@@ -3,6 +3,8 @@ package org.dashfoundation.dashsdk.wallet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
+import org.dashfoundation.dashsdk.ffi.AddressPrivateKeyNative
 import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.TokensNative
@@ -36,7 +38,11 @@ class ManagedPlatformWallet internal constructor(
     // signer/resolver handles run on the CALLER's scope, so manager
     // teardown must await them through this gate before freeing the boxes.
     // Null only for bare test construction (no fence, old behavior).
-    private val gate: TeardownGate? = null,
+    internal val gate: TeardownGate? = null,
+    // The owning manager's signer and mnemonic resolver handles, read inside
+    // [gate], so a call cannot borrow handles that another manager may free.
+    internal val managerSignerHandle: (() -> Long)? = null,
+    internal val managerMnemonicResolverHandle: (() -> Long)? = null,
 ) : AutoCloseable {
 
     private val handleRef = AtomicLong(handle)
@@ -80,6 +86,13 @@ class ManagedPlatformWallet internal constructor(
         get() = org.dashfoundation.dashsdk.tokens.Dashpay(handle, gate)
 
     /**
+     * Reading private document types' entries (protocol version 15) bound to this wallet's
+     * handle — the Kotlin analog of Swift's `ManagedPlatformWallet.readPrivateDocumentEntries`.
+     */
+    val privateDocuments: PrivateDocuments
+        get() = PrivateDocuments(handle, gate)
+
+    /**
      * Data-contract create surface bound to this wallet's handle — the
      * Kotlin analog of Swift's `ManagedPlatformWallet.createDataContract`.
      */
@@ -112,6 +125,9 @@ class ManagedPlatformWallet internal constructor(
     enum class AccountType(val ffiValue: Int) {
         BIP44(0),
         BIP32(1),
+
+        /** The CoinJoin account (Swift `CoreTransactionBuilder.AccountType.coinJoin`). */
+        COIN_JOIN(2),
 
         /**
          * Pool every spendable transparent source — BIP44 + BIP32 + all
@@ -165,6 +181,7 @@ class ManagedPlatformWallet internal constructor(
         val builderAccountType = when (accountType) {
             AccountType.BIP44 -> CoreTransactionBuilder.AccountType.BIP44
             AccountType.BIP32 -> CoreTransactionBuilder.AccountType.BIP32
+            AccountType.COIN_JOIN -> CoreTransactionBuilder.AccountType.COIN_JOIN
             AccountType.ALL_SPENDABLE -> CoreTransactionBuilder.AccountType.ALL_SPENDABLE
         }
         mapNativeErrors {
@@ -255,7 +272,6 @@ class ManagedPlatformWallet internal constructor(
          * if you never call [close].
          */
         override fun close() = cleanable.clean()
-
 
         override fun equals(other: Any?): Boolean =
             other is SignedCoreTransaction &&
@@ -397,10 +413,8 @@ class ManagedPlatformWallet internal constructor(
      *   everything the wallet can sign for, which before the pooled selector
      *   required sweeping accounts together on-chain first.
      *
-     *   Name [AccountType.BIP44] or [AccountType.BIP32] to confine the drain
-     *   to one family. Those are the only single-family scopes this method
-     *   can express: its [AccountType] has no CoinJoin variant, so a CoinJoin
-     *   account cannot be drained through this API.
+     *   Name [AccountType.BIP44], [AccountType.BIP32] or
+     *   [AccountType.COIN_JOIN] to confine the drain to one family.
      */
     suspend fun buildSignedPayment(
         recipients: List<Pair<String, Long>>,
@@ -438,6 +452,7 @@ class ManagedPlatformWallet internal constructor(
         val builderAccountType = when (accountType) {
             AccountType.BIP44 -> CoreTransactionBuilder.AccountType.BIP44
             AccountType.BIP32 -> CoreTransactionBuilder.AccountType.BIP32
+            AccountType.COIN_JOIN -> CoreTransactionBuilder.AccountType.COIN_JOIN
             AccountType.ALL_SPENDABLE -> CoreTransactionBuilder.AccountType.ALL_SPENDABLE
         }
         mapNativeErrors {
@@ -542,8 +557,8 @@ class ManagedPlatformWallet internal constructor(
      *   significant and the verifier must receive the identical bytes. An empty
      *   string is valid. Must be well-formed text: a string holding an unpaired
      *   UTF-16 surrogate has no UTF-8 encoding and is rejected with
-     *   [IllegalArgumentException] rather than signed after a silent
-     *   substitution.
+     *   [org.dashfoundation.dashsdk.errors.DashSdkError.InvalidParameter] by
+     *   the native boundary rather than signed after a silent substitution.
      * @param coreSignerHandle the manager's `MnemonicResolverHandle`
      *   (`PlatformWalletManager.mnemonicResolverHandle`); no private key crosses
      *   the boundary.
@@ -555,19 +570,6 @@ class ManagedPlatformWallet internal constructor(
         coreSignerHandle: Long,
     ): String = gate.op {
         require(address.isNotEmpty()) { "address must not be empty" }
-        // The digest commits to the message's UTF-8 bytes, but a Kotlin String
-        // is an unvalidated UTF-16 sequence and may hold an unpaired surrogate,
-        // which has no UTF-8 encoding at all. Every conversion below is LENIENT
-        // and they do not even agree: the JNI bridge's String read substitutes
-        // U+FFFD, while `toByteArray(Charsets.UTF_8)` substitutes '?'. Either
-        // way the wallet would sign bytes the caller never wrote and hand back a
-        // signature that verifies for a different message — silently. Rejected
-        // here, the one layer that still has the exact UTF-16 and can say why.
-        require(message.hasNoUnpairedSurrogate()) {
-            "message must be well-formed text: it contains an unpaired UTF-16 surrogate, " +
-                "which has no UTF-8 encoding and would be silently substituted before signing"
-        }
-
         mapNativeErrors {
             coreWallet().use { core ->
                 core.signMessage(address, message, coreSignerHandle)
@@ -654,27 +656,32 @@ class ManagedPlatformWallet internal constructor(
     }
 
     /**
-     * Whether every UTF-16 surrogate in this string is part of a well-formed
-     * high/low pair — i.e. whether the string has an exact UTF-8 encoding.
+     * The derivation path of [address] within Rust's BIP-44 account 0 scan,
+     * such as `m/44'/5'/0'/0/7`, or null when the scan does not reach it.
+     * Port of Swift's `ManagedPlatformWallet.findBIP44AddressPath(address:)`
+     * (`SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`), bridging
+     * `platform_wallet_find_bip44_address_path`. How far the scan goes is
+     * Rust's decision.
      *
-     * Scanned directly rather than via a strict `CharsetEncoder` to keep the
-     * check allocation-free on the hot path; the two agree on exactly which
-     * strings are encodable.
+     * @throws org.dashfoundation.dashsdk.errors.DashSdkError when [address]
+     *   is not valid on this wallet's network, or (`NotFound`) when the wallet
+     *   has no BIP-44 account 0, so the scan could not run.
      */
-    private fun String.hasNoUnpairedSurrogate(): Boolean {
-        var i = 0
-        while (i < length) {
-            val c = this[i]
-            when {
-                c.isHighSurrogate() -> {
-                    if (i + 1 >= length || !this[i + 1].isLowSurrogate()) return false
-                    i += 2
-                }
-                c.isLowSurrogate() -> return false
-                else -> i++
-            }
-        }
-        return true
+    suspend fun findBip44AddressPath(address: String): String? = withContext(Dispatchers.IO) {
+        mapNativeErrors { AddressPrivateKeyNative.findBip44AddressPath(handle, address) }
+    }
+
+    /**
+     * The extended public key of BIP-44 account 0, as an `xpub…` or `tpub…`
+     * string. Port of Swift's `ManagedPlatformWallet.bip44AccountXpub()`
+     * (`SwiftDashSDK/PlatformWallet/ManagedPlatformWallet.swift`), bridging
+     * `platform_wallet_bip44_account_xpub`.
+     *
+     * @throws org.dashfoundation.dashsdk.errors.DashSdkError (`NotFound`) when
+     *   the wallet has no BIP-44 account 0.
+     */
+    suspend fun bip44AccountXpub(): String = withContext(Dispatchers.IO) {
+        mapNativeErrors { AddressPrivateKeyNative.bip44AccountXpub(handle) }
     }
 
     /**
@@ -703,6 +710,13 @@ class ManagedPlatformWallet internal constructor(
      * @property hash the 20-byte recipient address hash.
      * @property credits credits to route to this address, or null for the
      *   single remainder recipient.
+     *
+     * A 20-byte hash names a P2PKH or P2SH address only, and from protocol
+     * version 16 neither may be credited, so a funding to these recipients is
+     * then refused. [fundFromAssetLockToDestinations] and its siblings take a
+     * [PlatformAddressDestinationFunding], which can name an address of any
+     * type; the wallet itself still funds P2PKH recipients only (see
+     * [fundFromAssetLockToDestinations]).
      */
     data class FundRecipient(
         val addressType: Int,
@@ -713,6 +727,12 @@ class ManagedPlatformWallet internal constructor(
             require(hash.size == 20) { "FundRecipient.hash must be 20 bytes, got ${hash.size}" }
             require(credits == null || credits > 0) {
                 "FundRecipient.credits must be positive (or null for the remainder recipient), got $credits"
+            }
+            // The row carries the type as one byte; a wider value would be truncated to another
+            // type (256 → 0, P2PKH) and the funding routed to an address the caller did not
+            // name. Which byte values are supported stays Rust's decision.
+            require(addressType in 0..255) {
+                "FundRecipient.addressType must fit in a u8, got $addressType"
             }
         }
 
@@ -785,6 +805,12 @@ class ManagedPlatformWallet internal constructor(
      * @param coreSignerHandle the manager's `MnemonicResolverHandle`
      *   (`PlatformWalletManager.mnemonicResolverHandle`) for the asset-lock's
      *   outer state-transition signature.
+     * @param maxFeeDuffs the highest Core miner fee the asset lock may pay
+     *   (the fee the user approved), or null for no ceiling. A selection that
+     *   would pay more is refused before anything is tracked or broadcast,
+     *   with [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling]
+     *   carrying the fee it would pay. Port of Swift's `maxFeeDuffs:`; a
+     *   negative value is refused.
      */
     suspend fun fundFromAssetLock(
         amountDuffs: Long,
@@ -793,6 +819,7 @@ class ManagedPlatformWallet internal constructor(
         recipients: List<FundRecipient>,
         signerHandle: Long,
         coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
     ): List<UpdatedBalance> = gate.op {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
         require(fundingAccountIndex >= 0) {
@@ -805,6 +832,8 @@ class ManagedPlatformWallet internal constructor(
             WalletManagerNative.walletFundFromAssetLock(
                 walletHandle = handle,
                 amountDuffs = amountDuffs,
+                hasMaxFeeDuffs = maxFeeDuffs != null,
+                maxFeeDuffs = maxFeeDuffs ?: 0L,
                 accountIndex = fundingAccountIndex,
                 platformAccountIndex = platformAccountIndex,
                 recipientsBlob = encodeRecipients(recipients),
@@ -818,6 +847,14 @@ class ManagedPlatformWallet internal constructor(
     /**
      * Resume a stuck Platform-address asset-lock funding from an already-
      * tracked lock — port of `ManagedPlatformAddressWallet.resumeFundFromAssetLock`.
+     *
+     * This credits the lock to the wallet's own addresses. Call it only for a
+     * lock known, or confirmed by the user, not to be a payment to someone
+     * else. One that records its recipients is refused with
+     * [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch],
+     * but one that records none is accepted and is no proof of an owned
+     * funding: a payment to someone else tracked before recipients were
+     * recorded, or rebuilt from the chain, records none either.
      *
      * @param outPointTxid 32-byte raw txid (little-endian wire order).
      */
@@ -869,27 +906,25 @@ class ManagedPlatformWallet internal constructor(
      * rejected before anything is broadcast, while here it is a valid and
      * IRREVERSIBLE payment to a stranger.
      *
-     * ## Failure and resume — bind the recipients to the lock
-     * The lock is tracked as `AssetLockFundingType.AssetLockAddressTopUp`,
-     * exactly like an owned funding. The tracked lock stores NO recipients
-     * and NO owned/external flag: Rust only knows the outpoint, its status
-     * and its proof. If the Platform step fails, the lock stays non-Consumed
-     * and shows as resumable, and resume takes the recipients from the caller
-     * again. Therefore:
-     * - Persist the recipient list (address and amount) under an id of your
-     *   own BEFORE calling this.
-     * - In [onAssetLockBuilt], durably record the reported outpoint against
-     *   that id. It is the only link between the persisted recipients and
-     *   the lock: with more than one funding in flight, matching by amount
-     *   or timing can pick the wrong lock after a restart.
-     * - Resume a lock recorded this way with exactly its list through
-     *   [resumeFundFromAssetLockExternal]. Any other route is wrong:
-     *   [resumeFundFromAssetLock] with this list fails closed (its owned-only
-     *   pre-flight rejects the third-party output before submit), but with an
-     *   owned-only list — e.g. a generic "resume top-up" screen that picks a
-     *   fresh own address — it succeeds and returns the whole lock to the
-     *   wallet, leaving the payee unpaid; and resuming with a different list
-     *   silently pays the new list.
+     * ## Failure and resume
+     * The wallet records the recipients with the asset lock, in the round
+     * that stores its row and before the lock is sent, so a host associates
+     * nothing itself. A persister that does not attest
+     * [PlatformWalletPersistenceCapabilities.ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS]
+     * is refused before anything is built; the SDK's Room handler attests it.
+     *
+     * A lock left behind by a failed or interrupted call is resumed with
+     * [resumeFundFromAssetLockToRecordedRecipients], which pays exactly the
+     * recorded recipients. Show them first with
+     * [assetLockPlatformAddressRecipients]. Any resume to others, and
+     * [resumeFundFromAssetLock], is refused with
+     * [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch]
+     * before anything is submitted. Never start a new funding while the
+     * outcome of this one is unknown: it could pay a second time.
+     *
+     * A payment whose lock was built by an SDK that did not record recipients
+     * keeps the older rule: resume it to the list the host saved for it,
+     * through [resumeFundFromAssetLockExternal].
      *
      * @param amountDuffs amount to lock, in Core duffs.
      * @param fundingAccountIndex standard-family source index — see
@@ -907,11 +942,11 @@ class ManagedPlatformWallet internal constructor(
      * @param onAssetLockBuilt called at most once with the new lock's
      *   outpoint, after the lock transaction is signed and before the lock's
      *   row is persisted or the lock is broadcast; it is not called when the
-     *   build itself fails. It runs on the SDK's runtime thread, inside this
-     *   call: record the outpoint synchronously (durably, to survive a
-     *   restart) before returning, keep it short, and do not call any wallet
-     *   or SDK function from it. It cannot stop the funding: an exception it
-     *   throws is discarded and the lock is still broadcast and submitted.
+     *   build itself fails. Informational: recovery does not depend on it. It
+     *   runs on the SDK's runtime thread, inside this call: keep it short,
+     *   and do not call any wallet or SDK function from it. It cannot stop
+     *   the funding: an exception it throws is discarded and the lock is
+     *   still broadcast and submitted.
      * @return updated balances for the recipients that belong to this wallet
      *   — in practice only the remainder address. The third party's credit
      *   is proven on Platform but has no local row, so it is not included.
@@ -925,6 +960,7 @@ class ManagedPlatformWallet internal constructor(
         recipients: List<FundRecipient>,
         signerHandle: Long,
         coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
         onAssetLockBuilt: (AssetLockBuiltOutPoint) -> Unit,
     ): List<UpdatedBalance> = gate.op {
         require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
@@ -939,6 +975,8 @@ class ManagedPlatformWallet internal constructor(
             WalletManagerNative.walletFundFromAssetLockExternal(
                 walletHandle = handle,
                 amountDuffs = amountDuffs,
+                hasMaxFeeDuffs = maxFeeDuffs != null,
+                maxFeeDuffs = maxFeeDuffs ?: 0L,
                 accountIndex = fundingAccountIndex,
                 platformAccountIndex = platformAccountIndex,
                 recipientsBlob = encodeRecipients(recipients),
@@ -958,18 +996,24 @@ class ManagedPlatformWallet internal constructor(
      * Sibling of [resumeFundFromAssetLock] (same resume-by-outpoint shape)
      * and of [fundFromAssetLockExternal] (same relaxed recipient rules).
      *
-     * The recipients are a PARAMETER, not something recovered from the
-     * tracked lock: Rust never learns the destination of an address-funding
-     * asset lock. Pass exactly the list persisted before the original
-     * [fundFromAssetLockExternal] call, found through the outpoint its
-     * `onAssetLockBuilt` reported. The asset lock is a bearer input,
-     * not a commitment to a destination, so a different list pays the new
-     * list.
+     * A lock that recorded its recipients pays only exactly those: pass the
+     * list [assetLockPlatformAddressRecipients] returns to
+     * [resumeFundFromAssetLockExternalToDestinations], which takes its type,
+     * or use [resumeFundFromAssetLockToRecordedRecipients], which takes none.
+     * Any other list is refused with
+     * [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch]
+     * before anything is submitted.
+     *
+     * A lock that records none pays whatever list you pass: it is an owned
+     * funding, or a payment tracked before recipients were recorded, which
+     * the wallet cannot tell apart. Resume the latter with exactly the list
+     * saved for it before the original call.
      *
      * @param outPointTxid 32-byte raw txid (little-endian wire order).
      * @param outPointVout funding output index.
-     * @param recipients the persisted list; `platform-wallet` applies the
-     *   same rules as [fundFromAssetLockExternal] before submitting.
+     * @param recipients the recorded or saved list; `platform-wallet`
+     *   applies the same rules as [fundFromAssetLockExternal] before
+     *   submitting.
      * @throws IllegalArgumentException for a txid that is not 32 bytes or a
      *   negative vout or index; nothing is submitted then.
      */
@@ -1002,13 +1046,410 @@ class ManagedPlatformWallet internal constructor(
         decodeChangeset(blob)
     }
 
+    // ── Asset-lock funding to typed destinations ──────────────────────
+
+    /**
+     * [fundFromAssetLock] with recipients carried as typed destinations: each
+     * names its address as a [PlatformAddressDestination] (storage bytes, 21
+     * or 33 long), the representation that can name an address of any type,
+     * where [FundRecipient] holds a 20-byte hash. Port of Swift's
+     * `ManagedPlatformAddressWallet.fundFromAssetLock(destinations:)`.
+     *
+     * Which recipients can be funded is `platform-wallet`'s decision, made
+     * before any lock is built. It accepts P2PKH and P2PQKH recipients and no
+     * script address (P2SH, P2PQSH): up to protocol version 15 fund a P2PKH
+     * address, from 16 a P2PQKH one, such as [p2pqkhReceiveAddress] offers.
+     * The updated balances returned list P2PKH addresses only: read
+     * [p2pqkhAddresses] for the new balance of a P2PQKH one.
+     *
+     * Rust decodes every destination and refuses a malformed or repeated one
+     * before anything is built; the recipient rules (exactly one `null`
+     * remainder, membership of [platformAccountIndex], the address types the
+     * wallet and the protocol accept) are `platform-wallet`'s, and its error
+     * surfaces as a [org.dashfoundation.dashsdk.errors.DashSdkError].
+     *
+     * Cancellation: the native call cannot observe it, so a funding can
+     * finish after the caller was cancelled. Its changeset is then still
+     * returned to the immediate caller (see
+     * `TeardownGate.opReturningCompletedResult`), but the calling coroutine
+     * stays cancelled: record the result before the next cancellable
+     * suspension. Cancellation alone does not mean no lock was built or
+     * nothing was credited: resume a tracked lock rather than start a fresh
+     * funding.
+     */
+    suspend fun fundFromAssetLockToDestinations(
+        amountDuffs: Long,
+        fundingAccountIndex: Int,
+        platformAccountIndex: Int,
+        destinations: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
+        require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
+        require(fundingAccountIndex >= 0) {
+            "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
+        }
+        require(platformAccountIndex >= 0) {
+            "platformAccountIndex must be non-negative, got $platformAccountIndex"
+        }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletFundFromAssetLockTyped(
+                walletHandle = handle,
+                amountDuffs = amountDuffs,
+                hasMaxFeeDuffs = maxFeeDuffs != null,
+                maxFeeDuffs = maxFeeDuffs ?: 0L,
+                accountIndex = fundingAccountIndex,
+                platformAccountIndex = platformAccountIndex,
+                recipientsBlob = encodeDestinationFundings(destinations),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
+     * [resumeFundFromAssetLock] with recipients carried as typed destinations
+     * (see [fundFromAssetLockToDestinations], including which recipients the
+     * wallet funds today). Port of Swift's
+     * `ManagedPlatformAddressWallet.resumeFundFromAssetLock(destinations:)`.
+     * Cancellation as for [fundFromAssetLockToDestinations].
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     */
+    suspend fun resumeFundFromAssetLockToDestinations(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        platformAccountIndex: Int,
+        destinations: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        require(platformAccountIndex >= 0) {
+            "platformAccountIndex must be non-negative, got $platformAccountIndex"
+        }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletResumeFundFromAssetLockTyped(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+                platformAccountIndex = platformAccountIndex,
+                recipientsBlob = encodeDestinationFundings(destinations),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
+     * [fundFromAssetLockExternal] with recipients carried as typed
+     * destinations (see [fundFromAssetLockToDestinations], including which
+     * recipients the wallet funds today): the explicit-amount payees may be
+     * third parties, the `null` remainder must be this wallet's. The wallet
+     * records the recipients with the lock, as on
+     * [fundFromAssetLockExternal]; resume with
+     * [resumeFundFromAssetLockToRecordedRecipients]. Port of Swift's
+     * `ManagedPlatformAddressWallet.fundFromAssetLockExternal(destinations:)`.
+     * Cancellation as for [fundFromAssetLockToDestinations].
+     */
+    suspend fun fundFromAssetLockExternalToDestinations(
+        amountDuffs: Long,
+        fundingAccountIndex: Int,
+        platformAccountIndex: Int,
+        destinations: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
+        onAssetLockBuilt: (AssetLockBuiltOutPoint) -> Unit,
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
+        require(amountDuffs > 0) { "amountDuffs must be positive, got $amountDuffs" }
+        require(fundingAccountIndex >= 0) {
+            "fundingAccountIndex must be non-negative, got $fundingAccountIndex"
+        }
+        require(platformAccountIndex >= 0) {
+            "platformAccountIndex must be non-negative, got $platformAccountIndex"
+        }
+        val bridge = AssetLockBuiltBridge { onAssetLockBuilt(AssetLockBuiltOutPoint.fromRawBytes(it)) }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletFundFromAssetLockExternalTyped(
+                walletHandle = handle,
+                amountDuffs = amountDuffs,
+                hasMaxFeeDuffs = maxFeeDuffs != null,
+                maxFeeDuffs = maxFeeDuffs ?: 0L,
+                accountIndex = fundingAccountIndex,
+                platformAccountIndex = platformAccountIndex,
+                recipientsBlob = encodeDestinationFundings(destinations),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+                onAssetLockBuilt = bridge,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
+     * [resumeFundFromAssetLockExternal] with recipients carried as typed
+     * destinations (see [fundFromAssetLockExternalToDestinations]). Pass
+     * exactly the list the lock recorded, or, for one that records none, the
+     * list saved before the original call. Port of Swift's
+     * `ManagedPlatformAddressWallet.resumeFundFromAssetLockExternal(destinations:)`.
+     * Cancellation as for [fundFromAssetLockToDestinations].
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     */
+    suspend fun resumeFundFromAssetLockExternalToDestinations(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        platformAccountIndex: Int,
+        destinations: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        require(platformAccountIndex >= 0) {
+            "platformAccountIndex must be non-negative, got $platformAccountIndex"
+        }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletResumeFundFromAssetLockExternalTyped(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+                platformAccountIndex = platformAccountIndex,
+                recipientsBlob = encodeDestinationFundings(destinations),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
+     * The Platform addresses the tracked asset lock at the outpoint recorded
+     * when [fundFromAssetLockExternal] or
+     * [fundFromAssetLockExternalToDestinations] built it, in the order the
+     * wallet stores them; the one with `credits == null` is this wallet's own
+     * remainder. Port of Swift's
+     * `ManagedPlatformWallet.assetLockPlatformAddressRecipients`.
+     *
+     * Null when the lock records none, or is not tracked. Null does not mean
+     * the lock funds this wallet: a payment to someone else tracked before
+     * recipients were recorded, or rebuilt from the chain, records none
+     * either. No network call is made.
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     * @param outPointVout funding output index.
+     */
+    suspend fun assetLockPlatformAddressRecipients(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): List<PlatformAddressDestinationFunding>? = gate.op {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        mapNativeErrors {
+            WalletManagerNative.walletAssetLockPlatformAddressRecipients(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+            )
+        }?.let(::decodeDestinationFundings)
+    }
+
+    /**
+     * Resume an interrupted payment to someone else's Platform address to the
+     * recipients its tracked lock recorded. The caller names none, so a
+     * recovery can neither redirect the payment nor return it to this wallet.
+     * Port of Swift's
+     * `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`.
+     *
+     * `platform-wallet` decides which locks may be resumed. Refused before
+     * anything is submitted, as a
+     * [org.dashfoundation.dashsdk.errors.DashSdkError]: a lock that is not
+     * tracked (which alone does not establish that nothing was sent: do not
+     * fund another payment on it), of another funding type, already consumed,
+     * whose remainder address no account of the wallet holds, or that records
+     * no recipients. The last is an owned funding or a payment tracked before
+     * recipients were recorded: resume the latter to the list saved for it
+     * with [resumeFundFromAssetLockExternal], and use
+     * [resumeFundFromAssetLock] only for a lock known to fund this wallet.
+     *
+     * A payment the network can no longer make will be refused, by the wallet
+     * or, once submitted, by Platform: see [externalFundingIsUnpayable].
+     *
+     * Cancellation as for [fundFromAssetLockToDestinations]: a payment that
+     * completed after the caller was cancelled still returns its result.
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     * @param outPointVout funding output index.
+     * @return updated balances of this wallet's own P2PKH addresses, in
+     *   practice the remainder address, never a payee's. Empty after a success
+     *   when the remainder is a P2PQKH address: read its balance with
+     *   [p2pqkhAddresses] or [p2pqkhBalance].
+     * @throws IllegalArgumentException for a txid that is not 32 bytes or a
+     *   negative vout; nothing is submitted then.
+     */
+    suspend fun resumeFundFromAssetLockToRecordedRecipients(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletResumeFundFromAssetLockToRecordedRecipients(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
+     * Whether the interrupted payment to someone else's Platform address at
+     * the outpoint can no longer be made: at the protocol version the network
+     * is proved to run now, Platform no longer credits the type of a recorded
+     * address. Port of Swift's
+     * `ManagedPlatformAddressWallet.externalFundingIsUnpayable`.
+     *
+     * Only on true, show the user the recorded recipients
+     * ([assetLockPlatformAddressRecipients]), have them confirm that these
+     * will not be paid, and call [refundUnpayableExternalFunding]. On false
+     * the payment can still be made, now or once the network has the address
+     * type: finish it with [resumeFundFromAssetLockToRecordedRecipients].
+     *
+     * Asks the network for its protocol version and submits nothing. A lock
+     * that is not tracked, of another funding type, consumed or recording no
+     * recipients is refused with the errors of that resume. The answer is
+     * about the payment only: it does not promise that a refund goes through.
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     * @param outPointVout funding output index.
+     * @throws IllegalArgumentException for a txid that is not 32 bytes or a
+     *   negative vout.
+     */
+    suspend fun externalFundingIsUnpayable(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): Boolean = gate.op {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        mapNativeErrors {
+            WalletManagerNative.walletExternalFundingIsUnpayable(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+            )
+        }
+    }
+
+    /**
+     * Take back an interrupted payment to someone else's Platform address that
+     * the network can no longer make ([externalFundingIsUnpayable]): the whole
+     * value of its lock, less the fee, is credited to an unused post-quantum
+     * address of this wallet, which Rust picks. **The recorded recipients are
+     * not paid**, so have the user confirm that first. Port of Swift's
+     * `ManagedPlatformAddressWallet.refundUnpayableExternalFunding`.
+     *
+     * Refused before anything is submitted, as a
+     * [org.dashfoundation.dashsdk.errors.DashSdkError]:
+     * - [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch]
+     *   while the payment can still be made, and for other recipients than the
+     *   lock recorded;
+     * - a generic wallet error (native code 99) when the wallet holds no unused
+     *   post-quantum address in the account of the recorded remainder: call
+     *   [deriveP2pqkhAddresses], then this again;
+     * - native code 107 on a manager that does not store those addresses
+     *   ([PlatformWalletManager]'s `storesP2pqkhAddresses`);
+     * - the refusals of [resumeFundFromAssetLockToRecordedRecipients].
+     *
+     * [AssetLockAlreadyConsumed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockAlreadyConsumed]
+     * says that the lock was reported as already used, as when the recipients
+     * were paid after all: nothing was credited twice. A node's report is not
+     * a proof, so the wallet may keep the lock tracked and calling again is
+     * allowed.
+     *
+     * The refunded lock keeps its recorded recipients and ends at status 7
+     * (Refunded), which a paid one never has. When the outcome is not known
+     * (`MAYBE_SENT`), calling again is safe, unlike for a payment: it gives
+     * the money back, stores the record of a refund that went through, or
+     * throws `AssetLockAlreadyConsumed`.
+     *
+     * Cancellation as for [fundFromAssetLockToDestinations]: a refund that
+     * completed after the caller was cancelled returns normally. It returns no
+     * balance: read the credited one with [p2pqkhAddresses] or
+     * [p2pqkhBalance].
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     * @param outPointVout funding output index.
+     * @param confirmedRecipients the recipients the user confirmed will not be
+     *   paid, as [assetLockPlatformAddressRecipients] returned them, the
+     *   remainder (`credits == null`) included. Rust checks them against the
+     *   lock.
+     * @throws IllegalArgumentException for a txid that is not 32 bytes or a
+     *   negative vout; nothing is submitted then.
+     */
+    suspend fun refundUnpayableExternalFunding(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        confirmedRecipients: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): Unit = gate.opReturningCompletedResult {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        // The changeset lists P2PKH addresses only, so a refund's is empty.
+        mapNativeErrors {
+            WalletManagerNative.walletRefundUnpayableExternalFunding(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+                confirmedRecipientsBlob = encodeDestinationFundings(confirmedRecipients),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+            )
+        }
+        Unit
+    }
+
     // ── Wallet-signed Platform-address credit movement (ADDR-02/04) ───
 
-    /** One recipient of a wallet-signed platform-address transfer. */
+    /**
+     * One recipient of a wallet-signed platform-address transfer.
+     *
+     * A 20-byte hash names a P2PKH or P2SH address only, and from protocol
+     * version 16 neither may be credited. Pay through
+     * [transferCreditsToDestinations], whose [PlatformAddressDestinationCredit]
+     * names an address of any type.
+     */
     data class CreditOutput(val addressType: Int, val hash: ByteArray, val credits: Long) {
         init {
             require(hash.size == 20) { "CreditOutput.hash must be 20 bytes, got ${hash.size}" }
             require(credits > 0) { "CreditOutput.credits must be positive" }
+            // One byte on the wire, as for FundRecipient: a wider value would send the
+            // credits to another type's address. Which byte values are supported stays Rust's.
+            require(addressType in 0..255) {
+                "CreditOutput.addressType must fit in a u8, got $addressType"
+            }
         }
 
         override fun equals(other: Any?): Boolean =
@@ -1051,7 +1492,15 @@ class ManagedPlatformWallet internal constructor(
     /** Version-locked minimum transfer/withdraw amounts (credits). */
     data class MinAmounts(val minInput: Long, val minOutput: Long)
 
-    /** Result of a withdrawal preflight (mirror of `WithdrawalPreflightFFI`). */
+    /**
+     * Result of a withdrawal preflight (mirror of `WithdrawalPreflightFFI`).
+     *
+     * @property netWithdrawable credits the withdrawal reserves for Core
+     *   (the withdrawable balance minus [estimatedFee]). From protocol
+     *   version 14 the Core fee at the preflight's rate comes out of it, so
+     *   the L1 payout is lower.
+     * @property estimatedFee the Platform transition fee, paid on top.
+     */
     data class WithdrawalPreflight(
         val canWithdraw: Boolean,
         val netWithdrawable: Long,
@@ -1091,6 +1540,37 @@ class ManagedPlatformWallet internal constructor(
     }
 
     /**
+     * [transferCredits] to recipients of any Platform address type: each
+     * names its address as a [PlatformAddressDestination] (storage bytes, 21
+     * or 33 long), so a P2PQKH or P2PQSH address can be paid. [CreditOutput]
+     * holds a 20-byte hash and so a P2PKH address only, which protocol version
+     * 16 no longer credits. Port of Swift's
+     * `ManagedPlatformAddressWallet.transfer(accountIndex:destinations:signer:)`.
+     *
+     * Rust decodes every destination and refuses a malformed or repeated one
+     * before anything is selected or signed; which address types may be
+     * credited is the wallet's and the protocol's decision. Inputs are chosen
+     * and signed as for [transferCredits]. Cancellation as for
+     * [transferCredits].
+     */
+    suspend fun transferCreditsToDestinations(
+        destinations: List<PlatformAddressDestinationCredit>,
+        signerHandle: Long,
+        accountIndex: Int = 0,
+    ): List<UpdatedBalance> = gate.opReturningCompletedResult {
+        require(accountIndex >= 0) { "accountIndex must be non-negative, got $accountIndex" }
+        val blob = mapNativeErrors {
+            WalletManagerNative.walletPlatformAddressTransferTyped(
+                walletHandle = handle,
+                accountIndex = accountIndex,
+                outputsBlob = encodeDestinationCredits(destinations),
+                signerHandle = signerHandle,
+            )
+        }
+        decodeChangeset(blob)
+    }
+
+    /**
      * Withdraw the account's full platform-address credit balance to a Core
      * L1 address, signed by the wallet's platform-address signer — port of
      * Swift's `ManagedPlatformAddressWallet.withdraw`. The address is
@@ -1103,7 +1583,9 @@ class ManagedPlatformWallet internal constructor(
      * Handle the result before the next suspension point.
      *
      * @param coreFeePerByte a Fibonacci-sequence core fee rate (DPP rejects
-     *   non-Fibonacci values).
+     *   non-Fibonacci values); [WithdrawalFees.defaultCoreFeePerByte] unless
+     *   the user picks another. Rust reads `0` as that default rate (144), not
+     *   as a zero fee.
      * @param signerHandle the platform-address per-input `SignerHandle`.
      */
     suspend fun withdrawCredits(
@@ -1132,8 +1614,8 @@ class ManagedPlatformWallet internal constructor(
      * `ManagedPlatformAddressWallet.withdraw(accountIndex:coreAddress:inputs:…)`.
      *
      * The input sum is the GROSS withdrawal amount. From protocol version 14
-     * the Core fee (the asset-unlock transaction size × [coreFeePerByte]
-     * duffs) is taken out of it, so [coreAddress] receives the sum minus
+     * the Core fee (the asset-unlock transaction size × the effective
+     * [coreFeePerByte] duffs, with `0` read as 144) is taken out of it, so [coreAddress] receives the sum minus
      * that fee. Unlike the full-balance overload, the platform transition
      * fee does not reduce the withdrawal: it comes out of the fee-source
      * input's REMAINING balance. Rust re-fetches every input's
@@ -1163,7 +1645,9 @@ class ManagedPlatformWallet internal constructor(
      * Handle the result before the next suspension point.
      *
      * @param coreFeePerByte a Fibonacci-sequence core fee rate (DPP rejects
-     *   non-Fibonacci values).
+     *   non-Fibonacci values); [WithdrawalFees.defaultCoreFeePerByte] unless
+     *   the user picks another. Rust reads `0` as that default rate (144), not
+     *   as a zero fee.
      * @param signerHandle the platform-address per-input `SignerHandle`.
      * @throws IllegalArgumentException if [accountIndex] is negative, or an
      *   input cannot be encoded (a hash that is not 20 bytes, or an
@@ -1199,14 +1683,18 @@ class ManagedPlatformWallet internal constructor(
      * lockstep with what the spend accepts. Runs on [Dispatchers.IO] (the
      * Rust side polls a proof query on an 8 MB-stack worker).
      *
-     * [coreFeePerByte] must match the rate passed to the withdrawal: from
+     * [coreFeePerByte] must be the rate passed to the withdrawal: from
      * protocol version 14 the Core fee is carved out of the withdrawn amount,
      * so the minimum net the preflight enforces is the protocol floor plus the
-     * Core fee at that rate. The default is the minimum valid rate.
+     * Core fee at that rate. It has no default, so a preflight cannot check a
+     * different rate from the one [withdrawCredits] submits; pass
+     * [WithdrawalFees.defaultCoreFeePerByte] to both unless the user picks
+     * another rate. Rust reads `0` as that default rate (144), not as a zero
+     * fee, in the preflight and the withdrawal alike.
      */
     suspend fun preflightWithdrawal(
         accountIndex: Int = 0,
-        coreFeePerByte: Int = 1,
+        coreFeePerByte: Int,
     ): WithdrawalPreflight = withContext(Dispatchers.IO) {
         val triple = mapNativeErrors {
             WalletManagerNative.walletPlatformAddressPreflightWithdrawal(
@@ -1378,12 +1866,13 @@ class ManagedPlatformWallet internal constructor(
      * Swift `WithdrawalPreflightFFI` message carries. Returns null when the
      * withdrawal can proceed (no reason to show) or no message was recorded.
      * Complements [preflightWithdrawal], whose `canWithdraw` flag remains the
-     * authoritative gate. [coreFeePerByte] must match the rate passed to the
-     * withdrawal, as for [preflightWithdrawal].
+     * authoritative gate. [coreFeePerByte] must be the rate passed to the
+     * withdrawal, as for [preflightWithdrawal], and has no default for the
+     * same reason.
      */
     suspend fun preflightWithdrawalReason(
         accountIndex: Int = 0,
-        coreFeePerByte: Int = 1,
+        coreFeePerByte: Int,
     ): String? = withContext(Dispatchers.IO) {
         mapNativeErrors {
             WalletManagerNative.walletPlatformAddressPreflightWithdrawalReason(
@@ -1396,18 +1885,6 @@ class ManagedPlatformWallet internal constructor(
 
     override fun close() {
         cleanable.clean()
-    }
-
-    /** Split a flat `byte[]` of concatenated 32-byte ids into per-id rows. */
-    private fun splitIds(flat: ByteArray): List<ByteArray> {
-        if (flat.size < 32) return emptyList()
-        val out = ArrayList<ByteArray>(flat.size / 32)
-        var offset = 0
-        while (offset + 32 <= flat.size) {
-            out.add(flat.copyOfRange(offset, offset + 32))
-            offset += 32
-        }
-        return out
     }
 
     /**
@@ -1429,21 +1906,13 @@ class ManagedPlatformWallet internal constructor(
     /**
      * Decode a funding changeset blob (`u32 rowCount` then per row
      * `u8 addressType, u8[20] hash, u64 balance`) into [UpdatedBalance]s.
+     * Every caller is a paid call that already went through, so a blob that
+     * does not hold exactly its declared rows is Rust's handback failure
+     * ([readingPaidOutput]), never a short or empty result; a well-formed
+     * zero-row changeset is an empty list.
      */
-    private fun decodeChangeset(blob: ByteArray): List<UpdatedBalance> {
-        if (blob.size < 4) return emptyList()
-        val buffer = java.nio.ByteBuffer.wrap(blob)
-        val count = buffer.int
-        val out = ArrayList<UpdatedBalance>(count.coerceAtLeast(0))
-        repeat(count) {
-            if (buffer.remaining() < 1 + 20 + 8) return out
-            val addressType = buffer.get().toInt() and 0xFF
-            val hash = ByteArray(20)
-            buffer.get(hash)
-            out.add(UpdatedBalance(addressType, hash, buffer.long))
-        }
-        return out
-    }
+    private fun decodeChangeset(blob: ByteArray): List<UpdatedBalance> =
+        readingPaidOutput("the address changeset") { decodeChangesetRows(blob) }
 
     /**
      * Decode the address-balances blob (`u32 rowCount` then per row
@@ -1533,4 +2002,41 @@ internal fun encodeWithdrawalInputs(inputs: List<ManagedPlatformWallet.Withdrawa
         dos.writeLong(input.credits)
     }
     return out.toByteArray()
+}
+
+/** Split a flat `byte[]` of concatenated 32-byte ids into per-id rows; a
+ *  ragged tail shorter than one id is dropped. */
+internal fun splitIds(flat: ByteArray): List<ByteArray> {
+    if (flat.size < 32) return emptyList()
+    val out = ArrayList<ByteArray>(flat.size / 32)
+    var offset = 0
+    while (offset + 32 <= flat.size) {
+        out.add(flat.copyOfRange(offset, offset + 32))
+        offset += 32
+    }
+    return out
+}
+
+private const val CHANGESET_ROW_BYTES = 1 + 20 + 8
+
+/**
+ * The rows of a funding changeset blob (`u32 rowCount` then per row
+ * `u8 addressType, u8[20] hash, u64 balance`); throws unless the blob holds
+ * exactly its declared rows.
+ */
+internal fun decodeChangesetRows(blob: ByteArray): List<ManagedPlatformWallet.UpdatedBalance> {
+    require(blob.size >= 4) { "changeset is ${blob.size} bytes, shorter than its row count" }
+    val buffer = java.nio.ByteBuffer.wrap(blob)
+    val count = buffer.int.toLong() and 0xFFFF_FFFFL
+    require(blob.size.toLong() == 4 + count * CHANGESET_ROW_BYTES) {
+        "changeset declares $count rows but holds ${blob.size - 4} row bytes"
+    }
+    val out = ArrayList<ManagedPlatformWallet.UpdatedBalance>(count.toInt())
+    repeat(count.toInt()) {
+        val addressType = buffer.get().toInt() and 0xFF
+        val hash = ByteArray(20)
+        buffer.get(hash)
+        out.add(ManagedPlatformWallet.UpdatedBalance(addressType, hash, buffer.long))
+    }
+    return out
 }

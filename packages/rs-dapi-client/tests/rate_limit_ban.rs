@@ -28,6 +28,7 @@ fn applied_settings(ban: bool) -> AppliedRequestSettings {
         ban_failed_address: ban,
         ban_busy_address: true,
         max_decoding_message_size: None,
+        outside_active_set: false,
         #[cfg(not(target_arch = "wasm32"))]
         ca_certificate: None,
         #[cfg(not(target_arch = "wasm32"))]

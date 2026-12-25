@@ -114,6 +114,26 @@ section that lists each edited generation, the protocol versions that select
 it, and the reason consensus cannot change there. Reviewers read that section
 first.
 
+### When a protocol version counts as shipped
+
+A protocol version is shipped once it is released as a stable version or
+activated on testnet or mainnet, whichever comes first. Alpha, beta and RC
+releases alone do not ship it. Until then, the generations that only the
+unreleased protocol version selects, and its version tables, may still be
+changed in place: a prerelease that contains the earlier behaviour is not by
+itself a reason for a new protocol number or a new `vN`. A generation that a
+shipped protocol version also selects is a shipped generation, and the rule
+above decides whether it may be edited in place.
+
+Check the actual release and activation status rather than assuming it.
+Changing an unreleased version in place does not make different development
+binaries compatible with each other.
+
+Why: a prerelease runs only on devnets and test setups that are reset, so
+freezing its behaviour would add protocol numbers and dead generations without
+protecting any chain history. Activation on a public network or a stable
+release is the point where nodes and clients start to depend on it.
+
 ### A new input changes the signature, not the method count
 
 When the new generation of a method needs something its callers do not pass
@@ -192,9 +212,13 @@ version already introduced a new table version, a second feature landing in
 the same protocol version amends that table in place. Adding another table
 version would leave one referenced by no `PLATFORM_V*` at all.
 
-Leaf implementation modules are different: each feature still gets its own new
-`vN` implementation module under the method directory. The rule is about the
-tables.
+Leaf implementation modules follow the same boundary. A feature that changes a
+generation a released protocol version selects gets a new `vN` module under the
+method directory, unless the edit is inert there (see "Shipped generations are
+frozen unless the change cannot modify consensus" above). A generation that
+only the unreleased protocol version selects has never run on a chain, so a
+later feature in the same protocol version edits it in place: a new `vN` there
+would leave the previous one selected by no `PLATFORM_V*`, as with tables.
 
 ### Shared helpers get a versioned method, not a capability flag
 
@@ -311,6 +335,13 @@ match on the variant. The serde tag for versioned enums is `$formatVersion`
 with variants renamed to `"0"`, `"1"`; `$version` is reserved for the legacy
 protocol-version fields and must not be reused. New variants are appended.
 
+One type grows another way. The typed definition of a document type
+(`DocumentTypeDefinition`) is a grammar of some ninety types that hold one
+another, so a keyword added to it is appended to its group and is available
+from a protocol version, instead of being added in a `V1` copy of every type
+that holds it. Its generation enum is kept for a change of layout. See
+[The Typed Definition of a Document Type](../data-model/data-contracts.md#the-typed-definition-of-a-document-type).
+
 The full pattern, including the derive stack and the round-trip test template,
 is in `docs/json-value-conversion-canonical-pattern.md` and the
 [Serialization](../serialization/platform-serialization.md) chapters.
@@ -357,6 +388,25 @@ Rules that fall out of the table:
   the transition is invalid. The block loop converts it into an internal-error
   result instead of halting, and `process_proposal` rejects any block that
   contains one.
+- Execution never turns its own failure into a refusal. A write that
+  validation admitted and Drive cannot apply is an internal error, and stays
+  one. Do not catch it, roll the block transaction back to a savepoint and
+  execute the transition again as a paid consensus error: that path needs its
+  own fee rules and its own copy of what a refused transition writes, and it
+  misses what validation covers for free (`check_tx`, a sponsored write). Put
+  the check in state validation, with a registration rule where that is what
+  makes the condition readable before the write, as the bounds on summed
+  properties do for `DocumentSumOverflowError`. The block transaction has
+  three rewind sites. Genesis re-proposals and proposer drops of ordinary
+  transitions use native savepoints. A multi-item batch uses nested GroveDB
+  undo scopes because each item must see earlier writes, and a later
+  validation refusal must undo that prefix atomically. Its fee rules belong
+  in a generation of `execute_event` so the executor does not duplicate them.
+  A paid refusal writes only the first item's nonce bump plus the fee
+  settlement. Check tx cannot cover cross-item refusals because it never
+  applies the preceding items. A failed Drive write remains an internal
+  error even after the journal restores the prefix.
+  `packages/rs-drive-abci/tests/savepoint_uses.rs` pins that list.
 - Validation lives once. `wasm-dpp2`, the SDKs, and the FFI layer never
   duplicate a length, range, or count check that `rs-dpp` enforces, even when
   the duplicate would give a friendlier early error. Two definitions of
@@ -510,6 +560,14 @@ A wildcard is correct only over enums from other repositories that are
 - **Fixtures are shared.** `rs-dpp` exposes its fixtures under the
   `fixtures-and-mocks` feature; `rs-sdk` records test vectors from a devnet
   and replays them offline. Add to those rather than hand-rolling payloads.
+- **Wallet tests take their persister from `test_support`.** In
+  `rs-platform-wallet`, a test that needs a `PlatformWalletPersistence` uses
+  `NoopTestPersister`, `RecordingPersister` or `GatedPersister` from
+  `packages/rs-platform-wallet/src/test_support`, and adds a general switch
+  there when one is missing. A hand-written copy has to follow every change
+  to the trait and picks its own durability and capabilities, so a guard test
+  (`test_support/persister_doubles_guard.rs`) fails on a new one unless its
+  file is on the allowlist with a reason.
 - **Struct-literal churn is caught by `--all-targets`.** A new required field
   compiles clean under a lib-only `cargo check` and then fails in a test module
   in CI. After adding a field or changing a signature, run
@@ -573,9 +631,12 @@ now does.
   Removing a public Swift symbol or an `extern "C"` function is ordinary
   `feat:` or `refactor:` work described in the PR body.
 - **Design documents are working artifacts.** A spec or plan written to drive
-  a change stays in the working tree and is never staged. Stage with explicit
-  paths. Facts worth keeping after merge go into a code comment, a test name,
-  or the PR description.
+  a change stays in the working tree and is never staged in this repository.
+  Stage with explicit paths. Facts worth keeping after merge go into a code
+  comment, a test name, the PR description, or a GitHub issue. When the work
+  ships, a spec with lasting value goes to the private `dashpay/design-specs`
+  repository under `platform/<topic>/`, private because specs hold cost
+  analysis, attack paths and review logs.
 - **Local gate before pushing.** The exhaustive pass is CI's job; the local
   pass is scoped to what changed:
 
@@ -642,6 +703,9 @@ now does.
 3. Return it through `ConsensusValidationResult`; never `Err`.
 4. Test the rejection through `process_raw_state_transitions`, and test that
    the previous protocol version still accepts the input.
+5. If the condition only shows when the write is applied, find what validation
+   can read to refuse it first. Never roll the write back and run the
+   transition again as a refusal.
 
 **Adding GroveDB structure**
 

@@ -1,17 +1,11 @@
-#[cfg(feature = "json-schema-validation")]
-use crate::consensus::basic::json_schema_error::error_data::JsonSchemaErrorData;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::errors::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
-#[cfg(feature = "json-schema-validation")]
-use jsonschema::ValidationError;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize,
 };
 use platform_value::Value;
-#[cfg(feature = "json-schema-validation")]
-use serde_json::Value as JsonValue;
 use thiserror::Error;
 
 #[derive(
@@ -42,36 +36,6 @@ pub struct JsonSchemaError {
     property_name: String,
 }
 
-#[cfg(feature = "json-schema-validation")]
-impl<'a> From<ValidationError<'a>> for JsonSchemaError {
-    fn from(validation_error: ValidationError<'a>) -> Self {
-        let JsonSchemaErrorData {
-            keyword,
-            params,
-            property_name,
-            error_message,
-        } = JsonSchemaErrorData::from(&validation_error);
-
-        Self {
-            keyword,
-            error_summary: error_message,
-            instance_path: validation_error.instance_path.to_string(),
-            schema_path: validation_error.schema_path.to_string(),
-            params: JsonValue::Object(params).into(),
-            property_name,
-        }
-    }
-}
-
-#[cfg(feature = "json-schema-validation")]
-impl<'a> From<ValidationError<'a>> for ConsensusError {
-    fn from(validation_error: ValidationError<'a>) -> Self {
-        Self::BasicError(BasicError::JsonSchemaError(JsonSchemaError::from(
-            validation_error,
-        )))
-    }
-}
-
 impl From<JsonSchemaError> for ConsensusError {
     fn from(e: JsonSchemaError) -> Self {
         Self::BasicError(BasicError::JsonSchemaError(e))
@@ -79,7 +43,7 @@ impl From<JsonSchemaError> for ConsensusError {
 }
 
 impl JsonSchemaError {
-    /// A JSON Schema error from its parts, as a validator other than the `jsonschema` crate
+    /// A JSON Schema error from its parts, as each check of a schema or of a document
     /// reports one.
     pub fn new(
         error_summary: String,

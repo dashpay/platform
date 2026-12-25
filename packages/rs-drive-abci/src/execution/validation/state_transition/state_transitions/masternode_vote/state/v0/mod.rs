@@ -101,6 +101,13 @@ impl MasternodeVoteStateTransitionStateValidationV0 for MasternodeVoteTransition
                     "yes/no votes need validate_state version 1",
                 )))
             }
+            // Unreachable in the same way: a vote on an emergency switch does not decode before
+            // protocol version 16.
+            ResolvedVote::EmergencySwitchVote(_) => {
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "votes on emergency switches need validate_state version 1",
+                )))
+            }
         }
     }
 }

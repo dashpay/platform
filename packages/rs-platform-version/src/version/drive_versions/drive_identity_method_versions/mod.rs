@@ -35,6 +35,10 @@ pub struct DriveIdentityWithdrawalMethodVersions {
     /// Sum what the queued and broadcast withdrawal transactions take out of Core's credit
     /// pool once mined. Exists from protocol version 14.
     pub fetch_in_flight_withdrawal_amount: OptionalFeatureVersion,
+    /// Remove what the withdrawal limits no longer read: expired withdrawal reservations and
+    /// credit inflows, and old Core credit pool balances. The last two subtrees exist from
+    /// protocol version 14.
+    pub remove_expired_withdrawal_limit_entries: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -61,6 +65,7 @@ pub struct DriveIdentityWithdrawalTransactionQueueMethodVersions {
     pub dequeue_untied_withdrawal_transactions: FeatureVersion,
     pub remove_broadcasted_withdrawal_transactions_after_completion_operations: FeatureVersion,
     pub move_broadcasted_withdrawal_transactions_back_to_queue_operations: FeatureVersion,
+    pub has_queued_untied_withdrawal_transactions: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -131,6 +136,9 @@ pub struct DriveIdentityFetchAttributesMethodVersions {
 pub struct DriveIdentityFetchFullIdentityMethodVersions {
     pub fetch_full_identity: OptionalFeatureVersion,
     pub fetch_full_identities: OptionalFeatureVersion,
+    /// Reads an identity's balance and revision with the keys a request selects, without a
+    /// proof. `None` before protocol version 16.
+    pub fetch_identity_with_keys: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -155,6 +163,9 @@ pub struct DriveIdentityProveMethodVersions {
     pub prove_identity_ids_by_unique_public_key_hashes: FeatureVersion,
     pub prove_full_identity_by_non_unique_public_key_hash: FeatureVersion,
     pub prove_full_identity_by_non_unique_public_key_hash_two_proofs: FeatureVersion,
+    /// Proves an identity's balance and revision with the keys a request selects, in one
+    /// proof. `None` before protocol version 16.
+    pub prove_identity_with_keys: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -188,6 +199,8 @@ pub struct DriveIdentityKeysBudgetMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveIdentityKeysFetchMethodVersions {
+    /// Resolve the payout key of a withdrawal without an output script.
+    pub fetch_withdrawal_destination_key: FeatureVersion,
     pub fetch_all_current_identity_keys: FeatureVersion,
     pub fetch_all_identity_keys: FeatureVersion,
     pub fetch_identities_all_keys: FeatureVersion,

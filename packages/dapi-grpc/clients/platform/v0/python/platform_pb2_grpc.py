@@ -89,6 +89,11 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetDataContractsLatestVersionsRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetDataContractsLatestVersionsResponse.FromString,
                 )
+        self.getAssetLockOutpointInfo = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getAssetLockOutpointInfo',
+                request_serializer=platform__pb2.GetAssetLockOutpointInfoRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetAssetLockOutpointInfoResponse.FromString,
+                )
         self.getDataContracts = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getDataContracts',
                 request_serializer=platform__pb2.GetDataContractsRequest.SerializeToString,
@@ -239,6 +244,16 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetMasternodeYesNoVoteRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetMasternodeYesNoVoteResponse.FromString,
                 )
+        self.getEmergencySwitches = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getEmergencySwitches',
+                request_serializer=platform__pb2.GetEmergencySwitchesRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetEmergencySwitchesResponse.FromString,
+                )
+        self.getEmergencySwitchFlips = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getEmergencySwitchFlips',
+                request_serializer=platform__pb2.GetEmergencySwitchFlipsRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetEmergencySwitchFlipsResponse.FromString,
+                )
         self.getPrefundedSpecializedBalance = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getPrefundedSpecializedBalance',
                 request_serializer=platform__pb2.GetPrefundedSpecializedBalanceRequest.SerializeToString,
@@ -344,6 +359,11 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetAddressesInfosRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetAddressesInfosResponse.FromString,
                 )
+        self.getAddressesPublicKeys = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getAddressesPublicKeys',
+                request_serializer=platform__pb2.GetAddressesPublicKeysRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetAddressesPublicKeysResponse.FromString,
+                )
         self.getAddressesTrunkState = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getAddressesTrunkState',
                 request_serializer=platform__pb2.GetAddressesTrunkStateRequest.SerializeToString,
@@ -408,6 +428,11 @@ class PlatformStub(object):
                 '/org.dash.platform.dapi.v0.Platform/getBlocks',
                 request_serializer=platform__pb2.GetBlocksRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetBlocksResponse.FromString,
+                )
+        self.subscribeToEvents = channel.unary_stream(
+                '/org.dash.platform.dapi.v0.Platform/subscribeToEvents',
+                request_serializer=platform__pb2.SubscribeToEventsRequest.SerializeToString,
+                response_deserializer=platform__pb2.SubscribeToEventsResponse.FromString,
                 )
 
 
@@ -500,6 +525,12 @@ class PlatformServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def getDataContractsLatestVersions(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def getAssetLockOutpointInfo(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -698,6 +729,23 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def getEmergencySwitches(self, request, context):
+        """Where does each emergency switch stand: how many evonodes have it flipped,
+        until when the feature it gates is paused, and whether the feature is off
+        (protocol version 16 and later)
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def getEmergencySwitchFlips(self, request, context):
+        """Which evonodes voted on an emergency switch, and how? (protocol version 16
+        and later)
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def getPrefundedSpecializedBalance(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -824,6 +872,14 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def getAddressesPublicKeys(self, request, context):
+        """The public key each of some P2PQKH platform addresses has stored, so a
+        spend can carry a short witness (protocol version 16 and later)
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def getAddressesTrunkState(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
@@ -907,6 +963,16 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def subscribeToEvents(self, request, context):
+        """Streams every committed, successfully executed state transition that matches
+        one of the request's filters, block by block, from a chosen height onward.
+        Served by DAPI from the Tenderdash block store; see
+        `SubscribeToEventsResponse` for the stream contract.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_PlatformServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -984,6 +1050,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     servicer.getDataContractsLatestVersions,
                     request_deserializer=platform__pb2.GetDataContractsLatestVersionsRequest.FromString,
                     response_serializer=platform__pb2.GetDataContractsLatestVersionsResponse.SerializeToString,
+            ),
+            'getAssetLockOutpointInfo': grpc.unary_unary_rpc_method_handler(
+                    servicer.getAssetLockOutpointInfo,
+                    request_deserializer=platform__pb2.GetAssetLockOutpointInfoRequest.FromString,
+                    response_serializer=platform__pb2.GetAssetLockOutpointInfoResponse.SerializeToString,
             ),
             'getDataContracts': grpc.unary_unary_rpc_method_handler(
                     servicer.getDataContracts,
@@ -1135,6 +1206,16 @@ def add_PlatformServicer_to_server(servicer, server):
                     request_deserializer=platform__pb2.GetMasternodeYesNoVoteRequest.FromString,
                     response_serializer=platform__pb2.GetMasternodeYesNoVoteResponse.SerializeToString,
             ),
+            'getEmergencySwitches': grpc.unary_unary_rpc_method_handler(
+                    servicer.getEmergencySwitches,
+                    request_deserializer=platform__pb2.GetEmergencySwitchesRequest.FromString,
+                    response_serializer=platform__pb2.GetEmergencySwitchesResponse.SerializeToString,
+            ),
+            'getEmergencySwitchFlips': grpc.unary_unary_rpc_method_handler(
+                    servicer.getEmergencySwitchFlips,
+                    request_deserializer=platform__pb2.GetEmergencySwitchFlipsRequest.FromString,
+                    response_serializer=platform__pb2.GetEmergencySwitchFlipsResponse.SerializeToString,
+            ),
             'getPrefundedSpecializedBalance': grpc.unary_unary_rpc_method_handler(
                     servicer.getPrefundedSpecializedBalance,
                     request_deserializer=platform__pb2.GetPrefundedSpecializedBalanceRequest.FromString,
@@ -1240,6 +1321,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     request_deserializer=platform__pb2.GetAddressesInfosRequest.FromString,
                     response_serializer=platform__pb2.GetAddressesInfosResponse.SerializeToString,
             ),
+            'getAddressesPublicKeys': grpc.unary_unary_rpc_method_handler(
+                    servicer.getAddressesPublicKeys,
+                    request_deserializer=platform__pb2.GetAddressesPublicKeysRequest.FromString,
+                    response_serializer=platform__pb2.GetAddressesPublicKeysResponse.SerializeToString,
+            ),
             'getAddressesTrunkState': grpc.unary_unary_rpc_method_handler(
                     servicer.getAddressesTrunkState,
                     request_deserializer=platform__pb2.GetAddressesTrunkStateRequest.FromString,
@@ -1304,6 +1390,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     servicer.getBlocks,
                     request_deserializer=platform__pb2.GetBlocksRequest.FromString,
                     response_serializer=platform__pb2.GetBlocksResponse.SerializeToString,
+            ),
+            'subscribeToEvents': grpc.unary_stream_rpc_method_handler(
+                    servicer.subscribeToEvents,
+                    request_deserializer=platform__pb2.SubscribeToEventsRequest.FromString,
+                    response_serializer=platform__pb2.SubscribeToEventsResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -1567,6 +1658,23 @@ class Platform(object):
         return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getDataContractsLatestVersions',
             platform__pb2.GetDataContractsLatestVersionsRequest.SerializeToString,
             platform__pb2.GetDataContractsLatestVersionsResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getAssetLockOutpointInfo(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getAssetLockOutpointInfo',
+            platform__pb2.GetAssetLockOutpointInfoRequest.SerializeToString,
+            platform__pb2.GetAssetLockOutpointInfoResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
@@ -2081,6 +2189,40 @@ class Platform(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
+    def getEmergencySwitches(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getEmergencySwitches',
+            platform__pb2.GetEmergencySwitchesRequest.SerializeToString,
+            platform__pb2.GetEmergencySwitchesResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getEmergencySwitchFlips(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getEmergencySwitchFlips',
+            platform__pb2.GetEmergencySwitchFlipsRequest.SerializeToString,
+            platform__pb2.GetEmergencySwitchFlipsResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
     def getPrefundedSpecializedBalance(request,
             target,
             options=(),
@@ -2438,6 +2580,23 @@ class Platform(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
+    def getAddressesPublicKeys(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getAddressesPublicKeys',
+            platform__pb2.GetAddressesPublicKeysRequest.SerializeToString,
+            platform__pb2.GetAddressesPublicKeysResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
     def getAddressesTrunkState(request,
             target,
             options=(),
@@ -2655,5 +2814,22 @@ class Platform(object):
         return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getBlocks',
             platform__pb2.GetBlocksRequest.SerializeToString,
             platform__pb2.GetBlocksResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def subscribeToEvents(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(request, target, '/org.dash.platform.dapi.v0.Platform/subscribeToEvents',
+            platform__pb2.SubscribeToEventsRequest.SerializeToString,
+            platform__pb2.SubscribeToEventsResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

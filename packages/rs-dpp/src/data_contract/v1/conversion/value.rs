@@ -1,6 +1,8 @@
 use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 
+use crate::data_contract::config::v3::refuse_unread_tagged_roles;
 use crate::data_contract::serialized_version::property_names;
+use crate::data_contract::serialized_version::property_names::CONFIG;
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
 use crate::data_contract::serialized_version::v2::DataContractInSerializationFormatV2;
@@ -23,6 +25,11 @@ impl DataContractValueConversionMethodsV0 for DataContractV1 {
             DATA_CONTRACT_IDENTIFIER_FIELDS_V0,
             ReplacementType::Identifier,
         )?;
+        // Acts only on a config declaring `roles`, which no shipped config version carries:
+        // this client read now refuses one below V3 instead of dropping it unread
+        if let Ok(Some(config)) = value.get_optional_value(CONFIG) {
+            refuse_unread_tagged_roles(config)?;
+        }
         let format_version = value.get_str("$formatVersion")?;
         match format_version {
             "0" => {

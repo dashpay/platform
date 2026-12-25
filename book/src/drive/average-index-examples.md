@@ -34,8 +34,8 @@ The `grade` document type carries one grade for one student in one class during 
   "properties": {
     "student":    { "type": "identifier", "position": 0 },
     "class":      { "type": "string", "minLength": 1, "maxLength": 32, "position": 1 },
-    "semester":   { "type": "integer", "minimum": 20000, "maximum": 99999, "position": 2 },
-    "score":      { "type": "integer", "minimum": 0, "maximum": 100, "position": 3 },
+    "semester":   { "type": "u32", "minimum": 20000, "maximum": 99999, "position": 2 },
+    "score":      { "type": "u8", "minimum": 0, "maximum": 100, "position": 3 },
     "instructor": { "type": "identifier", "position": 4 }
   },
   "required": ["student", "class", "semester", "score", "instructor"],

@@ -1,5 +1,5 @@
 use crate::drive::credit_pools::epochs::epochs_root_tree_key_constants::{
-    KEY_LIFETIME_STORAGE_FEE_POOLS, KEY_STORAGE_FEE_POOL,
+    KEY_ARCHIVE_FEE_POOL, KEY_LIFETIME_STORAGE_FEE_POOLS, KEY_STORAGE_FEE_POOL,
 };
 use crate::drive::RootTree;
 use crate::error::Error;
@@ -25,6 +25,19 @@ pub fn epoch_path_vec(epoch: EpochIndex) -> Result<Vec<Vec<u8>>, Error> {
 /// Returns the path to the Pools subtree as a mutable vector.
 pub fn pools_vec_path() -> Vec<Vec<u8>> {
     vec![vec![RootTree::Pools as u8]]
+}
+
+/// Returns the path to the archive fee distribution pool.
+pub fn archive_fee_distribution_pool_path() -> [&'static [u8]; 2] {
+    [
+        Into::<&[u8; 1]>::into(RootTree::Pools),
+        KEY_ARCHIVE_FEE_POOL,
+    ]
+}
+
+/// Returns the owned path to the archive fee distribution pool.
+pub fn archive_fee_distribution_pool_vec_path() -> Vec<Vec<u8>> {
+    vec![vec![RootTree::Pools as u8], KEY_ARCHIVE_FEE_POOL.to_vec()]
 }
 
 /// Returns the path to the aggregate storage fee distribution pool.

@@ -1,3 +1,4 @@
+pub mod archive_fee;
 pub mod default_costs;
 pub mod epoch;
 #[cfg(feature = "fee-distribution")]

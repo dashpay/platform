@@ -9,14 +9,20 @@ use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use crate::error::Error;
+use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::uniqueness::validate_uniqueness_with_fee;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_base_transaction_action::DocumentBaseTransitionActionValidation;
 use crate::platform_types::platform::PlatformStateRef;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch::action_validation) trait DocumentReplaceTransitionActionStateValidationV0 {
+    /// The state validation of a replace signed by `signer_id` of a document owned by
+    /// `owner_id`: the signer's contract nonce is checked, and a unique index holding
+    /// `$ownerId` reads the owner.
+    #[allow(clippy::too_many_arguments)]
     fn validate_state_v0(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -28,6 +34,7 @@ impl DocumentReplaceTransitionActionStateValidationV0 for DocumentReplaceTransit
     fn validate_state_v0(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -36,7 +43,7 @@ impl DocumentReplaceTransitionActionStateValidationV0 for DocumentReplaceTransit
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let validation_result = self.base().validate_state(
             platform,
-            owner_id,
+            signer_id,
             block_info,
             "replace",
             execution_context,
@@ -63,17 +70,25 @@ impl DocumentReplaceTransitionActionStateValidationV0 for DocumentReplaceTransit
         // transforming into an action
 
         if document_type.indexes().values().any(|index| index.unique) {
-            platform
-                .drive
-                .validate_document_replace_transition_action_uniqueness(
-                    contract,
-                    document_type,
-                    self,
-                    owner_id,
-                    transaction,
-                    platform_version,
-                )
-                .map_err(Error::Drive)
+            validate_uniqueness_with_fee(
+                platform.drive,
+                block_info,
+                execution_context,
+                |operations| {
+                    platform
+                        .drive
+                        .validate_document_replace_transition_action_uniqueness(
+                            contract,
+                            document_type,
+                            self,
+                            owner_id,
+                            transaction,
+                            operations,
+                            platform_version,
+                        )
+                },
+                platform_version,
+            )
         } else {
             Ok(SimpleConsensusValidationResult::new())
         }

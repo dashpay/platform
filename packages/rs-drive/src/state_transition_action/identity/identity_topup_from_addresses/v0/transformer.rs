@@ -3,6 +3,7 @@ use dpp::address_funds::PlatformAddress;
 use dpp::consensus::basic::overflow_error::OverflowError;
 use dpp::fee::Credits;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
+use dpp::state_transition::StateTransitionWitnessSigned;
 use dpp::state_transition::state_transitions::identity::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
 use std::collections::BTreeMap;
 
@@ -55,6 +56,7 @@ impl IdentityTopUpFromAddressesTransitionActionV0 {
 
         ConsensusValidationResult::new_with_data(IdentityTopUpFromAddressesTransitionActionV0 {
             inputs_with_remaining_balance,
+            input_public_keys_to_store: value.public_keys_to_store(),
             output: *output,
             fee_strategy: fee_strategy.clone(),
             identity_id: *identity_id,

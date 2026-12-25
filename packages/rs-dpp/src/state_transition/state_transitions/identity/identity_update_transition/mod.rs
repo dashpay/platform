@@ -158,6 +158,14 @@ mod test {
         assert_eq!(ids.len(), 1);
         let unique = t.unique_identifiers();
         assert_eq!(unique.len(), 1);
+        assert!(unique[0].contains("-rev-"));
+
+        let mut same_revision_different_nonce = t.clone();
+        same_revision_different_nonce.set_nonce(t.nonce() + 1);
+        assert_eq!(
+            t.unique_identifiers(),
+            same_revision_different_nonce.unique_identifiers()
+        );
     }
 
     #[test]

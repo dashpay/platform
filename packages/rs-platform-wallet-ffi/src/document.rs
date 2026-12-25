@@ -1,6 +1,6 @@
 //! FFI bindings for document create operations on `IdentityWallet`.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr;
 use std::slice;
@@ -8,7 +8,7 @@ use std::slice;
 use dash_sdk::drive::query::document_history_drive_query::DocumentHistoryState;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::prelude::Identifier;
-use dpp::serialization::ValueConvertible;
+use dpp::serialization::JsonConvertible;
 use platform_wallet::wallet::identity::network::{
     DocumentEraseNotSubmittedReason, DocumentEraseOutcome, DocumentLifecycleObservation,
 };
@@ -37,13 +37,11 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 /// On success the confirmed document's 32-byte id is written to
 /// `out_document_id`, and a NUL-terminated, owned UTF-8 JSON string of
 /// the confirmed document is written to `*out_document_json`. The JSON
-/// is the canonical query-side representation — the same bytes a DOC-01
-/// list query (`dash_sdk_document_search`) returns, produced by
-/// re-serializing DPP's canonical value form (`to_object()`) through
-/// `serde_json`: `$id`/`$ownerId`/`$creatorId` as base58 strings, binary
-/// properties as base64, `$formatVersion` and unset system fields present.
-/// Swift persists this body verbatim so the local cache matches what a
-/// DOC-01 query would return, rather than the user's form input.
+/// matches a document entry in `dash_sdk_document_search`. System IDs and
+/// identifier properties are base58 strings, and other byte arrays are
+/// base64 strings. `$formatVersion` is present and unset system fields are
+/// `null`. Swift persists this body verbatim so the local cache matches a
+/// later search result.
 /// Ownership of the JSON transfers to the caller, who MUST release it
 /// with `platform_wallet_string_free`. On any error `*out_document_json`
 /// is left null.
@@ -106,7 +104,7 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<(Identifier, String), PlatformWalletError> =
+        let result: Result<(Identifier, Result<String, PlatformWalletError>), PlatformWalletError> =
             block_on_worker(async move {
                 let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
                 let confirmed: Document = identity_wallet
@@ -122,7 +120,7 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
                 // Serialize the confirmed document to its canonical query-side
                 // JSON — the same representation a DOC-01 list query returns —
                 // so the persisted body matches what a later query yields.
-                let json_string = confirmed_document_to_json(&confirmed)?;
+                let json_string = confirmed_document_to_json(&confirmed);
                 Ok::<_, PlatformWalletError>((confirmed.id(), json_string))
             });
         result
@@ -133,7 +131,15 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
     // Allocate the owned C string for the JSON body. A NUL byte inside
     // the JSON would be a serializer bug, but guard against it rather
     // than panicking across the FFI boundary.
-    let json_cstring = unwrap_result_or_return!(CString::new(document_json));
+    let document_json = unwrap_result_or_return!(paid_output(
+        document_json,
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        "the confirmed document could not be written as JSON"
+    ));
+    let json_cstring = unwrap_result_or_return!(paid_output_c_string(
+        document_json,
+        "the confirmed document JSON contained an interior NUL"
+    ));
 
     let bytes = document_id.to_buffer();
     let dst = slice::from_raw_parts_mut(out_document_id, 32);
@@ -141,29 +147,17 @@ pub unsafe extern "C" fn platform_wallet_create_document_with_signer(
     // Transfer ownership of the JSON to the caller (freed via
     // `platform_wallet_string_free`). Written last so the id out-param
     // and the JSON are populated together on the success path.
-    *out_document_json = json_cstring.into_raw();
+    *out_document_json = json_cstring;
     PlatformWalletFFIResult::ok()
 }
 
-/// Serialize a confirmed `Document` to its canonical query-side JSON string —
-/// byte-for-byte the representation `dash_sdk_document_search` (the DOC-01 list
-/// query) returns. It re-serializes the canonical value form (`to_object()`)
-/// through `serde_json`, so `$id`/`$ownerId`/`$creatorId` render as base58
-/// strings, binary properties as base64, and `$formatVersion` plus unset system
-/// fields (as `null`) are present. Swift persists this verbatim so the local
-/// cache matches what a subsequent query returns.
-///
-/// Note: `dash_sdk_document_get_info` (single-document fetch) emits a different,
-/// per-field shape (bytes as hex); this parity is with the list-query path only.
+/// Serialize a confirmed document in the same form as a `dash_sdk_document_search`
+/// entry. DPP's human-readable JSON preserves base58 identifiers in system fields
+/// and properties, including inside objects and arrays. Other byte arrays use base64.
 pub(crate) fn confirmed_document_to_json(
     document: &Document,
 ) -> Result<String, PlatformWalletError> {
-    let document_value = document.to_object().map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "Failed to convert confirmed document to a value: {e}"
-        ))
-    })?;
-    let json_value = serde_json::to_value(&document_value).map_err(|e| {
+    let json_value = document.to_json().map_err(|e| {
         PlatformWalletError::InvalidIdentityData(format!(
             "Failed to convert confirmed document to JSON: {e}"
         ))
@@ -177,14 +171,20 @@ pub(crate) fn confirmed_document_to_json(
 
 /// Replace + broadcast `document_id`'s properties on `contract_id`'s
 /// `document_type_name`, owned by `owner_identity_id`, signed via the
-/// external `signer_handle` with key `signing_key_id`.
+/// external `signer_handle`.
 ///
 /// Goes through `IdentityWallet::replace_document_with_signer`, which
 /// fetches the current document, applies `properties_json` (schema-
-/// sanitized), bumps the revision, validates `signing_key_id` is an
-/// AUTHENTICATION + ECDSA key on the owner, broadcasts on the
-/// platform-wallet 8 MB worker stack, and waits for the confirmed
-/// document.
+/// sanitized), bumps the revision, selects the owner's AUTHENTICATION
+/// key that the document type's security level allows and the signer
+/// can sign with, broadcasts on the platform-wallet 8 MB worker stack,
+/// and waits for the confirmed document.
+///
+/// On a document type with permissions (protocol version 16) `owner_identity_id` may be an
+/// identity of the wallet the type's rules may grant the action on a document it does not
+/// own: the write is then signed as that identity, and Platform judges the rules. On such a
+/// type the returned document is the state the write was proved to leave, not proof that
+/// this submission executed.
 ///
 /// On success the confirmed document's 32-byte id is written to
 /// `out_document_id`, and a NUL-terminated, owned canonical-document
@@ -201,7 +201,6 @@ pub unsafe extern "C" fn platform_wallet_document_replace(
     document_type_name: *const c_char,
     document_id: *const u8,
     properties_json: *const c_char,
-    signing_key_id: u32,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -225,7 +224,7 @@ pub unsafe extern "C" fn platform_wallet_document_replace(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<(Identifier, String), PlatformWalletError> =
+        let result: Result<(Identifier, Result<String, PlatformWalletError>), PlatformWalletError> =
             block_on_worker(async move {
                 let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
                 let confirmed: Document = identity_wallet
@@ -235,11 +234,10 @@ pub unsafe extern "C" fn platform_wallet_document_replace(
                         &document_type_str,
                         &document_id_value,
                         properties_str,
-                        signing_key_id,
                         signer,
                     )
                     .await?;
-                let json_string = confirmed_document_to_json(&confirmed)?;
+                let json_string = confirmed_document_to_json(&confirmed);
                 Ok::<_, PlatformWalletError>((confirmed.id(), json_string))
             });
         result
@@ -247,31 +245,38 @@ pub unsafe extern "C" fn platform_wallet_document_replace(
     let result = unwrap_option_or_return!(option);
     let (confirmed_id, document_json) = unwrap_result_or_return!(result);
 
-    let json_cstring = unwrap_result_or_return!(CString::new(document_json));
+    let document_json = unwrap_result_or_return!(paid_output(
+        document_json,
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        "the confirmed document could not be written as JSON"
+    ));
+    let json_cstring = unwrap_result_or_return!(paid_output_c_string(
+        document_json,
+        "the confirmed document JSON contained an interior NUL"
+    ));
     let bytes = confirmed_id.to_buffer();
     let dst = slice::from_raw_parts_mut(out_document_id, 32);
     dst.copy_from_slice(&bytes);
-    *out_document_json = json_cstring.into_raw();
+    *out_document_json = json_cstring;
     PlatformWalletFFIResult::ok()
 }
 
 /// Delete + broadcast `document_id` on `contract_id`'s
 /// `document_type_name`, owned by `owner_identity_id`, signed via the
-/// external `signer_handle` with key `signing_key_id`.
+/// external `signer_handle` with the owner's AUTHENTICATION key that the
+/// document type's security level allows and the signer can sign with.
 ///
 /// Goes through `IdentityWallet::delete_document_with_signer`. On
 /// success the deleted document's 32-byte id is written to
 /// `out_document_id`. Delete returns no document body, so there is no
 /// JSON out-param — Swift removes the local row by id.
 #[no_mangle]
-#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_document_delete(
     wallet_handle: Handle,
     owner_identity_id: *const u8,
     contract_id: *const u8,
     document_type_name: *const c_char,
     document_id: *const u8,
-    signing_key_id: u32,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
 ) -> PlatformWalletFFIResult {
@@ -298,7 +303,6 @@ pub unsafe extern "C" fn platform_wallet_document_delete(
                     &contract_id_value,
                     &document_type_str,
                     &document_id_value,
-                    signing_key_id,
                     signer,
                 )
                 .await?;
@@ -327,8 +331,9 @@ pub unsafe extern "C" fn platform_wallet_document_delete(
 /// `"$createdAt"` number of milliseconds for a type whose entries commit to
 /// it. A type that is not `indexOnly`, a property the type does not
 /// declare and any other `$` field are refused before anything is signed.
-/// On success the deleted document's 32-byte id is written to
-/// `out_document_id`.
+/// The signing key is the owner's AUTHENTICATION key that the document
+/// type's security level allows and the signer can sign with. On success
+/// the deleted document's 32-byte id is written to `out_document_id`.
 ///
 /// # Safety
 /// `owner_identity_id`, `contract_id` and `document_id` must each point to
@@ -344,7 +349,6 @@ pub unsafe extern "C" fn platform_wallet_document_delete_by_values(
     document_type_name: *const c_char,
     document_id: *const u8,
     properties_json: *const c_char,
-    signing_key_id: u32,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
 ) -> PlatformWalletFFIResult {
@@ -375,7 +379,6 @@ pub unsafe extern "C" fn platform_wallet_document_delete_by_values(
                     &document_type_str,
                     &document_id_value,
                     &properties_str,
-                    signing_key_id,
                     signer,
                 )
                 .await?;
@@ -561,7 +564,15 @@ pub unsafe extern "C" fn platform_wallet_document_erase_and_observe(
 
 /// Transfer + broadcast `document_id` on `contract_id`'s
 /// `document_type_name`, from `owner_identity_id` to `recipient_id`,
-/// signed via the external `signer_handle` with key `signing_key_id`.
+/// signed via the external `signer_handle` with the owner's
+/// AUTHENTICATION key that the document type's security level allows and
+/// the signer can sign with.
+///
+/// On a document type with permissions (protocol version 16) `owner_identity_id` may be an
+/// identity of the wallet the type's rules may grant the action on a document it does not
+/// own: the write is then signed as that identity, and Platform judges the rules. On such a
+/// type the returned document is the state the write was proved to leave, not proof that
+/// this submission executed.
 ///
 /// Goes through `IdentityWallet::transfer_document_with_signer`. On
 /// success the confirmed document's 32-byte id is written to
@@ -578,7 +589,6 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
     document_type_name: *const c_char,
     document_id: *const u8,
     recipient_id: *const u8,
-    signing_key_id: u32,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -601,7 +611,7 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<(Identifier, String), PlatformWalletError> =
+        let result: Result<(Identifier, Result<String, PlatformWalletError>), PlatformWalletError> =
             block_on_worker(async move {
                 let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
                 let confirmed: Document = identity_wallet
@@ -611,11 +621,10 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
                         &document_type_str,
                         &document_id_value,
                         &recipient_id_value,
-                        signing_key_id,
                         signer,
                     )
                     .await?;
-                let json_string = confirmed_document_to_json(&confirmed)?;
+                let json_string = confirmed_document_to_json(&confirmed);
                 Ok::<_, PlatformWalletError>((confirmed.id(), json_string))
             });
         result
@@ -623,18 +632,33 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
     let result = unwrap_option_or_return!(option);
     let (confirmed_id, document_json) = unwrap_result_or_return!(result);
 
-    let json_cstring = unwrap_result_or_return!(CString::new(document_json));
+    let document_json = unwrap_result_or_return!(paid_output(
+        document_json,
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        "the confirmed document could not be written as JSON"
+    ));
+    let json_cstring = unwrap_result_or_return!(paid_output_c_string(
+        document_json,
+        "the confirmed document JSON contained an interior NUL"
+    ));
     let bytes = confirmed_id.to_buffer();
     let dst = slice::from_raw_parts_mut(out_document_id, 32);
     dst.copy_from_slice(&bytes);
-    *out_document_json = json_cstring.into_raw();
+    *out_document_json = json_cstring;
     PlatformWalletFFIResult::ok()
 }
 
 /// Set (update) the trade price of `document_id` on `contract_id`'s
 /// `document_type_name`, owned by `owner_identity_id`, to `price`
-/// credits — signed via the external `signer_handle` with key
-/// `signing_key_id`.
+/// credits — signed via the external `signer_handle` with the owner's
+/// AUTHENTICATION key that the document type's security level allows and
+/// the signer can sign with.
+///
+/// On a document type with permissions (protocol version 16) `owner_identity_id` may be an
+/// identity of the wallet the type's rules may grant the action on a document it does not
+/// own: the write is then signed as that identity, and Platform judges the rules. On such a
+/// type the returned document is the state the write was proved to leave, not proof that
+/// this submission executed.
 ///
 /// Goes through `IdentityWallet::set_document_price_with_signer`. On
 /// success the confirmed document's 32-byte id is written to
@@ -650,7 +674,6 @@ pub unsafe extern "C" fn platform_wallet_document_set_price(
     document_type_name: *const c_char,
     document_id: *const u8,
     price: u64,
-    signing_key_id: u32,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -672,7 +695,7 @@ pub unsafe extern "C" fn platform_wallet_document_set_price(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<(Identifier, String), PlatformWalletError> =
+        let result: Result<(Identifier, Result<String, PlatformWalletError>), PlatformWalletError> =
             block_on_worker(async move {
                 let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
                 let confirmed: Document = identity_wallet
@@ -682,11 +705,10 @@ pub unsafe extern "C" fn platform_wallet_document_set_price(
                         &document_type_str,
                         &document_id_value,
                         price,
-                        signing_key_id,
                         signer,
                     )
                     .await?;
-                let json_string = confirmed_document_to_json(&confirmed)?;
+                let json_string = confirmed_document_to_json(&confirmed);
                 Ok::<_, PlatformWalletError>((confirmed.id(), json_string))
             });
         result
@@ -694,18 +716,27 @@ pub unsafe extern "C" fn platform_wallet_document_set_price(
     let result = unwrap_option_or_return!(option);
     let (confirmed_id, document_json) = unwrap_result_or_return!(result);
 
-    let json_cstring = unwrap_result_or_return!(CString::new(document_json));
+    let document_json = unwrap_result_or_return!(paid_output(
+        document_json,
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        "the confirmed document could not be written as JSON"
+    ));
+    let json_cstring = unwrap_result_or_return!(paid_output_c_string(
+        document_json,
+        "the confirmed document JSON contained an interior NUL"
+    ));
     let bytes = confirmed_id.to_buffer();
     let dst = slice::from_raw_parts_mut(out_document_id, 32);
     dst.copy_from_slice(&bytes);
-    *out_document_json = json_cstring.into_raw();
+    *out_document_json = json_cstring;
     PlatformWalletFFIResult::ok()
 }
 
 /// Purchase + broadcast for-sale `document_id` on `contract_id`'s
 /// `document_type_name` for `price` credits, with `purchaser_id` as
 /// the buyer (and new owner) — signed via the external `signer_handle`
-/// with key `signing_key_id` (resolved on the purchaser).
+/// with the purchaser's AUTHENTICATION key that the document type's
+/// security level allows and the signer can sign with.
 ///
 /// Goes through `IdentityWallet::purchase_document_with_signer`. On
 /// success the confirmed document's 32-byte id is written to
@@ -723,7 +754,6 @@ pub unsafe extern "C" fn platform_wallet_document_purchase(
     document_type_name: *const c_char,
     document_id: *const u8,
     price: u64,
-    signing_key_id: u32,
     signer_handle: *mut SignerHandle,
     out_document_id: *mut u8,
     out_document_json: *mut *mut c_char,
@@ -745,7 +775,7 @@ pub unsafe extern "C" fn platform_wallet_document_purchase(
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
-        let result: Result<(Identifier, String), PlatformWalletError> =
+        let result: Result<(Identifier, Result<String, PlatformWalletError>), PlatformWalletError> =
             block_on_worker(async move {
                 let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
                 let confirmed: Document = identity_wallet
@@ -755,11 +785,10 @@ pub unsafe extern "C" fn platform_wallet_document_purchase(
                         &document_type_str,
                         &document_id_value,
                         price,
-                        signing_key_id,
                         signer,
                     )
                     .await?;
-                let json_string = confirmed_document_to_json(&confirmed)?;
+                let json_string = confirmed_document_to_json(&confirmed);
                 Ok::<_, PlatformWalletError>((confirmed.id(), json_string))
             });
         result
@@ -767,11 +796,19 @@ pub unsafe extern "C" fn platform_wallet_document_purchase(
     let result = unwrap_option_or_return!(option);
     let (confirmed_id, document_json) = unwrap_result_or_return!(result);
 
-    let json_cstring = unwrap_result_or_return!(CString::new(document_json));
+    let document_json = unwrap_result_or_return!(paid_output(
+        document_json,
+        PlatformWalletFFIResultCode::ErrorSerialization,
+        "the confirmed document could not be written as JSON"
+    ));
+    let json_cstring = unwrap_result_or_return!(paid_output_c_string(
+        document_json,
+        "the confirmed document JSON contained an interior NUL"
+    ));
     let bytes = confirmed_id.to_buffer();
     let dst = slice::from_raw_parts_mut(out_document_id, 32);
     dst.copy_from_slice(&bytes);
-    *out_document_json = json_cstring.into_raw();
+    *out_document_json = json_cstring;
     PlatformWalletFFIResult::ok()
 }
 
@@ -780,8 +817,10 @@ mod tests {
     use super::*;
     use crate::platform_wallet_ffi_result_free;
     use dpp::document::DocumentV0;
+    use dpp::platform_value::string_encoding::{encode, Encoding};
     use dpp::platform_value::Value;
     use std::collections::BTreeMap;
+    use std::ffi::CString;
 
     // The confirmed-document JSON handed to Swift must be the same canonical
     // shape the DOC-01 list query (`dash_sdk_document_search`) returns:
@@ -790,10 +829,25 @@ mod tests {
     // the legacy `to_json_with_identifiers_using_bytes` representation.
     #[test]
     fn confirmed_document_json_matches_canonical_query_shape() {
+        let contract_id = [0x33; 32];
+        let member_id = [0xa1; 32];
         let mut properties = BTreeMap::new();
         properties.insert(
             "blob".to_string(),
             Value::Bytes(vec![0xde, 0xad, 0xbe, 0xef]),
+        );
+        properties.insert("contractId".to_string(), Value::Identifier(contract_id));
+        properties.insert("hash".to_string(), Value::Bytes32(contract_id));
+        properties.insert(
+            "members".to_string(),
+            Value::Array(vec![Value::Identifier(member_id)]),
+        );
+        properties.insert(
+            "owner".to_string(),
+            Value::Map(vec![(
+                Value::Text("identity".to_string()),
+                Value::Identifier(member_id),
+            )]),
         );
 
         let document = Document::V0(DocumentV0 {
@@ -811,9 +865,10 @@ mod tests {
             created_at_core_block_height: None,
             updated_at_core_block_height: None,
             transferred_at_core_block_height: None,
-            creator_id: None,
+            creator_id: Some(Identifier::from([3u8; 32])),
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let json: serde_json::Value =
@@ -821,15 +876,17 @@ mod tests {
 
         // `$formatVersion` present (the legacy shape omitted it).
         assert_eq!(json["$formatVersion"], serde_json::json!("0"));
-        // Identifiers as base58 strings.
-        assert!(
-            json["$id"].is_string(),
-            "$id must be a base58 string, got {:?}",
-            json["$id"]
-        );
-        // The key differentiator from the legacy shape: binary property as a
-        // base64 string (not a u8-array). 0xdeadbeef -> "3q2+7w==".
+        assert_eq!(json["$id"], encode(&[1; 32], Encoding::Base58));
+        assert_eq!(json["$ownerId"], encode(&[2; 32], Encoding::Base58));
+        assert_eq!(json["$creatorId"], encode(&[3; 32], Encoding::Base58));
         assert_eq!(json["blob"], serde_json::json!("3q2+7w=="));
+        assert_eq!(json["hash"], encode(&contract_id, Encoding::Base64));
+        assert_eq!(json["contractId"], encode(&contract_id, Encoding::Base58));
+        assert_eq!(json["members"][0], encode(&member_id, Encoding::Base58));
+        assert_eq!(
+            json["owner"]["identity"],
+            encode(&member_id, Encoding::Base58)
+        );
         // Unset system fields are present as null (the legacy shape omitted them).
         assert!(
             json.get("$createdAt")
@@ -860,7 +917,6 @@ mod tests {
                 type_name,
                 id.as_ptr(),
                 properties_json,
-                0,
                 signer_handle,
                 out_document_id,
             )

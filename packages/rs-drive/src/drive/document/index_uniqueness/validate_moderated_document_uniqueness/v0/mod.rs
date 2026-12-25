@@ -3,6 +3,7 @@ use crate::drive::document::index_uniqueness::internal::validate_uniqueness_of_d
 };
 use crate::drive::Drive;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::{Document, DocumentV0Getters};
@@ -20,6 +21,7 @@ impl Drive {
     /// removed document of a restore holds no index entry, so it is checked as a new one; a
     /// changed document keeps every system value, so only its changed data is.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn validate_moderated_document_uniqueness_v0(
         &self,
         contract: &DataContract,
@@ -27,6 +29,7 @@ impl Drive {
         document: &Document,
         changed_fields: Option<&BTreeSet<String>>,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let update_type = match changed_fields {
@@ -60,6 +63,11 @@ impl Drive {
             data: document.properties(),
             update_type,
         };
-        self.validate_uniqueness_of_data(request.into(), transaction, platform_version)
+        self.validate_uniqueness_of_data_add_to_operations(
+            request.into(),
+            transaction,
+            drive_operations,
+            platform_version,
+        )
     }
 }

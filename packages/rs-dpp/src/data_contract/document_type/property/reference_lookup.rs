@@ -24,12 +24,14 @@
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV1Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 use crate::data_contract::document_type::property::lookup_preimage::{
     LookupHashKey, LookupKeyParam,
 };
 use crate::data_contract::document_type::property::{
     is_transient, top_level_property, DocumentPropertyReferenceTarget, DocumentPropertyType,
 };
+use crate::ProtocolError;
 
 /// Why a key part moves when it is a field only the contract's moderators write
 /// (`moderatorAbilities.changeFields`): no replace is needed to change it.
@@ -81,6 +83,11 @@ pub enum LookupKeySource {
     /// the document it finds is a commitment. Appended, so every earlier
     /// source keeps its consensus encoding.
     Hash(LookupHashKey),
+    /// `"$actorId"`: the identity that signs the transition. Read where the
+    /// shipped grammar reads the writer as `"$ownerId"`, and produced only by
+    /// `apply_property_reference` 2. Appended, so every earlier source keeps
+    /// its consensus encoding.
+    ActorId,
 }
 
 /// The source as `findBy` spells it: `"."`, `"$ownerId"`, a property path, or
@@ -119,6 +126,12 @@ impl LookupKeySource {
         }
     }
 
+    /// Whether the source is the writer: `"$ownerId"`, or `"$actorId"`, the identity that
+    /// signs the transition, which only `apply_property_reference` 2 reads.
+    pub fn is_writer(&self) -> bool {
+        matches!(self, LookupKeySource::OwnerId | LookupKeySource::ActorId)
+    }
+
     /// The wire name, as the schema spells it; for a computed key, which the
     /// schema spells as an object, the name of its hash.
     pub fn as_str(&self) -> &str {
@@ -127,6 +140,7 @@ impl LookupKeySource {
             LookupKeySource::OwnerId => OWNER_ID,
             LookupKeySource::Property(path) => path.as_str(),
             LookupKeySource::Hash(key) => key.function.as_str(),
+            LookupKeySource::ActorId => ACTOR_ID,
         }
     }
 }
@@ -232,9 +246,11 @@ impl Serialize for DocumentReferenceLookup {
 /// ascending or descending, through its index over `among` followed by those properties; a
 /// last `$id` may stand outside that index when it is not unique, whose entries are kept by
 /// id in the direction of its last property (ascending under `among` alone), the direction
-/// the last `$id` must run in. A create whose found commitment is preceded by a valid one is refused
-/// (`ReferencedDocumentPrecededError`), and two commitments equal on every `by` property
-/// precede neither other.
+/// the last `$id` must run in. Two commitments equal on every `by` property precede neither
+/// other. A create whose found commitment is preceded by a valid one is refused
+/// (`ReferencedDocumentPrecededError`), unless, from protocol version 15, it opens or joins a
+/// contest and the commitments are to the contest's values alone, ranked by
+/// `$createdAtBlockHeight` ascending alone and at least `minimumAgeBlocks` old.
 #[derive(Debug, PartialEq, Eq, Clone, Encode, Decode, DecodeUntrusted)]
 pub struct LookupChooseFirst {
     /// The property of the referenced document type whose value groups the commitments: the
@@ -318,9 +334,51 @@ impl DocumentReferenceLookup {
             .join(", ")
     }
 
+    /// At registration from protocol version 16, require an exact index and
+    /// a stored value for every key. The first index found by [`Self::resolve_index`]
+    /// may repeat a property, even when another index covers all keys.
+    pub fn index_coverage_error(&self, referenced: DocumentTypeRef) -> Option<String> {
+        let index_name = match self.resolve_index(referenced) {
+            Ok(name) => name,
+            Err(reason) => return Some(reason),
+        };
+        let covers_all_keys = referenced.indexes().values().any(|index| {
+            index.unique
+                && index.bucketing().is_none()
+                && index.properties.len() == self.keys.len()
+                && self.keys.keys().all(|key| {
+                    index
+                        .properties
+                        .iter()
+                        .any(|property| property.name == *key)
+                })
+        });
+        if !covers_all_keys {
+            return Some(format!(
+                "\"{}\" has no unique index over exactly ({}): index \"{index_name}\" \
+                 repeats a property and leaves a key out",
+                referenced.name(),
+                self.find_by_names()
+            ));
+        }
+        // A stored type can predate the ban on transient index properties.
+        // Check the keys themselves, including any the first index omitted.
+        self.keys
+            .keys()
+            .find(|key| is_transient(referenced, key))
+            .map(|key| {
+                format!(
+                    "findBy names \"{key}\" of \"{}\", which is transient or inside a transient \
+                     object: its value is never stored, so findBy could never find a document",
+                    referenced.name()
+                )
+            })
+    }
+
     /// The name of the unique index of `referenced` this lookup finds its
-    /// document through: one whose properties are exactly the ones `keys`
-    /// fills, in any order, and that does not bucket its first property
+    /// document through. It has as many properties as there are keys, each
+    /// property named by a key. [`Self::index_coverage_error`] checks the reverse
+    /// at registration from protocol version 16. The index cannot bucket its first property
     /// (`timeRange`, `integerRange`), whose first key part is a window start no
     /// referring value names. Two unique indexes over the same properties find
     /// the same document, so the first by name is taken. A type's indexes never
@@ -410,7 +468,9 @@ impl DocumentReferenceLookup {
                     .properties_read()
                     .filter(|path| *path == reference_path)
                     .count(),
-                LookupKeySource::OwnerId | LookupKeySource::Property(_) => 0,
+                LookupKeySource::OwnerId
+                | LookupKeySource::ActorId
+                | LookupKeySource::Property(_) => 0,
             })
             .sum()
     }
@@ -423,7 +483,9 @@ impl DocumentReferenceLookup {
             .map(|source| match source {
                 LookupKeySource::ReferenceValue => 1,
                 LookupKeySource::Hash(key) => key.reference_value_uses(),
-                LookupKeySource::OwnerId | LookupKeySource::Property(_) => 0,
+                LookupKeySource::OwnerId
+                | LookupKeySource::ActorId
+                | LookupKeySource::Property(_) => 0,
             })
             .sum()
     }
@@ -450,6 +512,7 @@ impl DocumentReferenceLookup {
             LookupKeySource::Property(path) => Some(path.as_str()),
             LookupKeySource::ReferenceValue
             | LookupKeySource::OwnerId
+            | LookupKeySource::ActorId
             | LookupKeySource::Hash(_) => None,
         })
     }
@@ -549,16 +612,18 @@ impl DocumentReferenceLookup {
                     }
                     continue;
                 }
-                LookupKeySource::OwnerId => {
+                // The actor is the writer of the shipped grammar, spelled `$actorId`
+                LookupKeySource::OwnerId | LookupKeySource::ActorId => {
                     // A lookup judged when the document is created only, so a later transfer
                     // or purchase moving the writer moves no key
                     if !create_only && owner_can_change(declaring) {
                         return Some(format!(
-                            "findBy \"{index_property}\" reads \"$ownerId\", which a transfer or \
+                            "findBy \"{index_property}\" reads \"{}\", which a transfer or \
                              a purchase of the referring document changes without re-validating \
                              the reference: findBy may read the writer only on a document type \
                              that cannot be transferred or traded, beside a function, or on a \
-                             type whose documents are never replaced"
+                             type whose documents are never replaced",
+                            source.as_str()
                         ));
                     }
                     continue;
@@ -650,17 +715,13 @@ impl DocumentReferenceLookup {
         let choose_first = self.choose_first.as_ref()?;
         let among = choose_first.among.as_str();
         let valid_when_property = choose_first.valid_when_property.as_str();
-        let reads_writer = |key: &LookupHashKey| {
-            key.params
-                .iter()
-                .any(|param| matches!(param, LookupKeyParam::Writer))
-        };
+        let reads_writer = |key: &LookupHashKey| key.params.iter().any(LookupKeyParam::is_writer);
         let find_by_key = match (
             self.keys.get(among),
             self.keys.get(OWNER_ID),
             self.keys.len(),
         ) {
-            (Some(LookupKeySource::Hash(key)), Some(LookupKeySource::OwnerId), 2) => key,
+            (Some(LookupKeySource::Hash(key)), Some(writer), 2) if writer.is_writer() => key,
             _ => {
                 return Some(format!(
                     "chooseFirst among \"{among}\" needs findBy to hold exactly the entry \
@@ -727,8 +788,9 @@ impl DocumentReferenceLookup {
     /// `reference_property`, `None` for its owner or creator reference),
     /// cannot resolve in `referenced`, the referenced document type; `None`
     /// when it can. The
-    /// properties `findBy` names must be exactly those of a unique index that
-    /// does not bucket its first property ([`Self::resolve_index`]), so the key
+    /// lookup must resolve through a unique index that does not bucket its first
+    /// property ([`Self::resolve_index`], with [`Self::index_coverage_error`]
+    /// checked separately at registration from protocol version 16), so the key
     /// finds at most one document; the referenced type may not be `indexOnly`;
     /// no index property may be transient, a value no stored document holds;
     /// and each source must hold the same kind of value as the index property
@@ -787,7 +849,7 @@ impl DocumentReferenceLookup {
                 LookupKeySource::ReferenceValue => {
                     reference_value_kind(declaring, reference_property)
                 }
-                LookupKeySource::OwnerId => {
+                LookupKeySource::OwnerId | LookupKeySource::ActorId => {
                     std::mem::discriminant(&DocumentPropertyType::Identifier)
                 }
                 // A hash is a byte array exactly as long as the hash's output,
@@ -1071,28 +1133,49 @@ impl DocumentReferenceLookup {
     /// the property became required (`requiredSince`) or one the schema
     /// validation refuses anyway; a create whose preimage cannot be assembled
     /// is refused before any read (`DocumentReferencePreimageInvalidError`).
-    /// Either way a key with a missing part finds no document.
+    /// Either way a key with a missing part finds no document. `actor_id` is the identity
+    /// signing the transition, read for `"$actorId"`; an internal error where a source reads
+    /// it and none is handed, since only the generations evaluating keys that protocol
+    /// versions reading the actor select hand it.
     pub fn key_values(
         &self,
         reference_value: &Value,
         document_data: &BTreeMap<String, Value>,
         owner_id: Identifier,
+        actor_id: Option<Identifier>,
         computed_key: Option<&Value>,
-    ) -> Option<BTreeMap<String, Value>> {
-        self.keys
-            .iter()
-            .map(|(index_property, source)| {
-                let value = match source {
-                    LookupKeySource::ReferenceValue => reference_value.clone(),
-                    LookupKeySource::OwnerId => Value::Identifier(owner_id.to_buffer()),
-                    LookupKeySource::Property(path) => {
-                        document_data.get_optional_at_path(path).ok()??.clone()
+    ) -> Result<Option<BTreeMap<String, Value>>, ProtocolError> {
+        let mut values = BTreeMap::new();
+        for (index_property, source) in &self.keys {
+            let value = match source {
+                LookupKeySource::ReferenceValue => reference_value.clone(),
+                LookupKeySource::OwnerId => Value::Identifier(owner_id.to_buffer()),
+                // Only `apply_property_reference` 2 parses the actor, and a caller not
+                // handed it never reads the writer in its place
+                LookupKeySource::ActorId => match actor_id {
+                    Some(actor_id) => Value::Identifier(actor_id.to_buffer()),
+                    None => {
+                        return Err(ProtocolError::CorruptedCodeExecution(
+                            "a lookup key reads the actor, which the generation evaluating \
+                                 it is not handed"
+                                .to_string(),
+                        ))
                     }
-                    LookupKeySource::Hash(_) => computed_key?.clone(),
-                };
-                Some((index_property.clone(), value))
-            })
-            .collect()
+                },
+                LookupKeySource::Property(path) => {
+                    match document_data.get_optional_at_path(path).ok().flatten() {
+                        Some(value) => value.clone(),
+                        None => return Ok(None),
+                    }
+                }
+                LookupKeySource::Hash(_) => match computed_key {
+                    Some(key) => key.clone(),
+                    None => return Ok(None),
+                },
+            };
+            values.insert(index_property.clone(), value);
+        }
+        Ok(Some(values))
     }
 }
 
@@ -1315,7 +1398,15 @@ mod tests {
     }
 
     fn document_type(name: &str, schema: Value) -> DocumentType {
-        let platform_version = PlatformVersion::latest();
+        document_type_at(name, schema, false, PlatformVersion::latest())
+    }
+
+    fn document_type_at(
+        name: &str,
+        schema: Value,
+        full_validation: bool,
+        platform_version: &PlatformVersion,
+    ) -> DocumentType {
         let config =
             DataContractConfig::default_for_version(platform_version).expect("config should build");
         DocumentType::try_from_schema(
@@ -1327,7 +1418,7 @@ mod tests {
             None,
             &BTreeMap::new(),
             &config,
-            false,
+            full_validation,
             &mut vec![],
             platform_version,
         )
@@ -1338,6 +1429,10 @@ mod tests {
     /// and a non-unique `byNote` index, immutable and not transferable, with
     /// `extra` merged into its schema.
     fn join_request_with(extra: Value) -> DocumentType {
+        document_type("joinRequest", join_request_schema(extra))
+    }
+
+    fn join_request_schema(extra: Value) -> Value {
         let mut schema = platform_value!({
             "type": "object",
             "canBeDeleted": false,
@@ -1358,7 +1453,7 @@ mod tests {
             "additionalProperties": false
         });
         merge_keywords(&mut schema, extra);
-        document_type("joinRequest", schema)
+        schema
     }
 
     /// Merges the top-level keywords of `extra` into `schema`.
@@ -1454,6 +1549,103 @@ mod tests {
                 Ok("bySubmittedCharter".to_string())
             );
         }
+    }
+
+    #[test]
+    fn should_check_coverage_only_against_unique_unbucketed_indexes() {
+        let lookup = lookup(&[("submittedCharterId", "."), ("$createdAt", "created")]);
+        for exact in [
+            platform_value!({
+                "name": "byDate",
+                "properties": [{ "$createdAt": "asc" }, { "submittedCharterId": "asc" }],
+                "unique": false
+            }),
+            platform_value!({
+                "name": "byDay",
+                "properties": [{ "$createdAt": "asc" }, { "submittedCharterId": "asc" }],
+                "unique": true,
+                "timeRange": { "on": "$createdAt", "range": 86400, "step": 86400 }
+            }),
+        ] {
+            let referenced = join_request_with(platform_value!({
+                "required": ["submittedCharterId", "$createdAt"],
+                "indices": [
+                    {
+                        "name": "byCharter",
+                        "properties": [{ "submittedCharterId": "asc" }, { "submittedCharterId": "asc" }],
+                        "unique": true
+                    },
+                    exact
+                ]
+            }));
+            assert_eq!(
+                lookup.resolve_index(referenced.as_ref()).as_deref(),
+                Ok("byCharter")
+            );
+            let reason = lookup
+                .index_coverage_error(referenced.as_ref())
+                .expect("no exact usable index");
+            assert!(reason.contains("repeats"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn should_check_coverage_without_assuming_an_index_resolved() {
+        let lookup = lookup(&[("note", ".")]);
+        let referenced = join_request();
+        let reason = lookup
+            .resolve_index(referenced.as_ref())
+            .expect_err("byNote is not unique");
+        assert_eq!(
+            lookup.index_coverage_error(referenced.as_ref()),
+            Some(reason)
+        );
+    }
+
+    /// Protocol version 13 could register a type with a transient index property.
+    #[test]
+    fn should_check_coverage_for_a_transient_key_omitted_by_the_first_index() {
+        let lookup = lookup(&[("submittedCharterId", "."), ("note", "note")]);
+        let schema = join_request_schema(platform_value!({
+            "transient": ["submittedCharterId"],
+            "indices": [
+                {
+                    "name": "byNote",
+                    "properties": [{ "note": "asc" }, { "note": "asc" }],
+                    "unique": true
+                },
+                {
+                    "name": "byNoteAndCharter",
+                    "properties": [{ "note": "asc" }, { "submittedCharterId": "asc" }],
+                    "unique": true
+                }
+            ]
+        }));
+        let referenced = document_type_at(
+            "joinRequest",
+            schema,
+            true,
+            PlatformVersion::get(13).unwrap(),
+        );
+        assert_eq!(
+            lookup.resolve_index(referenced.as_ref()).as_deref(),
+            Ok("byNote")
+        );
+        assert_eq!(
+            lookup.referenced_side_error(
+                elected_charter().as_ref(),
+                Some("memberId"),
+                referenced.as_ref()
+            ),
+            None
+        );
+        let reason = lookup
+            .index_coverage_error(referenced.as_ref())
+            .expect("the omitted key is transient");
+        assert!(
+            reason.contains("submittedCharterId") && reason.contains("transient"),
+            "{reason}"
+        );
     }
 
     #[test]
@@ -1734,6 +1926,43 @@ mod tests {
         }
     }
 
+    /// A source reading `$actorId` reads the actor the caller hands, the identity signing the
+    /// transition, and is an internal error for a caller handing none, never the writer's id.
+    #[test]
+    fn should_not_read_the_actor_into_a_key_as_the_writer() {
+        let lookup = DocumentReferenceLookup::new(BTreeMap::from([(
+            "$ownerId".to_string(),
+            LookupKeySource::ActorId,
+        )]));
+        let owner = Identifier::from([4; 32]);
+        let actor = Identifier::from([6; 32]);
+        assert!(matches!(
+            lookup.key_values(
+                &Value::Identifier([3; 32]),
+                &BTreeMap::new(),
+                owner,
+                None,
+                None
+            ),
+            Err(ProtocolError::CorruptedCodeExecution(_))
+        ));
+        assert_eq!(
+            lookup
+                .key_values(
+                    &Value::Identifier([3; 32]),
+                    &BTreeMap::new(),
+                    owner,
+                    Some(actor),
+                    None
+                )
+                .expect("the actor is handed"),
+            Some(BTreeMap::from([(
+                "$ownerId".to_string(),
+                Value::Identifier(actor.to_buffer())
+            )]))
+        );
+    }
+
     #[test]
     fn should_assemble_the_key_from_the_reference_value_the_owner_and_the_document() {
         let lookup = lookup(&[
@@ -1745,19 +1974,30 @@ mod tests {
         let data = BTreeMap::from([("submittedCharterId".to_string(), Value::Identifier([5; 32]))]);
 
         assert_eq!(
-            lookup.key_values(&Value::Identifier(member.to_buffer()), &data, owner, None),
+            lookup
+                .key_values(
+                    &Value::Identifier(member.to_buffer()),
+                    &data,
+                    owner,
+                    None,
+                    None
+                )
+                .expect("expected no actor in the key"),
             Some(BTreeMap::from([
                 ("$ownerId".to_string(), Value::Identifier([3; 32])),
                 ("submittedCharterId".to_string(), Value::Identifier([5; 32])),
             ]))
         );
         assert_eq!(
-            lookup.key_values(
-                &Value::Identifier(member.to_buffer()),
-                &BTreeMap::new(),
-                owner,
-                None
-            ),
+            lookup
+                .key_values(
+                    &Value::Identifier(member.to_buffer()),
+                    &BTreeMap::new(),
+                    owner,
+                    None,
+                    None
+                )
+                .expect("expected no actor in the key"),
             None
         );
         assert_eq!(

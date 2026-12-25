@@ -33,6 +33,16 @@ public struct AssetLockBuiltOutPoint: Hashable, Sendable {
         vout = UInt32(littleEndian: value)
         outPointHex = PersistentAssetLock.encodeOutPoint(rawBytes: rawBytes)
     }
+
+    /// Decodes the outpoint an FFI call wrote to an `out_asset_lock_outpoint`
+    /// parameter. `nil` when it is all zero, which the FFI writes when
+    /// nothing was built, or when the lock was removed before it was sent.
+    init?(reported outPoint: OutPointFFI) {
+        var rawBytes = Swift.withUnsafeBytes(of: outPoint.txid) { Data($0) }
+        rawBytes.append(contentsOf: Swift.withUnsafeBytes(of: outPoint.vout.littleEndian) { Data($0) })
+        guard rawBytes.contains(where: { $0 != 0 }) else { return nil }
+        self.init(reportedBytes: rawBytes)
+    }
 }
 
 /// Handler a fresh-build funding call invokes with the new asset lock's
@@ -45,10 +55,24 @@ public struct AssetLockBuiltOutPoint: Hashable, Sendable {
 /// for a lock whose broadcast then fails: a thrown
 /// `PlatformWalletError.transactionBroadcastRejected` means the lock was
 /// removed again; any other error leaves it tracked and resumable by its
-/// outpoint (a resume may find it already consumed). Both hold for this
-/// session: the row store and removal behind them are best-effort, so after
-/// a restart a failed store can leave no row for a broadcast lock, or the
-/// row of a removed one.
+/// outpoint (a resume may find it already consumed), with one exception.
+///
+/// A shielded funding whose recipient cannot be stored durably is abandoned
+/// after the handler ran, before the lock is tracked or sent: a resume in
+/// this session throws `PlatformWalletError.assetLockNotTracked`. With the
+/// lock's row removed again the call throws
+/// `PlatformWalletError.assetLockAbandonedBeforeSend`: nothing was sent, the
+/// reported outpoint names the abandoned lock and must never be resumed, and
+/// `payment?.isRetryable` says whether the store's failure was transient or a
+/// permanent refusal. Where that
+/// removal is not known to be on disk it throws
+/// `PlatformWalletError.transactionBroadcastUnconfirmed`: the lock was not
+/// sent, its inputs stay reserved until the wallet restarts, and a restart
+/// may still find the row and resume the lock, so keep the outpoint.
+///
+/// All of this holds for this session: the row store and removal behind it
+/// are best-effort, so after a restart a failed store can leave no row for a
+/// broadcast lock, or the row of a removed one.
 ///
 /// Record the outpoint in thread-safe state before returning — a hop to
 /// another actor would let the row arrive first — and durably if it has to
@@ -77,6 +101,28 @@ private func assetLockBuiltTrampoline(
     guard let context, let outPoint36 else { return }
     let box = Unmanaged<AssetLockBuiltBox>.fromOpaque(context).takeUnretainedValue()
     box.handler(AssetLockBuiltOutPoint(reportedBytes: Data(bytes: outPoint36, count: 36)))
+}
+
+/// Delivers an outpoint to a handler at most once: the FFI's build-time
+/// callback and the post-return fallback both go through `deliver`, and only
+/// the first reaches the handler. Thread-safe: the build-time call runs on
+/// the SDK's runtime thread.
+final class AssetLockBuiltOnce: @unchecked Sendable {
+    private let handler: AssetLockBuiltHandler
+    private let lock = NSLock()
+    private var delivered = false
+
+    init(_ handler: @escaping AssetLockBuiltHandler) {
+        self.handler = handler
+    }
+
+    func deliver(_ outPoint: AssetLockBuiltOutPoint) {
+        let first = lock.withLock { () -> Bool in
+            defer { delivered = true }
+            return !delivered
+        }
+        if first { handler(outPoint) }
+    }
 }
 
 /// Runs `body` with the C callback and context for `handler` (both `nil`

@@ -1,5 +1,5 @@
 use dapi_grpc::platform::v0::get_contested_resource_identity_votes_response::get_contested_resource_identity_votes_response_v0::Result as IdentityVotesResult;
-use super::offsets::{history_contract, search_kind};
+use super::offsets::{answers_v0_search, history_contract, search_kind};
 use super::*;
 use dapi_grpc::platform::v0::get_document_history_request::get_document_history_request_v1::Filter as DocumentHistoryRequestFilter;
 use dpp::data_contract::accessors::v0::DataContractV0Setters;
@@ -575,7 +575,12 @@ async fn should_preserve_supported_offset_pages_and_original_proof_roots() {
                 }
             }
         }
-        for offset in [None, Some(0u16)] {
+        let search_offsets: &[Option<u16>] = if answers_v0_search(version) {
+            &[None, Some(0)]
+        } else {
+            &[]
+        };
+        for offset in search_offsets.iter().copied() {
             let response = client
                 .get_identity_keys(wire::GetIdentityKeysRequest::from(
                     GetIdentityKeysRequestV0 {

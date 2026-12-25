@@ -48,6 +48,14 @@ class FundFromAssetLockBindingTest {
         put(0); put(ByteArray(20) { 0x0A }); put(0); putLong(0L)
     }.array()
 
+    /** The recorded recipients a refund confirms: a payee and the remainder, typed rows. */
+    private val confirmedBlob: ByteArray = encodeDestinationFundings(
+        listOf(
+            PlatformAddressDestinationFunding(PlatformAddressDestination(ByteArray(21) { if (it == 0) 0 else 0x0B }), 500L),
+            PlatformAddressDestinationFunding(PlatformAddressDestination(ByteArray(21) { if (it == 0) 0 else 0x0A }), null),
+        ),
+    )
+
     /** Claims two rows but carries only one. */
     private val truncatedBlob: ByteArray = validBlob.copyOfRange(0, 4 + 30)
 
@@ -63,11 +71,11 @@ class FundFromAssetLockBindingTest {
     ): DashSDKException = assertThrows(DashSDKException::class.java) {
         if (external) {
             WalletManagerNative.walletFundFromAssetLockExternal(
-                0L, amountDuffs, accountIndex, platformAccountIndex, blob, 0L, 0L, noopBridge,
+                0L, amountDuffs, false, 0L, accountIndex, platformAccountIndex, blob, 0L, 0L, noopBridge,
             )
         } else {
             WalletManagerNative.walletFundFromAssetLock(
-                0L, amountDuffs, accountIndex, platformAccountIndex, blob, 0L, 0L,
+                0L, amountDuffs, false, 0L, accountIndex, platformAccountIndex, blob, 0L, 0L,
             )
         }
     }
@@ -104,6 +112,44 @@ class FundFromAssetLockBindingTest {
                 "got ${e.code}: ${e.message}",
             e.code >= DashSdkError.PLATFORM_WALLET_CODE_OFFSET,
         )
+    }
+
+    /**
+     * The calls on a lock that recorded its recipients: reading them, resuming
+     * to them, asking whether they can still be paid, and the refund. A bad outpoint stops at JNI, a well-formed one
+     * crosses into the FFI and fails there on the dead handle.
+     */
+    @Test
+    fun shouldBindTheRecordedRecipientCalls() {
+        val calls = listOf<(ByteArray, Int) -> Unit>(
+            { txid, vout ->
+                WalletManagerNative.walletAssetLockPlatformAddressRecipients(0L, txid, vout)
+            },
+            { txid, vout ->
+                WalletManagerNative.walletResumeFundFromAssetLockToRecordedRecipients(0L, txid, vout, 0L, 0L)
+            },
+            { txid, vout -> WalletManagerNative.walletExternalFundingIsUnpayable(0L, txid, vout) },
+            { txid, vout ->
+                WalletManagerNative.walletRefundUnpayableExternalFunding(0L, txid, vout, confirmedBlob, 0L, 0L)
+            },
+        )
+        for (call in calls) {
+            fun failure(txid: ByteArray, vout: Int) =
+                assertThrows(DashSDKException::class.java) { call(txid, vout) }
+            assertJniRejection(failure(ByteArray(31), 0), "outPointTxid")
+            assertJniRejection(failure(ByteArray(32), -1), "outPointVout")
+            assertReachedFfi(failure(ByteArray(32), 0))
+        }
+    }
+
+    @Test
+    fun shouldRejectACutListOfConfirmedRecipientsBeforeTheFfi() {
+        for (blob in listOf(ByteArray(0), confirmedBlob.copyOf(confirmedBlob.size - 1))) {
+            val refusal = assertThrows(DashSDKException::class.java) {
+                WalletManagerNative.walletRefundUnpayableExternalFunding(0L, ByteArray(32), 0, blob, 0L, 0L)
+            }
+            assertJniRejection(refusal, "confirmed recipients blob")
+        }
     }
 
     @Test
@@ -172,7 +218,7 @@ class FundFromAssetLockBindingTest {
     fun shouldAcceptANullBuiltBridge() {
         val e = assertThrows(DashSDKException::class.java) {
             WalletManagerNative.walletFundFromAssetLockExternal(
-                0L, 100_000L, 0, 0, validBlob, 0L, 0L, null,
+                0L, 100_000L, false, 0L, 0, 0, validBlob, 0L, 0L, null,
             )
         }
         assertReachedFfi(e)

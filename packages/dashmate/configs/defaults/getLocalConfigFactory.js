@@ -1,7 +1,7 @@
 import lodash from 'lodash';
 
 import {
-  NETWORK_LOCAL, SSL_PROVIDERS,
+  DEFAULT_INITIAL_PROTOCOL_VERSION, NETWORK_LOCAL, SSL_PROVIDERS,
 } from '../../src/constants.js';
 import Config from '../../src/config/Config.js';
 
@@ -94,6 +94,7 @@ export default function getLocalConfigFactory(getBaseConfig) {
         },
         drive: {
           tenderdash: {
+            initialProtocolVersion: DEFAULT_INITIAL_PROTOCOL_VERSION,
             p2p: {
               port: 46656,
               flushThrottleTimeout: '10ms',

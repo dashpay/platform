@@ -25,7 +25,7 @@ use crate::state_transition::StateTransition;
 use crate::version::PlatformVersion;
 use crate::{data_contract::DataContract, identity::KeyID, ProtocolError};
 use bincode::{Decode, DecodeUntrusted, Encode};
-use platform_version::{TryFromPlatformVersioned, TryIntoPlatformVersioned};
+use platform_version::TryFromPlatformVersioned;
 
 /// Version 1 of the data contract create transition: version 0 plus contract groups.
 ///
@@ -50,6 +50,9 @@ pub struct DataContractCreateTransitionV1 {
         feature = "serde-conversion",
         serde(deserialize_with = "deserialize_transition_contract_format")
     )]
+    // Its signed bytes decode the contract as the transition's own decoders do, refusing the
+    // stored format.
+    #[platform_signable(decode_as = "TransitionContractFormat")]
     pub data_contract: DataContractInSerializationFormat,
     pub identity_nonce: IdentityNonce,
     #[cfg_attr(feature = "serde-conversion", serde(default))]
@@ -126,7 +129,11 @@ impl TryFromPlatformVersioned<DataContract> for DataContractCreateTransitionV1 {
         platform_version: &PlatformVersion,
     ) -> Result<Self, Self::Error> {
         Ok(DataContractCreateTransitionV1 {
-            data_contract: value.try_into_platform_versioned(platform_version)?,
+            data_contract:
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &value,
+                    platform_version,
+                )?,
             identity_nonce: Default::default(),
             contract_group: None,
             contract_group_memberships: vec![],
@@ -146,7 +153,11 @@ impl TryFromPlatformVersioned<CreatedDataContract> for DataContractCreateTransit
     ) -> Result<Self, Self::Error> {
         let (data_contract, identity_nonce) = value.data_contract_and_identity_nonce();
         Ok(DataContractCreateTransitionV1 {
-            data_contract: data_contract.try_into_platform_versioned(platform_version)?,
+            data_contract:
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &data_contract,
+                    platform_version,
+                )?,
             identity_nonce,
             contract_group: None,
             contract_group_memberships: vec![],

@@ -1,8 +1,10 @@
 package org.dashfoundation.example.ui.wallet
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,22 +28,25 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import kotlinx.coroutines.flow.map
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
 import org.dashfoundation.dashsdk.persistence.entities.CoreAddressEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
+import org.dashfoundation.example.navigation.CoreAddressDetail
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.formatDuffs
+import org.dashfoundation.example.util.toDisplayHashHex
 import org.dashfoundation.example.util.truncateMiddle
 
 /**
  * Account detail — port of `AccountDetailView.swift`: overview card,
  * balance card, address-pool summary, and the per-pool address lists
  * (External / Internal / Absent / Absent-Hardened) plus this account's
- * UTXO set, all read from Room (`CoreAddressDao` / `TxoDao`).
+ * UTXO set, all read from Room (`CoreAddressDao` / `TxoDao`). An address row
+ * opens [CoreAddressDetailScreen], where its private key can be revealed.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalStdlibApi::class)
 @Composable
@@ -63,12 +68,17 @@ fun AccountDetailScreen(
         container.database.coreAddressDao().observeByAccount(accountId)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    // This account's TXOs — walletId scan narrowed to the account pointer
-    // (the Kotlin analogue of walking `coreAddresses.flatMap(\.txos)`).
     val txos by remember(walletIdHex, accountId) {
-        container.database.txoDao().observeByWallet(walletId)
-            .map { rows -> rows.filter { it.accountId == accountId } }
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
+        container.database.txoDao().observeByAccount(walletId, accountId)
+    }.collectEachAsStateWithLifecycle(initialValue = emptyList())
+    val transactionCount by remember(walletIdHex, accountId) {
+        container.database.transactionDao().countAccountTransactions(walletId, accountId)
+    }.collectAsStateWithLifecycle(initialValue = 0)
+
+    // ← AccountDetailView.balanceCard: Rust's per-account read for a Core
+    // account. PlatformPayment shows no balance until Rust offers an
+    // account-scoped total (#6235).
+    val coreBalances = rememberCoreAccountBalances(walletId)
 
     Scaffold(
         topBar = {
@@ -108,17 +118,23 @@ fun AccountDetailScreen(
                 LabeledContent("Network", network.displayName)
             }
 
-            if (current.accountType in intArrayOf(0, 1, 14)) {
-                FormSection(title = "Balance") {
-                    LabeledContent("Confirmed", formatDuffs(current.balanceConfirmed))
-                    if (current.balanceUnconfirmed > 0) {
-                        LabeledContent("Pending", formatDuffs(current.balanceUnconfirmed))
+            when (val balance = accountRowBalance(current, coreBalances)) {
+                is AccountRowBalance.Core -> FormSection(title = "Balance") {
+                    LabeledContent("Confirmed", formatDuffs(balance.confirmed))
+                    if (balance.unconfirmed > 0) {
+                        LabeledContent("Pending", formatDuffs(balance.unconfirmed))
                     }
-                    LabeledContent(
-                        "Total",
-                        formatDuffs(current.balanceConfirmed + current.balanceUnconfirmed),
+                    // key-wallet's `spendable()`: immature and locked funds are not in it.
+                    LabeledContent("Spendable", formatDuffs(balance.confirmed + balance.unconfirmed))
+                }
+                AccountRowBalance.CoreUnknown -> FormSection(title = "Balance") {
+                    Text(
+                        "Balance not read yet",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                AccountRowBalance.PlatformNotShown, AccountRowBalance.None -> Unit
             }
 
             // Pool summary (← poolSummaryCard).
@@ -139,7 +155,7 @@ fun AccountDetailScreen(
                     "Highest Used (Internal)",
                     if (current.internalHighestUsed >= 0) current.internalHighestUsed.toString() else "—",
                 )
-                LabeledContent("Transactions", distinctTransactionCount(txos).toString())
+                LabeledContent("Transactions", transactionCount.toString())
                 LabeledContent("TXOs", txos.size.toString())
             }
 
@@ -155,7 +171,11 @@ fun AccountDetailScreen(
                     .sortedBy { it.addressIndex }
                 if (bucket.isNotEmpty()) {
                     FormSection(title = "$name Addresses (${bucket.size})") {
-                        bucket.forEach { AddressRow(it) }
+                        bucket.forEach { row ->
+                            AddressRow(row) {
+                                navController.navigate(CoreAddressDetail(walletIdHex, row.address))
+                            }
+                        }
                     }
                 }
             }
@@ -184,20 +204,15 @@ fun AccountDetailScreen(
     }
 }
 
-/** Distinct creating/spending txids across the account's TXOs. */
-@OptIn(ExperimentalStdlibApi::class)
-private fun distinctTransactionCount(txos: List<TxoEntity>): Int {
-    val seen = HashSet<String>()
-    txos.forEach { txo ->
-        txo.txid?.let { seen.add(it.toHexString()) }
-        txo.spendingTxid?.let { seen.add(it.toHexString()) }
-    }
-    return seen.size
-}
-
+/** One address of a pool; tapping it opens [CoreAddressDetailScreen]. */
 @Composable
-private fun AddressRow(address: CoreAddressEntity) {
-    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+private fun AddressRow(address: CoreAddressEntity, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+    ) {
         Text(
             address.address,
             style = MaterialTheme.typography.bodySmall,
@@ -207,7 +222,6 @@ private fun AddressRow(address: CoreAddressEntity) {
         val detail = buildList {
             add("#${address.addressIndex}")
             if (address.isUsed) add("used")
-            if (address.balance > 0) add(formatDuffs(address.balance))
         }.joinToString(" • ")
         Text(
             detail,
@@ -217,12 +231,15 @@ private fun AddressRow(address: CoreAddressEntity) {
     }
 }
 
-@OptIn(ExperimentalStdlibApi::class)
+/** `<txid>:<vout>` with the txid as block explorers write it. */
+internal fun outPointLabel(txo: TxoEntity): String =
+    "${txo.outpoint.copyOf(32).toDisplayHashHex()}:${txo.vout.toUInt()}"
+
 @Composable
 private fun UtxoRow(txo: TxoEntity) {
     Column(modifier = Modifier.padding(vertical = 6.dp)) {
         Text(
-            truncateMiddle(txo.outpoint.toHexString(), head = 12, tail = 8),
+            truncateMiddle(outPointLabel(txo), head = 12, tail = 8),
             style = MaterialTheme.typography.bodySmall,
             fontFamily = FontFamily.Monospace,
         )

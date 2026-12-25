@@ -89,6 +89,8 @@ pub struct DrivePlatformStateMethodVersions {
     pub fetch_platform_state_entries_bytes: FeatureVersion,
     pub store_platform_state_entry_bytes: FeatureVersion,
     pub delete_platform_state_entry: FeatureVersion,
+    pub store_consensus_params_bytes: FeatureVersion,
+    pub fetch_consensus_params_bytes: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -130,6 +132,8 @@ pub struct DriveProveMethodVersions {
     /// needs a mapping in `Drive::proof_carries_owner_balance`, which refuses an
     /// unmapped one with `UnknownVersionMismatch`.
     pub prove_state_transition: FeatureVersion,
+    /// Merged final-state proof for a V1 batch when the item limit exceeds one.
+    pub prove_batch_state_transition: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -146,11 +150,15 @@ pub struct DrivePrefundedSpecializedMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveBalancesMethodVersions {
+    /// Proves the total credits item with what a client adds the unpaid rewards from.
+    pub prove_total_credits_in_platform: FeatureVersion,
     pub add_to_system_credits: FeatureVersion,
     pub add_to_system_credits_operations: FeatureVersion,
     pub remove_from_system_credits: FeatureVersion,
     pub remove_from_system_credits_operations: FeatureVersion,
     pub calculate_total_credits_balance: FeatureVersion,
+    /// Reads the total credits item alone, unbilled.
+    pub fetch_total_system_credits: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -158,6 +166,7 @@ pub struct DriveAssetLockMethodVersions {
     pub add_asset_lock_outpoint: FeatureVersion,
     pub add_estimation_costs_for_adding_asset_lock: FeatureVersion,
     pub fetch_asset_lock_outpoint_info: FeatureVersion,
+    pub prove_asset_lock_outpoint_info: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

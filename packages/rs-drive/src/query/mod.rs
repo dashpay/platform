@@ -237,6 +237,10 @@ pub mod yes_no_vote_poll_state_query;
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod masternode_yes_no_vote_query;
 
+/// The emergency switches' statuses and the evonodes' flips of one
+#[cfg(any(feature = "server", feature = "verify"))]
+pub mod emergency_switch_query;
+
 /// Function type for looking up a contract by identifier
 ///
 /// This function is used to look up a contract by its identifier.
@@ -311,6 +315,10 @@ pub mod drive_document_count_query;
 /// example contract.
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod drive_document_sum_query;
+
+/// Reading a document index's sum at the width its type keeps it in.
+#[cfg(any(feature = "server", feature = "verify"))]
+pub(crate) mod sum_width;
 
 /// A query to compute the average of an integer property across
 /// documents using `CountSumTree` / `ProvableCountProvableSumTree`
@@ -1365,6 +1373,7 @@ impl<'a> SkipIfAbsentBinding<'a> {
 /// property accepts (bytes, an array, base64 text). A string's `""` encodes
 /// apart, but a binding does not know the property's type, so it is read
 /// the cautious way.
+/// Block validation depends on this, so changes need a version gate.
 #[cfg(any(feature = "server", feature = "verify"))]
 fn may_encode_as_missing(value: &Value) -> bool {
     match value {
@@ -1454,6 +1463,36 @@ pub fn index_admissible_for_query(
 ) -> bool {
     index_admissible_for_resolved_time_range(index, resolved_time_ranges)
         && index_admissible_for_skip_if_absent(index, skip_bindings)
+}
+
+/// Count and sum queries compare a set of fields to an index or its prefix.
+/// Every filtered field must occur in that part of the index.
+#[cfg(any(feature = "server", feature = "verify"))]
+fn aggregate_index_admissible_for_query(
+    index: &Index,
+    compared_positions: usize,
+    resolved_time_ranges: &[ResolvedTimeRange],
+    skip_bindings: &[SkipIfAbsentBinding<'_>],
+    platform_version: &PlatformVersion,
+) -> bool {
+    let shape_matches = match platform_version
+        .drive
+        .methods
+        .document
+        .query
+        .aggregate_index_shape
+    {
+        None => true,
+        Some(0) => skip_bindings.iter().all(|binding| {
+            index
+                .properties
+                .iter()
+                .take(compared_positions)
+                .any(|property| property.name == binding.field)
+        }),
+        Some(_) => false,
+    };
+    shape_matches && index_admissible_for_query(index, resolved_time_ranges, skip_bindings)
 }
 
 /// [`index_admissible_for_query`] for a picker reading documents through the
@@ -3222,8 +3261,6 @@ impl<'a> DriveDocumentQuery<'a> {
         mut serialized_documents: Vec<Vec<u8>>,
         platform_version: &PlatformVersion,
     ) -> Result<(Vec<Vec<u8>>, u16), Error> {
-        use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
-        use dpp::document::DocumentV0Getters;
         if !self.pads_cursor_page(platform_version) {
             return Ok((serialized_documents, 0));
         }
@@ -3231,8 +3268,8 @@ impl<'a> DriveDocumentQuery<'a> {
             return Ok((serialized_documents, 0));
         };
         if let Some(first) = serialized_documents.first() {
-            let document = Document::from_bytes(first, self.document_type, platform_version)?;
-            if document.id().to_buffer() == start_at {
+            let first_id = Document::id_from_bytes(first, platform_version)?;
+            if first_id.to_buffer() == start_at {
                 serialized_documents.remove(0);
             }
         }
@@ -3251,7 +3288,6 @@ impl<'a> DriveDocumentQuery<'a> {
         mut elements: QueryResultElements,
         platform_version: &PlatformVersion,
     ) -> Result<(QueryResultElements, u16), Error> {
-        use dpp::document::DocumentV0Getters;
         use grovedb::query_result_type::QueryResultElement;
         // A summable type stores its documents as `ItemWithSumItem`, read as
         // an item all the same.
@@ -3282,10 +3318,7 @@ impl<'a> DriveDocumentQuery<'a> {
         // version 14 (`pads_cursor_page`), so no earlier page reaches here.
         let first_is_cursor = match first_element.map(Element::as_item_bytes) {
             Some(Ok(bytes)) => {
-                Document::from_bytes(bytes, self.document_type, platform_version)?
-                    .id()
-                    .to_buffer()
-                    == start_at
+                Document::id_from_bytes(bytes, platform_version)?.to_buffer() == start_at
             }
             _ => false,
         };
@@ -5342,6 +5375,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
 

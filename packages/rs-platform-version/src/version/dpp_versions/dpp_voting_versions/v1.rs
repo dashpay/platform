@@ -9,4 +9,6 @@ pub const VOTING_VERSION_V1: DPPVotingVersions = DPPVotingVersions {
     yes_no_vote_poll_parameters: None,
     yes_no_vote_poll_decision: None,
     decision_proposal_vote_poll: None,
+    emergency_switches: None,
+    emergency_switch_status_advance: None,
 };

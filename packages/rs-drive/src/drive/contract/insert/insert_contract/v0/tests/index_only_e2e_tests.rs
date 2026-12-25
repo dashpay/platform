@@ -2370,6 +2370,7 @@ fn tips_sum_and_rank_posts() {
         std::slice::from_ref(&post_a_clause),
         "amount",
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byPost covers `postId == POST_A`");
     let sum_query = DriveDocumentSumQuery {
@@ -2851,6 +2852,7 @@ fn beat_bucket_counts_serve_trending() {
         document_type.indexes(),
         &where_clauses,
         &resolved,
+        PlatformVersion::latest(),
     )
     .expect("byHourHashtag covers the resolved bucket count");
     let count_query = DriveDocumentCountQuery {
