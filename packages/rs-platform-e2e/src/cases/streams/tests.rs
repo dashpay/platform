@@ -124,10 +124,25 @@ async fn should_require_the_payment_then_its_own_proof() -> Result<()> {
         delivered(vec![raw(tx), merkle(id)], tx, Delivery::Live).await?,
         PaymentProof::Merkle
     );
-    delivered(vec![raw(tx), merkle(id)], tx, Delivery::Historical).await?;
-    assert!(delivered(vec![raw(tx), lock(id)], tx, Delivery::Historical)
-        .await
-        .is_err());
+    let TxEvent::RawMerkleBlock(raw_block) = merkle(id) else {
+        unreachable!()
+    };
+    let mined = deserialize::<MerkleBlock>(&raw_block)?.header.block_hash();
+    delivered(vec![raw(tx), merkle(id)], tx, Delivery::Historical(mined)).await?;
+    // A block other than the mined one proves nothing about the requested height.
+    let elsewhere = BlockHash::from_byte_array([5; 32]);
+    assert!(delivered(
+        vec![raw(tx), merkle(id)],
+        tx,
+        Delivery::Historical(elsewhere)
+    )
+    .await
+    .is_err());
+    assert!(
+        delivered(vec![raw(tx), lock(id)], tx, Delivery::Historical(mined))
+            .await
+            .is_err()
+    );
     assert!(delivered(vec![lock(id), raw(tx)], tx, Delivery::Live)
         .await
         .is_err());
@@ -138,7 +153,7 @@ async fn should_require_the_payment_then_its_own_proof() -> Result<()> {
     )
     .await
     .is_err());
-    assert!(delivered(vec![merkle(id)], tx, Delivery::Historical)
+    assert!(delivered(vec![merkle(id)], tx, Delivery::Historical(mined))
         .await
         .is_err());
     assert!(delivered(
@@ -171,8 +186,8 @@ fn should_filter_on_the_recipient_hash_in_the_output_script() -> Result<()> {
 fn should_compare_every_valid_operator_at_the_snapshot() -> Result<()> {
     let entry = |n| MasternodeInfo {
         pro_tx_hash: ProTxHash::from_byte_array([n; 32]),
-        operator_public_key: vec![n; 48],
-        is_valid: true,
+        operator_public_key: [n; 48],
+        voting_key_hash: [0; 20],
     };
     let core = || {
         from_value::<Vec<CoreEntry>>(json!([
@@ -196,10 +211,15 @@ struct Script {
     starts: Vec<u32>,
     streams: VecDeque<HeaderStream>,
     block: Block,
+    failing_tips: usize,
 }
 
 impl HeaderSource for Script {
     async fn tip(&mut self) -> Result<Chain> {
+        if self.failing_tips > 0 {
+            self.failing_tips -= 1;
+            anyhow::bail!("tip unavailable");
+        }
         Ok(self.tips.pop_front().unwrap_or_else(|| self.tip.clone()))
     }
 
@@ -264,6 +284,7 @@ fn script() -> (CaseContext, Script, Vec<Header>) {
             starts: vec![],
             streams: VecDeque::new(),
             block,
+            failing_tips: 0,
         },
         history,
     )
@@ -484,4 +505,26 @@ async fn should_reject_a_reconnect_on_a_different_chain() {
     let error = follow(&ctx, &mut source, deadline()).await.unwrap_err();
     assert!(error.to_string().contains("resume"), "{error}");
     assert_eq!(source.starts, [1, 10]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_retry_a_failed_tip_read_while_waiting_for_the_mined_height() -> Result<()> {
+    let (_, mut source, _) = script();
+    source.failing_tips = 2;
+    wait_for_tip(&mut source, HISTORY, deadline()).await
+}
+
+#[tokio::test]
+async fn should_report_replay_progress_with_a_terminal_stream_error() {
+    let (ctx, mut source, history) = script();
+    source.streams.push_back(messages(vec![
+        Ok(headers(&history)),
+        Err(Status::invalid_argument("bad start")),
+    ]));
+    let error = follow(&ctx, &mut source, deadline()).await.unwrap_err();
+    let error = format!("{error:#}");
+    assert!(
+        error.contains("after 10 headers") && error.contains("bad start"),
+        "{error}"
+    );
 }

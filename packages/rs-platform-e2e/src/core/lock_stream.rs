@@ -147,13 +147,6 @@ pub(super) fn decode(message: Result<TransactionsWithProofsResponse>) -> Vec<Res
 }
 
 async fn open(
-    sdk: &Sdk,
-    request: TransactionsWithProofsRequest,
-) -> Result<BoxStream<'static, Result<TransactionsWithProofsResponse>>> {
-    open_on(core_client(sdk).await?, request).await
-}
-
-async fn open_on(
     mut client: CoreClient<Channel>,
     request: TransactionsWithProofsRequest,
 ) -> Result<BoxStream<'static, Result<TransactionsWithProofsResponse>>> {
@@ -179,8 +172,8 @@ pub(super) async fn subscribe<'a>(
         .context("Missing blockchain status")?
         .blocks_count;
     let req = subscription(txid, key, height);
-    let first = open_on(client.clone(), req.clone()).await?;
-    Ok(resume_once(first, move || open_on(client, req))
+    let first = open(client.clone(), req.clone()).await?;
+    Ok(resume_once(first, move || open(client, req))
         .flat_map(|item| stream::iter(decode(item)))
         .boxed())
 }

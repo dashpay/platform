@@ -24,6 +24,7 @@ use dapi_grpc::{
     },
     tonic::{transport::Channel, Code, Status},
 };
+use dash_sdk::RequestSettings;
 use dpp::{
     dashcore::{
         consensus::deserialize, transaction::TransactionPayload, Address, Block, BlockHash,
@@ -269,14 +270,23 @@ async fn wait_for_tip(
     height: u32,
     deadline: Instant,
 ) -> Result<()> {
+    let mut failed_read = None;
     timeout_at(deadline, async {
-        while client.tip().await?.blocks_count < height {
+        loop {
+            match client.tip().await {
+                Ok(chain) if chain.blocks_count >= height => return,
+                Ok(_) => {}
+                // A node that is catching up can also fail a read.
+                Err(error) => failed_read = Some(error),
+            }
             sleep(Duration::from_secs(1)).await;
         }
-        Ok(())
     })
     .await
-    .with_context(|| format!("Stream node did not reach mined height {height}"))?
+    .with_context(|| {
+        let last = failed_read.map_or_else(String::new, |error| format!(": {error:#}"));
+        format!("Stream node did not reach mined height {height}{last}")
+    })
 }
 
 // Leave time to report what the stream delivered before the runner cancels the case.
@@ -332,7 +342,7 @@ async fn follow(
                 tracing::warn!(%e, height, "Reopening header subscription");
                 continue;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(anyhow::Error::from(e).context(replay.progress("failed to open"))),
         };
         // Each subscription starts with its own snapshot. Never count that as a live lock.
         replay.post_replay_tip = None;
@@ -347,7 +357,7 @@ async fn follow(
                     tracing::warn!(%e, "Header stream interrupted");
                     break;
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(anyhow::Error::from(e).context(replay.progress("failed"))),
             };
 
             replay.push(event)?;
@@ -432,7 +442,8 @@ fn payment_filter(address: &Address) -> Result<WireFilter> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Delivery {
     Live,
-    Historical,
+    /// The block the payment was mined in.
+    Historical(BlockHash),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -454,7 +465,10 @@ async fn receive_payment(
         .await
         .with_context(|| {
             format!("{mode:?} stream timed out waiting for payment {id} and proof (transaction seen: {seen})")
-        })??
+        })?
+        .with_context(|| {
+            format!("{mode:?} stream failed while waiting for payment {id} (transaction seen: {seen})")
+        })?
     {
         match message.responses.context("Empty transaction response")? {
             TxEvent::RawTransactions(batch) => {
@@ -479,6 +493,13 @@ async fn receive_payment(
                 let mut matches = Vec::new();
                 block.extract_matches(&mut matches, &mut Vec::new())?;
                 if seen && matches.contains(&id) {
+                    if let Delivery::Historical(mined) = mode {
+                        ensure!(
+                            block.header.block_hash() == mined,
+                            "Payment {id} was proved by block {}, not the mined block {mined}",
+                            block.header.block_hash()
+                        );
+                    }
                     return Ok(PaymentProof::Merkle);
                 }
             }
@@ -515,11 +536,18 @@ async fn transactions(ctx: Arc<CaseContext>) -> Result<()> {
     let id = tx.txid().to_string();
     let mined = wait::until(
         &format!("mined payment {id}"),
-        Duration::from_secs(60 + 3 * u64::from(ctx.e2e().facts.core_block_seconds)),
+        // The case has one budget; mining does not get an allowance of its own.
+        deadline.saturating_duration_since(Instant::now()),
         Duration::from_secs(1),
-        || async { Ok(sdk.get_transaction(&id).await?.filter(|t| t.height > 0)) },
+        || async {
+            let placement = sdk
+                .get_transaction_placement(&id, RequestSettings::default())
+                .await?;
+            Ok(placement.and_then(|t| Some((t.block_hash?, t)).filter(|(_, t)| t.height > 0)))
+        },
     )
     .await?;
+    let (block_hash, mined) = mined;
     ensure!(mined.transaction == tx, "Wrong mined transaction for {id}");
     // The SDK can read the mined height from a node ahead of this stream's node.
     wait_for_tip(&mut client, mined.height, deadline).await?;
@@ -528,7 +556,7 @@ async fn transactions(ctx: Arc<CaseContext>) -> Result<()> {
         .await?
         .into_inner()
         .map_err(Into::into);
-    receive_payment(history, &tx, Delivery::Historical, deadline).await?;
+    receive_payment(history, &tx, Delivery::Historical(block_hash), deadline).await?;
     Ok(())
 }
 
@@ -557,7 +585,7 @@ fn compare_entries(entries: Vec<MasternodeInfo>, core: Vec<CoreEntry>) -> Result
         .collect::<Result<Vec<_>>>()?;
     let mut actual = entries
         .into_iter()
-        .map(|entry| (entry.pro_tx_hash, entry.operator_public_key))
+        .map(|entry| (entry.pro_tx_hash, entry.operator_public_key.to_vec()))
         .collect::<Vec<_>>();
     expected.sort_unstable();
     actual.sort_unstable();
