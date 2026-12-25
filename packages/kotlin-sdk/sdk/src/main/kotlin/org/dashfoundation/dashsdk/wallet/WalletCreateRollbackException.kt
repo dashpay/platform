@@ -33,7 +33,7 @@ class WalletCreateRollbackException(
     val walletId: ByteArray,
     val mnemonicStored: Boolean,
     val mnemonic: String?,
-    val passphrase: String? = null,
     message: String,
     cause: Throwable,
+    val passphrase: String? = null,
 ) : IllegalStateException(message, cause)

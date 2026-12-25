@@ -124,6 +124,51 @@ class StoredPassphraseSigningTest {
     }
 
     @Test
+    fun shouldSignWithTheNextWalletRowWhenTheFirstRowsSecretsCannotBeRead() = runBlocking {
+        // Rows come back by wallet id, so this wallet's row is tried first.
+        val unreadableWalletId = ByteArray(32) { 0x01 }
+        database.platformAddressDao().upsert(
+            PlatformAddressEntity(
+                address = "tdash1-passphrase-test-unreadable",
+                addressType = 0,
+                addressHash = addressHash,
+                accountIndex = 0,
+                addressIndex = 0,
+                derivationPath = derivationPath,
+                balance = 0,
+                walletId = unreadableWalletId,
+            ),
+        )
+        storage.storeMnemonic(unreadableWalletId, phrase, "unreadable")
+        keystore.failDecryptOf = "unreadable".encodeToByteArray()
+        storage.storeMnemonic(walletId, phrase, passphrase)
+
+        assertArrayEquals(signDirectly(passphrase), signThroughSigner().signature)
+    }
+
+    @Test
+    fun shouldWipeAPassphraseKeptForACallbackThatNeverCame() {
+        runBlocking { storage.storeMnemonic(walletId, phrase, passphrase) }
+        MnemonicResolverAndPersister(storage).use { resolver ->
+            resolver.resolveMnemonicInto(walletId, ByteArray(1024))
+            assertEquals(1, resolver.pendingPassphraseCount)
+
+            // What the native side calls when the passphrase callback failed
+            // before it reached the bridge.
+            resolver.discardPendingPassphrase()
+            assertEquals(0, resolver.pendingPassphraseCount)
+
+            // Kept on another thread, wiped by close.
+            val other = Thread { resolver.resolveMnemonicInto(walletId, ByteArray(1024)) }
+            other.start()
+            other.join()
+            assertEquals(1, resolver.pendingPassphraseCount)
+            resolver.close()
+            assertEquals(0, resolver.pendingPassphraseCount)
+        }
+    }
+
+    @Test
     fun shouldResolveThePassphraseReadWithThePhraseAfterAHeldWalletIsLocked() {
         runBlocking { storage.holdMnemonic(walletId, phrase, passphrase) }
         MnemonicResolverAndPersister(storage).use { resolver ->

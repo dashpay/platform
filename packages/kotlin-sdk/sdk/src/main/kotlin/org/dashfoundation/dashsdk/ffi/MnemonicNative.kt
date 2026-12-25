@@ -84,6 +84,15 @@ abstract class NativeMnemonicBridge {
      * `MnemonicResolverAndPersister`.
      */
     abstract fun resolvePassphraseInto(walletId: ByteArray, out: ByteArray): Int
+
+    /**
+     * Called by the native side on the calling thread when a callback of a
+     * derivation failed, so the [resolvePassphraseInto] that would follow
+     * [resolveMnemonicInto] never comes or never reached this bridge. A bridge
+     * that keeps the passphrase it read with the phrase for that call wipes it
+     * here. Never throws; the default does nothing.
+     */
+    open fun discardPendingPassphrase() {}
 }
 
 /**

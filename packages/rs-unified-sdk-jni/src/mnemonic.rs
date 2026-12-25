@@ -135,7 +135,7 @@ unsafe fn resolve_secret_into(
             return RESULT_OTHER;
         };
 
-        match env.with_local_frame(16, |env| -> Result<i32, jni::errors::Error> {
+        let code = match env.with_local_frame(16, |env| -> Result<i32, jni::errors::Error> {
             let wallet_id = std::slice::from_raw_parts(wallet_id_bytes, 32);
             let jwallet_id = env.byte_array_from_slice(wallet_id)?;
             let jout = env.new_byte_array(usable_jint)?;
@@ -178,9 +178,29 @@ unsafe fn resolve_secret_into(
                 let _ = env.exception_clear();
                 RESULT_OTHER
             }
+        };
+        // The bridge may keep the passphrase it read with the phrase for the
+        // passphrase callback that follows. When this call failed, that
+        // callback either never comes (a failed phrase) or never reached the
+        // bridge (a failed passphrase), so tell the bridge to wipe it now.
+        if code != RESULT_OK {
+            discard_pending_passphrase(&mut env, ctx);
         }
+        code
     }));
     result.unwrap_or(RESULT_OTHER)
+}
+
+/// Calls `NativeMnemonicBridge.discardPendingPassphrase()`, best-effort: a
+/// failure here leaves the copy to the next phrase callback on this thread or
+/// to the resolver's `close()`, which wipe it too.
+fn discard_pending_passphrase(env: &mut JNIEnv, ctx: &KotlinMnemonicCtx) {
+    if env
+        .call_method(ctx.bridge.as_obj(), "discardPendingPassphrase", "()V", &[])
+        .is_err()
+    {
+        let _ = env.exception_clear();
+    }
 }
 
 unsafe extern "C" fn destroy_trampoline(ctx: *mut c_void) {

@@ -59,7 +59,14 @@ class MnemonicResolverAndPersister(
                 secrets.mnemonicUtf8.copyInto(out)
                 val len = secrets.mnemonicUtf8.size
                 secrets.mnemonicUtf8.fill(0)
-                pendingPassphrase.set(PendingPassphrase(walletId.copyOf(), secrets.passphraseUtf8))
+                // Rust refuses an empty phrase before it asks for the
+                // passphrase, so nothing is kept for a call that never comes.
+                if (len > 0) {
+                    pendingPassphrases[Thread.currentThread()] =
+                        PendingPassphrase(walletId.copyOf(), secrets.passphraseUtf8)
+                } else {
+                    secrets.passphraseUtf8?.fill(0)
+                }
                 len
             }
         }
@@ -96,10 +103,21 @@ class MnemonicResolverAndPersister(
         RESOLVE_OTHER
     }
 
+    /** Wipes the passphrase this thread's last [resolveMnemonicInto] kept, if any. */
+    override fun discardPendingPassphrase() {
+        try {
+            takePendingPassphrase()?.wipe()
+        } catch (_: Exception) {
+            // Contract: never throw across JNI.
+        }
+    }
+
     /**
      * The passphrase read with the mnemonic [resolveMnemonicInto] last
-     * answered on this thread, for [walletId], until [resolvePassphraseInto]
-     * takes it. Whoever takes it wipes it.
+     * answered on a thread, for [walletId], until [resolvePassphraseInto]
+     * takes it, [discardPendingPassphrase] or the next [resolveMnemonicInto]
+     * on that thread wipes it, or [close] wipes them all. Whoever takes it
+     * wipes it.
      */
     private class PendingPassphrase(val walletId: ByteArray, val passphraseUtf8: ByteArray?) {
         fun wipe() {
@@ -107,13 +125,21 @@ class MnemonicResolverAndPersister(
         }
     }
 
-    private val pendingPassphrase = ThreadLocal<PendingPassphrase?>()
+    /** By thread: Rust makes both callbacks of a derivation on the same thread. */
+    private val pendingPassphrases =
+        java.util.concurrent.ConcurrentHashMap<Thread, PendingPassphrase>()
 
     private fun takePendingPassphrase(): PendingPassphrase? =
-        pendingPassphrase.get()?.also { pendingPassphrase.remove() }
+        pendingPassphrases.remove(Thread.currentThread())
+
+    /** How many passphrases are kept between callbacks: for tests. */
+    internal val pendingPassphraseCount: Int
+        get() = pendingPassphrases.size
 
     override fun close() {
         val h = handleRef.getAndSet(0)
         if (h != 0L) MnemonicNative.destroyResolver(h)
+        // A copy kept for a callback that never came, on any thread.
+        pendingPassphrases.keys.toList().forEach { pendingPassphrases.remove(it)?.wipe() }
     }
 }

@@ -15,6 +15,7 @@ import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.NativeSignerBridge
 import org.dashfoundation.dashsdk.ffi.SignerNative
 import org.dashfoundation.dashsdk.persistence.dao.PlatformAddressDao
+import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
 
 /**
  * Keystore-backed signer — port of `KeychainSigner.swift` (~774 LOC).
@@ -720,32 +721,40 @@ class KeystoreSigner private constructor(
             )
             return
         }
-        val row = rows.firstOrNull {
-            it.derivationPath.isNotEmpty() && storage.hasMnemonic(it.walletId)
-        }
-        if (row == null) {
-            complete(
-                null,
-                SignerNative.SIGNER_ERROR_CODE_GENERIC,
-                "no signable platform address row for $hashHex " +
-                    "(no candidate has both a derivation path and a stored mnemonic)",
-            )
-            return
-        }
         // The phrase crosses JNI as raw UTF-8 bytes the caller scrubs after the
         // call — never an un-scrubbable JVM String (the resolveMnemonicInto
         // discipline, applied here to the signing path).
         // The wallet's BIP-39 passphrase goes with the phrase, read together
         // from one snapshot: the key is derived from both, and a held wallet
         // locked between two reads would fail a signature that already had its
-        // phrase. A passphrase that cannot be read throws (the dispatch reports
-        // the failure), so nothing is signed with the keys of the phrase alone.
-        val secrets = storage.retrieveSeedSecretsUtf8(row.walletId)
-        if (secrets == null) {
+        // phrase. A candidate whose secrets cannot be read is skipped for the
+        // next one; when none can be read, the last failure is thrown (the
+        // dispatch reports it), so nothing is signed with the keys of the
+        // phrase alone.
+        var row: PlatformAddressEntity? = null
+        var secrets: SeedSecretsUtf8? = null
+        var readFailure: Exception? = null
+        for (candidate in rows) {
+            if (candidate.derivationPath.isEmpty()) continue
+            val read = try {
+                storage.retrieveSeedSecretsUtf8(candidate.walletId)
+            } catch (cancellation: kotlin.coroutines.cancellation.CancellationException) {
+                throw cancellation
+            } catch (e: Exception) {
+                readFailure = e
+                null
+            } ?: continue
+            row = candidate
+            secrets = read
+            break
+        }
+        if (row == null || secrets == null) {
+            readFailure?.let { throw it }
             complete(
                 null,
                 SignerNative.SIGNER_ERROR_CODE_GENERIC,
-                "no mnemonic stored for wallet of platform address $hashHex",
+                "no signable platform address row for $hashHex " +
+                    "(no candidate has both a derivation path and a stored mnemonic)",
             )
             return
         }
