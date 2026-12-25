@@ -1265,8 +1265,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_protoco
 // ── System ───────────────────────────────────────────────────────────────
 
 /// GroveDB path-elements query. `pathJson` is a JSON array of the path
-/// segments; `keysJson` (JSON array of keys) may be null. Returns a JSON
-/// array of elements, or null after throwing. Backs `GroveDBPathElementsView`.
+/// segments and `keysJson` a JSON array of keys, which the native call
+/// refuses to go without. Returns a JSON array of elements, or null after
+/// throwing. Backs `GroveDBPathElementsView`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetPathElements(
     mut env: JNIEnv,
