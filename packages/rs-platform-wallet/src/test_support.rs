@@ -431,9 +431,10 @@ pub(crate) async fn funded_wallet_manager_from_seed(
     WalletSigner,
 ) {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::Seed;
 
-    let wallet = Wallet::from_seed_bytes(
-        seed,
+    let wallet = Wallet::from_seed(
+        Seed::new(seed),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

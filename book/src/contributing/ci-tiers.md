@@ -18,18 +18,73 @@ run tests everything.
 | SDK functional tests on a local network | those tests themselves | – | all |
 | Dashmate end-to-end | the images, compose files, templates and default configs | – | all |
 
-A pull request that sets a new platform version runs every end-to-end test.
 The wallet's Orchard proving tests (`wallet::shielded::`) run in no tier; run
 them locally when you change that module. Drafts run nothing until they are
-marked ready, and neither does a pull request into a feature branch. To run
-everything on a branch, start the **Tests** and **Build and test Kotlin SDK**
-workflows by hand from the Actions tab.
+marked ready, and neither does a pull request into a feature branch.
+
+## Running everything on a pull request
+
+A pull request runs everything the nightly run does, coverage aside, when:
+
+- it sets a new platform version (the `version =` line of the root
+  `Cargo.toml`), as a release pull request does; or
+- it carries the `full-ci` label. Add the label to run everything on demand;
+  later pushes keep running everything while it stays.
+
+This includes the Kotlin SDK. Adding any other label runs no tests. To run
+everything on a branch or tag, start the **Tests** and **Build and test Kotlin
+SDK** workflows by hand from the Actions tab.
+
+## The release gate
+
+`release.yml` starts by checking that full CI passed on what it is about to
+build. A release of any version but a `-dev` one (stable, `-rc`, `-beta` and the
+rest) stops there without a pass of both **Tests** and **Build and test Kotlin
+SDK**. A `-dev` release only warns.
+
+A full run whose jobs all passed uploads an artifact named after the git tree it
+tested, kept for 90 days, and the gate looks for the tree of the released commit.
+A run can be green and record nothing: a pull request from a fork gets no
+secrets, so it skips the image builds and the tests that need them. Its record
+job says so in a warning.
+A pull request run counts only for the head that was merged into `master` or a
+`vX.Y-dev` branch: an open or abandoned pull request proves nothing, whatever its
+jobs say. The run of a release pull request therefore counts once it is merged,
+when nothing landed on the base branch between that run and the merge. If
+something did, or the released commit is not the merge itself, start both
+workflows on the release tag and re-run the failed jobs of the release once they
+are green:
+
+```sh
+gh workflow run tests.yml --ref v<version>
+gh workflow run kotlin-sdk-build.yml --ref v<version>
+```
+
+A manual dispatch of `release.yml` can set `skip_ci_gate`, and it still pushes
+the Docker images under the tag it is given. A published release cannot.
+
+The gate guards against releasing a tree nobody tested in full. It is part of the
+released tree, as are the workflows, so it cannot stop a merged change that
+weakens them: review changes under `.github/` with that in mind. It also covers
+only `release.yml`. Dispatching `release-kotlin-sdk.yml`,
+`release-swift-sdk.yml` or `release-react-native-sdk.yml` to re-run one SDK
+release does not check anything, so run the gate by hand first:
+
+```sh
+git fetch origin tag v<version>
+TAG=v<version> GH_TOKEN="$(gh auth token)" python3 .github/scripts/check-release-full-ci.py verify --commit v<version>
+```
 
 ## Where it is defined
 
 - `.github/package-filters/ci-tiers.yml` lists the files that start each job.
-- `.github/scripts/ci-tier.py` maps those lists and the tier to jobs, and finds
-  the last green commit that a push is compared with.
+- `.github/scripts/ci-tier.py` maps those lists and the tier to jobs, finds the
+  last green commit that a push is compared with, and decides which pull
+  requests run everything and which build the Kotlin SDK.
+- `.github/workflows/full-ci.yml` starts both workflows when the `full-ci` label
+  is added.
+- `.github/scripts/check-release-full-ci.py` records a full pass and checks for
+  it at release time.
 - `.github/scripts/rust-test-scope.py` works out the affected crates: the changed
   ones, every crate built on them, and every crate whose sources name a changed
   file of another package, such as a shared test fixture. A file it cannot place

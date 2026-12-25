@@ -164,6 +164,9 @@ release-scripts:
   - .github/scripts/tests/release/**
   - .github/workflows/release*.yml
   - .github/workflows/pr.yml
+  - .github/workflows/kotlin-sdk-build.yml
+  - .github/workflows/full-ci.yml
+  - .github/scripts/check-release-full-ci.py
   - *planner
   - .github/actions/macos-sign-notarize/**
   - packages/dashmate/deb/**
