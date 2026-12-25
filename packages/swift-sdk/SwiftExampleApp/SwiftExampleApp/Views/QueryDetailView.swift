@@ -757,20 +757,28 @@ struct QueryDetailView: View {
         case "getFinalizedEpochInfos":
             let startEpochStr = queryInputs["startEpoch"] ?? ""
             let startEpoch = startEpochStr.isEmpty ? nil : UInt32(startEpochStr)
+            // No start is epoch 0, so text that is no number must not become it
+            guard startEpochStr.isEmpty || startEpoch != nil else {
+                throw SDKError.invalidParameter("Start Epoch must be a number")
+            }
             let countStr = queryInputs["count"] ?? ""
             let count = countStr.isEmpty ? nil : UInt32(countStr)
             let ascending = queryInputs["ascending"] == "true"
             return try await sdk.getFinalizedEpochInfos(startEpoch: startEpoch, count: count, ascending: ascending)
 
         case "getEvonodesProposedEpochBlocksByIds":
-            let epochStr = queryInputs["epoch"] ?? ""
-            let epoch = UInt32(epochStr) ?? 0
+            // 0 is the first epoch, so text that is no number must not become it
+            guard let epoch = UInt32(queryInputs["epoch"] ?? "") else {
+                throw SDKError.invalidParameter("Epoch must be a number")
+            }
             let ids = (queryInputs["ids"] ?? "").split(separator: ",").map { String($0.trimmingCharacters(in: .whitespaces)) }
             return try await sdk.getEvonodesProposedEpochBlocksByIds(epoch: epoch, ids: ids)
 
         case "getEvonodesProposedEpochBlocksByRange":
-            let epochStr = queryInputs["epoch"] ?? ""
-            let epoch = UInt32(epochStr) ?? 0
+            // 0 is the first epoch, so text that is no number must not become it
+            guard let epoch = UInt32(queryInputs["epoch"] ?? "") else {
+                throw SDKError.invalidParameter("Epoch must be a number")
+            }
             let limitStr = queryInputs["limit"] ?? ""
             let limit = limitStr.isEmpty ? nil : UInt32(limitStr)
             let startAfter = queryInputs["startAfter"]

@@ -651,7 +651,9 @@ impl Sdk {
     /// A verified result that cannot be returned as the requested type
     /// ([`drive_proof_verifier::Error::UnusableVerifiedResult`]) has its metadata accepted as
     /// a verified answer's: a fresh answer fails as [`Error::InvalidRequest`], one outside the
-    /// height or time tolerance as stale.
+    /// height or time tolerance as stale. So does one holding a document with properties
+    /// the client's contract does not know ([`drive_proof_verifier::Error::StaleDataContract`]), which fails as
+    /// [`Error::StaleDataContract`] when fresh.
     ///
     /// Document queries are verified only at the protocol version that signed the
     /// answer ([`drive_proof_verifier::Error::ProofProtocolVersionMismatch`]). An answer
@@ -683,7 +685,11 @@ impl Sdk {
         metadata: Option<&ResponseMetadata>,
         arrival: MetadataArrival,
     ) -> Error {
-        if let drive_proof_verifier::Error::UnusableVerifiedResult { .. } = error {
+        if matches!(
+            error,
+            drive_proof_verifier::Error::UnusableVerifiedResult { .. }
+                | drive_proof_verifier::Error::StaleDataContract { .. }
+        ) {
             // Raised only once the proof and its signature verified, so the metadata is
             // verified too. It is accepted as any verified answer's is: an answer from a
             // state the network has left behind fails as stale, and its node is banned,

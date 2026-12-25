@@ -9,8 +9,8 @@
 //!
 //! Three support entry points back the shielded funding screens'
 //! prover-status indicator and fee preview:
-//! - [`platform_wallet_shielded_warm_up_prover`] — kick the ~30s Halo 2
-//!   proving-key build onto a background thread (process-global, no
+//! - [`platform_wallet_shielded_warm_up_prover`] — build the Halo 2
+//!   proving key (~30s, blocks the calling thread; process-global, no
 //!   handle).
 //! - [`platform_wallet_shielded_prover_is_ready`] — poll whether that
 //!   build has finished (UI "preparing prover…" affordance; also
@@ -70,10 +70,10 @@ use std::ptr;
 
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 
-/// Kick the Halo 2 proving-key build onto a background thread so the
-/// first shielded transition doesn't pay the ~30s cost inline. Idempotent
-/// and process-global — safe to call at app start and on every entry to a
-/// shielded screen.
+/// Build the Halo 2 proving key so the first shielded transition doesn't
+/// pay the ~30s cost inline, and return once it is built: it blocks the
+/// calling thread for the whole build. Idempotent and process-global — safe
+/// to call at app start and on every entry to a shielded screen.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_warmUpProver(
     mut env: JNIEnv,

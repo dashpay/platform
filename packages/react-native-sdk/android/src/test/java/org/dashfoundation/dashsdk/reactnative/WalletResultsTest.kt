@@ -104,6 +104,7 @@ class WalletResultsTest {
     @Test
     fun shouldGiveACoreAddressItsAccountKeyAndNoKeyType() {
         val row = CoreAddressEntity(
+            walletId = account.walletId,
             address = "yXdUpyNT4QN2ZGHAzK9tGfV8QnGtt2WS9r",
             publicKey = ByteArray(0),
             poolTypeTag = 0,

@@ -64,7 +64,12 @@ object ShieldedProver {
         TokenPurchaseFromPool(5),
     }
 
-    /** Kick the ~30s Halo 2 proving-key build onto a background thread. Idempotent. */
+    /**
+     * Build the Halo 2 proving key in the background (~30s) and return once it is built: port
+     * of Swift `PlatformWalletManager.warmUpShieldedProver()`. A call made during the build
+     * waits for it, and later calls return at once. A build that fails is logged and leaves
+     * [isReady] false; the next shielded send builds the key.
+     */
     suspend fun warmUp() = withContext(Dispatchers.IO) {
         mapNativeErrors { FundingNative.warmUpProver() }
     }

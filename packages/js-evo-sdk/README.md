@@ -408,7 +408,7 @@ try {
 
 `getLatestVersions` is one of the queries that only protocol 14 nodes serve. Until the network has activated protocol 14, the SDK refuses it without sending it (`ProtocolVersionNotActive`), so no node is banned for an answer it cannot give. The refusal is retriable only when the SDK could not learn the network's version; see [Features from Protocol Version 14](../../book/src/sdk/protocol-version-gate.md).
 
-A seeded contract that the network has since updated is also caught without the check: the SDK drops a cached contract on the first document stamped with a newer `$contractVersion` (see the contract cache note above), and the next query fetches the current one.
+A seeded contract that the network has since updated is also caught without the check: the SDK drops a cached contract on the first document stamped with a newer `$contractVersion` (see the contract cache note above), and the next query fetches the current one. When such a document holds properties the cached contract does not know, the query fails instead, with an error named `StaleDataContract`: call `sdk.contracts.fetch(contractId)`, which replaces the cached contract, and repeat the query. No node is banned for it.
 
 ## Document references (`refersTo`)
 
