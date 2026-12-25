@@ -23,6 +23,7 @@ use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLim
 use dpp::version::PlatformVersion;
 
 use crate::platform::identity_keys::check_temporary_key_limits;
+use crate::platform::readable::{dash_text, utc_text};
 use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
@@ -395,7 +396,8 @@ fn limits_for_key(
             }
             current.checked_add(amount).ok_or_else(|| {
                 Error::Generic(format!(
-                    "adding {amount} credits to the budget of key {key_id} overflows"
+                    "adding {} to the budget of key {key_id} is more than a budget can hold",
+                    dash_text(amount)
                 ))
             })
         })
@@ -410,7 +412,9 @@ fn limits_for_key(
             })?;
             if expires_at <= current {
                 return Err(Error::Generic(format!(
-                    "an expiry of {expires_at} ms does not move the expiry of key {key_id} later than {current} ms"
+                    "an expiry of {} does not move the expiry of key {key_id} later than {}",
+                    utc_text(expires_at),
+                    utc_text(current)
                 )));
             }
             Ok(expires_at)

@@ -2,6 +2,8 @@
 
 use super::signing_key::SignerRef;
 use crate::WalletResult;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::ConsensusError;
 use dpp::identity::accessors::IdentityGettersV0;
 
 use dpp::identity::accessors::IdentitySettersV0;
@@ -21,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dpp::identity::signer::Signer;
 
+use dash_sdk::platform::readable::{dash_text, utc_text};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
@@ -493,25 +496,42 @@ pub(super) fn refuse_added_keys_the_network_refuses(
         .before_dispatch()
     })?;
     if let Some(error) = result.errors.first() {
+        let reason = match error {
+            ConsensusError::BasicError(BasicError::TemporaryIdentityPublicKeyBudgetError(
+                refused,
+            )) => format!(
+                "key {} is a temporary key and must carry a total budget of at most {}, {}",
+                refused.public_key_id(),
+                dash_text(refused.max_total_budget()),
+                match refused.total_budget() {
+                    Some(total_budget) => format!("not {}", dash_text(total_budget)),
+                    None => "and it has none".to_string(),
+                }
+            ),
+            other => other.to_string(),
+        };
         return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
             "Platform at protocol version {} would refuse a key this identity update adds: \
-             {error}",
+             {reason}",
             platform_version.protocol_version
         )));
     }
     add_public_keys.iter().try_for_each(|key| {
-        if let Some(proved_time) = proved_time.filter(|proved_time| key.is_expired_at(*proved_time))
+        if let Some((expires_at, proved_time)) = key
+            .expires_at()
+            .zip(proved_time)
+            .filter(|(_, proved_time)| key.is_expired_at(*proved_time))
         {
             return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-                "key {} expires at {:?}, which is not later than the block time {proved_time} \
-                 the wallet already proved: the network refuses to add a key that has already \
-                 expired",
+                "key {} expires at {}, which is not later than {}, the time of the last block the \
+                 wallet proved: the network refuses to add a key that has already expired",
                 key.id(),
-                key.expires_at()
+                utc_text(expires_at),
+                utc_text(proved_time)
             )));
         }
         check_temporary_key_limits(key, None, None, proved_time, platform_version)
-            .map_err(key_limits_refusal)
+            .map_err(|error| key_limits_refusal(error, platform_version))
     })
 }
 

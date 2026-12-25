@@ -2,6 +2,7 @@
 
 use super::signing_key::SignerRef;
 use crate::WalletResult;
+use dash_sdk::platform::readable::{dash_text, duration_text, utc_text};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::update_identity_key_limits::{
     raised_key_limits_at, signing_key_for_key_limits_update, UpdateIdentityKeyLimits,
@@ -18,6 +19,7 @@ use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, TimestampMillis};
 use dpp::prelude::Identifier;
+use dpp::state_transition::public_key_in_creation::TemporaryClassicalKeyBounds;
 use dpp::version::PlatformVersion;
 
 use super::gated_signer::GatedSigner;
@@ -70,7 +72,7 @@ where
         proved_time,
         platform_version,
     )
-    .map_err(key_limits_refusal)?;
+    .map_err(|error| key_limits_refusal(error, platform_version))?;
     let key = identity
         .public_keys()
         .get(&key_id)
@@ -94,15 +96,22 @@ where
     })
 }
 
-/// Keep the wallet's actionable messages and pre-dispatch classification for SDK refusals.
-pub(super) fn key_limits_refusal(error: dash_sdk::Error) -> PlatformWalletError {
+/// Keep the wallet's actionable messages and pre-dispatch classification for SDK refusals. Apps
+/// show the text as it is, so it gives amounts in DASH, times as dates and the longest lifetime
+/// at `platform_version`, the version the limits were judged by, in days.
+pub(super) fn key_limits_refusal(
+    error: dash_sdk::Error,
+    platform_version: &PlatformVersion,
+) -> PlatformWalletError {
     if let Some(ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(
         expired,
     ))) = error.consensus_error()
     {
         return PlatformWalletError::IdentityKeysUpdateRefused(format!(
-            "key {} would still be expired after this update: extend it past the proved block time {}",
-            expired.public_key_id(), expired.block_time_ms()
+            "key {} would still be expired after this update: extend it past {}, the time of the \
+             last proved block",
+            expired.public_key_id(),
+            utc_text(expired.block_time_ms())
         ));
     }
     if let Some(ConsensusError::StateError(
@@ -116,11 +125,27 @@ pub(super) fn key_limits_refusal(error: dash_sdk::Error) -> PlatformWalletError 
                 "key {key_id} is a temporary key without a budget: the network no longer raises the limits of such a key"
             ),
             (KeyLimit::Budget, Some(value)) => format!(
-                "key {key_id} is a temporary key, whose total budget may be at most {maximum} credits: this update would leave it at {value}"
+                "key {key_id} is a temporary key, whose total budget may be at most {}: this update \
+                 would leave it at {}",
+                dash_text(maximum),
+                dash_text(value)
             ),
-            (KeyLimit::Expiry, _) => format!(
-                "key {key_id} is a temporary key, whose expiry may be at most {maximum} ms at the last proved block: refresh the identity or ask for an earlier expiry"
-            ),
+            (KeyLimit::Expiry, value) => {
+                let longest = TemporaryClassicalKeyBounds::at(platform_version)
+                    .max_lifetime_ms
+                    .map(|longest| {
+                        format!("{} after the last proved block, ", duration_text(longest))
+                    })
+                    .unwrap_or_default();
+                let left_at = value
+                    .map(|value| format!("this update would leave it at {}; ", utc_text(value)))
+                    .unwrap_or_default();
+                format!(
+                    "key {key_id} is a temporary key, whose expiry may be at most {longest}{}: \
+                     {left_at}ask for an earlier expiry, or refresh the identity",
+                    utc_text(maximum)
+                )
+            }
         };
         return PlatformWalletError::IdentityKeysUpdateRefused(message);
     }
@@ -173,8 +198,8 @@ where
     if let Some(reviewed) = reviewed {
         if *reviewed != preview {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "the limits of key {key_id} changed since they were reviewed \
-                 (reviewed {reviewed:?}, now {preview:?}); nothing was signed, review the update again"
+                "the limits of key {key_id}, or the key that signs, changed since they were \
+                 reviewed; nothing was signed, review the update again"
             )));
         }
     }
