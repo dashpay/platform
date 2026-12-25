@@ -9,6 +9,8 @@ use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use dash_sdk::dapi_client::CanRetry;
 use dashcore::address::NetworkUnchecked;
 use dpp::address_funds::AddressFundsFeeStrategy;
+use dpp::consensus::basic::BasicError;
+use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identity::core_script::CoreScript;
 use platform_wallet::panicked_payment_class;
@@ -585,6 +587,10 @@ pub(super) enum PreflightOutcome {
 ///   proof-verification error, per [`CanRetry::can_retry`]); a retry could
 ///   clear it → [`PreflightOutcome::DisabledWithReason`] ("can't confirm right
 ///   now").
+/// * A plan the protocol's structure rules refuse for an amount below a minimum or for too many
+///   addresses: an answer, like the planner's own limits →
+///   [`PreflightOutcome::DisabledWithReason`]. A refused address type is not one: it is an error,
+///   so its consensus code reaches the host.
 /// * Everything else — a bad/missing handle-or-account (`WalletNotFound` /
 ///   `AddressSync`) AND NON-retryable `Sdk` errors (misconfiguration, invariant
 ///   violation, protocol/consensus error, …) → [`PreflightOutcome::Structural`].
@@ -600,6 +606,19 @@ pub(super) fn classify_preflight_error(err: &PlatformWalletError) -> PreflightOu
             PreflightOutcome::DisabledWithReason
         }
         PlatformWalletError::Sdk(e) if e.can_retry() => PreflightOutcome::DisabledWithReason,
+        PlatformWalletError::RefusedBeforeDispatch { source }
+            if matches!(
+                source.consensus_error(),
+                Some(ConsensusError::BasicError(
+                    BasicError::InputBelowMinimumError(_)
+                        | BasicError::OutputBelowMinimumError(_)
+                        | BasicError::TransitionOverMaxInputsError(_)
+                        | BasicError::TransitionOverMaxOutputsError(_)
+                ))
+            ) =>
+        {
+            PreflightOutcome::DisabledWithReason
+        }
         _ => PreflightOutcome::Structural,
     }
 }

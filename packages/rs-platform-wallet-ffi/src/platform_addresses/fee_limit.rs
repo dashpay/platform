@@ -131,6 +131,11 @@ pub unsafe extern "C" fn platform_address_wallet_transfer_typed_within_fee_limit
 /// - The account has nothing to spend from, or a retryable network failure
 ///   kept the balances from being read: `out` is all `0` and `false`, with a
 ///   **Success-coded** result whose `message` is the reason.
+/// - The network does not pay the type of an output's address: an FFI error
+///   with `payment_delivery` `NotSent`, and `out` untouched. A type it no
+///   longer credits carries `consensus_code` 10830; a type it does not have
+///   yet is `ErrorProtocolVersionNotActive` (70), or
+///   `ErrorSdkPinnedBelowProtocolVersion` (75) for an SDK pinned below it.
 /// - Called from inside a wallet callback: refused with
 ///   `ErrorWalletOperation` and `out` untouched.
 /// - A structural failure (bad handle, malformed output, a fee strategy the
@@ -239,7 +244,11 @@ unsafe fn write_transfer_preflight(
         }) => match classify_preflight_error(&refusal) {
             PreflightOutcome::DisabledWithReason => {
                 *out = cannot(max_sendable);
-                PlatformWalletFFIResult::success_with_message(refusal.to_string())
+                // A structure rule's own text, without the names of the errors that carry it.
+                let reason = refusal
+                    .consensus_error()
+                    .map_or_else(|| refusal.to_string(), |rule| rule.to_string());
+                PlatformWalletFFIResult::success_with_message(reason)
             }
             PreflightOutcome::Structural => refusal.into(),
         },

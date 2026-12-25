@@ -458,7 +458,7 @@ fn credited_addresses_at(
     }
 }
 
-fn refuse_unless_valid(result: SimpleConsensusValidationResult) -> WalletResult<()> {
+pub(crate) fn refuse_unless_valid(result: SimpleConsensusValidationResult) -> WalletResult<()> {
     if result.is_valid() {
         Ok(())
     } else {

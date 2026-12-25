@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
@@ -381,11 +382,13 @@ fn should_find_no_less_than_the_amount_that_can_be_planned() {
     }
 }
 
-/// A recipient of a type the version does not have yet is refused, as the node refuses it.
+/// A recipient of a type the version does not have yet is refused with the SDK's typed refusal,
+/// as not sent.
 #[test]
 fn should_refuse_to_plan_an_address_type_the_version_does_not_have() {
     let candidates = vec![(p2pkh(1), 3 * DASH)];
-    let outputs = BTreeMap::from([(PlatformAddress::P2pqsh([0xEE; 32]), DASH)]);
+    let recipient = PlatformAddress::P2pqsh([0xEE; 32]);
+    let outputs = BTreeMap::from([(recipient, DASH)]);
 
     let refusal = plan_auto_transfer(
         candidates.clone(),
@@ -396,7 +399,21 @@ fn should_refuse_to_plan_an_address_type_the_version_does_not_have() {
     )
     .unwrap_err();
 
-    assert!(refusal.to_string().contains("address type"), "{refusal}");
+    assert!(
+        matches!(
+            &refusal,
+            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                required,
+                network: 15,
+                pinned: true,
+                cause: None,
+                ..
+            }) if *required == recipient.initial_protocol_version()
+        ),
+        "{refusal:?}"
+    );
+    assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!refusal.is_retryable());
     assert_eq!(
         most_sendable(
             &candidates,
@@ -409,8 +426,9 @@ fn should_refuse_to_plan_an_address_type_the_version_does_not_have() {
     );
 }
 
-/// A plan is not offered for outputs the network's structure rules refuse: a `P2pkh` recipient
-/// where the version pays `P2pqkh` ones, or an output below the minimum.
+/// A plan is not offered for outputs the network's structure rules refuse: a `P2pkh` or `P2sh`
+/// recipient where the version pays post-quantum ones, or an output below the minimum.
+/// The refusal carries the network's consensus code and is classed as not sent.
 #[test]
 fn should_refuse_to_plan_outputs_the_network_refuses() {
     let latest = PlatformVersion::latest();
@@ -428,12 +446,20 @@ fn should_refuse_to_plan_outputs_the_network_refuses() {
     let minimum = latest.dpp.state_transitions.address_funds.min_output_amount;
 
     plan(p2pqkh(0xEE), minimum).unwrap();
-    plan(p2pqkh(0xEE), minimum - 1).unwrap_err();
-    let refusal = plan(p2pkh(0xEE), DASH).unwrap_err();
-    assert!(
-        refusal.to_string().contains("the network would refuse"),
-        "{refusal}"
-    );
+    for (recipient, amount, code) in [
+        (p2pkh(0xEE), DASH, 10830),
+        (PlatformAddress::P2sh([0xEE; 20]), DASH, 10830),
+        (p2pqkh(0xEE), minimum - 1, 10810),
+    ] {
+        let refusal = plan(recipient, amount).unwrap_err();
+        assert_eq!(
+            refusal.consensus_error().map(|error| error.code()),
+            Some(code),
+            "{refusal:?}"
+        );
+        assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(!refusal.is_retryable());
+    }
     assert_eq!(
         most_sendable(
             &candidates,
