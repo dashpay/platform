@@ -6,37 +6,30 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.toHex
 
 /**
- * Registers the identity on screen and its watched tokens with the Rust
- * identity-token sync and runs one sync pass, so `onPersistTokenBalanceUpsert`
- * fills the `token_balances` rows the Tokens list and the token action forms
- * read.
+ * Tells the wallet's token sync which token balances to follow. A pass stores
+ * them through `onPersistTokenBalanceUpsert` in the `token_balances` rows the
+ * Tokens list and the token action forms read.
  *
- * Port of the persistence half of `IdentityDetailView.reloadTokenBalances`
- * (SwiftExampleApp `IdentityDetailView.swift`): the watched set is every
- * locally saved token on the active network, each token id comes from the
- * native `calculateTokenId` (the protocol formula is not mirrored here), and
- * a failure is non-fatal, so the next reload tries again. Like Swift it syncs
- * only the identity on screen (the Tokens selection, or the acting identity
- * on a token's action screen). Unlike Swift it also registers the wallet's
- * other identities with no tokens, so a pass reads only the identity on
- * screen and a token whose contract was removed stops being watched for every
- * identity.
+ * Platform has no query for "every token an identity holds", so Rust reads
+ * only the identities and tokens the app registered, and it forgets them when
+ * the app ends. [refresh] therefore registers every stored wallet identity of
+ * the active network with every locally saved token on it. `AppContainer` runs
+ * it for each manager it activates and whenever either set changes, and the
+ * token screens run it when they open. Port of `IdentityTokenWatch.swift`.
  *
- * Screens launch it in the application scope, so leaving the screen (for
- * example opening Transfer) does not cancel it before its sync pass. Calls
- * run one at a time in call order, so the latest screen's registration is
- * the one left in place. Removing an identity from the device runs under the
- * same lock ([withWatchLock]), and a queued refresh checks that its identity
- * is still stored before registering it, so a removed identity is not
- * watched again.
+ * Registrations run one at a time. Removing an identity or a wallet from the
+ * device and deleting a contract take the same lock ([withWatchLock], [clear]),
+ * and [refresh] reads the stored rows under it, so it never watches again what
+ * was just removed.
  */
 object IdentityTokenSync {
 
     private const val TAG = "IdentityTokenSync"
 
-    /** Serializes registrations and passes, first come first served. */
+    /** Serializes registrations and removals, first come first served. */
     private val mutex = Mutex()
 
     /**
@@ -65,39 +58,37 @@ object IdentityTokenSync {
     }
 
     /**
-     * Register [identityId] with the watched ids of [tokens], register each of
-     * [otherIdentityIds] with none (stopping their watches), and, when a token
-     * is watched, run one sync pass. Does nothing when [isStillStored] says
-     * the identity was removed while this call was queued, and leaves out
-     * tokens [isTokenStillSaved] says were deleted meanwhile (both checked
-     * under the lock contract deletion and identity removal take). Returns
-     * true when a sync pass ran; false when there was nothing to sync or the
-     * native calls failed. Never throws except on cancellation.
+     * Register each identity [readIdentityIds] returns with the ids of the
+     * tokens [readTokens] returns. Both are read under the lock. An identity
+     * [readWatched] says is already watched with the same tokens is left
+     * alone: registering it again would reset what Rust holds for it. Returns
+     * whether anything was registered; false too when a call failed, which is
+     * logged. Never throws except on cancellation.
      */
     suspend fun refresh(
-        identityId: ByteArray,
-        otherIdentityIds: List<ByteArray>,
-        tokens: List<TokenEntity>,
+        readIdentityIds: suspend () -> List<ByteArray>,
+        readTokens: suspend () -> List<TokenEntity>,
+        readWatched: suspend () -> List<Pair<ByteArray, ByteArray>>,
         calculateTokenId: suspend (contractIdBase58: String, position: Int) -> String?,
         register: suspend (identityId: ByteArray, tokenIds: List<ByteArray>) -> Unit,
-        syncNow: suspend () -> Unit,
-        isStillStored: suspend () -> Boolean = { true },
-        isTokenStillSaved: suspend (TokenEntity) -> Boolean = { true },
     ): Boolean = mutex.withLock {
         try {
-            if (!isStillStored()) return@withLock false
-            val tokenIds = watchedTokenIds(tokens.filter { isTokenStillSaved(it) }, calculateTokenId)
-            for (other in otherIdentityIds) {
-                if (!other.contentEquals(identityId)) register(other, emptyList())
+            val tokenIds = watchedTokenIds(readTokens(), calculateTokenId)
+            val wanted = tokenIds.mapTo(HashSet()) { it.toHex() }
+            val watched = readWatched()
+                .groupBy({ it.first.toHex() }, { it.second.toHex() })
+                .mapValues { it.value.toSet() }
+            var changed = false
+            for (identityId in readIdentityIds()) {
+                if (watched[identityId.toHex()].orEmpty() == wanted) continue
+                register(identityId, tokenIds)
+                changed = true
             }
-            register(identityId, tokenIds)
-            if (tokenIds.isEmpty()) return@withLock false
-            syncNow()
-            true
+            changed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            runCatching { Log.w(TAG, "identity token sync failed", e) }
+            runCatching { Log.w(TAG, "identity token watch refresh failed", e) }
             false
         }
     }
@@ -108,9 +99,9 @@ object IdentityTokenSync {
      * contract in [then]: a pass already reading the contract's tokens cannot
      * store their balances after the delete (platform-wallet stores a result
      * only for tokens still watched), and a refresh queued meanwhile runs
-     * after the delete and leaves the deleted tokens out. The next refresh
-     * registers the identity on screen again. Returns false, without running
-     * [then], when registration failed.
+     * after the delete and leaves the deleted tokens out. The caller runs a
+     * [refresh] afterwards to watch the remaining tokens again. Returns false,
+     * without running [then], when registration failed.
      */
     suspend fun clear(
         identityIds: List<ByteArray>,
@@ -132,8 +123,8 @@ object IdentityTokenSync {
 
     /**
      * Run [block] under the lock refreshes take, so it is ordered against
-     * them: identity removal runs here, and a refresh queued behind it then
-     * sees the identity gone.
+     * them: identity and wallet removal run here, and a refresh queued behind
+     * one then sees the identities gone.
      */
     suspend fun <T> withWatchLock(block: suspend () -> T): T = mutex.withLock { block() }
 }

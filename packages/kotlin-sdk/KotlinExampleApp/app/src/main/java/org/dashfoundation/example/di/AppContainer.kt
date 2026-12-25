@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
@@ -18,11 +19,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.wallet.allIdentityTokenSyncRows
 import org.dashfoundation.example.services.shielded.asWalletDrainWallet
+import org.dashfoundation.example.services.tokens.IdentityTokenSync
 import org.dashfoundation.example.state.AppState
 import org.dashfoundation.example.state.AppUiState
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.toHex
 
 private val Context.preferencesStore by preferencesDataStore(name = "example_prefs")
 
@@ -183,6 +187,7 @@ class AppContainer(private val context: Context) {
 
     private var spvOverlayJob: kotlinx.coroutines.Job? = null
     private var rebindJob: kotlinx.coroutines.Job? = null
+    private var tokenWatchJob: kotlinx.coroutines.Job? = null
 
     /**
      * Activate the manager for the current SDK/network, load wallets, and
@@ -245,6 +250,22 @@ class AppContainer(private val context: Context) {
                 .collect { rebindWalletScopedServices(manager) }
         }
 
+        // Rust starts every manager with no token balance to follow: register
+        // the stored identities and tokens now, and again whenever one of
+        // them arrives or goes. New ones are read at once, not at the next
+        // timed pass.
+        tokenWatchJob?.cancel()
+        tokenWatchJob = applicationScope.launch {
+            combine(
+                database.identityDao().observeWalletOwnedByNetwork(sdk.network.ffiValue),
+                database.tokenDao().observeTokensByNetwork(sdk.network.ffiValue),
+            ) { identities, tokens ->
+                identities.map { it.identityId.toHex() }.toSet() to tokens.map { it.id.toHex() }.toSet()
+            }
+                .distinctUntilChanged()
+                .collect { if (refreshIdentityTokenWatch(manager, sdk)) syncIdentityTokens(manager) }
+        }
+
         // Adapt the SDK's SPV progress into the app's overlay feed. Only
         // the leaf overlay composable collects it (ContentView.swift
         // leaf-isolation note).
@@ -265,6 +286,49 @@ class AppContainer(private val context: Context) {
                     ).takeIf { p.isSyncing },
                 )
             }
+        }
+    }
+
+    /**
+     * Register the active network's stored identities and tokens with the
+     * token sync and run one pass now, for a token screen that opens. In the
+     * application scope: leaving the screen does not cancel the pass.
+     */
+    fun refreshIdentityTokens() {
+        val manager = walletManagerStore.activeManager.value ?: return
+        val sdk = appState.sdk.value ?: return
+        // During a network switch the new SDK is published before its
+        // manager: never pair them across networks.
+        if (manager.network != sdk.network) return
+        applicationScope.launch {
+            refreshIdentityTokenWatch(manager, sdk)
+            syncIdentityTokens(manager)
+        }
+    }
+
+    private suspend fun refreshIdentityTokenWatch(
+        manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
+        sdk: Sdk,
+    ): Boolean = IdentityTokenSync.refresh(
+        readIdentityIds = {
+            database.identityDao().observeWalletOwnedByNetwork(sdk.network.ffiValue).first()
+                .map { it.identityId }
+        },
+        readTokens = { database.tokenDao().getTokensByNetwork(sdk.network.ffiValue) },
+        readWatched = { manager.allIdentityTokenSyncRows().map { it.identityId to it.tokenId } },
+        calculateTokenId = sdk.tokenQueries::calculateTokenId,
+        register = manager::registerIdentityForTokenSync,
+    )
+
+    private suspend fun syncIdentityTokens(
+        manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
+    ) {
+        try {
+            manager.syncIdentityTokensNow()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Failed to sync token balances", e)
         }
     }
 
@@ -397,6 +461,7 @@ class AppContainer(private val context: Context) {
                 }
                 manager.stopDashPaySync()
                 manager.stopDpnsSync()
+                manager.stopIdentitySync()
             } catch (e: Exception) {
                 android.util.Log.w(TAG, "Failed to stop sync coordinators", e)
             }
@@ -465,6 +530,11 @@ class AppContainer(private val context: Context) {
                 }
                 if (!manager.isDpnsSyncRunning()) {
                     manager.startDpnsSync()
+                }
+                // Rust reads a token balance after a transfer only while this
+                // sync runs. What it follows is registered by `tokenWatchJob`.
+                if (!manager.isIdentitySyncRunning()) {
+                    manager.startIdentitySync()
                 }
             } catch (e: Exception) {
                 android.util.Log.e(TAG, "Failed to bind wallet-scoped services", e)

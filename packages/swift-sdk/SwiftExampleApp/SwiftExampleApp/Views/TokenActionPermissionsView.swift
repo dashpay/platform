@@ -869,9 +869,8 @@ struct TokenActionPermissionsView: View {
     /// Live balance for `(resolvedIdentity, token)`. Seeded from the
     /// caller's `initialBalance` so the first paint isn't blank when
     /// the parent screen already has the value, then refreshed via
-    /// `sdk.getIdentityTokenBalances` whenever the identity changes.
-    /// `PersistentTokenBalance` rows aren't reliably populated by the
-    /// time this screen opens, so we can't depend on them.
+    /// `sdk.getIdentityTokenBalances` whenever the identity changes, and
+    /// replaced when the token sync stores a new one (`storedBalance`).
     @State private var fetchedBalance: UInt64?
     /// Monotonic counter for in-flight balance fetches. The previous
     /// "compare identityId at start vs at end" guard didn't cover the
@@ -902,6 +901,8 @@ struct TokenActionPermissionsView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.modelContext) private var modelContext
     @Query private var localIdentities: [PersistentIdentity]
+    /// The balances the token sync stores; `storedBalance` picks this token's.
+    @Query private var tokenBalanceRows: [PersistentTokenBalance]
 
     init(
         token: PersistentToken,
@@ -950,6 +951,25 @@ struct TokenActionPermissionsView: View {
 
     private var resolvedIdentity: PersistentIdentity? {
         pickedIdentity ?? localIdentities.first
+    }
+
+    private struct StoredBalance: Equatable {
+        let identityId: Data
+        /// `nil` when no balance is stored.
+        let amount: UInt64?
+    }
+
+    /// The acting identity's stored balance of this token.
+    private var storedBalance: StoredBalance? {
+        guard let identityId = resolvedIdentity?.identityId,
+              let sdk = appState.sdk,
+              let tokenId = IdentityTokenWatch.canonicalTokenId(
+                of: token, calculateTokenId: sdk.calculateTokenId(contractId:position:))
+        else { return nil }
+        let row = tokenBalanceRows.first {
+            $0.identityId == identityId && $0.tokenId == tokenId
+        }
+        return StoredBalance(identityId: identityId, amount: row?.unsignedBalance)
     }
 
     var body: some View {
@@ -1075,6 +1095,13 @@ struct TokenActionPermissionsView: View {
         // matches the current selection.
         .task(id: resolvedIdentity?.identityId) {
             await refreshTokenBalance()
+        }
+        // A balance the token sync stores while this screen is open replaces
+        // the fetched one. Another identity's is not a change: the task above
+        // reads it.
+        .onChange(of: storedBalance) { old, new in
+            guard let new, new.identityId == old?.identityId else { return }
+            fetchedBalance = new.amount ?? 0
         }
         // Refresh the on-chain pause flag every time this screen
         // appears. `PersistentToken.isPaused` is otherwise only

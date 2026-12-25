@@ -303,8 +303,8 @@ private val KNOWN_CONTRACTS = listOf(
  * wallet identity on [network] with no tokens, so a token-sync pass already
  * reading the contract's tokens stores nothing for them once Room has
  * cascaded the delete, then run [delete] under the same token-watch lock, so a refresh
- * queued meanwhile runs after the delete and leaves its tokens out. The
- * Tokens screen registers the identity on screen again. Returns false, and
+ * queued meanwhile runs after the delete and leaves its tokens out. Then the
+ * remaining tokens are watched again. Returns false, and
  * does not delete, when clearing failed; with no active manager nothing is
  * watched, and it just deletes.
  */
@@ -318,5 +318,9 @@ private suspend fun unwatchThenDelete(
     val identityIds = container.database.identityDao()
         .observeWalletOwnedByNetwork(network.ffiValue).first()
         .map { it.identityId }
-    return IdentityTokenSync.clear(identityIds, manager::registerIdentityForTokenSync, delete)
+    return try {
+        IdentityTokenSync.clear(identityIds, manager::registerIdentityForTokenSync, delete)
+    } finally {
+        container.refreshIdentityTokens()
+    }
 }
