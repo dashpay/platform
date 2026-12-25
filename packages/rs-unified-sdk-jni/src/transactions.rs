@@ -1287,6 +1287,7 @@ mod signer_vote_signature_tests {
                     "IntArray",  // disable_public_key_ids
                     "Long",      // signer_handle
                     "IntArray",  // external_key_ids
+                    "Long",      // mnemonic_resolver_handle
                 ]
                 .map(String::from)
                 .to_vec(),

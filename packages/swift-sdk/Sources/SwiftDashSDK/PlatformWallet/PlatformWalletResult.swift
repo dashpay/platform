@@ -988,10 +988,26 @@ public struct PlatformPaymentClass: Equatable, Sendable {
     /// the operation again would fund a second payment). Rust decides it
     /// (the result's `retryable`); Swift only reads it.
     public let isRetryable: Bool
+    /// Whether a host shows the failure as Platform's refusal: Platform's
+    /// consensus rules refused it (the error's `consensusError` says which,
+    /// when its case carries one) and `delivery` is `.maybeSent`. The
+    /// delivery and every hold that goes with it stay: nothing proves the
+    /// signed transition never reached the network (a node's refusal as it
+    /// was sent is that node's word only; a refusal Platform made in a block
+    /// was proved and paid its fee). Show "Platform refused this" with the
+    /// consensus code, and ask the user to check before trying again. An
+    /// outcome nothing settled (code 20) is never marked, and the SDK's own
+    /// checks of the same rules before sending read as a refusal too until
+    /// the SDK tells them apart. Rust decides it
+    /// (`platform_wallet::is_platform_refusal`, the result's
+    /// `platform_refusal`); Swift only reads it. `false` for every failure
+    /// Rust did not mark.
+    public let isPlatformRefusal: Bool
 
-    public init(delivery: PlatformPaymentDelivery, isRetryable: Bool) {
+    public init(delivery: PlatformPaymentDelivery, isRetryable: Bool, isPlatformRefusal: Bool = false) {
         self.delivery = delivery
         self.isRetryable = isRetryable
+        self.isPlatformRefusal = isPlatformRefusal
     }
 
     /// A payment that may have been sent and offers no retry. Use it to
@@ -1073,10 +1089,16 @@ final class PlatformWalletResult {
         PlatformPaymentDelivery(ffi: inner.payment_delivery, heldAssetLock: inner.held_asset_lock)
     }
 
-    /// Rust's class of the failure, `nil` on success and for a failure no
-    /// wallet error classified.
+    /// Rust's class of the failure, with its Platform refusal marker, `nil`
+    /// on success and for a failure no wallet error classified.
     var paymentClass: PlatformPaymentClass? {
-        paymentDelivery.map { PlatformPaymentClass(delivery: $0, isRetryable: inner.retryable) }
+        paymentDelivery.map {
+            PlatformPaymentClass(
+                delivery: $0,
+                isRetryable: inner.retryable,
+                isPlatformRefusal: inner.platform_refusal
+            )
+        }
     }
 
     var isSuccess: Bool {
@@ -1629,7 +1651,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// proved (a node's refusal or consensus verdict included). It may have
     /// executed; spends keep their notes reserved, a shield stays pending
     /// until the scan sees its note. Do NOT auto-retry.
-    case shieldedSpendUnconfirmed(String, payment: PlatformPaymentClass? = nil)
+    ///
+    /// `consensus` is set when the only node the transition was sent to
+    /// refused it: the reason to show. It is that node's word and not a
+    /// proof, so everything above still holds.
+    case shieldedSpendUnconfirmed(
+        String,
+        consensus: PlatformConsensusError? = nil,
+        payment: PlatformPaymentClass? = nil
+    )
     /// A shielded spend could not be built against a Platform-recorded anchor —
     /// the wallet's commitment tree isn't synced to a checkpoint Platform has
     /// recorded (an in-progress / interrupted sync leaves it mid-block). Nothing
@@ -1857,14 +1887,16 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// layer left untyped, so a caller can write
     /// `error.consensusError?.code == 40722` without pattern matching, and
     /// the refusal behind `.invitationKeysAlreadyRegistered` when Platform
-    /// refused the broadcast, or behind `.invitationVoucherTooSmall`. `nil`
-    /// for every other case, including the
-    /// other typed promotions of specific rejections.
+    /// refused the broadcast, behind `.invitationVoucherTooSmall`, or behind
+    /// `.shieldedSpendUnconfirmed`. `nil` for every other case, including the
+    /// other typed promotions of specific rejections. It says why, not
+    /// whether anything was sent: read `delivery` for that.
     public var consensusError: PlatformConsensusError? {
         switch self {
         case .consensusRejection(let consensus, _, _),
              .invitationKeysAlreadyRegistered(_, let consensus?, _),
-             .invitationVoucherTooSmall(_, _, let consensus?, _):
+             .invitationVoucherTooSmall(_, _, let consensus?, _),
+             .shieldedSpendUnconfirmed(_, let consensus?, _):
             return consensus
         default:
             return nil
@@ -1959,7 +1991,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .shieldedBroadcastFailed(_, let payment),
              .shieldedBroadcastUnconfirmed(_, let payment),
              .shieldedIdentityCreateInputsConsumed(_, let payment),
-             .shieldedSpendUnconfirmed(_, let payment),
+             .shieldedSpendUnconfirmed(_, _, let payment),
              .shieldedNoRecordedAnchor(_, let payment), .shieldedMerkleWitnessUnavailable(_, let payment),
              .withdrawalAmountOutOfRange(_, let payment),
              .assetLockRecipientUnknown(_, let payment), .assetLockConsumptionUnknown(_, let payment),
@@ -2009,6 +2041,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// decided it; see `payment`. `false` for an unclassified error.
     public var isRetryable: Bool {
         payment?.isRetryable ?? false
+    }
+
+    /// Whether a host shows this failure as Platform's refusal, as Rust
+    /// marked it (`PlatformPaymentClass.isPlatformRefusal`); see `payment`.
+    /// `delivery` stays `.maybeSent` beside it, with every hold that goes
+    /// with that. `false` for an unclassified error and for one Swift threw
+    /// itself.
+    public var isPlatformRefusal: Bool {
+        payment?.isPlatformRefusal ?? false
     }
 
     /// The `PlatformWalletResultCode` of this case: the code
@@ -2196,7 +2237,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .shieldedTipRecipientChanged(let m, _),
              .shieldedBalanceBusy(let m, _),
              .walletAlreadyExists(let m, _), .shieldedBroadcastFailed(let m, _),
-             .shieldedBroadcastUnconfirmed(let m, _), .shieldedSpendUnconfirmed(let m, _),
+             .shieldedBroadcastUnconfirmed(let m, _), .shieldedSpendUnconfirmed(let m, _, _),
              .shieldedIdentityCreateInputsConsumed(let m, _),
              .shieldedNoRecordedAnchor(let m, _), .shieldedMerkleWitnessUnavailable(let m, _),
              .withdrawalAmountOutOfRange(let m, _),
@@ -2342,8 +2383,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// Production callers continue to enter through `init(result:)`.
     ///
     /// `consensus` is Platform's verdict when the result carried one, and is
-    /// consulted on the catch-all code, where it picks the case, and on code
-    /// 63, which keeps it beside its own classification. Every other code is
+    /// consulted on the catch-all code, where it picks the case, and on codes
+    /// 18 and 63, which keep it beside their own classification. Every other code is
     /// a classification the wallet layer chose deliberately and must keep
     /// reaching its own case.
     ///
@@ -2580,7 +2621,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .errorShieldedBroadcastUnconfirmed: self = .shieldedBroadcastUnconfirmed(detail, payment: payment)
         case .errorShieldedIdentityCreateInputsConsumed:
             self = .shieldedIdentityCreateInputsConsumed(detail, payment: payment)
-        case .errorShieldedSpendUnconfirmed: self = .shieldedSpendUnconfirmed(detail, payment: payment)
+        case .errorShieldedSpendUnconfirmed:
+            self = .shieldedSpendUnconfirmed(detail, consensus: consensus, payment: payment)
         case .errorShieldedNoRecordedAnchor: self = .shieldedNoRecordedAnchor(detail, payment: payment)
         case .errorShieldedMerkleWitnessUnavailable:
             self = .shieldedMerkleWitnessUnavailable(detail, payment: payment)
@@ -2888,8 +2930,9 @@ private enum InvitationErrorDetail {
 extension PlatformWalletFFIResult {
     /// A result built from the `{ code, message }` pair alone, carrying no
     /// consensus verdict, no payment-delivery class (`None` on success,
-    /// `Unknown` otherwise), no held asset lock and no retry: the same
-    /// defaults Rust's own `ok()` / `err()` constructors fill in.
+    /// `Unknown` otherwise), no held asset lock, no retry and no Platform
+    /// refusal marker: the same defaults Rust's own `ok()` / `err()`
+    /// constructors fill in.
     ///
     /// Swift-side call sites that fabricate a result (the manager's
     /// null-pointer guard, the native call doubles in the tests) describe a
@@ -2905,7 +2948,8 @@ extension PlatformWalletFFIResult {
                 ? PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NONE
                 : PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN,
             held_asset_lock: OutPointFFI(),
-            retryable: false
+            retryable: false,
+            platform_refusal: false
         )
     }
 

@@ -205,6 +205,8 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
         PlatformWalletFFIPaymentDelivery::MaybeSent
     );
     assert!(!sent.retryable);
+    // A signed batch Platform refused reads as Platform's refusal; the delivery stays.
+    assert!(sent.platform_refusal);
 
     let local = PlatformWalletFFIResult::from_batch_error(
         BatchError::InsufficientBalance {
@@ -222,6 +224,7 @@ fn should_classify_a_batch_failure_by_whether_it_was_signed() {
         PlatformWalletFFIPaymentDelivery::NotSent
     );
     assert!(local.retryable);
+    assert!(!local.platform_refusal);
 
     let strict = PlatformWalletFFIResult::from_batch_error(
         BatchError::from(dash_sdk::Error::ExecutionNotProved("batch".into())),

@@ -166,6 +166,39 @@ final class Protocol16RefusalTextTests: XCTestCase {
             "Read it again.")
     }
 
+    /// An error Rust marked as Platform's refusal starts its texts with the
+    /// refusal note, before its message and code, and a screen's "outcome
+    /// unknown" instruction gives way to it. `detail(for:)` leaves the note to
+    /// `PaymentFailure`, which states the class itself. The marker is read
+    /// from the class, never derived from the code.
+    func testShouldStartTheTextsOfAnErrorRustMarkedWithTheRefusalNote() {
+        let marked = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        let error = consensus(40156, payment: marked)
+        let text = "Platform refused this. Check before trying again.\nraw rust text\n\nConsensus error code: 40156"
+        XCTAssertTrue(PlatformRefusalText.isPlatformRefusal(error))
+        XCTAssertEqual(PlatformRefusalText.describe(error), text)
+        XCTAssertEqual(PlatformRefusalText.ownDescription(of: error), text)
+        XCTAssertEqual(PlatformRefusalText.instruction("Read it again.", withRefusalOf: error), text)
+        XCTAssertEqual(PlatformRefusalText.detail(for: error), "raw rust text\n\nConsensus error code: 40156")
+        XCTAssertEqual(
+            PlatformRefusalText.maybeSentNote("It may have gone through.", for: error),
+            PlatformRefusalText.platformRefusalNote)
+
+        let unmarked = consensus(40156, payment: .maybeSent)
+        XCTAssertFalse(PlatformRefusalText.isPlatformRefusal(unmarked))
+        XCTAssertEqual(
+            PlatformRefusalText.maybeSentNote("It may have gone through.", for: unmarked),
+            "It may have gone through.")
+        XCTAssertFalse(PlatformRefusalText.describe(unmarked).contains("Platform refused this"))
+
+        // A typed case keeps no consensus code on Swift; it still says
+        // Platform refused it.
+        let typed = PlatformWalletError.addressNonceMismatch("nonce moved", payment: marked)
+        XCTAssertEqual(
+            PlatformRefusalText.ownDescription(of: typed),
+            "Platform refused this. Check before trying again.\n\(typed.localizedDescription)")
+    }
+
     /// `PaymentFailure` states what was sent itself, so its detail is the
     /// wording alone.
     func testShouldGiveAPaymentFailureTheWordingWithoutTheSentSentence() {

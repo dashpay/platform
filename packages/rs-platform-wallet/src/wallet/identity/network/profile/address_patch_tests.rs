@@ -1,5 +1,5 @@
 use super::*;
-use crate::{test_support::prelude::*, PaymentAddressUpdate, ProfileUpdate};
+use crate::{test_support::prelude::*, PaymentAddressUpdate, PaymentDelivery, ProfileUpdate};
 use dpp::{document::DocumentV0, system_data_contracts::load_system_data_contract};
 
 async fn wallet_on_network_with(dashpay: DataContract) -> PlatformWallet {
@@ -299,6 +299,7 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
             .unwrap_err();
         if kept {
             assert!(reached_the_broadcast(&error), "{changed_to:?}: {error:?}");
+            assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
             assert_eq!(signer.asked(), vec![1], "{changed_to:?}");
         } else {
             assert!(
@@ -309,6 +310,7 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
                 signer.asked().is_empty(),
                 "{changed_to:?}: nothing is signed"
             );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         }
     }
 
@@ -329,12 +331,14 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
             .unwrap_err();
         if taken {
             assert!(reached_the_broadcast(&error), "{address:?}: {error:?}");
+            assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
         } else {
             assert!(
                 error.to_string().contains("platformPaymentAddressKept"),
                 "{address:?}: {error}"
             );
             assert!(signer.asked().is_empty(), "{address:?}: nothing is signed");
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         }
     }
 }

@@ -160,6 +160,7 @@ functional:
 
 # What .github/scripts/tests/release covers.
 release-scripts:
+  - .github/workflows/tests-dashmate.yml
   - .github/scripts/tests/release/**
   - .github/workflows/release*.yml
   - .github/workflows/pr.yml
@@ -173,6 +174,8 @@ release-scripts:
   - scripts/release/**
   - packages/dashmate/src/update/release/**
   - packages/dashmate/src/update/installVerifiedPackage.js
+  - packages/dashmate/src/update/packagePolicy.js
+  - packages/dashmate/src/update/autoUpdatePolicy.js
   - packages/dashmate/src/update/debVersion.js
   - packages/dashmate/src/commands/apt-verify.js
   - packages/dashmate/release-keys/**

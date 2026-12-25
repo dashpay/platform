@@ -19,7 +19,9 @@ import java.nio.ByteOrder
  * lock is reclaimed instead, [invitationVoucher]), and everything else
  * waits (a non-retryable NOT_SENT, MAYBE_SENT, and an unclassified failure).
  * Whether the failure keeps its slot is [holdsSlot]: only a NOT_SENT one
- * releases it.
+ * releases it. A failure the native wallet marked as Platform's refusal
+ * ([platformRefusal]) says so in its [message]; its class, and so its title,
+ * action and hold, stay as they are.
  */
 data class PaymentFailure(
     val recovery: PaymentRecovery,
@@ -38,6 +40,13 @@ data class PaymentFailure(
      * lock stays held whatever the history shows.
      */
     val lockHeld: Boolean = false,
+    /**
+     * Whether the native wallet marked the failure as Platform's refusal
+     * ([isPlatformRefusal]): [message] then says "Platform refused this"
+     * instead of "may have gone through". Read from the error, never derived;
+     * nothing else here reads it.
+     */
+    val platformRefusal: Boolean = false,
 ) {
 
     /** The one thing a screen may offer after the failure. */
@@ -73,7 +82,10 @@ data class PaymentFailure(
             PaymentRecovery.Unconfirmed -> "Not confirmed"
         }
 
-    /** The class's text, the held lock when there is one, then the detail. */
+    /**
+     * The class's text (or [PLATFORM_REFUSAL_NOTE] for a failure marked as
+     * Platform's refusal), the held lock when there is one, then the detail.
+     */
     val message: String
         get() = heldLock?.let {
             if (invitationVoucher) {
@@ -83,7 +95,7 @@ data class PaymentFailure(
                 "${recovery.suggestion} Asset lock ${it.outPointHex} is listed with the wallet's " +
                     "resumable asset locks. $detail"
             }
-        } ?: "${recovery.suggestion} $detail"
+        } ?: "${if (platformRefusal) PLATFORM_REFUSAL_NOTE else recovery.suggestion} $detail"
 
     /**
      * Whether the failure holds its slot (the screen's form, the
@@ -140,6 +152,7 @@ data class PaymentFailure(
             invitationVoucher,
             lockHeld = (error as? WalletDrainAttemptException)?.lockHeld
                 ?: ((error as? DashSdkError)?.delivery == PaymentDelivery.LOCK_HELD),
+            platformRefusal = isPlatformRefusal(error),
         )
 
         /**

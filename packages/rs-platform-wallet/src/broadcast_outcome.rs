@@ -3,6 +3,7 @@
 use dash_sdk::dapi_client::TenderdashErrorCode;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dpp::consensus::ConsensusError;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -71,6 +72,34 @@ pub(crate) enum BroadcastDelivery {
     NeverDelivered(dash_sdk::Error),
 }
 
+/// A finished broadcast ([`broadcast_tracking_delivery_checked`]).
+#[derive(Debug)]
+pub(crate) struct TrackedBroadcast {
+    pub(crate) delivery: BroadcastDelivery,
+    /// The decoded consensus refusal that ended the broadcast, when no earlier dispatch may have
+    /// been delivered.
+    ///
+    /// No other node was given the transition, so there is no result to wait for unless the node
+    /// that refused it passed it on all the same. The refusal is that node's word and not a
+    /// proof: `delivery` stays [`BroadcastDelivery::MaybeDelivered`], and what the transition
+    /// spends stays held.
+    ///
+    /// `None` after an earlier dispatch that may have been delivered: the later refusal can be
+    /// its effect (the nullifiers it spent), so the result is still to be waited for and the
+    /// refusal must not be shown as the reason.
+    #[cfg_attr(not(feature = "shielded"), allow(dead_code))]
+    pub(crate) refusal: Option<Box<ConsensusError>>,
+}
+
+impl From<BroadcastDelivery> for TrackedBroadcast {
+    fn from(delivery: BroadcastDelivery) -> Self {
+        Self {
+            delivery,
+            refusal: None,
+        }
+    }
+}
+
 pub(crate) fn spend_broadcast_dispatches(
     sdk: &dash_sdk::Sdk,
     settings: Option<&PutSettings>,
@@ -100,7 +129,10 @@ pub(crate) async fn broadcast_tracking_delivery(
         Ok::<(), std::convert::Infallible>(())
     })
     .await
-    .unwrap_or_else(|stopped| match stopped.error {})
+    .map_or_else(
+        |stopped| match stopped.error {},
+        |broadcast| broadcast.delivery,
+    )
 }
 
 /// A broadcast that `check` stopped before a dispatch
@@ -120,7 +152,7 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
     state_transition: &dpp::state_transition::StateTransition,
     settings: Option<PutSettings>,
     check: impl FnMut() -> Result<(), E>,
-) -> Result<BroadcastDelivery, DispatchStopped<E>> {
+) -> Result<TrackedBroadcast, DispatchStopped<E>> {
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
     track_delivery_checked(state_transition, dispatches, check, || {
@@ -145,6 +177,7 @@ pub(crate) async fn broadcast_stored_checked<E>(
         sdk.broadcast_raw_in_version(raw, Some(single_dispatch), platform_version)
     })
     .await
+    .map(|broadcast| broadcast.delivery)
 }
 
 /// Track the admitting node while checking the creation fee schedule before each attempt.
@@ -153,7 +186,7 @@ pub(crate) async fn broadcast_tracking_endpoint<E>(
     sdk: &dash_sdk::Sdk,
     state_transition: &dpp::state_transition::StateTransition,
     check: impl FnMut() -> Result<(), E>,
-) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>> {
+) -> Result<(TrackedBroadcast, Option<dash_sdk::sdk::Address>), DispatchStopped<E>> {
     let single_dispatch = single_dispatch_settings(None);
     track_endpoint(sdk, state_transition, check, |address| async move {
         match address {
@@ -175,7 +208,7 @@ pub(crate) async fn track_endpoint<E, F, Fut>(
     state_transition: &dpp::state_transition::StateTransition,
     check: impl FnMut() -> Result<(), E>,
     dispatch: F,
-) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>>
+) -> Result<(TrackedBroadcast, Option<dash_sdk::sdk::Address>), DispatchStopped<E>>
 where
     F: Fn(Option<dash_sdk::sdk::Address>) -> Fut,
     Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
@@ -183,7 +216,7 @@ where
     let reached: std::sync::Mutex<Option<dash_sdk::sdk::Address>> = std::sync::Mutex::new(None);
     let tried: std::sync::Mutex<Vec<dash_sdk::sdk::Address>> = std::sync::Mutex::new(Vec::new());
     let (reached_ref, tried_ref, dispatch_ref) = (&reached, &tried, &dispatch);
-    let delivery = track_delivery_checked(
+    let broadcast = track_delivery_checked(
         state_transition,
         spend_broadcast_dispatches(sdk, None),
         check,
@@ -216,13 +249,13 @@ where
         },
     )
     .await?;
-    let endpoint = match delivery {
+    let endpoint = match broadcast.delivery {
         BroadcastDelivery::NeverDelivered(_) => None,
         BroadcastDelivery::Admitted | BroadcastDelivery::MaybeDelivered(_) => {
             reached.into_inner().ok().flatten()
         }
     };
-    Ok((delivery, endpoint))
+    Ok((broadcast, endpoint))
 }
 
 #[cfg(test)]
@@ -242,7 +275,10 @@ where
         dispatch,
     )
     .await
-    .unwrap_or_else(|stopped| match stopped.error {})
+    .map_or_else(
+        |stopped| match stopped.error {},
+        |broadcast| broadcast.delivery,
+    )
 }
 
 async fn track_delivery_checked<E, C, F, Fut>(
@@ -250,7 +286,7 @@ async fn track_delivery_checked<E, C, F, Fut>(
     dispatches: usize,
     mut check: C,
     mut dispatch: F,
-) -> Result<BroadcastDelivery, DispatchStopped<E>>
+) -> Result<TrackedBroadcast, DispatchStopped<E>>
 where
     C: FnMut() -> Result<(), E>,
     F: FnMut() -> Fut,
@@ -267,8 +303,10 @@ where
             });
         }
         let error = match dispatch().await {
-            Ok(()) => return Ok(BroadcastDelivery::Admitted),
-            Err(error) if node_holds_transition(&error) => return Ok(BroadcastDelivery::Admitted),
+            Ok(()) => return Ok(BroadcastDelivery::Admitted.into()),
+            Err(error) if node_holds_transition(&error) => {
+                return Ok(BroadcastDelivery::Admitted.into())
+            }
             Err(error) => error,
         };
         let never_sent = matches!(
@@ -287,7 +325,8 @@ where
             return Ok(match maybe_delivered {
                 Some(_) => BroadcastDelivery::MaybeDelivered(error),
                 None => BroadcastDelivery::NeverDelivered(error),
-            });
+            }
+            .into());
         }
         // A later refusal cannot rule out delivery by an earlier dispatch.
         // Preserve that uncertainty for callers considering a legacy signature.
@@ -296,15 +335,24 @@ where
                 dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
                     maybe_delivered.take().unwrap_or(error),
                 )),
-            ));
+            )
+            .into());
         }
         if matches!(
             error.tenderdash_code(),
             Some(TenderdashErrorCode::TxMalformed | TenderdashErrorCode::WitnessesForbidden)
         ) || carries_consensus_rejection(&error)
-            && !is_address_nonce_ahead(state_transition, &error)
+            // A node behind on the nonce is no reason to stop while another can be asked.
+            && (dispatches <= 1 || !is_address_nonce_ahead(state_transition, &error))
         {
-            return Ok(BroadcastDelivery::MaybeDelivered(error));
+            let refusal = match &maybe_delivered {
+                Some(_) => None,
+                None => error.consensus_error().cloned().map(Box::new),
+            };
+            return Ok(TrackedBroadcast {
+                delivery: BroadcastDelivery::MaybeDelivered(error),
+                refusal,
+            });
         }
         maybe_delivered = Some(error);
     }
@@ -313,7 +361,8 @@ where
         None => BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(
             "no broadcast dispatch was made".to_string(),
         )),
-    })
+    }
+    .into())
 }
 
 #[cfg(any(test, feature = "shielded"))]
@@ -366,6 +415,20 @@ pub(crate) mod test_sdks {
     use dpp::version::PlatformVersion;
     use std::str::FromStr;
     use std::sync::Arc;
+    #[cfg(feature = "shielded")]
+    use {
+        dash_sdk::dapi_client::{
+            transport::TransportError, DapiClientError, DumpData, ExecutionError,
+        },
+        dash_sdk::dapi_grpc::tonic::{
+            metadata::{MetadataMap, MetadataValue},
+            Code, Status,
+        },
+        dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition,
+        dpp::consensus::ConsensusError,
+        dpp::serialization::PlatformSerializableWithPlatformVersion,
+        dpp::state_transition::StateTransition,
+    };
 
     /// A context provider that knows no contract and no quorum key: the
     /// tests' requests fail before a proof is verified.
@@ -425,6 +488,38 @@ pub(crate) mod test_sdks {
                     .unwrap()
             })
             .collect::<AddressList>())
+    }
+
+    /// A mock SDK whose node refuses `transition` with `refusal` as it is sent, and answers
+    /// nothing else.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn sdk_refusing(
+        transition: &StateTransition,
+        refusal: &ConsensusError,
+    ) -> dash_sdk::Sdk {
+        let bytes = refusal
+            .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+            .unwrap();
+        let mut metadata = MetadataMap::new();
+        metadata.insert_bin(
+            "dash-serialized-consensus-error-bin",
+            MetadataValue::from_bytes(&bytes),
+        );
+        let status = Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata);
+        let request = transition.broadcast_request_for_state_transition().unwrap();
+        let answer = Err(ExecutionError {
+            inner: DapiClientError::Transport(TransportError::Grpc(status)),
+            possibly_accepted: false,
+            retries: 0,
+            address: None,
+        });
+        let dump = DumpData::new(&request, &answer);
+        let directory = tempfile::tempdir().unwrap();
+        dump.save(&directory.path().join(dump.filename().unwrap()))
+            .unwrap();
+        let mut sdk = dash_sdk::Sdk::new_mock();
+        sdk.mock().load_expectations_sync(directory.path()).unwrap();
+        sdk
     }
 
     /// A loopback port that refuses every connection for as long as this is

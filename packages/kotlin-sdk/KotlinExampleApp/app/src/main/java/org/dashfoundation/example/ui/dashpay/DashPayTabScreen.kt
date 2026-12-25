@@ -26,7 +26,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -72,6 +71,7 @@ import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.EntityRow
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.GatedBottomSheet
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
@@ -405,7 +405,7 @@ fun DashPayTabScreen(navController: NavHostController) {
             appUiState.pendingInviteUri.value = null
             showClaimSheet = false
         }
-        ModalBottomSheet(onDismissRequest = { if (!claimInFlight) closeClaimSheet() }) {
+        GatedBottomSheet(busy = { claimInFlight }, onDismiss = { closeClaimSheet() }) {
             ClaimInvitationSheet(
                 initialUri = claimSheetUri,
                 preferredWalletIdHex = selectionReady?.activeIdentity?.walletId?.toHex(),

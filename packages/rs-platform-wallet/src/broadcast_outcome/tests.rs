@@ -316,7 +316,7 @@ async fn should_return_no_node_unless_a_dispatch_shows_it_holds_the_transition()
         })
         .await
         .unwrap();
-    assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
+    assert_matches!(delivery.delivery, BroadcastDelivery::NeverDelivered(_));
     assert!(endpoint.is_none());
 
     let (refusing, _port) = test_sdks::sdk_refusing_connections();
@@ -325,7 +325,7 @@ async fn should_return_no_node_unless_a_dispatch_shows_it_holds_the_transition()
         broadcast_tracking_endpoint(&refusing, &transition, || Ok::<_, ()>(()))
             .await
             .unwrap();
-    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery.delivery, BroadcastDelivery::MaybeDelivered(_));
     assert!(endpoint.is_none());
     assert_eq!(refusing.address_list().get_live_addresses(), node);
 }
@@ -353,7 +353,7 @@ async fn tracked_endpoint(
     )
     .await
     .unwrap();
-    (delivery, endpoint, sent.into_inner().unwrap())
+    (delivery.delivery, endpoint, sent.into_inner().unwrap())
 }
 
 #[tokio::test]
@@ -409,7 +409,7 @@ async fn should_send_a_later_dispatch_to_a_node_not_tried_wherever_the_rotation_
     )
     .await
     .unwrap();
-    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery.delivery, BroadcastDelivery::MaybeDelivered(_));
     assert!(endpoint.is_none());
     let sent = sent.into_inner().unwrap();
     assert!(sent[0].is_some() && sent[1].is_some());
@@ -542,7 +542,7 @@ async fn should_count_an_admitted_or_known_dispatch_as_admitted() {
 async fn tracked_with_moving_check(
     lost: dash_sdk::Error,
     moves_at_dispatch: usize,
-) -> (Result<BroadcastDelivery, DispatchStopped<String>>, usize) {
+) -> (Result<TrackedBroadcast, DispatchStopped<String>>, usize) {
     let dispatched = Mutex::new(0usize);
     let lost = &lost;
     let delivery = track_delivery_checked(
@@ -721,5 +721,68 @@ async fn should_stop_stored_replay_on_indexed_consensus_refusal() {
         .await;
         assert!(matches!(outcome, BroadcastDelivery::MaybeDelivered(_)));
         assert_eq!(count, if uncertain { BUDGET } else { 1 });
+    }
+}
+
+#[tokio::test]
+async fn should_take_a_refusal_as_the_reason_only_when_nothing_was_sent_before_it() {
+    async fn refusal(
+        outcome: impl Fn(usize) -> dash_sdk::Error,
+    ) -> Option<dpp::consensus::ConsensusError> {
+        let mut dispatched = 0;
+        let broadcast = track_delivery_checked(
+            &withdrawal(),
+            BUDGET,
+            || Ok::<_, ()>(()),
+            || {
+                dispatched += 1;
+                std::future::ready(Err(outcome(dispatched)))
+            },
+        )
+        .await
+        .unwrap();
+        assert_matches!(broadcast.delivery, BroadcastDelivery::MaybeDelivered(_));
+        broadcast.refusal.map(|refusal| *refusal)
+    }
+
+    assert_eq!(
+        refusal(|_| rejection()).await.as_ref(),
+        rejection().consensus_error()
+    );
+    assert_eq!(
+        refusal(|dispatch| match dispatch {
+            1 => grpc(Code::DeadlineExceeded),
+            _ => rejection(),
+        })
+        .await,
+        None
+    );
+    assert_eq!(refusal(|_| grpc(Code::Unavailable)).await, None);
+    assert_eq!(
+        refusal(|_| dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(rejection()))).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn should_keep_the_refusal_of_a_node_behind_on_the_nonce_when_no_other_is_asked() {
+    let behind = || nonce_verdict(SIGNED_NONCE - 1);
+    for (budget, reason) in [(1, true), (BUDGET, false)] {
+        let mut dispatched = 0;
+        let broadcast = track_delivery_checked(
+            &address_spend(),
+            budget,
+            || Ok::<_, ()>(()),
+            || {
+                dispatched += 1;
+                std::future::ready(Err(behind()))
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_matches!(broadcast.delivery, BroadcastDelivery::MaybeDelivered(_));
+        assert_eq!(broadcast.refusal.is_some(), reason, "budget {budget}");
+        assert_eq!(dispatched, budget);
     }
 }

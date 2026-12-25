@@ -39,6 +39,10 @@ class ManagedPlatformWallet internal constructor(
     // teardown must await them through this gate before freeing the boxes.
     // Null only for bare test construction (no fence, old behavior).
     internal val gate: TeardownGate? = null,
+    // The owning manager's signer and mnemonic resolver handles, read inside
+    // [gate], so a call cannot borrow handles that another manager may free.
+    internal val managerSignerHandle: (() -> Long)? = null,
+    internal val managerMnemonicResolverHandle: (() -> Long)? = null,
 ) : AutoCloseable {
 
     private val handleRef = AtomicLong(handle)
@@ -1051,13 +1055,12 @@ class ManagedPlatformWallet internal constructor(
      * where [FundRecipient] holds a 20-byte hash. Port of Swift's
      * `ManagedPlatformAddressWallet.fundFromAssetLock(destinations:)`.
      *
-     * Which recipients can be funded is `platform-wallet`'s decision, and
-     * today its address funding accepts P2PKH recipients only: a P2PQKH or
-     * P2PQSH destination is refused by its pre-flight before any lock is
-     * built, and protocol version 16 refuses P2PKH recipients, so funding a
-     * post-quantum address waits on the wallet work tracked in
-     * dashpay/platform#6394. Until then these methods fund what
-     * [fundFromAssetLock] funds.
+     * Which recipients can be funded is `platform-wallet`'s decision, made
+     * before any lock is built. It accepts P2PKH and P2PQKH recipients and no
+     * script address (P2SH, P2PQSH): up to protocol version 15 fund a P2PKH
+     * address, from 16 a P2PQKH one, such as [p2pqkhReceiveAddress] offers.
+     * The updated balances returned list P2PKH addresses only: read
+     * [p2pqkhAddresses] for the new balance of a P2PQKH one.
      *
      * Rust decodes every destination and refuses a malformed or repeated one
      * before anything is built; the recipient rules (exactly one `null`

@@ -13,6 +13,7 @@ import org.dashfoundation.dashsdk.errors.handbackFailure as nativeHandbackFailur
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.ContestedDpnsNamesNativeResult
 import org.dashfoundation.dashsdk.ffi.IdentityNative
+import org.dashfoundation.dashsdk.ffi.P2pqkhFundingNative
 import org.dashfoundation.dashsdk.ffi.IdentityRegistrationNativeResult
 import org.dashfoundation.dashsdk.ffi.TokensNative
 import org.dashfoundation.dashsdk.tokens.translateManagedIdentityNotFoundToZero
@@ -111,6 +112,19 @@ internal fun interface RegisterFromAddressesAutoNativeCall {
     ): ByteArray
 }
 
+/** The `P2pqkhFundingNative.registerIdentity` call, a seam for the JVM tests. */
+internal fun interface RegisterFromAccountAddressesNativeCall {
+    fun call(
+        walletHandle: Long,
+        identityIndex: Int,
+        pubkeysBlob: ByteArray,
+        signerHandle: Long,
+        resolverHandle: Long,
+        accountIndex: Int,
+        amountCredits: Long,
+    ): ByteArray
+}
+
 /**
  * Thin wrapper over the identity JNI surface (`IdentityNative`) — port of
  * the identity-registration slice of `ManagedPlatformWallet.swift`.
@@ -151,6 +165,16 @@ class IdentityRegistration internal constructor(
         IdentityNeedsKeyExchangeKeysNativeCall(IdentityNative::identityNeedsKeyExchangeKeys),
     private val registerFromAddressesAutoNative: RegisterFromAddressesAutoNativeCall =
         RegisterFromAddressesAutoNativeCall(IdentityNative::registerIdentityFromAddressesAuto),
+    private val registerFromAccountAddressesNative: RegisterFromAccountAddressesNativeCall =
+        RegisterFromAccountAddressesNativeCall(P2pqkhFundingNative::registerIdentity),
+    /**
+     * The owning manager's signer handle, read inside [gate]: the manager
+     * closes that signer only after the gate has drained, so a call holding
+     * the gate can never borrow a freed one. Null for a facade without a manager.
+     */
+    private val managerSignerHandle: (() -> Long)? = null,
+    /** The owning manager's mnemonic resolver handle, read as [managerSignerHandle] is. */
+    private val managerMnemonicResolverHandle: (() -> Long)? = null,
     private val provisionNewIdentityNative: ProvisionNewIdentityNativeCall =
         ProvisionNewIdentityNativeCall(IdentityNative::provisionNewIdentity),
     private val releaseProvisionedIdentitySlotNative: ReleaseProvisionedIdentitySlotNativeCall =
@@ -914,6 +938,44 @@ class IdentityRegistration internal constructor(
                 identityIndex,
                 IdentityPubkeyCodec.encode(keys),
                 signerHandle,
+                accountIndex,
+                amountCredits,
+            )
+        }
+    }
+
+    /**
+     * [registerFromAddressesAuto] with Rust choosing the inputs among the
+     * wallet's post-quantum (P2PQKH) addresses of [accountIndex] as well as
+     * its P2PKH ones. Port of Swift's
+     * `registerIdentityFromAccountAddresses(accountIndex:amountCredits:identityIndex:identityPubkeys:signer:storage:)`.
+     *
+     * The manager's own signer signs for the identity keys and the P2PKH
+     * addresses. The P2PQKH ones are signed for in Rust, which reads the
+     * mnemonic through the manager's resolver only when one of them may be
+     * spent from. Below protocol version 16, which has no P2PQKH addresses, it is not read and this is
+     * [registerFromAddressesAuto].
+     *
+     * The keys, the refusals before anything is signed and what a cancelled
+     * caller receives are as there. Read `p2pqkhAddresses()` on the wallet for
+     * the new balances of the P2PQKH addresses.
+     *
+     * @return the 32-byte identity id.
+     */
+    suspend fun registerFromAccountAddresses(
+        walletHandle: Long,
+        identityIndex: Int,
+        keys: List<IdentityPubkey>,
+        accountIndex: Int,
+        amountCredits: Long,
+    ): ByteArray = gate.opReturningCompletedResult {
+        mapNativeErrors {
+            registerFromAccountAddressesNative.call(
+                walletHandle,
+                identityIndex,
+                IdentityPubkeyCodec.encode(keys),
+                checkNotNull(managerSignerHandle) { "this IdentityRegistration has no manager signer" }(),
+                checkNotNull(managerMnemonicResolverHandle) { "this IdentityRegistration has no manager resolver" }(),
                 accountIndex,
                 amountCredits,
             )

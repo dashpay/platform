@@ -106,6 +106,31 @@ final class PaymentFailureTests: XCTestCase {
             "\(PaymentFailure.Recovery.reconcile.suggestion) refused\n\nConsensus error code: 40156")
     }
 
+    /// A failure Rust marked as Platform's refusal says so, with its code, in
+    /// place of "may have gone through"; its class, title, action and hold
+    /// are those of the unmarked failure.
+    func testShouldSayPlatformRefusedAFailureRustMarkedAndKeepItsHold() {
+        let marked = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        let error = PlatformWalletError.consensusRejection(
+            PlatformConsensusError(code: 40156, kind: .state), "refused", payment: marked)
+        let failure = PaymentFailure(error)
+        let plain = PaymentFailure(PlatformWalletError.consensusRejection(
+            PlatformConsensusError(code: 40156, kind: .state), "refused", payment: .maybeSent))
+        XCTAssertTrue(failure.platformRefusal)
+        XCTAssertFalse(plain.platformRefusal)
+        XCTAssertEqual(
+            failure.message,
+            "Platform refused this. Check before trying again. refused\n\nConsensus error code: 40156")
+        XCTAssertEqual(failure.recovery, plain.recovery)
+        XCTAssertEqual(failure.recovery, .reconcile)
+        XCTAssertEqual(failure.title, plain.title)
+        XCTAssertEqual(failure.title, "May have gone through")
+        XCTAssertEqual(failure.action, plain.action)
+        XCTAssertTrue(failure.holdsSlot)
+        XCTAssertEqual(failure.releasableAfterReconciliation, plain.releasableAfterReconciliation)
+        XCTAssertTrue(PaymentFailure.holdsSubmission(after: error))
+    }
+
     /// An SDK error carries no payment class, so its rejection stays unconfirmed.
     func testShouldKeepAnSdkConsensusRejectionUnconfirmedAndShowItsCode() {
         let error = SDKError.consensusRejection(PlatformConsensusError(code: 40156, kind: .state), "refused")
