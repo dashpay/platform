@@ -204,7 +204,7 @@ fun DocumentTypeDetailsScreen(
                     if (capabilities.documentsMutable) "Yes" else "No",
                 )
                 val immutability = documentTypeImmutability(schema)
-                if (!immutability.isEmpty) {
+                if (immutability.immutable.isNotEmpty()) {
                     LabeledContent(
                         "Immutable Properties",
                         immutability.immutable.sorted().joinToString(", "),
@@ -215,6 +215,14 @@ fun DocumentTypeDetailsScreen(
                             immutability.allowSetting.sorted().joinToString(", "),
                         )
                     }
+                }
+                if (immutability.conditional.isNotEmpty()) {
+                    LabeledContent(
+                        "Immutable Under a Condition",
+                        immutability.conditional.toSortedMap()
+                            .map { (property, condition) -> "$property when $condition" }
+                            .joinToString(", "),
+                    )
                 }
                 LabeledContent(
                     "Can Be Deleted",

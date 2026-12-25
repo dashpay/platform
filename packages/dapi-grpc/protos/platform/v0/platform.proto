@@ -2212,7 +2212,11 @@ message GetDocumentsRequest {
       // is appended in that direction by the node and the verifier
       // alike, and an ordering that disagrees with the page's direction
       // is refused (turning a limited lookup around would change the
-      // rows it returns).
+      // rows it returns). That direction is ascending for a page with
+      // equality clauses only, whatever the page's own ordering is
+      // (unless its type is indexOnly and ordered by the index's
+      // terminal, which it then follows), and the ordering of the `in`
+      // or range clause for a page that has one.
       repeated OrderClause order_by = 4;
       // Documents lookups on a non-unique index REQUIRE a limit: it
       // caps the rows the lookup returns in total, in walk order, like
