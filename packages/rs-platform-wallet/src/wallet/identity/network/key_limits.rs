@@ -2,11 +2,12 @@
 
 use super::signing_key::SignerRef;
 use crate::WalletResult;
-use dash_sdk::platform::readable::{dash_text, duration_text, utc_text};
+use dash_sdk::platform::readable::{dash_text, duration_text, utc_text, utc_text_pair};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::update_identity_key_limits::{
     raised_key_limits_at, signing_key_for_key_limits_update, UpdateIdentityKeyLimits,
 };
+use dpp::consensus::basic::BasicError;
 use dpp::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
@@ -137,13 +138,13 @@ pub(super) fn key_limits_refusal(
                         format!("{} after the last proved block, ", duration_text(longest))
                     })
                     .unwrap_or_default();
+                let (latest, left_at) = utc_text_pair(maximum, value.unwrap_or(maximum));
                 let left_at = value
-                    .map(|value| format!("this update would leave it at {}; ", utc_text(value)))
+                    .map(|_| format!("this update would leave it at {left_at}; "))
                     .unwrap_or_default();
                 format!(
-                    "key {key_id} is a temporary key, whose expiry may be at most {longest}{}: \
-                     {left_at}ask for an earlier expiry, or refresh the identity",
-                    utc_text(maximum)
+                    "key {key_id} is a temporary key, whose expiry may be at most {longest}{latest}: \
+                     {left_at}ask for an earlier expiry, or refresh the identity"
                 )
             }
         };
@@ -154,6 +155,55 @@ pub(super) fn key_limits_refusal(
             PlatformWalletError::IdentityKeysUpdateRefused(message)
         }
         other => PlatformWalletError::InvalidIdentityData(other.to_string()),
+    }
+}
+
+/// Why Platform refuses a key that an identity update or a new identity adds, with amounts in
+/// DASH and times as dates. A reason that holds neither keeps its own text.
+pub(super) fn added_key_refusal_text(error: &ConsensusError) -> String {
+    let budget_text = |key_id: KeyID, maximum: Credits, budget: Option<Credits>| {
+        let carried = budget.map_or_else(
+            || "and it has none".to_string(),
+            |budget| format!("not {}", dash_text(budget)),
+        );
+        format!(
+            "key {key_id} is a temporary key and must carry a total budget of at most {}, {carried}",
+            dash_text(maximum)
+        )
+    };
+    match error {
+        ConsensusError::BasicError(BasicError::TemporaryIdentityPublicKeyBudgetError(refused)) => {
+            budget_text(
+                refused.public_key_id(),
+                refused.max_total_budget(),
+                refused.total_budget(),
+            )
+        }
+        ConsensusError::StateError(StateError::TemporaryIdentityPublicKeyLimitExceededError(
+            refused,
+        )) => match (refused.limit(), refused.value()) {
+            (KeyLimit::Budget, budget) => {
+                budget_text(refused.public_key_id(), refused.maximum(), budget)
+            }
+            (KeyLimit::Expiry, Some(expires_at)) => {
+                let (latest, asked) = utc_text_pair(refused.maximum(), expires_at);
+                format!(
+                    "key {} is a temporary key and must expire at {latest} at the latest, not {asked}",
+                    refused.public_key_id()
+                )
+            }
+            (KeyLimit::Expiry, None) => error.to_string(),
+        },
+        ConsensusError::StateError(StateError::IdentityPublicKeyAlreadyExpiredError(expired)) => {
+            let (expires_at, block_time) =
+                utc_text_pair(expired.expires_at(), expired.block_time_ms());
+            format!(
+                "key {} expires at {expires_at}, which is not later than {block_time}, the time of \
+                 the last proved block",
+                expired.public_key_id()
+            )
+        }
+        other => other.to_string(),
     }
 }
 

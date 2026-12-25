@@ -2,8 +2,6 @@
 
 use super::signing_key::SignerRef;
 use crate::WalletResult;
-use dpp::consensus::basic::BasicError;
-use dpp::consensus::ConsensusError;
 use dpp::identity::accessors::IdentityGettersV0;
 
 use dpp::identity::accessors::IdentitySettersV0;
@@ -23,13 +21,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use dpp::identity::signer::Signer;
 
-use dash_sdk::platform::readable::{dash_text, utc_text};
+use dash_sdk::platform::readable::utc_text_pair;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::key_limits::key_limits_refusal;
+use super::key_limits::{added_key_refusal_text, key_limits_refusal};
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::{
     master_signing_key, reports_key_unavailable, SigningAttempts, MASTER_SIGNING_LEVELS,
@@ -496,24 +494,10 @@ pub(super) fn refuse_added_keys_the_network_refuses(
         .before_dispatch()
     })?;
     if let Some(error) = result.errors.first() {
-        let reason = match error {
-            ConsensusError::BasicError(BasicError::TemporaryIdentityPublicKeyBudgetError(
-                refused,
-            )) => format!(
-                "key {} is a temporary key and must carry a total budget of at most {}, {}",
-                refused.public_key_id(),
-                dash_text(refused.max_total_budget()),
-                match refused.total_budget() {
-                    Some(total_budget) => format!("not {}", dash_text(total_budget)),
-                    None => "and it has none".to_string(),
-                }
-            ),
-            other => other.to_string(),
-        };
         return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-            "Platform at protocol version {} would refuse a key this identity update adds: \
-             {reason}",
-            platform_version.protocol_version
+            "Platform at protocol version {} would refuse a key this identity update adds: {}",
+            platform_version.protocol_version,
+            added_key_refusal_text(error)
         )));
     }
     add_public_keys.iter().try_for_each(|key| {
@@ -522,12 +506,12 @@ pub(super) fn refuse_added_keys_the_network_refuses(
             .zip(proved_time)
             .filter(|(_, proved_time)| key.is_expired_at(*proved_time))
         {
+            let (expires_at, proved_time) = utc_text_pair(expires_at, proved_time);
             return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
-                "key {} expires at {}, which is not later than {}, the time of the last block the \
-                 wallet proved: the network refuses to add a key that has already expired",
-                key.id(),
-                utc_text(expires_at),
-                utc_text(proved_time)
+                "key {} expires at {expires_at}, which is not later than {proved_time}, the time \
+                 of the last block the wallet proved: the network refuses to add a key that has \
+                 already expired",
+                key.id()
             )));
         }
         check_temporary_key_limits(key, None, None, proved_time, platform_version)

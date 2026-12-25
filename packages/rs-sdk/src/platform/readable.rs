@@ -24,10 +24,28 @@ pub fn dash_text(credits: Credits) -> String {
 /// `time` to the second: `2027-01-15 08:00:00 UTC`. A time too late for a calendar date, which a
 /// key's expiry may be, is given in milliseconds.
 pub fn utc_text(time: TimestampMillis) -> String {
+    formatted(time, "%Y-%m-%d %H:%M:%S UTC")
+}
+
+/// Two times a message compares, each as [`utc_text`] gives it. Different times within the same
+/// second are given with their milliseconds, so that they never read as the same time.
+pub fn utc_text_pair(first: TimestampMillis, second: TimestampMillis) -> (String, String) {
+    let texts = (utc_text(first), utc_text(second));
+    if first == second || texts.0 != texts.1 {
+        return texts;
+    }
+    let with_millis = "%Y-%m-%d %H:%M:%S%.3f UTC";
+    (
+        formatted(first, with_millis),
+        formatted(second, with_millis),
+    )
+}
+
+fn formatted(time: TimestampMillis, format: &str) -> String {
     i64::try_from(time)
         .ok()
         .and_then(chrono::DateTime::from_timestamp_millis)
-        .map(|date| date.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .map(|date| date.format(format).to_string())
         .unwrap_or_else(|| format!("{time} ms after 1970"))
 }
 
@@ -74,6 +92,31 @@ mod tests {
             (i64::MAX as u64, "9223372036854775807 ms after 1970"),
         ] {
             assert_eq!(utc_text(time), text);
+        }
+    }
+
+    #[test]
+    fn should_give_two_times_of_one_second_with_their_milliseconds() {
+        let second = 1_800_000_000_000;
+        for (first, other, texts) in [
+            (
+                second,
+                second + 999,
+                ["2027-01-15 08:00:00.000 UTC", "2027-01-15 08:00:00.999 UTC"],
+            ),
+            (
+                second + 999,
+                second + 1_000,
+                ["2027-01-15 08:00:00 UTC", "2027-01-15 08:00:01 UTC"],
+            ),
+            (
+                second + 5,
+                second + 5,
+                ["2027-01-15 08:00:00 UTC", "2027-01-15 08:00:00 UTC"],
+            ),
+        ] {
+            let (first, other) = utc_text_pair(first, other);
+            assert_eq!([first, other], texts);
         }
     }
 

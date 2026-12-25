@@ -1137,14 +1137,10 @@ fn should_refuse_to_add_a_key_that_has_expired_by_the_proved_block_time() {
             latest,
         );
         assert_keys_update_refused(&result, "already expired");
-        assert_keys_update_refused(
-            &result,
-            &format!(
-                "expires at {}, which is not later than {}",
-                utc_text(expires_at),
-                utc_text(PROVED_TIME)
-            ),
-        );
+        assert_keys_update_refused(&result, &{
+            let (expires_at, proved_time) = utc_text_pair(expires_at, PROVED_TIME);
+            format!("expires at {expires_at}, which is not later than {proved_time}")
+        });
     }
     refused_added(
         limited_key(Some(most), Some(PROVED_TIME + 1)),
