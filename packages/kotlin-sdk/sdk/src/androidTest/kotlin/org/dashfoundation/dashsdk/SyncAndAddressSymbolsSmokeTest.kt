@@ -4,12 +4,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.MasternodesNative
 import org.dashfoundation.dashsdk.ffi.NativeLoader
+import org.dashfoundation.dashsdk.ffi.P2pqkhFundingNative
 import org.dashfoundation.dashsdk.ffi.P2pqkhNative
 import org.dashfoundation.dashsdk.ffi.PlatformAddressAmountsNative
+import org.dashfoundation.dashsdk.ffi.ShieldP2pqkhNative
 import org.dashfoundation.dashsdk.ffi.SyncStatusNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -117,6 +120,34 @@ class SyncAndAddressSymbolsSmokeTest {
                 P2pqkhNative.preflightWithdrawalAmount(0L, 0, -1L, 144, 1L)
             }.code,
         )
+    }
+
+    @Test
+    fun shouldBindTheP2pqkhFundingSymbolsAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun refused(call: () -> Unit) = assertEquals(1, assertThrows(DashSDKException::class.java) { call() }.code)
+        val id = ByteArray(32)
+        refused { P2pqkhFundingNative.topUpIdentity(0L, ByteArray(31), 0, 1L, 0L, 1L, 1L) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, -1, 1L, 0L, 1L, 1L) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, -1L, 1L, 1L) }
+        refused { P2pqkhFundingNative.topUpIdentity(0L, id, 0, 1L, 0L, 1L, 0L) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, -1, ByteArray(4), 1L, 1L, 0, 1L) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 0L, 0, 1L) }
+        refused { P2pqkhFundingNative.registerIdentity(0L, 0, ByteArray(4), 1L, 1L, 0, 1L) }
+    }
+
+    @Test
+    fun shouldBindTheShieldFromP2pqkhSymbolsAndRejectInvalidInput() {
+        Sdk.initialize()
+        assumeTrue("a shielded build", Sdk.hasShielded())
+        fun refused(call: () -> Unit) = assertEquals(1, assertThrows(DashSDKException::class.java) { call() }.code)
+        val id = ByteArray(32)
+        refused { ShieldP2pqkhNative.preflight(0L, ByteArray(31), 0) }
+        refused { ShieldP2pqkhNative.preflight(0L, id, -1) }
+        refused { ShieldP2pqkhNative.shield(0L, id, 0, 0, -1L, false, 0L, 1L, 1L) }
+        // A negative limit is refused, never read as a huge one.
+        refused { ShieldP2pqkhNative.shield(0L, id, 0, 0, 1L, true, -1L, 1L, 1L) }
+        refused { ShieldP2pqkhNative.shield(0L, id, 0, 0, 1L, false, 0L, 1L, 0L) }
     }
 
     @Test

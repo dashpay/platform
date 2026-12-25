@@ -46,9 +46,14 @@ import org.dashfoundation.example.services.assetlock.IdentityAssetLockRecovery
 import org.dashfoundation.example.ui.components.AccessiblePicker
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.credits.PostQuantumPart
+import org.dashfoundation.example.ui.credits.rememberPlatformAccountFunds
 import org.dashfoundation.example.ui.wallet.toHexString
 import org.dashfoundation.example.util.OwnFundingRecipient
 import org.dashfoundation.example.util.PaymentFailure
+import org.dashfoundation.example.ui.wallet.formatCreditsExact
+import org.dashfoundation.example.util.PlatformAccountFunds
 import org.dashfoundation.example.util.ShieldedCreationFallback
 import org.dashfoundation.example.util.formatDuffs
 
@@ -234,7 +239,10 @@ fun CreateIdentityScreen(navController: NavHostController) {
                 }
             }
 
+            val platformFunds = rememberPlatformAccountFunds(selectedWallet?.walletId)
+                .firstOrNull { it.accountIndex == PLATFORM_FUNDING_ACCOUNT }
             FundingSection(
+                platformFunds = platformFunds,
                 source = fundingSource,
                 onSourceChange = { newSource ->
                     fundingSource = newSource
@@ -426,12 +434,15 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                     fundingKind =
                                         IdentityRegistrationController.FundingKind.PlatformAddresses,
                                     body = {
-                                        mgr.identityRegistration.registerFromAddressesAuto(
+                                        // From P2PKH and post-quantum
+                                        // addresses alike; Rust picks.
+                                        mgr.identityRegistration.registerFromAccountAddresses(
                                             walletHandle = wallet.handle,
                                             identityIndex = identityIndex,
                                             keys = keys,
                                             signerHandle = mgr.signerHandle,
-                                            accountIndex = 0,
+                                            resolverHandle = mgr.mnemonicResolverHandle,
+                                            accountIndex = PLATFORM_FUNDING_ACCOUNT,
                                             amountCredits = amountCredits,
                                         )
                                     },
@@ -512,10 +523,14 @@ fun CreateIdentityScreen(navController: NavHostController) {
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
 
+/** The Platform payment account that funds a new identity. */
+private const val PLATFORM_FUNDING_ACCOUNT = 0
+
 /**
  * The funding sources `CreateIdentityView` offers. [CoreBalance] (ID-01,
  * `platform_wallet_register_identity_with_funding_signer`) and
- * [PlatformAddress] (ID-08, `platform_wallet_register_identity_with_signer_auto`)
+ * [PlatformAddress] (ID-08,
+ * `platform_wallet_register_identity_from_account_addresses_with_mnemonic_resolver`)
  * both execute; [AssetLockResume] reuses the selected Rust-tracked outpoint
  * through `platform_wallet_resume_identity_with_existing_asset_lock_signer`.
  *
@@ -740,6 +755,7 @@ private fun shieldedIdentityDenominations(protocolVersion: Int?): List<Pair<Long
  */
 @Composable
 private fun FundingSection(
+    platformFunds: PlatformAccountFunds?,
     source: CreateIdentityFundingSource,
     onSourceChange: (CreateIdentityFundingSource) -> Unit,
     amountText: String,
@@ -827,6 +843,14 @@ private fun FundingSection(
                 ),
                 modifier = Modifier.fillMaxWidth().testTag("createIdentity.amount"),
             )
+            if (source == CreateIdentityFundingSource.PlatformAddress) {
+                LabeledContent(
+                    "Available on account $PLATFORM_FUNDING_ACCOUNT",
+                    formatCreditsExact(platformFunds?.total ?: 0L),
+                    modifier = Modifier.testTag("createIdentity.platformAvailable"),
+                )
+                PostQuantumPart(platformFunds, "createIdentity")
+            }
             if (source == CreateIdentityFundingSource.CoreBalance) {
                 when (coreFundingMinimum) {
                     null -> Unit

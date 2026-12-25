@@ -514,7 +514,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_refresh(
 }
 
 /// The two signer handles a spend borrows, refused when either is 0.
-fn signers(env: &mut JNIEnv, signer_handle: jlong, resolver_handle: jlong) -> bool {
+pub(crate) fn signers(env: &mut JNIEnv, signer_handle: jlong, resolver_handle: jlong) -> bool {
     if signer_handle == 0 {
         throw_sdk_exception(env, 1, "signerHandle must not be 0");
         return false;

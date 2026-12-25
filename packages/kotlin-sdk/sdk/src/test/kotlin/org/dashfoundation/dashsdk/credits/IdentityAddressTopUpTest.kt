@@ -57,6 +57,35 @@ class IdentityAddressTopUpTest {
     }
 
     /**
+     * The top-up from an account names no address: Rust chooses among both
+     * kinds. A reserve that is not given is 0, which leaves it to Rust.
+     */
+    @Test
+    fun `top up from account addresses hands Rust the account and both signers`() = runTest {
+        val calls = mutableListOf<List<Any>>()
+        val credits = IdentityCredits(
+            accountAddressTopUpNative = AccountAddressTopUpNativeCall {
+                    wallet, identity, account, amount, reserve, signer, resolver ->
+                calls += listOf(wallet, identity.toList(), account, amount, reserve, signer, resolver)
+                777L
+            },
+        )
+        val identityId = ByteArray(32) { 9 }
+
+        val balance = credits.topUpIdentityFromAccountAddresses(42, identityId, 1, 5_000, 5, 6)
+        credits.topUpIdentityFromAccountAddresses(42, identityId, 1, 5_000, 5, 6, feeReserveCredits = 300)
+
+        assertEquals(777L, balance)
+        assertEquals(
+            listOf(
+                listOf(42L, identityId.toList(), 1, 5_000L, 0L, 5L, 6L),
+                listOf(42L, identityId.toList(), 1, 5_000L, 300L, 5L, 6L),
+            ),
+            calls,
+        )
+    }
+
+    /**
      * A top-up that completed natively after its caller was cancelled still
      * hands the balance back, so the caller can tell the credits moved and
      * does not retry the payment. Holds for the deprecated managed-only
@@ -65,7 +94,7 @@ class IdentityAddressTopUpTest {
     @Suppress("DEPRECATION")
     @Test
     fun `a cancelled caller still receives a completed top-up's balance`() = runBlocking {
-        for (route in listOf(TopUpRoute.ANY_IDENTITY, TopUpRoute.MANAGED_DEPRECATED))
+        for (route in TopUpRoute.entries)
         for (gate in listOf(TeardownGate(), null)) {
             val entered = CountDownLatch(1)
             val release = CountDownLatch(1)
@@ -83,6 +112,13 @@ class IdentityAddressTopUpTest {
                     IdentityCredits(gate = gate, addressTopUpNative = native, managedAddressTopUpNative = unused)
                 TopUpRoute.MANAGED_DEPRECATED ->
                     IdentityCredits(gate = gate, addressTopUpNative = unused, managedAddressTopUpNative = native)
+                TopUpRoute.ACCOUNT_ADDRESSES -> IdentityCredits(
+                    gate = gate,
+                    addressTopUpNative = unused,
+                    accountAddressTopUpNative = AccountAddressTopUpNativeCall { wallet, identity, _, _, _, signer, _ ->
+                        native.call(wallet, identity, ByteArray(0), signer)
+                    },
+                )
             }
             val identityId = ByteArray(32) { 9 }
             val inputs = listOf(FundingInput(addressType = 0, hash = ByteArray(20) { 7 }, credits = 1_000))
@@ -93,6 +129,8 @@ class IdentityAddressTopUpTest {
                         credits.topUpIdentityFromAddresses(42, identityId, inputs, 5)
                     TopUpRoute.MANAGED_DEPRECATED ->
                         credits.topUpFromAddresses(42, identityId, inputs, 5)
+                    TopUpRoute.ACCOUNT_ADDRESSES ->
+                        credits.topUpIdentityFromAccountAddresses(42, identityId, 0, 1_000, 5, 6)
                 }
                 received.complete(balance)
             }
@@ -223,9 +261,10 @@ class IdentityAddressTopUpTest {
                 TopUpRoute.MANAGED_DEPRECATED ->
                     IdentityCredits(addressTopUpNative = unused, managedAddressTopUpNative = failing)
                         .topUpFromAddresses(42, identityId, inputs, 5)
+                TopUpRoute.ACCOUNT_ADDRESSES -> error("not covered here")
             }
         }.exceptionOrNull()
     }
 
-    private enum class TopUpRoute { ANY_IDENTITY, MANAGED_DEPRECATED }
+    private enum class TopUpRoute { ANY_IDENTITY, MANAGED_DEPRECATED, ACCOUNT_ADDRESSES }
 }
