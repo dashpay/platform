@@ -211,6 +211,7 @@ mod tests {
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "transfer",
                 reason: "result wait timed out".to_string(),
+                refusal: None,
             }
         )));
         for settled in [

@@ -180,6 +180,20 @@ class DashPayPaymentAddressEditorModelTest {
         assertNull(profileTextFieldUpdate("  ", null, null))
     }
 
+    /** Platform takes no profile without a field, so an empty form offers no Create (TEST_PLAN DP-04). */
+    @Test
+    fun shouldOfferACreateOnlyOnceAFieldIsFilled() {
+        fun canCreate(name: String = "", message: String = "", avatar: String = "", address: Boolean = false) =
+            profileSaveHasChanges(null, name, message, avatar, addressesChanged = address)
+
+        assertFalse(canCreate())
+        assertFalse("whitespace is not sent", canCreate(name = "  ", message = "\n"))
+        assertTrue(canCreate(name = "Alice"))
+        assertTrue(canCreate(message = "hello"))
+        assertTrue(canCreate(avatar = "https://x/a.png"))
+        assertTrue("an address alone is a profile", canCreate(address = true))
+    }
+
     @Test
     fun shouldReportAChangeOnlyForSetOrRemove() = runTest {
         val m = model(DashPayProfile(null, null, null, corePaymentAddress = good))

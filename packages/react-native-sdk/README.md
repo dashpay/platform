@@ -605,12 +605,16 @@ of the wallet that can receive credits.
 `withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the
 account's P2PKH and post-quantum addresses alike. To sign for a post-quantum
 address Rust reads the wallet's mnemonic, so a `hostHeld` wallet must be
-unlocked first; otherwise the transfer or withdrawal rejects as described in
+unlocked first; otherwise the call rejects as described in
 [Where the mnemonic lives](#where-the-mnemonic-lives), with nothing sent. The
 balances these calls resolve with are those of P2PKH addresses: the list is
 empty when only post-quantum addresses changed, and `postQuantumAddresses`
-has the new balances. Identity top-up, identity registration and shielding
-from Platform addresses still spend from P2PKH addresses only.
+has the new balances.
+
+`registerIdentityFromAddresses`, `topUpIdentityFromAccountAddresses`
+(`identities.ts`) and `shieldFromPlatformAddress` (`core.ts`) do the same, and
+need the mnemonic in the same way. `topUpIdentityFromAddresses` is the older
+top-up: its caller names the inputs, which can be P2PKH addresses only.
 
 ## Event subscriptions
 
@@ -716,12 +720,16 @@ Every function rejects with a `DashSdkError` for an error the SDK reported:
 | `delivery` | `notSent`, `maybeSent` or `lockHeld`, forwarded from the SDK error. A wallet error Rust classified carries one, so it can be set on a call that does not pay; it means something only for a call that pays. `null` when the error carries none (see below) |
 | `heldAssetLock` | When `delivery` is `lockHeld`: the asset lock the failed payment holds, as the SDK error names it (`txid` in display order, `vout`, and `outPointHex`, the key of its stored row). Resume the funding from it instead of paying again. `null` otherwise |
 | `retryable` | Whether the SDK says the same call may be made again; always `false` for `keystore` and `bridge` |
+| `platformRefusal` | Whether to show the rejection as Platform's refusal, as Rust's wallet marked it: `true` only for a `maybeSent` rejection Platform's consensus rules refused (`consensusCode` names the rule). It stays `maybeSent`, with its hold: show "Platform refused this" with the code and ask the user to check before trying again. `false` for every other error |
 | `message` | For people, not for branching |
 | `batchIntent` | For a failed batch call (`executeBatch`, `resolvePendingBatch` of `tokens.ts`): the signed batch the SDK error names (iOS `BatchError.intent`, Android `BatchException.error.intent`); `null` for every other error and for a batch error that names none |
 | `batchMayStillExecute` | For a failed batch call: whether the batch may still execute, as the SDK error says (iOS `BatchError.mayStillExecute`, Android `BatchException.mayStillExecute`); `null` for every other error |
 
 A `maybeSent` payment may still execute: show it as pending and never send it
-again. The codes are the SDKs' own; this package does not map them.
+again. One with `platformRefusal` `true` keeps that hold: nothing proves the
+signed transition never reached the network, so show it as Platform's refusal
+and ask the user to check before trying again. The codes are the SDKs' own;
+this package does not map them.
 
 `delivery` is passed on as the SDK error carries it; the module does not clear
 it for calls that do not pay. Rust classifies the wallet errors it raises,

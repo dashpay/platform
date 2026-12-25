@@ -117,7 +117,8 @@ apt-cache policy dashmate-fixture-dependency | grep -F 'Candidate: 1'
 dpkg -i "$work/previous.deb"
 deb="$assets/dashmate_1.0.1-1_${arch}.deb"
 cp "$work/transaction/${deb##*/}" "$deb"
-(cd "$assets" && sha256sum "${deb##*/}" > SHA256SUMS)
+echo '{"version":"1.0.1","protocolVersion":1}' > "$assets/dashmate-release.json"
+(cd "$assets" && sha256sum "${deb##*/}" dashmate-release.json | LC_ALL=C sort -k2,2 > SHA256SUMS)
 printf '<link href="https://github.com/dashpay/platform/releases/tag/v1.0.1"/>\n' > "$www/dashpay/platform/releases.atom"
 gpg --batch --passphrase '' --quick-gen-key 'Second <second@example.invalid>' ed25519 sign never
 second="$(gpg --with-colons --list-keys second@example.invalid | awk -F: '$1=="fpr" {print $10; exit}')"

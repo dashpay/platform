@@ -101,6 +101,24 @@ sealed class DashSdkError(
         get() = native?.paymentDelivery
 
     /**
+     * Whether a host shows this failure as Platform's refusal, as the native
+     * wallet marked it (`platform_wallet::is_platform_refusal`): Platform's
+     * consensus rules refused it ([consensusError] says which) and its
+     * [delivery] is [PaymentDelivery.MAYBE_SENT]. The delivery and every hold
+     * that goes with it stay: nothing proves the signed transition never
+     * reached the network (a node's refusal as it was sent is that node's
+     * word only; a refusal Platform made in a block was proved and paid its
+     * fee). Show "Platform refused this" with the consensus code, and ask the
+     * user to check before trying again. An outcome nothing settled (native
+     * code 20) is never marked. The SDK's own checks of the same rules before
+     * sending read as a refusal too, until the SDK tells them apart. Read,
+     * never decided here: `false` for every failure that is not a
+     * platform-wallet result, and for every one Rust did not mark.
+     */
+    val isPlatformRefusal: Boolean
+        get() = native?.platformRefusal ?: false
+
+    /**
      * The Rust result code this error was mapped from, as Rust numbers it,
      * with the Rust enum it belongs to; `null` when no native result is
      * behind the error (Kotlin raised it, for example on a native reply it
@@ -361,6 +379,16 @@ sealed class DashSdkError(
          * resumable, on a resume and on an assignment that names another
          * identity alike: for a lock recovered from the chain it is maybe
          * sent, with no held lock, and needs reconciliation instead.
+         *
+         * Also a Platform-address lock that recorded the addresses it pays,
+         * resumed to any others or as an owned funding
+         * (`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`,
+         * dashpay/platform#5824): this call submitted nothing. Resume it with
+         * [org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.resumeFundFromAssetLockToRecordedRecipients].
+         * Its refund
+         * ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.refundUnpayableExternalFunding])
+         * is refused with this too while the payment can still be made, or for
+         * other recipients than the lock recorded.
          */
         class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
@@ -552,6 +580,10 @@ sealed class DashSdkError(
          * Swift's `PlatformWalletError.shieldedSpendUnconfirmed`, which the
          * iOS send flow surfaces as a non-retryable "may have gone through"
          * outcome rather than an error.
+         *
+         * [consensusError] is set when the only node the transition was sent
+         * to refused it: the reason to show. It is that node's word and not a
+         * proof, so everything above still holds.
          */
         class ShieldedSpendUnconfirmed(message: String, cause: Throwable? = null) :
             PlatformWallet(
@@ -1138,6 +1170,26 @@ sealed class DashSdkError(
          */
         class WithdrawalAmountOutOfRange(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)
+
+        /**
+         * `ErrorAddressFeeAboveLimit` (native code 116). A spend from
+         * Platform addresses given a fee limit would keep [feeCredits] for its
+         * fee, more than the [maxFeeCredits] the user approved: the inputs Rust
+         * chose, or the network's protocol version, changed since the fee was
+         * shown. Nothing was signed or sent. Show [feeCredits] and, once the
+         * user accepts it, send again with it as the limit. The message is the
+         * stable JSON `{"feeCredits":<u64>,"maxFeeCredits":<u64>}`; one that
+         * does not decode maps to [Generic] with code 116.
+         * ← Swift `PlatformWalletError.addressFeeAboveLimit`.
+         */
+        class AddressFeeAboveLimit(
+            val feeCredits: ULong,
+            val maxFeeCredits: ULong,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The Platform fee would be up to $feeCredits credits, above the limit of $maxFeeCredits credits.",
+            cause,
+        )
 
         /**
          * `ErrorNetworkProtocolVersionUnsupported` (native code 81). The
@@ -1926,6 +1978,16 @@ sealed class DashSdkError(
                         outPoint = detail.requiredString("outPoint"),
                         identityIndex = detail.requiredU32("identityIndex"),
                         keyIds = detail.requiredU32List("keyIds"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorAddressFeeAboveLimit.
+            116 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.AddressFeeAboveLimit(
+                        feeCredits = detail.requiredULong("feeCredits"),
+                        maxFeeCredits = detail.requiredULong("maxFeeCredits"),
                         cause = cause,
                     )
                 }.getOrNull()

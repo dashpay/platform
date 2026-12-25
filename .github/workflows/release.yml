@@ -301,6 +301,7 @@ jobs:
       contents: write
     outputs:
       sha256: ${{ steps.lock.outputs.sha256 }}
+      metadata_sha256: ${{ steps.lock.outputs.metadata_sha256 }}
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.tag || github.event.release.tag_name }}
@@ -320,7 +321,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$(git rev-parse "$TAG^{commit}")" == "$GITHUB_SHA" ]]
-          node scripts/release/lint_release_keys.mjs
+          node scripts/release/lint_release_keys.mjs --release-tag="$TAG"
           mkdir lock
           release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.id')"
           list_assets() { gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" --jq '.[].name'; }
@@ -331,7 +332,7 @@ jobs:
           fi
           node scripts/release/image_lock.mjs generate "${TAG#v}" lock "$DRIVE" "$DAPI" "$HELPER"
           python3 scripts/release/image_lock_bundle.py pack lock "$TAG" "$GITHUB_SHA"
-          for file in lock/image-lock-bundle.json lock/image-core.digest lock/image-core.cosig lock/*.payload lock/image-lock.json; do
+          for file in lock/image-lock-bundle.json lock/image-core.digest lock/image-core.cosig lock/*.payload lock/image-lock.json lock/dashmate-release.json; do
             name="$(basename "$file")"
             assets="$(list_assets)"
             if grep -Fxq "$name" <<< "$assets"; then
@@ -341,6 +342,7 @@ jobs:
               gh release download "$TAG" -p "$name" -O - | cmp - "$file"
             fi
           done
+          echo "metadata_sha256=$(sha256sum lock/dashmate-release.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "sha256=$(sha256sum lock/image-lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -1041,13 +1043,15 @@ jobs:
       # sorted by name, so the same packages always give the same file.
       - name: Generate SHA256SUMS
         env:
+          METADATA_SHA256: ${{ needs.dashmate-image-lock.outputs.metadata_sha256 }}
           LC_ALL: C
         run: |
           set -euo pipefail
-          # One record per package type of the release-dashmate-packages and
-          # release-dashmate-macos matrices, and nothing else.
+          # Only the package matrices and the image lock job provide checksum records.
+          [[ "$METADATA_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          echo "$METADATA_SHA256  dashmate-release.json" > checksums/dashmate-release.sha256
           : > records
-          for package_type in tarballs win deb macos; do
+          for package_type in tarballs win deb macos release; do
             if [ ! -s "checksums/dashmate-${package_type}.sha256" ]; then
               echo "::error::No checksums were recorded for the ${package_type} packages"
               exit 1
@@ -1092,11 +1096,17 @@ jobs:
           set -euo pipefail
           mkdir -p verified/seed
           cd verified
-          for name in image-lock.json image-core.digest image-core.payload image-core.cosig; do
+          for name in image-lock.json dashmate-release.json image-core.digest image-core.payload image-core.cosig; do
             gh release download "$TAG" -p "$name"
           done
           [[ "$EXPECTED_LOCK" =~ ^[a-f0-9]{64}$ ]]
           echo "$EXPECTED_LOCK  image-lock.json" | sha256sum -c -
+          awk '$2=="dashmate-release.json"' ../SHA256SUMS | sha256sum -c -
+          jq -e --arg version "${TAG#v}" --slurpfile lock image-lock.json '
+            .version == $version and (.protocolVersion | type == "number") and
+            .protocolVersion == $lock[0].protocolVersion and
+            .unattended == $lock[0].unattended and (has("unattended") == ($lock[0] | has("unattended")))
+          ' dashmate-release.json
           digest="$(cat image-core.digest)"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           for arch in amd64 arm64; do

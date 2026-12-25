@@ -87,6 +87,48 @@ class PaymentRecoveryTest {
     }
 
     /** A held invitation voucher is reclaimed; every other class reads as it always does. */
+    /**
+     * A failure Rust marked as Platform's refusal says so, with the consensus code, in place of
+     * "may have gone through"; its class, title and hold are the unmarked failure's.
+     */
+    @Test
+    fun shouldSayPlatformRefusedAFailureRustMarkedAndKeepItsHold() {
+        val marked = consensusRefusal("rule changed", 10246, PaymentDelivery.MAYBE_SENT, platformRefusal = true)
+        val unmarked = consensusRefusal("rule changed", 10246, PaymentDelivery.MAYBE_SENT)
+        assertTrue(isPlatformRefusal(marked))
+        assertFalse(isPlatformRefusal(unmarked))
+
+        assertEquals(
+            "Platform refused this. Check before trying again.\nrule changed\n\nConsensus error code: 10246",
+            errorMessageWithCode(marked),
+        )
+        assertEquals(
+            "Platform refused this. Check before trying again.\nrule changed\n\nConsensus error code: 10246",
+            mayHaveGoneThroughMessage(marked),
+        )
+        assertTrue(mayHaveGoneThroughMessage(unmarked).endsWith("It may have gone through. Do not submit it again until you know its outcome."))
+        assertEquals("note", maybeSentNote(unmarked, "note"))
+        assertEquals(PLATFORM_REFUSAL_NOTE, maybeSentNote(marked, "note"))
+
+        val failure = PaymentFailure.of(marked)
+        val plain = PaymentFailure.of(unmarked)
+        assertTrue(failure.platformRefusal)
+        assertEquals(
+            "Platform refused this. Check before trying again. rule changed\n\nConsensus error code: 10246",
+            failure.message,
+        )
+        assertTrue(plain.message.startsWith("The payment may have gone through."))
+        // Everything that follows the class stays.
+        assertEquals(plain.recovery, failure.recovery)
+        assertEquals(plain.title, failure.title)
+        assertEquals("May have gone through", failure.title)
+        assertEquals(plain.holdsSlot, failure.holdsSlot)
+        assertTrue(failure.holdsSlot)
+        assertEquals(plain.action, failure.action)
+        assertEquals(plain.releasableAfterReconciliation, failure.releasableAfterReconciliation)
+        assertEquals(plain.copy(platformRefusal = true), failure)
+    }
+
     @Test
     fun shouldTellAnInvitationVoucherToBeReclaimed() {
         val resume = PaymentRecovery.Resume(AssetLockBuiltOutPoint.fromRawBytes(held))

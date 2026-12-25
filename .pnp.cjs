@@ -9698,6 +9698,7 @@ const RAW_RUNTIME_STATE =
           ["@babel/core", "npm:7.29.7"],\
           ["@dashevo/bls", "npm:1.2.9"],\
           ["@dashevo/dapi-client", "workspace:packages/js-dapi-client"],\
+          ["@dashevo/dapi-grpc", "workspace:packages/dapi-grpc"],\
           ["@dashevo/dashcore-lib", "npm:0.26.1"],\
           ["@dashevo/dashd-rpc", "npm:19.1.0"],\
           ["@dashevo/docker-compose", "npm:0.24.4"],\

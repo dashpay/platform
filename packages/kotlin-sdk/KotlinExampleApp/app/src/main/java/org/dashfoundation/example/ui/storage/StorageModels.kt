@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.UInt64Value
 import org.dashfoundation.dashsdk.persistence.dao.StorageCountsDao
+import org.dashfoundation.example.ui.funding.assetLockStatusLabel
 import org.dashfoundation.example.ui.shielded.storedActivityAmountText
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDate
@@ -213,6 +214,21 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         },
     ),
     StorageModel(
+        name = "platformP2pqkhAddresses", displayName = "Post-Quantum Platform Addresses",
+        tableName = "platform_p2pqkh_addresses",
+        orderBy = "accountIndex, keyClass, keyType, addressIndex",
+        countFlow = { it.countPlatformP2pqkhAddresses() },
+        headline = { row -> row.blob("addressHash")?.shortHex() ?: "(address)" },
+        subtitle = { row ->
+            buildString {
+                append("Account ${row.long("accountIndex") ?: 0} • #${row.long("addressIndex") ?: 0}")
+                if (row.bool("isUsed")) append(" • used")
+                // Null until a proof has spoken for the address: not known, not zero.
+                append(row.long("balance")?.let { " • $it" } ?: " • not proven yet")
+            }
+        },
+    ),
+    StorageModel(
         name = "platformAddressesSyncStates",
         displayName = "Platform Addresses Sync State",
         tableName = "platform_addresses_sync_states",
@@ -320,7 +336,8 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         countFlow = { it.countAssetLocks() },
         headline = { row -> truncateMiddle(row.text("outPointHex") ?: "(lock)", 10, 8) },
         subtitle = { row ->
-            "status ${row.long("statusRaw") ?: 0} · identity #${row.long("identityIndexRaw") ?: 0}"
+            val status = assetLockStatusLabel((row.long("statusRaw") ?: 0).toInt())
+            "$status · identity #${row.long("identityIndexRaw") ?: 0}"
         },
     ),
     StorageModel(

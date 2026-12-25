@@ -24,7 +24,8 @@
 //
 // A payment to someone else (a lock that recorded the addresses it was
 // built to pay) is listed apart from the wallet's own top-ups, in its own
-// section, and resumes only to those addresses.
+// section, and resumes only to those addresses, or is taken back once the
+// network can no longer credit them.
 //
 // Anti-join: a lock is hidden while an in-flight controller resumes it. We
 // index by outpoint because the lock of a top-up doesn't know its
@@ -290,6 +291,17 @@ struct PendingPlatformFundFromAssetLockRow: View {
                 .padding(.vertical, 2)
             }
             .buttonStyle(.plain)
+            // Try Again for a refund is on the progress view this row opens.
+            if case .refundFailed = controller.phase, controller.isDismissible {
+                Button {
+                    walletManager.addressFundFromAssetLockCoordinator.dismiss(controller)
+                } label: {
+                    Image(systemName: "trash")
+                        .foregroundColor(.red)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Dismiss failed return of the money")
+            }
             // Inline Dismiss for `.failed` controllers. The earlier
             // `.swipeActions` modifier was dead — that modifier only
             // takes effect when the row is inside a List/Form, and
@@ -343,7 +355,7 @@ struct PendingPlatformFundFromAssetLockRow: View {
 
     private var recipientLabel: String {
         guard case .ownAddress(_, let hash, _) = controller.destination else {
-            return "→ the recipients it recorded"
+            return controller.attempt == .refund ? "→ back to this wallet" : "→ the recipients it recorded"
         }
         let prefix = hash.prefix(6).map { String(format: "%02x", $0) }.joined()
         return "→ addr \(prefix)…"
@@ -354,7 +366,7 @@ struct PendingPlatformFundFromAssetLockRow: View {
         case .idle: return "circle.dashed"
         case .inFlight: return "arrow.triangle.2.circlepath"
         case .completed: return "checkmark.seal.fill"
-        case .failed: return "xmark.octagon.fill"
+        case .failed, .refundFailed: return "xmark.octagon.fill"
         }
     }
 
@@ -362,16 +374,17 @@ struct PendingPlatformFundFromAssetLockRow: View {
         switch controller.phase {
         case .idle, .inFlight: return .blue
         case .completed: return .green
-        case .failed: return .red
+        case .failed, .refundFailed: return .red
         }
     }
 
     private var phaseLabel: String {
         switch controller.phase {
         case .idle: return "Idle"
-        case .inFlight: return controller.paysSomeoneElse ? "Paying…" : "Topping up…"
-        case .completed: return "Done"
+        case .inFlight: return controller.attempt.runningLabel
+        case .completed: return controller.attempt.completedLabel
         case .failed: return "Failed"
+        case .refundFailed(let failure): return failure.title
         }
     }
 }

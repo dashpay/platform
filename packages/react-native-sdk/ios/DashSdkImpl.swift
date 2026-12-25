@@ -598,7 +598,7 @@ public final class DashSdkImpl: NSObject, Sendable {
         }) else { return }
         run(resolve, reject) { registry in
             let entry = try registry.entry(input.manager)
-            try await entry.manager.shieldedShield(
+            try await entry.manager.shieldedShieldWithP2pqkh(
                 walletId: input.wallet,
                 shieldedAccount: input.shieldedAccount,
                 paymentAccount: input.paymentAccount,

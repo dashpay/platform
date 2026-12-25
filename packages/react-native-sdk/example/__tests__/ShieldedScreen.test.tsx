@@ -304,6 +304,7 @@ test('a maybeSent tip rejection shows every raw field', async () => {
       consensusKind: null,
       delivery: 'maybeSent',
       retryable: false,
+      platformRefusal: false,
       message: 'spend unconfirmed',
     },
   });

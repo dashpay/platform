@@ -84,9 +84,18 @@ export interface IdentitiesContractKeysQuery {
   identityIds: Array<IdentifierLike>;
 
   /**
-   * Data contract identifier (reserved for future filtering).
+   * The data contract the keys are bound to.
    */
   contractId: IdentifierLike;
+
+  /**
+   * The document type the keys are bound to (`ContractBounds.SingleContractDocumentType`).
+   * Left out, the query is for the keys bound to the contract as a whole
+   * (`ContractBounds.SingleContract`): a key bound to a document type is not among them, and
+   * the other way round.
+   * @default undefined
+   */
+  documentTypeName?: string;
 
   /**
    * Optional list of purposes to include.
@@ -110,12 +119,15 @@ struct IdentitiesContractKeysQueryInput {
     #[serde(rename = "contractId")]
     contract_id: IdentifierWasm,
     #[serde(default)]
+    document_type_name: Option<String>,
+    #[serde(default)]
     purposes: Option<Vec<u32>>,
 }
 
 struct IdentitiesContractKeysQueryParsed {
     identity_ids: Vec<Identifier>,
     contract_id: Identifier,
+    document_type_name: Option<String>,
     purposes: Vec<Purpose>,
 }
 
@@ -123,8 +135,13 @@ impl TryInto<IdentitiesContractKeysQuery> for IdentitiesContractKeysQueryParsed 
     type Error = WasmSdkError;
 
     fn try_into(self) -> Result<IdentitiesContractKeysQuery, Self::Error> {
-        IdentitiesContractKeysQuery::new(self.identity_ids, self.contract_id, None, self.purposes)
-            .map_err(|e| WasmSdkError::generic(format!("Failed to build query: {}", e)))
+        IdentitiesContractKeysQuery::new(
+            self.identity_ids,
+            self.contract_id,
+            self.document_type_name,
+            self.purposes,
+        )
+        .map_err(|e| WasmSdkError::generic(format!("Failed to build query: {}", e)))
     }
 }
 
@@ -168,6 +185,7 @@ fn parse_identities_contract_keys_query(
             .map(Identifier::from)
             .collect(),
         contract_id: input.contract_id.into(),
+        document_type_name: input.document_type_name,
         purposes,
     })
 }

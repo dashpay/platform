@@ -46,6 +46,9 @@ extension AssetLockResumeRow {
     /// in-flight crash-recovery situation has visible continuity
     /// through the IS-lock arrival.
     ///
+    /// The receipts above `5` are final too: DrainCompleted (6) and
+    /// Refunded (7), whose money went back to this wallet.
+    ///
     /// Excluding `4` (Consumed) is load-bearing: it is the terminal
     /// state for a lock that already funded an identity, and the
     /// underlying `resume_asset_lock` rejects Consumed entries with
@@ -76,7 +79,7 @@ extension AssetLockResumeRow {
 
 /// Human-readable label for `PersistentAssetLock.statusRaw`. Kept
 /// here (rather than as a `case` block re-implemented in every
-/// view) so the 0...5 → label mapping has one home. Mirrors the
+/// view) so the 0...7 → label mapping has one home. Mirrors the
 /// Rust-side `AssetLockStatus` enum.
 extension PersistentAssetLock {
     /// What resuming a Platform-address lock does first at this status, as
@@ -102,6 +105,14 @@ extension PersistentAssetLock {
     /// resumes one that recorded them only to those.
     var paysSomeoneElse: Bool { platformAddressRecipients != nil || recipientIsExternal == true }
 
+    /// Who a Platform-address lock that recorded its recipients went to. A
+    /// refunded lock (7) keeps the record of recipients that were not paid.
+    static func recordedRecipientLabel(statusRaw: Int) -> String {
+        statusRaw == 7
+            ? "Given back to this wallet (the recorded recipients were not paid)"
+            : "Someone else (recorded with the lock)"
+    }
+
     var statusLabel: String {
         switch statusRaw {
         case 0: return "Built"
@@ -113,6 +124,7 @@ extension PersistentAssetLock {
         // Rendered as "Unknown(5)" before this case existed.
         case 5: return "RecoveredFromChain"
         case 6: return "DrainCompleted"
+        case 7: return "Refunded"
         default: return "Unknown(\(statusRaw))"
         }
     }
