@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,7 +71,7 @@ import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 
 /**
  * The wallet calls the Update Limits screen makes, bound to one wallet handle. Each is one
- * Rust call (`IdentityUpdates.refreshIdentity`, `previewKeyLimitsUpdate`,
+ * Rust call (`IdentityUpdates.refreshIdentity`, `previewKeyLimitsUpdate`, `latestKeyExpiry`,
  * `updateKeyLimitsAsReviewed`); the screen decides none of what they answer.
  */
 interface KeyLimitsWallet {
@@ -82,6 +83,9 @@ interface KeyLimitsWallet {
 
     /** What the change would do, or Rust's refusal (thrown). No change: can it be raised. */
     suspend fun preview(addBudget: ULong?, expiresAt: ULong?): IdentityKeyLimitsUpdatePreview
+
+    /** The latest expiry the network takes for the key now; null when it has no bound. */
+    suspend fun latestExpiry(): ULong?
 
     /** Sign exactly [reviewed], or nothing. */
     suspend fun update(reviewed: IdentityKeyLimitsUpdatePreview)
@@ -121,6 +125,9 @@ private fun keyLimitsWalletFor(
                 addBudget = addBudget,
                 expiresAt = expiresAt,
             )
+
+        override suspend fun latestExpiry() =
+            manager.identityUpdates.latestKeyExpiry(handle, id, keyId)
 
         override suspend fun update(reviewed: IdentityKeyLimitsUpdatePreview) =
             manager.identityUpdates.updateKeyLimitsAsReviewed(handle, reviewed)
@@ -198,6 +205,14 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
         private set
     /** The picked expiry as local epoch milliseconds; null until the gate sets a default. */
     var pickedExpiryMillis by mutableStateOf(saved.get<Long>(PICKED_EXPIRY))
+        private set
+
+    /**
+     * The latest expiry the network takes for this key, read on opening: the date picker offers
+     * no day after it. Null when the key has no bound, or when it could not be read, which
+     * only costs the hint: Rust judges every pick.
+     */
+    var latestExpiry by mutableStateOf<ULong?>(null)
         private set
 
     /**
@@ -314,6 +329,7 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
             gate = try {
                 val opening = resolved.preview(null, null)
                 val expiresAt = opening.currentExpiresAt
+                if (expiresAt != null) latestExpiry = readLatestExpiry(resolved)
                 val maxPickable = KeyLimitsFormatting.maxPickableMillis()
                 val restored = pickedExpiryMillis
                 if (expiresAt != null && expiresAt < maxPickable.toULong() &&
@@ -322,8 +338,14 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
                     // A starting point for the picker only, kept within what it can show;
                     // Rust judges the pick. A restored pick past it (saved in another time
                     // zone) would open the picker on another day, so it is replaced too.
-                    val base = maxOf(expiresAt.toLong(), System.currentTimeMillis())
-                    setPickedExpiry(minOf(base, maxPickable - THIRTY_DAYS_MILLIS) + THIRTY_DAYS_MILLIS)
+                    setPickedExpiry(
+                        KeyLimitsFormatting.startingExpiry(
+                            current = expiresAt.toLong(),
+                            latest = latestExpiry,
+                            nowMillis = System.currentTimeMillis(),
+                            maxPickable = maxPickable,
+                        ),
+                    )
                     // Only an edit still on has a replacement date to check.
                     if (restored != null && extendExpiry) {
                         setExpiryNotice(reset = true, dropped = restoredExpiryDropped)
@@ -344,6 +366,15 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
                 schedulePreview(debounce = false)
             }
         }
+    }
+
+    /** Rust's bound, or null when it cannot be read: the form works without it. */
+    private suspend fun readLatestExpiry(wallet: KeyLimitsWallet): ULong? = try {
+        wallet.latestExpiry()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     fun onAddBudgetText(text: String) {
@@ -493,7 +524,6 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
 
     companion object {
         const val PREVIEW_DEBOUNCE_MILLIS = 300L
-        private const val THIRTY_DAYS_MILLIS = 30L * 24 * 60 * 60 * 1000
         private const val ADD_BUDGET_TEXT = "keyLimits.addBudgetText"
         private const val EXTEND_EXPIRY = "keyLimits.extendExpiry"
         private const val PICKED_EXPIRY = "keyLimits.pickedExpiry"
@@ -715,6 +745,12 @@ private fun ChangeSection(opening: IdentityKeyLimitsUpdatePreview, state: Update
         val pickerState = rememberDatePickerState(
             initialSelectedDateMillis = KeyLimitsFormatting.pickerDateUtcMillis(picked),
             yearRange = KeyLimitsFormatting.PICKABLE_YEARS,
+            selectableDates = remember(state.latestExpiry) {
+                object : SelectableDates {
+                    override fun isSelectableDate(utcTimeMillis: Long) =
+                        KeyLimitsFormatting.isDayOffered(utcTimeMillis, state.latestExpiry)
+                }
+            },
         )
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },

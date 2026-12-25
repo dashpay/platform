@@ -60,6 +60,7 @@ class UpdateKeyLimitsViewModelTest {
         override val walletHandle: Long = 1L,
         val refreshError: Exception? = null,
         val previewError: ((ULong?) -> Exception?) = { null },
+        val latest: () -> ULong? = { null },
         val answer: (ULong?) -> IdentityKeyLimitsUpdatePreview,
     ) : KeyLimitsWallet {
         val calls = mutableListOf<String>()
@@ -76,6 +77,8 @@ class UpdateKeyLimitsViewModelTest {
             previewError(addBudget)?.let { throw it }
             return answer(addBudget)
         }
+
+        override suspend fun latestExpiry(): ULong? = latest()
 
         override suspend fun update(reviewed: IdentityKeyLimitsUpdatePreview) {
             calls += "update"
@@ -289,6 +292,38 @@ class UpdateKeyLimitsViewModelTest {
         advanceUntilIdle()
         assertFalse(restored.canSubmit)
         assertTrue(reopened.submitted.isEmpty())
+    }
+
+    /**
+     * From protocol version 16 the network bounds the expiry of a temporary classical key, so
+     * the picker starts at what Rust says it takes. Without a bound, or when it cannot be
+     * read, the form works as before.
+     */
+    @Test
+    fun shouldStartTheExpiryPickerNoLaterThanTheNetworkTakes() = runTest(dispatcher) {
+        val day = 24L * 60 * 60 * 1000
+        val now = System.currentTimeMillis()
+        val expiresAt = now + 5 * day
+        val latest = now + 14 * day
+        suspend fun opened(latestExpiry: () -> ULong?): UpdateKeyLimitsViewModel {
+            val opening = IdentityKeyLimitsUpdatePreview(identityId, 2, 0, null, expiresAt.toULong(), null, null)
+            val state = UpdateKeyLimitsViewModel(SavedStateHandle())
+            state.load { Result.success(FakeWallet(latest = latestExpiry, answer = { opening })) }
+            advanceUntilIdle()
+            assertTrue(state.gate is Gate.Ready)
+            assertTrue(state.expiryPickable)
+            return state
+        }
+
+        val bounded = opened { latest.toULong() }
+        assertEquals(latest.toULong(), bounded.latestExpiry)
+        assertEquals(latest / 60_000 * 60_000, bounded.pickedExpiryMillis)
+
+        assertEquals(expiresAt + 30 * day, opened { null }.pickedExpiryMillis)
+
+        val unread = opened { throw IllegalStateException("no block time was proved") }
+        assertNull(unread.latestExpiry)
+        assertEquals(expiresAt + 30 * day, unread.pickedExpiryMillis)
     }
 
     @Test

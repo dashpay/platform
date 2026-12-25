@@ -526,6 +526,26 @@ class IdentityUpdates internal constructor(
         gate.op { mapNativeErrors { IdentityKeyLimitsNative.refreshIdentity(walletHandle, id) } }
     }
 
+    /**
+     * The latest expiry a key limits update may give key [keyId] of [identityId] now, block
+     * time in milliseconds, for a form to start its date picker from; null when the network
+     * does not bound the expiry of such a key: port of Swift's
+     * `ManagedPlatformWallet.latestKeyExpiry(identityId:keyId:)`, bridging
+     * `platform_wallet_latest_key_expiry`.
+     *
+     * Which keys are bounded, by how much and from when is Rust's answer. It bounds the expiry
+     * alone: [previewKeyLimitsUpdate] still judges the change. Asks the network nothing;
+     * [refreshIdentity] moves the time it counts from. Throws when the wallet, the identity or
+     * the key is unknown, or no block time was proved for the identity yet.
+     */
+    suspend fun latestKeyExpiry(walletHandle: Long, identityId: ByteArray, keyId: Int): ULong? {
+        val id = identityId.copyOf()
+        require(id.size == 32) { "identityId must be 32 bytes, got ${id.size}" }
+        return gate.op {
+            mapNativeErrors { IdentityKeyLimitsNative.latestKeyExpiry(walletHandle, id, keyId) }
+        }.firstOrNull()?.toULong()
+    }
+
     /** The manager's signer handle; call only inside [gate]. */
     private fun ownSignerHandle(): Long =
         checkNotNull(managerSignerHandle) { "this IdentityUpdates has no manager signer" }()
