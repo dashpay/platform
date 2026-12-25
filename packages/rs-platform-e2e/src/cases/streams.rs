@@ -1,9 +1,9 @@
-use super::core::{chain, fresh_address};
+use super::core::fresh_address;
 use crate::{
     case,
     context::CaseContext,
     core::{
-        core_client, lock_stream,
+        core_client,
         masternodes::{self, MasternodeInfo},
         rpc::with_core,
     },
@@ -19,12 +19,11 @@ use dapi_grpc::{
         get_block_request::Block as BlockQuery, get_blockchain_status_response::Chain,
         transactions_with_proofs_request::FromBlock as TxStart,
         transactions_with_proofs_response::Responses as TxEvent, BlockHeadersWithChainLocksRequest,
-        BloomFilter as WireFilter, GetBlockRequest, GetBlockchainStatusRequest,
-        TransactionsWithProofsRequest, TransactionsWithProofsResponse,
+        BlockHeadersWithChainLocksResponse, BloomFilter as WireFilter, GetBlockRequest,
+        GetBlockchainStatusRequest, TransactionsWithProofsRequest, TransactionsWithProofsResponse,
     },
-    tonic::transport::Channel,
+    tonic::{transport::Channel, Code, Status},
 };
-use dash_sdk::RequestSettings;
 use dpp::{
     dashcore::{
         consensus::deserialize, transaction::TransactionPayload, Address, Block, BlockHash,
@@ -32,10 +31,11 @@ use dpp::{
     },
     dashcore_rpc::RpcApi,
 };
-use futures::{Stream, TryStreamExt};
+use futures::{stream::BoxStream, Stream, StreamExt, TryStreamExt};
 use serde::Deserialize;
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
+use tokio::time::{sleep, timeout_at, Instant};
 
 const HISTORY: u32 = 10;
 const PAYMENT: u64 = 1_000;
@@ -50,6 +50,7 @@ pub fn cases() -> Vec<Case> {
         ),
         Case {
             core_blocks: 1,
+            steps: &["new header", "live chain lock"],
             ..case!(
                 "streams::should_stream_new_block_headers_after_the_historical_ones",
                 Full,
@@ -78,20 +79,40 @@ pub fn cases() -> Vec<Case> {
     ]
 }
 
+struct ReceivedLock {
+    bytes: Vec<u8>,
+    received_at: Instant,
+    after_replay: bool,
+}
+
 #[derive(Default)]
 struct Replay {
     hashes: Vec<BlockHash>,
-    lock: Option<ChainLock>,
+    locks: Vec<ReceivedLock>,
+    post_replay_tip: Option<Chain>,
+    resume: Option<BlockHash>,
 }
 
 impl Replay {
     fn push(&mut self, event: HeaderEvent) -> Result<()> {
         match event {
-            HeaderEvent::ChainLock(bytes) => self.lock = Some(deserialize(&bytes)?),
+            // Arrival order distinguishes snapshots from live locks even when the clock ties.
+            HeaderEvent::ChainLock(bytes) => self.locks.push(ReceivedLock {
+                bytes,
+                received_at: Instant::now(),
+                after_replay: self.post_replay_tip.is_some(),
+            }),
             HeaderEvent::BlockHeaders(batch) => {
                 for bytes in batch.headers {
                     let header: Header = deserialize(&bytes)?;
                     let hash = header.block_hash();
+                    if let Some(anchor) = self.resume.take() {
+                        ensure!(
+                            hash == anchor,
+                            "Expected to resume from {anchor}, got {hash}"
+                        );
+                        continue;
+                    }
                     ensure!(!self.hashes.contains(&hash), "Repeated header {hash}");
                     if let Some(previous) = self.hashes.last() {
                         ensure!(
@@ -106,15 +127,52 @@ impl Replay {
         Ok(())
     }
 
-    fn historical(&self) -> Result<&ChainLock> {
+    fn progress(&self, reason: &str) -> String {
+        let latest = self.locks.last().map_or_else(
+            || "none".to_string(),
+            |lock| format!("{:?} ago", lock.received_at.elapsed()),
+        );
+        format!(
+            "Header stream {reason} after {} headers and {} ChainLocks (latest {latest}, live lock seen: {})",
+            self.hashes.len(),
+            self.locks.len(),
+            self.locks.iter().any(|lock| lock.after_replay)
+        )
+    }
+
+    fn live_lock_matches(&self, start: u32) -> Result<bool> {
+        let Some(first) = self.locks.iter().find(|lock| lock.after_replay) else {
+            return Ok(false);
+        };
+        let lock: ChainLock = deserialize(&first.bytes)?;
+        let index = lock
+            .block_height
+            .checked_sub(start)
+            .context("ChainLock below replay start")?;
+        // The lock can precede the header it names, even after the first new header.
+        let Some(hash) = self.hashes.get(index as usize) else {
+            return Ok(false);
+        };
+        ensure!(
+            *hash == lock.block_hash,
+            "ChainLock for {} at {} does not match streamed header {hash}",
+            lock.block_hash,
+            lock.block_height
+        );
+        Ok(true)
+    }
+
+    fn historical(&self) -> Result<ChainLock> {
         ensure!(
             self.hashes.len() == HISTORY as usize,
             "Expected {HISTORY} headers, got {}",
             self.hashes.len()
         );
-        self.lock
-            .as_ref()
-            .context("No ChainLock in historical stream")
+        let first = self
+            .locks
+            .first()
+            .context("No ChainLock in historical stream")?;
+        Ok(deserialize(&first.bytes)?)
     }
 
     fn successor(&self, start: u32, tip: &Chain) -> Result<Option<BlockHash>> {
@@ -134,17 +192,14 @@ impl Replay {
 }
 
 async fn historical_headers(ctx: Arc<CaseContext>) -> Result<()> {
-    let sdk = &ctx.e2e().sdk;
-    let mut stream = core_client(sdk)
-        .await?
-        .subscribe_to_block_headers_with_chain_locks(BlockHeadersWithChainLocksRequest {
-            from_block: Some(HeaderStart::FromBlockHeight(1)),
-            count: HISTORY,
-        })
-        .await?
-        .into_inner();
+    let deadline = stream_deadline(&ctx)?;
+    let mut client = core_client(&ctx.e2e().sdk).await?;
+    let mut stream = client.headers(1, HISTORY).await?;
     let mut replay = Replay::default();
-    while let Some(message) = stream.message().await? {
+    while let Some(message) = timeout_at(deadline, stream.try_next())
+        .await
+        .with_context(|| replay.progress("timed out"))??
+    {
         replay.push(message.responses.context("Empty header response")?)?;
         ensure!(
             replay.hashes.len() <= HISTORY as usize,
@@ -152,10 +207,7 @@ async fn historical_headers(ctx: Arc<CaseContext>) -> Result<()> {
         );
     }
     let lock = replay.historical()?;
-    let block = sdk
-        .get_block_by_hash(&lock.block_hash, RequestSettings::default())
-        .await?
-        .context("Unknown ChainLock block")?;
+    let block = client.block(lock.block_hash).await?;
     ensure!(
         block.block_hash() == lock.block_hash,
         "getBlock returned the wrong ChainLock block"
@@ -175,84 +227,184 @@ async fn historical_headers(ctx: Arc<CaseContext>) -> Result<()> {
     Ok(())
 }
 
-// Keep both status reads and the block lookup on the node serving the stream.
-async fn tip(client: &mut CoreClient<Channel>) -> Result<Chain> {
-    client
-        .get_blockchain_status(GetBlockchainStatusRequest {})
-        .await?
-        .into_inner()
-        .chain
-        .context("Missing chain status")
+type HeaderStream = BoxStream<'static, Result<BlockHeadersWithChainLocksResponse, Status>>;
+
+trait HeaderSource {
+    async fn tip(&mut self) -> Result<Chain>;
+    async fn headers(&mut self, height: u32, count: u32) -> Result<HeaderStream, Status>;
+    async fn block(&mut self, hash: BlockHash) -> Result<Block>;
+}
+
+impl HeaderSource for CoreClient<Channel> {
+    async fn tip(&mut self) -> Result<Chain> {
+        self.get_blockchain_status(GetBlockchainStatusRequest {})
+            .await?
+            .into_inner()
+            .chain
+            .context("Missing chain status")
+    }
+    async fn headers(&mut self, height: u32, count: u32) -> Result<HeaderStream, Status> {
+        Ok(self
+            .subscribe_to_block_headers_with_chain_locks(BlockHeadersWithChainLocksRequest {
+                from_block: Some(HeaderStart::FromBlockHeight(height)),
+                count,
+            })
+            .await?
+            .into_inner()
+            .boxed())
+    }
+    async fn block(&mut self, hash: BlockHash) -> Result<Block> {
+        let reply = self
+            .get_block(GetBlockRequest {
+                block: Some(BlockQuery::Hash(hash.to_string())),
+            })
+            .await?
+            .into_inner();
+        Ok(deserialize(&reply.block)?)
+    }
+}
+
+async fn wait_for_tip(
+    client: &mut impl HeaderSource,
+    height: u32,
+    deadline: Instant,
+) -> Result<()> {
+    timeout_at(deadline, async {
+        while client.tip().await?.blocks_count < height {
+            sleep(Duration::from_secs(1)).await;
+        }
+        Ok(())
+    })
+    .await
+    .with_context(|| format!("Stream node did not reach mined height {height}"))?
+}
+
+// Leave time to report what the stream delivered before the runner cancels the case.
+fn stream_deadline(ctx: &CaseContext) -> Result<Instant> {
+    let budget = ctx.timeout_budget()?;
+    Ok(Instant::now() + (budget - Duration::from_secs(1).min(budget / 10)))
 }
 
 async fn live_headers(ctx: Arc<CaseContext>) -> Result<()> {
+    let deadline = stream_deadline(&ctx)?;
     let mut client = core_client(&ctx.e2e().sdk).await?;
-    let initial = tip(&mut client).await?;
+    follow(&ctx, &mut client, deadline).await
+}
+
+fn transport_error(error: &Status) -> bool {
+    matches!(
+        error.code(),
+        Code::Unavailable
+            | Code::DeadlineExceeded
+            | Code::Cancelled
+            | Code::Internal
+            | Code::Unknown
+    )
+}
+
+async fn follow(
+    ctx: &CaseContext,
+    client: &mut impl HeaderSource,
+    deadline: Instant,
+) -> Result<()> {
+    const MAX_RECONNECTS: usize = 10;
+    ctx.step("new header")?;
+    let initial = client.tip().await?;
     ensure!(
         initial.blocks_count >= HISTORY,
         "Need at least {HISTORY} blocks for replay"
     );
     let start = initial.blocks_count - HISTORY + 1;
-    let mut stream = client
-        .subscribe_to_block_headers_with_chain_locks(BlockHeadersWithChainLocksRequest {
-            from_block: Some(HeaderStart::FromBlockHeight(start)),
-            count: 0,
-        })
-        .await?
-        .into_inner();
     let mut replay = Replay::default();
-    while replay.hashes.len() < HISTORY as usize {
-        let message = stream
-            .message()
-            .await?
-            .context("Stream ended during replay")?;
-        replay.push(message.responses.context("Empty header response")?)?;
-    }
-
-    // DAPI snapshots after subscribing. Even an eleventh header in this batch can be historical.
-    let after = tip(&mut client).await?;
-    ensure!(
-        after.blocks_count >= initial.blocks_count,
-        "Core tip regressed during replay"
-    );
-    ensure!(
-        replay.hashes.len() <= (after.blocks_count - start + 1) as usize,
-        "Replay already extends past the reported tip at {}",
-        after.blocks_count
-    );
-    while let Some(message) = stream.message().await? {
-        replay.push(message.responses.context("Empty header response")?)?;
-        if let (Some(hash), Some(_)) = (replay.successor(start, &after)?, &replay.lock) {
-            let reply = client
-                .get_block(GetBlockRequest {
-                    block: Some(BlockQuery::Hash(hash.to_string())),
-                })
-                .await?
-                .into_inner();
-            let block: Block = deserialize(&reply.block)?;
-            ensure!(
-                block.block_hash() == hash,
-                "Wrong block for live header {hash}"
-            );
-            let Some(TransactionPayload::CoinbasePayloadType(payload)) = block
-                .coinbase()
-                .and_then(|tx| tx.special_transaction_payload.as_ref())
-            else {
-                bail!("Missing coinbase payload for live header {hash}");
+    let mut verified_header = false;
+    for attempt in 0..=MAX_RECONNECTS {
+        // The start height is inclusive. Require the re-sent header to match before continuing.
+        let height = start
+            .checked_add(u32::try_from(replay.hashes.len().saturating_sub(1))?)
+            .context("Header height overflow")?;
+        replay.resume = replay.hashes.last().copied();
+        if attempt > 0 {
+            sleep(Duration::from_millis(500)).await;
+        }
+        let mut stream = match client.headers(height, 0).await {
+            Ok(stream) => stream,
+            Err(e) if transport_error(&e) && attempt < MAX_RECONNECTS => {
+                tracing::warn!(%e, height, "Reopening header subscription");
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        // Each subscription starts with its own snapshot. Never count that as a live lock.
+        replay.post_replay_tip = None;
+        loop {
+            let event = match timeout_at(deadline, stream.try_next())
+                .await
+                .with_context(|| replay.progress("timed out"))?
+            {
+                Ok(Some(message)) => message.responses.context("Empty header response")?,
+                Ok(None) => bail!("{}", replay.progress("ended")),
+                Err(e) if transport_error(&e) && attempt < MAX_RECONNECTS => {
+                    tracing::warn!(%e, "Header stream interrupted");
+                    break;
+                }
+                Err(e) => return Err(e.into()),
             };
-            ensure!(
-                payload.height.checked_sub(1) == Some(after.blocks_count),
-                "Block {hash} at {} does not follow height {}",
-                payload.height,
-                after.blocks_count
-            );
-            return Ok(());
+
+            replay.push(event)?;
+            if replay.hashes.len() < HISTORY as usize || replay.resume.is_some() {
+                continue;
+            }
+            match &replay.post_replay_tip {
+                None => {
+                    // A new subscription may replay more than ten headers. Measure its tip after replay.
+                    let tip = client.tip().await?;
+                    ensure!(
+                        tip.blocks_count >= initial.blocks_count,
+                        "Core tip regressed during replay"
+                    );
+                    ensure!(
+                        replay.hashes.len() <= (tip.blocks_count - start + 1) as usize,
+                        "Replay already extends past the reported tip at {}",
+                        tip.blocks_count
+                    );
+                    replay.post_replay_tip = Some(tip);
+                }
+                Some(tip) if !verified_header => {
+                    let Some(hash) = replay.successor(start, tip)? else {
+                        continue;
+                    };
+                    let block = client.block(hash).await?;
+                    verify_successor(&block, hash, tip.blocks_count)?;
+                    verified_header = true;
+                    ctx.step("live chain lock")?;
+                }
+                Some(_) => {}
+            }
+            if verified_header && replay.live_lock_matches(start)? {
+                return Ok(());
+            }
         }
     }
-    bail!(
-        "Stream ended without a ChainLock and a header above {}",
-        after.blocks_count
-    )
+    bail!("Header stream exceeded {MAX_RECONNECTS} reconnects")
+}
+
+fn verify_successor(block: &Block, hash: BlockHash, height: u32) -> Result<()> {
+    ensure!(
+        block.block_hash() == hash,
+        "Wrong block for live header {hash}"
+    );
+    let Some(TransactionPayload::CoinbasePayloadType(payload)) = block
+        .coinbase()
+        .and_then(|tx| tx.special_transaction_payload.as_ref())
+    else {
+        bail!("Missing coinbase payload for live header {hash}");
+    };
+    ensure!(
+        payload.height.checked_sub(1) == Some(height),
+        "Block {hash} at {} does not follow height {height}",
+        payload.height
+    );
+    Ok(())
 }
 
 fn payment_filter(address: &Address) -> Result<WireFilter> {
@@ -283,15 +435,27 @@ enum Delivery {
     Historical,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PaymentProof {
+    InstantSend,
+    Merkle,
+}
+
 async fn receive_payment(
     events: impl Stream<Item = Result<TransactionsWithProofsResponse>>,
     payment: &Transaction,
     mode: Delivery,
-) -> Result<()> {
+    deadline: Instant,
+) -> Result<PaymentProof> {
     let id = payment.txid();
     let mut seen = false;
     futures::pin_mut!(events);
-    while let Some(message) = events.try_next().await? {
+    while let Some(message) = timeout_at(deadline, events.try_next())
+        .await
+        .with_context(|| {
+            format!("{mode:?} stream timed out waiting for payment {id} and proof (transaction seen: {seen})")
+        })??
+    {
         match message.responses.context("Empty transaction response")? {
             TxEvent::RawTransactions(batch) => {
                 for raw in batch.transactions {
@@ -306,7 +470,7 @@ async fn receive_payment(
                 for raw in batch.messages {
                     let lock: InstantLock = deserialize(&raw)?;
                     if mode == Delivery::Live && seen && lock.txid == id {
-                        return Ok(());
+                        return Ok(PaymentProof::InstantSend);
                     }
                 }
             }
@@ -315,7 +479,7 @@ async fn receive_payment(
                 let mut matches = Vec::new();
                 block.extract_matches(&mut matches, &mut Vec::new())?;
                 if seen && matches.contains(&id) {
-                    return Ok(());
+                    return Ok(PaymentProof::Merkle);
                 }
             }
         }
@@ -325,6 +489,8 @@ async fn receive_payment(
 
 async fn transactions(ctx: Arc<CaseContext>) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
+    let deadline = stream_deadline(&ctx)?;
+    let mut client = core_client(sdk).await?;
     let address = fresh_address(&ctx)?;
     let filter = payment_filter(&address)?;
     let request = |height, count| TransactionsWithProofsRequest {
@@ -335,9 +501,15 @@ async fn transactions(ctx: Arc<CaseContext>) -> Result<()> {
     };
 
     ctx.step("live")?;
-    let live = lock_stream::open(sdk, request(chain(sdk).await?.blocks_count, 0)).await?;
+    let height = client.tip().await?.blocks_count;
+    let live = client
+        .subscribe_to_transactions_with_proofs(request(height, 0))
+        .await?
+        .into_inner()
+        .map_err(Into::into);
     let tx = ctx.pay(&address, PAYMENT).await?;
-    receive_payment(live, &tx, Delivery::Live).await?;
+    let proof = receive_payment(live, &tx, Delivery::Live, deadline).await?;
+    println!("Live payment {} delivered with {proof:?} proof", tx.txid());
 
     ctx.step("historical")?;
     let id = tx.txid().to_string();
@@ -349,8 +521,15 @@ async fn transactions(ctx: Arc<CaseContext>) -> Result<()> {
     )
     .await?;
     ensure!(mined.transaction == tx, "Wrong mined transaction for {id}");
-    let history = lock_stream::open(sdk, request(mined.height, 1)).await?;
-    receive_payment(history, &tx, Delivery::Historical).await
+    // The SDK can read the mined height from a node ahead of this stream's node.
+    wait_for_tip(&mut client, mined.height, deadline).await?;
+    let history = client
+        .subscribe_to_transactions_with_proofs(request(mined.height, 1))
+        .await?
+        .into_inner()
+        .map_err(Into::into);
+    receive_payment(history, &tx, Delivery::Historical, deadline).await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -420,181 +599,4 @@ async fn masternode_list(ctx: Arc<CaseContext>) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use dapi_grpc::core::v0::{BlockHeaders, InstantSendLockMessages, RawTransactions};
-    use dpp::dashcore::{
-        bloom::{BloomFilter as CoreBloom, BloomFlags},
-        consensus::serialize,
-        constants::genesis_block,
-        Network, PrivateKey, Txid,
-    };
-    use futures::stream;
-    use serde_json::from_value;
-
-    fn headers(batch: &[Header]) -> HeaderEvent {
-        HeaderEvent::BlockHeaders(BlockHeaders {
-            headers: batch.iter().map(serialize).collect(),
-        })
-    }
-
-    #[test]
-    fn should_require_a_linked_successor_of_the_post_replay_tip() -> Result<()> {
-        let mut h = genesis_block(Network::Regtest).header;
-        let mut batch = Vec::new();
-        for _ in 0..12 {
-            batch.push(h);
-            h.prev_blockhash = h.block_hash();
-        }
-        let mut replay = Replay::default();
-        replay.push(headers(&batch[..11]))?;
-        let tip = Chain {
-            blocks_count: 110,
-            best_block_hash: batch[10].block_hash().to_byte_array().to_vec(),
-            ..Default::default()
-        };
-        assert_eq!(replay.successor(100, &tip)?, None);
-        replay.push(headers(&batch[11..]))?;
-        assert_eq!(replay.successor(100, &tip)?, Some(batch[11].block_hash()));
-        let wrong_tip = Chain {
-            best_block_hash: vec![0; 32],
-            ..tip
-        };
-        assert!(replay.successor(100, &wrong_tip).is_err());
-        assert!(replay.push(headers(&batch[..1])).is_err());
-        let mut broken = Replay::default();
-        assert!(broken.push(headers(&[batch[0], batch[2]])).is_err());
-        assert!(broken.push(HeaderEvent::ChainLock(vec![0])).is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn should_require_ten_headers_and_a_decodable_chain_lock() -> Result<()> {
-        let mut replay = Replay::default();
-        let mut h = genesis_block(Network::Regtest).header;
-        for _ in 0..10 {
-            replay.push(headers(&[h]))?;
-            h.prev_blockhash = h.block_hash();
-        }
-        assert!(replay.historical().is_err());
-        replay.push(HeaderEvent::ChainLock(vec![1; 132]))?;
-        assert_eq!(
-            replay.historical()?.block_hash,
-            BlockHash::from_byte_array([1; 32])
-        );
-        replay.push(headers(&[h]))?;
-        assert!(replay.historical().is_err());
-        Ok(())
-    }
-
-    fn raw(tx: &Transaction) -> TxEvent {
-        TxEvent::RawTransactions(RawTransactions {
-            transactions: vec![serialize(tx)],
-        })
-    }
-
-    fn lock(txid: Txid) -> TxEvent {
-        TxEvent::InstantSendLockMessages(InstantSendLockMessages {
-            messages: vec![serialize(&InstantLock {
-                txid,
-                ..Default::default()
-            })],
-        })
-    }
-
-    fn merkle(txid: Txid) -> TxEvent {
-        let mut h = genesis_block(Network::Regtest).header;
-        h.merkle_root = txid.to_raw_hash().into();
-        TxEvent::RawMerkleBlock(serialize(&MerkleBlock::from_header_txids_with_predicate(
-            &h,
-            &[txid],
-            |_| true,
-        )))
-    }
-
-    async fn delivered(events: Vec<TxEvent>, tx: &Transaction, mode: Delivery) -> Result<()> {
-        receive_payment(
-            stream::iter(events.into_iter().map(|event| {
-                Ok(TransactionsWithProofsResponse {
-                    responses: Some(event),
-                })
-            })),
-            tx,
-            mode,
-        )
-        .await
-    }
-
-    #[tokio::test]
-    async fn should_require_the_payment_then_its_own_proof() -> Result<()> {
-        let tx = &genesis_block(Network::Regtest).txdata[0];
-        let id = tx.txid();
-        let other = Txid::from_byte_array([77; 32]);
-        delivered(vec![raw(tx), lock(id)], tx, Delivery::Live).await?;
-        delivered(vec![raw(tx), merkle(id)], tx, Delivery::Live).await?;
-        delivered(vec![raw(tx), merkle(id)], tx, Delivery::Historical).await?;
-        assert!(delivered(vec![raw(tx), lock(id)], tx, Delivery::Historical)
-            .await
-            .is_err());
-        assert!(delivered(vec![lock(id), raw(tx)], tx, Delivery::Live)
-            .await
-            .is_err());
-        assert!(delivered(
-            vec![raw(tx), lock(other), merkle(other)],
-            tx,
-            Delivery::Live
-        )
-        .await
-        .is_err());
-        assert!(delivered(vec![merkle(id)], tx, Delivery::Historical)
-            .await
-            .is_err());
-        assert!(delivered(
-            vec![raw(tx), TxEvent::RawMerkleBlock(vec![1]), lock(id)],
-            tx,
-            Delivery::Live
-        )
-        .await
-        .is_err());
-        Ok(())
-    }
-
-    #[test]
-    fn should_filter_on_the_recipient_hash_in_the_output_script() -> Result<()> {
-        let key = PrivateKey::from_byte_array(&[3; 32], Network::Regtest)?;
-        let address = Address::p2pkh(&key.public_key(), Network::Regtest);
-        let f = payment_filter(&address)?;
-        let filter =
-            CoreBloom::from_bytes(f.v_data, f.n_hash_funcs, f.n_tweak, BloomFlags::None).unwrap();
-        assert!(filter.contains(
-            address
-                .script_pubkey()
-                .p2pkh_public_key_hash_bytes()
-                .unwrap()
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn should_compare_every_valid_operator_at_the_snapshot() -> Result<()> {
-        let entry = |n| MasternodeInfo {
-            pro_tx_hash: ProTxHash::from_byte_array([n; 32]),
-            operator_public_key: vec![n; 48],
-            is_valid: true,
-        };
-        let core = || {
-            from_value::<Vec<CoreEntry>>(json!([
-                {"proTxHash": "02".repeat(32), "state":{"pubKeyOperator":"02".repeat(48)}},
-                {"proTxHash": "01".repeat(32), "state":{"pubKeyOperator":"01".repeat(48)}}
-            ]))
-            .unwrap()
-        };
-        compare_entries(vec![entry(1), entry(2)], core())?;
-        assert!(compare_entries(vec![entry(1)], core()).is_err());
-        assert!(compare_entries(vec![entry(1), entry(2), entry(2)], core()).is_err());
-        let mut changed = entry(2);
-        changed.operator_public_key[0] = 3;
-        assert!(compare_entries(vec![entry(1), changed], core()).is_err());
-        Ok(())
-    }
-}
+mod tests;

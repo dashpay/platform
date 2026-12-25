@@ -146,7 +146,7 @@ pub(super) fn decode(message: Result<TransactionsWithProofsResponse>) -> Vec<Res
     }
 }
 
-pub(crate) async fn open(
+async fn open(
     sdk: &Sdk,
     request: TransactionsWithProofsRequest,
 ) -> Result<BoxStream<'static, Result<TransactionsWithProofsResponse>>> {

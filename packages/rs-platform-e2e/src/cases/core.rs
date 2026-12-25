@@ -112,7 +112,7 @@ async fn blockchain(sdk: &Sdk) -> Result<GetBlockchainStatusResponse> {
         .into_inner()?)
 }
 
-pub(super) async fn chain(sdk: &Sdk) -> Result<Chain> {
+async fn chain(sdk: &Sdk) -> Result<Chain> {
     blockchain(sdk)
         .await?
         .chain

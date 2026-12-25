@@ -134,9 +134,7 @@ pub async fn run(planned: Vec<Planned>, ctx: Arc<E2eContext>, opts: &RunOptions)
                 .try_acquire_owned()
                 .expect("at most one permit per task");
             let context = Arc::new(CaseContext::new(ctx.clone(), case, opts));
-            let blocks = u64::from(case.core_blocks) * u64::from(ctx.facts.core_block_seconds) * 3;
-            let seconds = (case.timeout.as_secs_f64() + blocks as f64) * opts.timeout_scale;
-            let Ok(budget) = Duration::try_from_secs_f64(seconds) else {
+            let Ok(budget) = context.timeout_budget() else {
                 report.setup_error = Some("Invalid scaled case timeout".into());
                 bail = true;
                 report.record(CaseResult::idle(case, Outcome::NotRun));
