@@ -4948,15 +4948,18 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// Token metadata (name, symbol, decimals) is owned by
     /// `PersistentToken` and joined at read time — we don't replicate
     /// it here. The `PersistentTokenBalance.token` relationship is
-    /// linked when the matching `PersistentToken` row exists; rows
-    /// inserted before the contract has been parsed locally simply
-    /// link later when SwiftUI re-queries.
+    /// linked when the matching `PersistentToken` row exists; a row
+    /// stored before its contract links on a later sync round.
     func persistTokenBalances(
         walletId: Data,
         upserts: [TokenBalanceUpsertSnapshot],
         removals: [TokenBalanceRemovalSnapshot]
     ) {
         onQueue {
+        // Filled by the first row that lacks the link, so a round looks up
+        // the saved tokens of a network, and each identity, once at most.
+        var savedTokens: [UInt32: [String: PersistentToken]] = [:]
+        var identities: [Data: PersistentIdentity?] = [:]
         for entry in upserts {
             let tokenIdBase58 = entry.tokenId.toBase58String()
             let identityIdData = entry.identityId
@@ -4978,8 +4981,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 // Repair a row stamped before the network was resolved
                 // this way; the periodic sync re-upserts every watched
                 // balance, so wrongly stamped rows correct themselves.
+                // Its token may be another network's, whose contract would
+                // take this row with it when deleted: link it again below.
                 if let knownNetwork, row.network != knownNetwork {
                     row.network = knownNetwork
+                    row.token = nil
                 }
             } else {
                 row = PersistentTokenBalance(
@@ -4989,24 +4995,26 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     network: knownNetwork ?? walletNetwork(walletId: walletId) ?? .testnet
                 )
                 backgroundContext.insert(row)
-                linkTokenBalanceRelations(
-                    row: row,
-                    identityId: entry.identityId,
-                    tokenIdData: entry.tokenId
-                )
             }
             row.updateUnsignedBalance(entry.balance)
             row.markAsSynced()
-            // Re-link on every upsert too so a balance row that
-            // pre-existed before its parent identity / token row
-            // landed gets stitched into the relationship graph on the
-            // next sync round.
-            if row.identity == nil || row.token == nil {
-                linkTokenBalanceRelations(
-                    row: row,
-                    identityId: entry.identityId,
-                    tokenIdData: entry.tokenId
-                )
+            // Checked on every upsert, not only for a new row: a row stored
+            // before its identity or token row links on the next round.
+            if row.identity == nil {
+                let parent = identities[identityIdData] ?? PersistentIdentity.fetch(
+                    in: backgroundContext, identityId: identityIdData)
+                identities.updateValue(parent, forKey: identityIdData)
+                if let parent {
+                    row.identity = parent
+                }
+            }
+            if row.token == nil {
+                let tokens = savedTokens[row.networkRaw]
+                    ?? savedTokensByCanonicalId(networkRaw: row.networkRaw)
+                savedTokens[row.networkRaw] = tokens
+                if let token = tokens[tokenIdBase58] {
+                    row.token = token
+                }
             }
         }
 
@@ -5028,31 +5036,28 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }  // onQueue
     }
 
-    /// Stitch a freshly-inserted `PersistentTokenBalance` into the
-    /// relationship graph: link the owning `PersistentIdentity` (when
-    /// present locally) and the matching `PersistentToken` (looked up
-    /// by its 32-byte canonical id, which `PersistentToken.id`
-    /// stores). Either side may legitimately be missing if the row
-    /// is being inserted before the contract has been parsed locally
-    /// — the next sync round re-links via the upsert-path nil-check.
-    private func linkTokenBalanceRelations(
-        row: PersistentTokenBalance,
-        identityId: Data,
-        tokenIdData: Data
-    ) {
-        let identityDescriptor = FetchDescriptor<PersistentIdentity>(
-            predicate: #Predicate { $0.identityId == identityId }
+    /// The tokens saved on `networkRaw`, by the canonical base58 id Platform
+    /// knows them under. `PersistentToken.id` is a local row key (contract id
+    /// and position), so the canonical id is computed; it is a pure function
+    /// of that key and kept in `canonicalTokenIds`. Call on the queue.
+    private func savedTokensByCanonicalId(networkRaw: UInt32) -> [String: PersistentToken] {
+        let descriptor = FetchDescriptor<PersistentToken>(
+            predicate: #Predicate { $0.dataContract?.networkRaw == networkRaw }
         )
-        if let parent = try? backgroundContext.fetch(identityDescriptor).first {
-            row.identity = parent
+        var tokens: [String: PersistentToken] = [:]
+        for token in (try? backgroundContext.fetch(descriptor)) ?? [] {
+            guard let position = UInt16(exactly: token.position),
+                  let canonicalId = canonicalTokenIds[token.id] ?? (try? SDK.canonicalTokenId(
+                    contractId: token.contractId.toBase58String(), position: position))
+            else { continue }
+            canonicalTokenIds[token.id] = canonicalId
+            tokens[canonicalId] = token
         }
-        let tokenDescriptor = FetchDescriptor<PersistentToken>(
-            predicate: #Predicate { $0.id == tokenIdData }
-        )
-        if let token = try? backgroundContext.fetch(tokenDescriptor).first {
-            row.token = token
-        }
+        return tokens
     }
+
+    /// Canonical token id per `PersistentToken.id`. Only used on the queue.
+    private var canonicalTokenIds: [Data: String] = [:]
 
     /// Owned snapshot of a `TokenBalanceUpsertFFI` row. Same
     /// rationale as `IdentityEntrySnapshot`: callbacks copy out the
