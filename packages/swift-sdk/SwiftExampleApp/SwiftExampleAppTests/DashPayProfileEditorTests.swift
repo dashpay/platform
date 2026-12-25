@@ -1,3 +1,4 @@
+import SwiftDashSDK
 import XCTest
 @testable import SwiftExampleApp
 
@@ -23,11 +24,23 @@ final class DashPayProfileEditorTests: XCTestCase {
 
     @MainActor
     func testShouldSeeAPaymentAddressRowSetToSet() {
+        typealias Row = DashPayPaymentAddressEditorModel.Row
+        XCTAssertFalse(DashPayPaymentAddressEditorModel.setsAddress([.core: Row(), .platform: Row(), .shielded: Row()]))
+        XCTAssertFalse(DashPayPaymentAddressEditorModel.setsAddress([.core: Row(mode: .remove)]))
+        for kind in DashPayPaymentAddressKind.allCases {
+            var rows: [DashPayPaymentAddressKind: Row] = [.core: Row(), .platform: Row(), .shielded: Row()]
+            rows[kind] = Row(mode: .set)
+            XCTAssertTrue(DashPayPaymentAddressEditorModel.setsAddress(rows), "\(kind)")
+        }
+    }
+
+    /// Set is refused until the wallet's network is known, so the row stays on
+    /// Keep and an otherwise empty form still offers no Create.
+    @MainActor
+    func testShouldNotCountAPaymentAddressThatCannotBeSetYet() {
         let model = DashPayPaymentAddressEditorModel(existing: nil)
-        XCTAssertFalse(model.setsAddress)
         model.setMode(.set, for: .core)
-        XCTAssertTrue(model.setsAddress)
-        model.setMode(.keep, for: .core)
+        XCTAssertEqual(model.row(.core).mode, .keep)
         XCTAssertFalse(model.setsAddress)
     }
 }

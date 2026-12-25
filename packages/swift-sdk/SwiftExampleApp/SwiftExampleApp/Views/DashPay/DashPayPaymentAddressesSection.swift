@@ -363,8 +363,10 @@ final class DashPayPaymentAddressEditorModel: ObservableObject {
     }
 
     /// True when any row is set to Set.
-    var setsAddress: Bool {
-        DashPayPaymentAddressKind.allCases.contains { row($0).mode == .set }
+    var setsAddress: Bool { Self.setsAddress(rows) }
+
+    static func setsAddress(_ rows: [DashPayPaymentAddressKind: Row]) -> Bool {
+        rows.values.contains { $0.mode == .set }
     }
 
     func update(for kind: DashPayPaymentAddressKind) throws -> DashPayPaymentAddressUpdate {
