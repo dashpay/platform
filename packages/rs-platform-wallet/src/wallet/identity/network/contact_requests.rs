@@ -489,9 +489,10 @@ impl AutoAcceptProofSource {
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Refuses a contact request of DashPay's `document_type_name` where the DashPay contract
-    /// the network holds closes that type to new documents: from protocol version 16,
-    /// `contactRequest` (a create the network charges for refusing) and
-    /// `privateContactRequest`.
+    /// the network holds closes that type to new documents. The network charges for refusing
+    /// a create of a closed `contactRequest`. DashPay keeps `contactRequest` and
+    /// `privateContactRequest` open at protocol version 16 and is expected to close them in a
+    /// later version, once Core pays post-quantum addresses.
     ///
     /// The contract is fetched and proved from the network on every call, never taken from
     /// the SDK's context provider: a provider that keeps the contract it was first given goes

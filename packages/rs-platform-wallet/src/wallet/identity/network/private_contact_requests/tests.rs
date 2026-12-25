@@ -10829,52 +10829,65 @@ fn assert_closed_to_new_documents<T: std::fmt::Debug>(sent: &WalletResult<T>, do
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
 }
 
-/// The DashPay a protocol version 16 network holds keeps `contactRequest` and
-/// `privateContactRequest` open, so neither send is refused as a closed type there: a public
-/// send between identities that hold the secp256k1 DashPay keys gets as far as its signature.
-#[tokio::test]
-async fn should_not_refuse_a_contact_request_as_closed_on_the_latest_dashpay() {
-    let (alice, bob) = participants();
-    let alice_crypto = crypto_for(ALICE_PHRASE);
-    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
-    let (_manager, alice_wallet) = wallet_at(
+/// Alice's wallet on a network whose DashPay is the latest one, with Bob known to it.
+async fn alice_on_the_latest_dashpay(
+    alice: &Identity,
+    bob: &Identity,
+) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+    wallet_at(
         Arc::new(NoPersistence),
         ALICE_PHRASE,
-        &alice,
-        &[&alice, &bob],
+        alice,
+        &[alice, bob],
         vec![],
         PlatformVersion::latest(),
         None,
     )
-    .await;
+    .await
+}
+
+/// The DashPay a protocol version 16 network holds keeps `contactRequest` open: a send between
+/// identities that hold the secp256k1 DashPay keys is signed and handed to the network.
+#[tokio::test]
+async fn should_send_a_public_contact_request_on_the_latest_dashpay() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, alice_wallet) = alice_on_the_latest_dashpay(&alice, &bob).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
 
-    let public = alice_wallet
+    let sent = alice_wallet
         .test_dashpay()
         .send_public(&alice, &bob, &signer, &alice_crypto)
         .await;
-    assert!(
-        !matches!(
-            source_of(&public),
-            Err(PlatformWalletError::DocumentTypeClosedToNewDocuments { .. })
-        ),
-        "{public:?}"
-    );
-    assert!(signed.load(Ordering::SeqCst) > 0, "{public:?}");
 
-    let private = alice_wallet
-        .test_dashpay()
-        .send_private(&alice, &bob, &signer, &alice_crypto, |_entry, _started| {
+    assert!(signed.load(Ordering::SeqCst) > 0, "{sent:?}");
+    // The mock network answers no broadcast, so the request handed to it stays unconfirmed
+    assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_some());
+}
+
+/// `privateContactRequest` is open there too: the request is sealed and reaches its payment.
+#[tokio::test]
+async fn should_pay_for_a_private_contact_request_on_the_latest_dashpay() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, _signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, alice_wallet) = alice_on_the_latest_dashpay(&alice, &bob).await;
+    let paid = Arc::new(AtomicBool::new(false));
+    let pay = {
+        let paid = Arc::clone(&paid);
+        move |_entry: BinaryData, _started: PaymentStarted| {
+            paid.store(true, Ordering::SeqCst);
             std::future::ready(Ok(ResponseMetadata::default()))
-        })
+        }
+    };
+
+    let sent = alice_wallet
+        .test_dashpay()
+        .send_private(&alice, &bob, &signer, &alice_crypto, pay)
         .await;
-    assert!(
-        !matches!(
-            source_of(&private),
-            Err(PlatformWalletError::DocumentTypeClosedToNewDocuments { .. })
-        ),
-        "{private:?}"
-    );
+
+    assert!(paid.load(Ordering::SeqCst), "{sent:?}");
 }
 
 /// Where the network's DashPay closes `contactRequest` to new documents, the network charges
