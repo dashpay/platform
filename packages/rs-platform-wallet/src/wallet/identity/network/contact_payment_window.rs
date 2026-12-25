@@ -15,6 +15,7 @@ use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
+use key_wallet::transaction_checking::transaction_context::TransactionContext;
 
 use super::payments::contact_external_account;
 use super::DashPayView;
@@ -32,7 +33,9 @@ const UNPAID_CONTACT_WATCHES_THROUGH: u32 = DEFAULT_CONTACT_GAP_LIMIT - 1;
 /// A payment a transaction record shows at one of the contact's addresses.
 #[derive(Debug, Clone, Copy)]
 struct RecordedPayment {
-    /// `None` while the transaction is not in a block.
+    /// The block the contact saw it in, [`CoreBlockHeight::MAX`] for one that is InstantSend-locked
+    /// and will be in a later block. `None` while neither holds the transaction: it can still drop
+    /// out, so it takes its address but does not show that the contact saw it.
     height: Option<CoreBlockHeight>,
     index: u32,
 }
@@ -73,7 +76,13 @@ impl RecordedPayments {
             return false;
         }
         let before = self.payments.len();
-        let height = record.context.block_info().map(|block| block.height());
+        let height = match &record.context {
+            TransactionContext::Mempool => None,
+            TransactionContext::InstantSend(_) => Some(CoreBlockHeight::MAX),
+            TransactionContext::InBlock(block) | TransactionContext::InChainLockedBlock(block) => {
+                Some(block.height())
+            }
+        };
         for output in &record.transaction.output {
             if let Some(index) = self.indices.get(&output.script_pubkey) {
                 self.payments.push(RecordedPayment {
@@ -91,25 +100,26 @@ impl RecordedPayments {
 
     /// The highest index the contact watches after these payments, taken in block order: a
     /// payment outside the window of its time was missed and widened nothing, and a window that
-    /// later grows over it does not scan its block again. Payments whose order is unknown, in one
-    /// block or not in any, count highest index first, which gives the narrowest window.
+    /// later grows over it does not scan its block again. Payments of one block, or in none yet,
+    /// count highest index first, which gives the narrowest window. A payment missing here can
+    /// only make the result smaller, never larger.
     fn watched_through(&self) -> u32 {
-        let mut payments = self.payments.clone();
-        payments.sort_unstable_by_key(|payment| {
-            (
-                payment.height.unwrap_or(CoreBlockHeight::MAX),
-                Reverse(payment.index),
-            )
-        });
-        payments
+        let mut seen: Vec<(CoreBlockHeight, Reverse<u32>)> = self
+            .payments
             .iter()
-            .fold(UNPAID_CONTACT_WATCHES_THROUGH, |watched, payment| {
-                if payment.index <= watched {
-                    watched.max(payment.index.saturating_add(DEFAULT_CONTACT_GAP_LIMIT))
+            .filter_map(|payment| Some((payment.height?, Reverse(payment.index))))
+            .collect();
+        seen.sort_unstable();
+        seen.into_iter().fold(
+            UNPAID_CONTACT_WATCHES_THROUGH,
+            |watched, (_, Reverse(index))| {
+                if index <= watched {
+                    watched.max(index.saturating_add(DEFAULT_CONTACT_GAP_LIMIT))
                 } else {
                     watched
                 }
-            })
+            },
+        )
     }
 }
 
@@ -155,7 +165,8 @@ fn no_watched_address(to_contact_id: &Identifier) -> PlatformWalletError {
 }
 
 /// Make the lowest used address through `watched_through` that no recorded payment reached
-/// available again. A reserved one belongs to a send in progress and is left alone.
+/// available again: the lowest was taken first, so it is the least likely to have a payment still
+/// on its way. A reserved one belongs to a send in progress and is left alone.
 fn free_unpaid_address(
     account: &mut ManagedCoreFundsAccount,
     recorded: &RecordedPayments,
@@ -182,8 +193,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// When every watched address is taken, the lowest one no recorded payment reached is made
     /// available again. If its payment does exist after all, the contact is paid twice at one
     /// address, which costs privacy; a payment past the window would cost the contact the sight of
-    /// its funds. The change is not stored: whoever claims the address stores it, and until then
-    /// a restart reaches the same choice again.
+    /// its funds. A payout is such a payment from its ChainLock on: the wallet drops its record
+    /// then, and no store keeps a transaction that touches only a contact's address.
+    ///
+    /// The change is not stored: whoever claims the address stores it, and until then a restart
+    /// reaches the same choice again.
     ///
     /// The caller holds the contact-payment gate, and has marked the addresses resident records
     /// pay.
@@ -225,13 +239,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // the host may call back into the wallet.
         self.read_recorded_payments(&mut recorded, sent, next_index);
         if recorded.watched_through() < next_index {
-            // Payouts to the contact, and payments of a wallet restored from its phrase, have no
-            // payment entry.
+            // A payment whose broadcast outcome was unknown, and one of a wallet restored from its
+            // phrase, can lack a payment entry.
             let listed = self.persister.list_wallet_core_txids().unwrap_or_else(|e| {
                 tracing::warn!(error = %e, "could not list the transactions that may pay a contact");
                 None
             });
-            let listed = listed.into_iter().flatten().map(|entry| entry.txid);
+            let listed = listed
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry.spends_wallet_input)
+                .map(|entry| entry.txid);
             self.read_recorded_payments(&mut recorded, listed, next_index);
         }
 

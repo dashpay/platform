@@ -363,7 +363,7 @@ impl PlatformWalletPersistence for RecordingPersister {
                 .keys()
                 .map(|txid| ListedCoreTxid {
                     txid: *txid,
-                    spends_wallet_input: false,
+                    spends_wallet_input: true,
                 })
                 .collect()
         }))
@@ -10504,8 +10504,8 @@ async fn should_pay_a_contact_from_the_spare_coin_and_never_the_masternode_colla
 enum StoredAs {
     /// A payment this wallet sent, with its payment entry.
     Sent,
-    /// A payout to the contact, which has no payment entry.
-    Payout,
+    /// A payment this wallet sent, without a payment entry: its broadcast outcome was unknown.
+    SentWithoutEntry,
 }
 
 impl FundedSender {
@@ -10636,10 +10636,45 @@ impl FundedSender {
     }
 }
 
+/// The broadcaster stub leaves no record of the transaction, as a send cut off before it reached
+/// the SPV client does.
 #[tokio::test]
-async fn should_pay_inside_the_contacts_window_after_ten_sends_that_were_cut_off() {
+async fn should_pay_inside_the_contacts_window_after_ten_sends_that_never_arrived() {
     let sender = FundedSender::new(0xD1).await;
-    sender.take_addresses(10, false).await;
+    let failing = with_identity_broadcaster(sender.wallet.identity(), MaybeSentBroadcaster);
+    for coin in 0..10 {
+        fund_bip44_account_0(&sender.manager, sender.wallet_id, coin, 120_000).await;
+        let error = failing
+            .dashpay()
+            .send_payment(
+                &sender.owner_id,
+                &sender.contact_id,
+                50_000,
+                None,
+                &sender.signer,
+                &sender.provider,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    }
+    assert_eq!(sender.used_indices().await, (0..10).collect::<Vec<_>>());
+
+    assert_eq!(sender.next_indices().await, vec![0, 0, 0]);
+}
+
+#[tokio::test]
+async fn should_pay_inside_the_contacts_window_after_ten_payouts_that_never_arrived() {
+    let sender = FundedSender::new(0xD8).await;
+    for _ in 0..10 {
+        sender
+            .wallet
+            .identity()
+            .dashpay()
+            .reserve_payment_address(&sender.owner_id, &sender.contact_id, &sender.provider)
+            .await
+            .unwrap();
+    }
 
     assert_eq!(sender.next_indices().await, vec![0, 0, 0]);
 }
@@ -10670,17 +10705,63 @@ async fn should_keep_rotating_when_stored_records_show_the_contact_was_paid() {
 }
 
 #[tokio::test]
-async fn should_keep_rotating_after_payouts_that_have_no_payment_entry() {
+async fn should_keep_rotating_after_payments_that_have_no_payment_entry() {
     let sender = FundedSender::new(0xD4).await;
     *sender.persister.lists_core_records.lock().unwrap() = true;
     sender.take_addresses(12, false).await;
     for index in 0..12 {
         sender
-            .store_payment(index, 100 + index, StoredAs::Payout)
+            .store_payment(index, 100 + index, StoredAs::SentWithoutEntry)
             .await;
     }
 
     assert_eq!(sender.next_indices().await, vec![12, 12, 12]);
+}
+
+/// The host has the records but neither a payment entry nor a transaction list leads to them, as
+/// on Android after a restart.
+#[tokio::test]
+async fn should_stay_inside_the_contacts_window_when_records_cannot_be_found() {
+    let sender = FundedSender::new(0xD9).await;
+    sender.take_addresses(12, false).await;
+    for index in 0..12 {
+        sender
+            .store_payment(index, 100 + index, StoredAs::SentWithoutEntry)
+            .await;
+    }
+
+    assert_eq!(sender.next_indices().await, vec![0, 0, 0]);
+}
+
+#[tokio::test]
+async fn should_wait_for_a_lock_or_a_block_before_paying_past_the_first_ten_addresses() {
+    let sender = FundedSender::new(0xDA).await;
+    let iw = sender.wallet.identity();
+    sender.take_addresses(10, false).await;
+    for index in 0..10 {
+        let address = sender.contact_address(index).await;
+        plant_resident_contact_payment(
+            iw,
+            sender.wallet_id,
+            sender.owner_id,
+            sender.contact_id,
+            &address,
+        )
+        .await;
+    }
+    let accepting = core_with(sender.wallet.core(), AcceptingBroadcaster);
+
+    let error = sender.prepare(&accepting, 50_000).await.err().unwrap();
+    assert_matches!(error, PlatformWalletError::TransactionBuild(_));
+
+    sender
+        .edit_contact_account(|account| {
+            for record in account.transactions_mut().values_mut() {
+                record.context = TransactionContext::InstantSend(InstantLock::default());
+            }
+        })
+        .await;
+    assert_eq!(sender.next_indices().await, vec![10, 10, 10]);
 }
 
 #[tokio::test]

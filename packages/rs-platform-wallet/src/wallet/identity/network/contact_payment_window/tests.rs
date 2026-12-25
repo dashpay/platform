@@ -40,8 +40,14 @@ fn should_not_count_a_missed_payment_once_the_window_grows_over_it() {
 }
 
 #[test]
-fn should_take_payments_outside_blocks_last() {
-    assert_eq!(watched_through(&[(None, 12), (Some(5), 3)]), 22);
+fn should_take_locked_payments_outside_blocks_last() {
+    assert_eq!(watched_through(&[(Some(u32::MAX), 12), (Some(5), 3)]), 22);
+}
+
+#[test]
+fn should_not_widen_the_window_for_a_payment_that_can_still_drop_out() {
+    assert_eq!(watched_through(&[(None, 9)]), 9);
+    assert_eq!(watched_through(&[(None, 9), (Some(5), 3)]), 13);
 }
 
 #[test]
