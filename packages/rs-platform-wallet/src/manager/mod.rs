@@ -732,13 +732,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     cancel.clone(),
                 );
                 let sdk = Arc::clone(&self.sdk);
-                // One task, so that shutdown's join of the emitter also ends the version read,
-                // which may call a host's context provider.
+                // A task of its own, so that a panic in it (it may call a host's context
+                // provider) does not stop the balance updates. The emitter's waits for it, so
+                // shutdown's join of the emitter also ends the version read.
+                let version_read = tokio::spawn(async move {
+                    cancel
+                        .run_until_cancelled(learn_network_version(&sdk))
+                        .await;
+                });
                 *join = Some(tokio::spawn(async move {
-                    tokio::join!(
-                        emitter,
-                        cancel.run_until_cancelled(learn_network_version(&sdk))
-                    );
+                    let _ = tokio::join!(emitter, version_read);
                 }));
             }
         }

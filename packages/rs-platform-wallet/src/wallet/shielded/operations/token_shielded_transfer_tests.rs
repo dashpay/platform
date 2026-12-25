@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    broadcast_outcome::test_sdks::cold_sdk_without_answers,
     test_support::prelude::*,
     wallet::shielded::{
         file_store::FileBackedShieldedStore,
@@ -846,4 +847,19 @@ async fn should_quote_a_token_spend_at_the_network_s_version_before_any_other_pr
         .build()
         .unwrap();
     assert_eq!(quote(offline).await, quoted_token_fee(kind, 5, v14));
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_stop_waiting_for_a_node_that_never_answers() {
+    let (sdk, _node) = cold_sdk_without_answers();
+    let version = sdk.protocol_version_number();
+    let started = tokio::time::Instant::now();
+
+    learn_network_version(&sdk).await;
+
+    let waited = started.elapsed();
+    assert!(waited >= NETWORK_VERSION_WAIT, "{waited:?}");
+    assert!(waited < NETWORK_VERSION_WAIT * 2, "{waited:?}");
+    assert_eq!(sdk.protocol_version_number(), version);
+    assert_eq!(sdk.protocol_version_info().verified_version, None);
 }

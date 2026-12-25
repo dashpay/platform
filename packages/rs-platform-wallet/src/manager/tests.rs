@@ -11,6 +11,7 @@ use dash_async::WorkerStatus;
 
 #[cfg(feature = "shielded")]
 use crate::{
+    broadcast_outcome::test_sdks::cold_sdk_without_answers,
     changeset::ShieldedSubwalletStartState,
     wallet::shielded::{store::ShieldedStore, SubwalletId},
 };
@@ -873,4 +874,28 @@ async fn should_learn_the_network_s_version_once_shielded_is_configured() {
     .await
     .unwrap();
     assert!(manager.shutdown().await.all_clean());
+}
+
+#[cfg(feature = "shielded")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_end_a_version_read_no_node_answers_at_shutdown() {
+    let (sdk, _node) = cold_sdk_without_answers();
+    let manager = PlatformWalletManager::new(
+        Arc::new(sdk),
+        Arc::new(NoopTestPersister),
+        Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    manager
+        .configure_shielded(dir.path().join("tree.sqlite"))
+        .await
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    assert!(manager.shutdown().await.all_clean());
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
 }

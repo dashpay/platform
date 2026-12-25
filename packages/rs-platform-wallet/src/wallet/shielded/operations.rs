@@ -3558,12 +3558,15 @@ const NETWORK_VERSION_WAIT: Duration = Duration::from_secs(5);
 /// One proved read ([`dash_sdk::Sdk::refresh_protocol_version`]), given up after
 /// [`NETWORK_VERSION_WAIT`]. A failure is logged and leaves the SDK's version, so a preview still
 /// answers while no node can be reached; nothing can be sent then either, and a spend checks the
-/// version again itself.
+/// version again itself. The next preview asks again, so the right fee shows as soon as a node
+/// answers.
+///
+/// A pinned SDK builds and prices at its pin whatever the network runs, so it asks nothing.
 pub(crate) async fn learn_network_version(sdk: &dash_sdk::Sdk) {
     if sdk.protocol_version_info().verified_version.is_some() {
         return;
     }
-    // Boxed: the read runs once per session, and inlined it would grow every preview's future.
+    // Boxed: the read is rare, and inlined it would grow every preview's future.
     let learned = Box::pin(sdk.refresh_protocol_version());
     if tokio::time::timeout(NETWORK_VERSION_WAIT, learned)
         .await

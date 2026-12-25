@@ -233,11 +233,13 @@ fn shielded_fee_formula(
 /// fields need fewer bytes, the actual fee can be lower.
 ///
 /// No network round-trip and no wallet resolution — just the handle →
-/// version lookup and a pure computation. The version is the network's once
-/// a proved answer has shown it, which `platform_wallet_manager_configure_shielded`
-/// asks for in the background; before that, or while no node can be reached,
-/// it is the version the SDK starts from, whose fee can be lower. A host that
-/// must tell the two apart reads the SDK's verified protocol version. Writes the fee to `out_fee` and
+/// version lookup and a pure computation. The version is the one the SDK
+/// builds at, its effective version: the network's once a proved answer has
+/// shown it, which `platform_wallet_manager_configure_shielded` asks for in
+/// the background. Before that, or while no node can be reached, it is the
+/// version the SDK starts from, whose fee can be lower; a pinned SDK keeps its
+/// pin. The fee is the network's when the SDK's verified protocol version is
+/// known and equals its effective one. Writes the fee to `out_fee` and
 /// returns `ok()`. An unknown `kind` returns `ErrorInvalidParameter` (and
 /// is checked before the handle, so it fails the same way regardless of
 /// handle validity); an unknown `handle` returns `ErrorInvalidHandle`; a
@@ -1784,8 +1786,9 @@ fn map_identity_create_result(
 /// omitted, and the lexicographically earliest usable set is truncated to the
 /// versioned maximum address-input count. The reserve is retained only on input
 /// 0. Capacity is therefore executable under the wallet's deterministic policy,
-/// not globally optimized over later balances. No DAPI request, signing, proof
-/// construction, or broadcast is performed.
+/// not globally optimized over later balances. No balance request, signing, proof
+/// construction, or broadcast is performed; one proved read learns the network's
+/// protocol version first when no answer has shown it yet.
 ///
 /// That is the plan while no archive fee is charged. From protocol version 16
 /// the transition's bytes are paid for, so the plan is the one
@@ -1837,7 +1840,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_shield_preflight(
 /// of the whole transition, budgeted with the largest post-quantum witness
 /// (about 8 kB) for every P2PQKH input.
 /// No seed is read, nothing is signed and no DAPI request for balances is
-/// made; whether the network has the address type may be asked once.
+/// made; the network's protocol version, and whether it has the address type,
+/// may be asked once.
 ///
 /// The outcomes, and what is written to `out`, are as on
 /// [`platform_wallet_manager_shielded_shield_preflight`].
@@ -3034,8 +3038,7 @@ fn token_pool_spend_kind(kind: u8) -> Option<TokenPoolSpendKind> {
 /// the credit pool, to `out_fee`, and the token and credit pool note counts
 /// to `out_token_notes` / `out_fee_notes`. Local notes, priced at the
 /// network's protocol version, which one proved read learns first when no
-/// answer has shown it yet (at most about five seconds, once per session as a
-/// rule). Nothing reserved, no seed. Refuses as the spend would on these notes (a
+/// answer has shown it yet (at most about five seconds). Nothing reserved, no seed. Refuses as the spend would on these notes (a
 /// zero amount, too few tokens, too few credits for the fee, too many notes)
 /// with `ErrorWalletOperation` and Rust's reason, classed `NotSent`, writing
 /// nothing. An unknown

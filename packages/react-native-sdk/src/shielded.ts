@@ -530,8 +530,9 @@ export function warmUpShieldedProver(): Promise<void> {
  * the protocol version the manager's network runs. No network request:
  * `configureShielded` learns that version in the background, and an
  * estimate read before that, or offline, is priced at the version the SDK
- * starts from and can be lower (`verifiedVersion` of `protocolVersionInfo` is
- * then `null`).
+ * starts from and can be lower. The fee is the network's when
+ * `verifiedVersion` of `protocolVersionInfo` is not `null` and equals
+ * `effectiveVersion`.
  * iOS: `estimateShieldedFee(kind:numActions:)`.
  * Android: `estimateShieldedFee(kind, numActions)`.
  */

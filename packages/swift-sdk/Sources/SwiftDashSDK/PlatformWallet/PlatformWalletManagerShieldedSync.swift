@@ -1371,7 +1371,9 @@ extension PlatformWalletManager {
     }
 
     /// Return the cached amount a Platform Payment account can currently
-    /// shield without signing, proving, broadcasting, or querying DAPI.
+    /// shield without signing, proving, broadcasting, or asking for balances.
+    /// One proved read learns the network's protocol version first when it is
+    /// not known yet.
     ///
     /// Rust sorts funded addresses lexicographically, excludes the leading
     /// prefix before the first address that can retain the fee reserve, omits
