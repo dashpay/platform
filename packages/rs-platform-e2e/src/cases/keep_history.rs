@@ -25,6 +25,7 @@ use dpp::{
     document::{
         document_methods::DocumentMethodsV0, Document, DocumentV0Getters, DocumentV0Setters,
     },
+    identifier::Identifier,
     identity::accessors::IdentityGettersV0,
     platform_value::Value,
     prelude::DataContract,
@@ -33,7 +34,11 @@ use std::{collections::BTreeMap, sync::Arc};
 
 const MESSAGES: &[&str] = &["first", "second", "third"];
 
-fn check_revisions(entries: &[DocumentHistoryEntry], messages: &[&str]) -> Result<()> {
+fn check_revisions(
+    entries: &[DocumentHistoryEntry],
+    document_id: Identifier,
+    messages: &[&str],
+) -> Result<()> {
     ensure!(
         entries.len() == messages.len(),
         "Expected {} note revisions, got {}",
@@ -43,6 +48,11 @@ fn check_revisions(entries: &[DocumentHistoryEntry], messages: &[&str]) -> Resul
     for (index, (entry, message)) in entries.iter().zip(messages).enumerate() {
         let revision = index as u64 + 1;
         let actual = entry.document.get("message").and_then(Value::as_str);
+        ensure!(
+            entry.document.id() == document_id,
+            "History revision {revision} belongs to document {}, not {document_id}",
+            entry.document.id()
+        );
         ensure!(
             entry.revision == revision && actual == Some(*message),
             "Expected note revision {revision} with {message:?}, got {} with {actual:?}",
@@ -104,7 +114,7 @@ async fn check_history(
             Ok(Some((lifecycle, history.entries)))
         })
         .await?;
-    check_revisions(&entries, messages)?;
+    check_revisions(&entries, query.document_id, messages)?;
     let times = lifecycle.times;
     if expected == DocumentHistoryState::Active {
         ensure!(
@@ -239,6 +249,7 @@ mod tests {
 
     #[test]
     fn should_verify_each_retained_revision_and_an_empty_erased_page() {
+        let id = Identifier::from([3; 32]);
         let mut entries: Vec<_> = MESSAGES
             .iter()
             .enumerate()
@@ -246,19 +257,24 @@ mod tests {
                 time_ms: 1,
                 revision: i as u64 + 1,
                 document: Document::V0(DocumentV0 {
+                    id,
                     properties: BTreeMap::from([("message".into(), Value::from(*message))]),
                     ..Default::default()
                 }),
             })
             .collect();
-        check_revisions(&entries, MESSAGES).unwrap();
-        check_revisions(&[], &[]).unwrap();
-        assert!(check_revisions(&entries, &[]).is_err());
-        assert!(check_revisions(&entries[..2], MESSAGES).is_err());
+        check_revisions(&entries, id, MESSAGES).unwrap();
+        check_revisions(&[], id, &[]).unwrap();
+        assert!(check_revisions(&entries, id, &[]).is_err());
+        assert!(check_revisions(&entries[..2], id, MESSAGES).is_err());
         entries[0].revision = 2;
-        assert!(check_revisions(&entries, MESSAGES).is_err());
+        assert!(check_revisions(&entries, id, MESSAGES).is_err());
         entries[0].revision = 1;
         entries[0].document.set("message", Value::from("third"));
-        assert!(check_revisions(&entries, MESSAGES).is_err());
+        assert!(check_revisions(&entries, id, MESSAGES).is_err());
+        entries[0].document.set("message", Value::from("first"));
+        check_revisions(&entries, id, MESSAGES).unwrap();
+        // The same revisions of another note prove nothing about this one.
+        assert!(check_revisions(&entries, Identifier::from([4; 32]), MESSAGES).is_err());
     }
 }
