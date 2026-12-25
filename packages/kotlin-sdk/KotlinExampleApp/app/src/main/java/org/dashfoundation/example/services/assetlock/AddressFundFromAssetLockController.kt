@@ -37,7 +37,7 @@ class AddressFundFromAssetLockController(
     val walletId: ByteArray,
     val platformAccountIndex: Int?,
     val recipientHash: ByteArray?,
-    /** 0 = P2PKH, 1 = P2SH. Carried for the FFI recipient-entry encoding. */
+    /** The storage type byte of the address: 0 = P2PKH, 2 = P2PQKH. */
     val recipientType: Int?,
     private val scope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,
