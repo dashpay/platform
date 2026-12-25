@@ -34,9 +34,11 @@ Process variables override the file. See [.env.example](.env.example). All runs 
 | `--require-all` | Count missing capabilities as failures |
 | `--strict` | Require all cases and count expected failures as failures |
 | `--env-file PATH` | Load an explicit file instead of the optional package `.env` |
-| `--junit PATH` | Write XML with one test case per selected case |
+| `--junit PATH` | Write XML with one test case per selected case and a separate error if setup fails |
 
 Exit codes are 0 for success, 1 for a failed case, 2 for setup or reporting errors, 3 for an empty selection and 4 for cancellation or deadline expiry. In-flight cases become `TIMEOUT` on cancellation. Queued cases become `NOT RUN`. The runner never retries a failed case.
+
+JUnit treats skips and expected failures according to the same `--require-all` and `--strict` settings as the exit code. Failure logs keep the last 200 events per case, up to 2 KiB each. The runner captures trace logs from its own code, debug logs from the SDK and DAPI client, and warnings and errors from other dependencies.
 
 ## Funding
 

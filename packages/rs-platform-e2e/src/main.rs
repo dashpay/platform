@@ -120,7 +120,7 @@ fn execute(args: Args) -> i32 {
     println!("{}", report.summary());
     let mut code = exit_code(&report, &opts);
     if let Some(path) = args.junit {
-        if let Err(err) = report.write_junit(&path) {
+        if let Err(err) = report.write_junit(&path, &opts) {
             eprintln!("Could not write JUnit report: {err:#}");
             if code != 4 {
                 code = 2

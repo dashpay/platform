@@ -259,7 +259,7 @@ fn should_report_before_blocking_io_finishes() {
             };
             let start = Instant::now();
             let r = run(vec![Run(case)], offline(16), &opts).await;
-            r.write_junit(path.as_ref()).unwrap();
+            r.write_junit(path.as_ref(), &opts).unwrap();
             assert!(start.elapsed() < SECOND * 30);
             exit_code(&r, &opts)
         });
@@ -410,7 +410,7 @@ async fn should_only_xfail_a_matching_assertion_and_report_other_outcomes() {
     assert!(r.summary().contains("13/14") && r.summary().contains("weak refusals=0"));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("report.xml");
-    r.write_junit(&path).unwrap();
+    r.write_junit(&path, &opts).unwrap();
     let xml = fs::read_to_string(path).unwrap();
     assert_eq!(xml.matches("<testcase ").count(), 9);
     for text in [
@@ -528,6 +528,56 @@ async fn should_limit_weak_success_to_seven_older_writes() {
 }
 
 #[test]
+fn should_report_junit_setup_errors_and_policy_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report.xml");
+    let setup = Report {
+        setup_error: Some("missing <setting>".into()),
+        results: vec![CaseResult::idle(pass(), NotRun)],
+        ..Default::default()
+    };
+    setup.write_junit(&path, &serial()).unwrap();
+    let xml = fs::read_to_string(&path).unwrap();
+    assert!(
+        xml.contains("errors=\"1\"")
+            && xml.contains("<error")
+            && xml.contains("missing &lt;setting&gt;")
+    );
+    let report = Report {
+        results: vec![
+            CaseResult::idle(pass(), Skip("no key".into())),
+            CaseResult::idle(pass(), Xfail("issue")),
+        ],
+        ..Default::default()
+    };
+    for (strict, require_all, failures) in [(false, false, 0), (false, true, 1), (true, false, 2)] {
+        let opts = RunOptions {
+            strict,
+            require_all,
+            ..serial()
+        };
+        report.write_junit(&path, &opts).unwrap();
+        let xml = fs::read_to_string(&path).unwrap();
+        assert!(xml.contains(&format!("failures=\"{failures}\"")));
+        assert_eq!(xml.matches("<failure ").count(), failures);
+        assert_eq!(xml.matches("<skipped ").count(), 2 - failures);
+        assert!(xml.contains("name=\"XFAIL\""));
+    }
+}
+
+#[test]
+fn should_omit_step_for_a_case_without_declared_steps() {
+    let report = Report {
+        results: vec![CaseResult::idle(pass(), Fail("assertion".into()))],
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report.xml");
+    report.write_junit(&path, &serial()).unwrap();
+    assert!(!fs::read_to_string(path).unwrap().contains("Step (setup)"));
+}
+
+#[test]
 fn should_price_shared_fixtures_once_and_charge_no_fee_for_readers() {
     assert_eq!(declared_cost(&[pass()]), (0, 0));
     let case = Case {
@@ -569,6 +619,11 @@ async fn should_bound_and_isolate_logs_by_case_span() {
                 for i in 0..201 {
                     tracing::info!("line-{i:03}");
                 }
+                tracing::trace!(target: "h2", "frame dump");
+                tracing::trace!(target: "rs_dapi_client", "response dump");
+                tracing::debug!(target: "dash_sdk", "sdk diagnostic");
+                tracing::warn!(target: "h2", "connection error");
+                tracing::trace!("long line {}", "界".repeat(4096));
                 bail!("fail")
             })
         },
@@ -578,5 +633,9 @@ async fn should_bound_and_isolate_logs_by_case_span() {
     let logs = &r.results[0].logs;
     assert_eq!(logs.lines().count(), 200);
     assert!(!logs.contains("line-000") && logs.contains("line-200"));
+    assert!(!logs.contains("dump"));
+    assert!(logs.contains("sdk diagnostic") && logs.contains("connection error"));
+    assert!(logs.contains("long line"));
+    assert!(logs.lines().all(|line| line.len() <= 2048));
     assert!(r.results[1].logs.is_empty());
 }

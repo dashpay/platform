@@ -53,6 +53,13 @@ pub struct CaseResult {
 }
 
 impl CaseResult {
+    fn step_label(&self) -> String {
+        if self.case.steps.is_empty() {
+            return String::new();
+        }
+        format!("Step {}\n", self.reached.last().unwrap_or(&"(setup)"))
+    }
+
     pub fn idle(case: Case, outcome: Outcome) -> Self {
         Self {
             case,
@@ -103,11 +110,7 @@ impl Report {
             r.outcome.detail()
         );
         if matches!(r.outcome, Outcome::Fail(_) | Outcome::Timeout) {
-            eprintln!(
-                "Step {}\n{}",
-                r.reached.last().unwrap_or(&"(setup)"),
-                r.logs
-            );
+            eprintln!("{}{}", r.step_label(), r.logs);
         }
         self.results.push(r);
     }
@@ -133,13 +136,26 @@ impl Report {
         )
     }
 
-    pub fn write_junit(&self, path: &Path) -> anyhow::Result<()> {
+    pub fn write_junit(&self, path: &Path, opts: &RunOptions) -> anyhow::Result<()> {
+        let setup = self.setup_error.as_deref().filter(|_| !self.cancelled);
+        let errors = usize::from(setup.is_some());
+        let failures = self
+            .results
+            .iter()
+            .filter(|r| r.outcome.failed(opts))
+            .count();
+        let skipped = self.results.len() - failures - self.count("PASS");
         let mut xml = format!(
-            r#"<testsuite name="platform-e2e" tests="{}" failures="{}" skipped="{}">"#,
-            self.results.len(),
-            self.count("FAIL") + self.count("TIMEOUT"),
-            self.count("SKIP") + self.count("NOT RUN") + self.count("XFAIL")
+            r#"<testsuite name="platform-e2e" tests="{}" errors="{errors}" failures="{failures}" skipped="{skipped}">"#,
+            self.results.len() + errors
         );
+        if let Some(error) = setup {
+            let message = escape(error);
+            writeln!(
+                xml,
+                r#"<testcase name="setup"><error message="{message}">{message}</error></testcase>"#
+            )?;
+        }
         for r in &self.results {
             let label = r.outcome.label();
             let detail = escape(r.outcome.detail());
@@ -149,23 +165,21 @@ impl Report {
                 escape(r.case.name),
                 r.elapsed.as_secs_f64()
             )?;
-            match &r.outcome {
-                Outcome::Pass => {}
-                Outcome::Fail(_) | Outcome::Timeout => writeln!(
+            if matches!(r.outcome, Outcome::Xfail(_)) {
+                writeln!(
                     xml,
-                    r#"<failure message="{label} {detail}">Step {}&#10;{detail}&#10;{}</failure>"#,
-                    escape(r.reached.last().unwrap_or(&"(setup)")),
+                    r#"<properties><property name="XFAIL" value="{detail}"/></properties>"#
+                )?;
+            }
+            if r.outcome.failed(opts) {
+                writeln!(
+                    xml,
+                    r#"<failure message="{label} {detail}">{}{detail}&#10;{}</failure>"#,
+                    escape(&r.step_label()),
                     escape(&r.logs)
-                )?,
-                Outcome::Xfail(_) | Outcome::Skip(_) | Outcome::NotRun => {
-                    if matches!(r.outcome, Outcome::Xfail(_)) {
-                        writeln!(
-                            xml,
-                            r#"<properties><property name="XFAIL" value="{detail}"/></properties>"#
-                        )?;
-                    }
-                    writeln!(xml, r#"<skipped message="{label} {detail}"/>"#)?;
-                }
+                )?;
+            } else if !matches!(r.outcome, Outcome::Pass) {
+                writeln!(xml, r#"<skipped message="{label} {detail}"/>"#)?;
             }
             writeln!(
                 xml,
