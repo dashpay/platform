@@ -69,7 +69,7 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    changes anything else, a protocol change included, as the block that asked would have
 ///    (`block_start.draw_pending_random_requests` 0, selected by the version of the last block).
 ///    A block carrying a seed nothing waits for, or lacking the one the requests wait for, is
-///    refused. A block may ask for `max_random_draw_work_per_block` units of draw work (256,
+///    refused. A block may ask for `max_random_draw_work_per_block` units of draw work (128,
 ///    `SYSTEM_LIMITS_V7`, `None` before), counted before a transition is executed: a proposer
 ///    keeps a create that does not fit for a later block, and a validator refuses a block holding
 ///    one. It may ask for none when the next block could not carry its seed: under a Tenderdash
