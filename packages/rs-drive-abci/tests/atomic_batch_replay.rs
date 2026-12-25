@@ -26,7 +26,8 @@ use dpp::platform_value::string_encoding::{decode, Encoding};
 use dpp::platform_value::{Bytes32, Value};
 use dpp::prelude::{DataContract, Identifier, IdentityNonce};
 use dpp::state_transition::batch_transition::{
-    accessors::DocumentsBatchTransitionAccessorsV0, methods::v0::DocumentsBatchTransitionMethodsV0,
+    accessors::DocumentsBatchTransitionAccessorsV0, batched_transition::BatchedTransition,
+    methods::v0::DocumentsBatchTransitionMethodsV0, methods::v1::DocumentsBatchTransitionMethodsV1,
     BatchTransition, BatchTransitionV1,
 };
 use dpp::state_transition::proof_result::{
@@ -34,6 +35,8 @@ use dpp::state_transition::proof_result::{
 };
 use dpp::state_transition::split_form::{slot_message, split_signed_part, RawStateTransition};
 use dpp::state_transition::StateTransition;
+use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use dpp::tokens::calculate_token_id;
 use dpp::version::PlatformVersion;
 use drive::drive::credit_pools::epochs::operations_factory::EpochOperations;
 use drive::drive::credit_pools::operations::update_unpaid_epoch_index_operation;
@@ -77,13 +80,14 @@ fn setup(
     contract: &DataContract,
     platform_version: &PlatformVersion,
 ) -> Platform {
-    setup_with(default_config(), owner, contract, platform_version)
+    setup_with(default_config(), owner, contract, &|_| {}, platform_version)
 }
 
 fn setup_with(
     config: PlatformConfig,
     owner: &Identity,
     contract: &DataContract,
+    change: &dyn Fn(&Platform),
     platform_version: &PlatformVersion,
 ) -> Platform {
     let mut platform = TestPlatformBuilder::new()
@@ -150,6 +154,8 @@ fn setup_with(
         .drive
         .grove_apply_batch(ops, false, None, &platform_version.drive)
         .unwrap();
+
+    change(&platform);
 
     // Anchor the committed Drive state before running the first proposal.
     state.set_last_committed_block_info(Some(
@@ -240,6 +246,17 @@ async fn signed_batch(
         );
     }
 
+    sign_items(owner, signer, transitions, platform_version).await
+}
+
+/// One batch of some items, in split form.
+async fn sign_items(
+    owner: &Identity,
+    signer: &SimpleSigner,
+    transitions: Vec<BatchedTransition>,
+    platform_version: &PlatformVersion,
+) -> RawStateTransition {
+    let key = owner.get_public_key_by_id(1).unwrap();
     let mut batch: StateTransition = BatchTransition::V1(BatchTransitionV1 {
         owner_id: owner.id(),
         transitions,
@@ -610,9 +627,9 @@ type Completed = (Vec<u8>, Vec<(i32, u32, i64)>);
 /// A setting, and how to give it another value.
 type Setting<'a> = (&'a str, &'a dyn Fn(&mut PlatformConfig));
 
-/// The settings of a node that still change what it makes of an order: the first one what is left
-/// out, the second one the fees. No environment variable reaches them. `use_document_triggers` and
-/// the checks of sums would too, for transitions with triggers and for a state that is broken.
+/// The settings of a node that still change what it makes of these batches: the first one what is
+/// left out, the second one the fees. No environment variable reaches them. The three that need other
+/// data have a test of their own below.
 const CHANGE_THE_RESULT: [&str; 2] = ["proposer_batch_rewind_limit", "has_raw_enabled"];
 
 #[tokio::test]
@@ -633,7 +650,7 @@ async fn should_complete_an_order_alike_on_nodes_with_other_settings() {
     let complete = |change: &dyn Fn(&mut PlatformConfig)| -> Completed {
         let mut config = default_config();
         change(&mut config);
-        let platform = setup_with(config, &owner, &contract, platform_version);
+        let platform = setup_with(config, &owner, &contract, &|_| {}, platform_version);
         let app = ConsensusAbciApplication::new(&platform.platform);
         let response = app.complete_order(request.clone(), None).unwrap();
         let mut results = response.tx_results.iter();
@@ -693,4 +710,188 @@ async fn should_complete_an_order_alike_on_nodes_with_other_settings() {
         .map(|(name, _)| *name)
         .collect();
     assert_eq!(differ, CHANGE_THE_RESULT);
+}
+
+/// The items of a batch that was made for them alone.
+fn items(batch: StateTransition) -> Vec<BatchedTransition> {
+    let StateTransition::Batch(batch) = batch else {
+        panic!("expected a batch");
+    };
+    let items = batch.transitions_iter();
+    items.map(|item| item.to_owned_transition()).collect()
+}
+
+#[tokio::test]
+async fn should_change_an_order_only_by_triggers_or_a_broken_state_when_the_checks_are_off() {
+    let platform_version = open_cap_version();
+    let (mut owner, signer, _) = witness_blocks::create(14).await;
+    let (mut other, _, _) = witness_blocks::create(15).await;
+    owner.set_balance(START_BALANCE);
+    other.set_balance(START_BALANCE);
+    let mut schema: serde_json::Value = serde_json::from_str(include_str!(
+        "supporting_files/contract/basic-token/basic-token.json"
+    ))
+    .unwrap();
+    schema["ownerId"] = owner.id().to_string(Encoding::Base58).into();
+    let contract = DataContract::from_json(schema, false, platform_version).unwrap();
+    let token = Identifier::from(calculate_token_id(contract.id().as_bytes(), 0));
+    let key = owner.get_public_key_by_id(1).unwrap();
+
+    let mint = BatchTransition::new_token_mint_transition(
+        token,
+        owner.id(),
+        contract.id(),
+        0,
+        50,
+        Some(owner.id()),
+        None,
+        None,
+        key,
+        1,
+        0,
+        &signer,
+        platform_version,
+        None,
+    );
+    let transfer = BatchTransition::new_token_transfer_transition(
+        token,
+        owner.id(),
+        contract.id(),
+        0,
+        30,
+        other.id(),
+        None,
+        None,
+        None,
+        key,
+        2,
+        0,
+        &signer,
+        platform_version,
+        None,
+    );
+    // Nothing but a trigger keeps users from sharing rewards of masternodes.
+    let rewards =
+        load_system_data_contract(SystemDataContract::MasternodeRewards, platform_version).unwrap();
+    let ty = rewards.document_type_for_name("rewardShare").unwrap();
+    let mut rng = StdRng::seed_from_u64(9);
+    let entropy = Bytes32::random_with_rng(&mut rng);
+    let mut share = ty
+        .random_document_with_identifier_and_entropy(
+            &mut rng,
+            owner.id(),
+            entropy,
+            DocumentFieldFillType::DoNotFillIfNotRequired,
+            DocumentFieldFillSize::AnyDocumentFillSize,
+            platform_version,
+        )
+        .unwrap();
+    share.set("payToId", Value::Identifier(other.id().to_buffer()));
+    share.set("percentage", Value::U16(100));
+    share
+        .set_id_for_creation(ty, &entropy.0, 1, platform_version)
+        .unwrap();
+    let share = BatchTransition::new_document_creation_transition_from_document(
+        share,
+        ty,
+        entropy.0,
+        key,
+        1,
+        0,
+        None,
+        &signer,
+        platform_version,
+        None,
+    );
+    let batches = [
+        mint.await.unwrap(),
+        transfer.await.unwrap(),
+        share.await.unwrap(),
+    ];
+    let mut order = Vec::new();
+    for batch in batches {
+        order.push(sign_items(&owner, &signer, items(batch), platform_version).await);
+    }
+    let request = prepare(&witness_blocks::proposal(3, GENESIS_MS + 6000, order));
+
+    let complete = |change: &dyn Fn(&mut PlatformConfig), damage: &dyn Fn(&Platform)| {
+        let mut config = default_config();
+        config.execution.use_document_triggers = true;
+        config.execution.verify_sum_trees = true;
+        config.execution.verify_token_sum_trees = true;
+        change(&mut config);
+        let begin = |platform: &Platform| {
+            let drive = &platform.drive;
+            drive
+                .add_new_identity(
+                    other.clone(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .unwrap();
+            drive
+                .add_to_system_credits(other.balance(), None, platform_version)
+                .unwrap();
+            damage(platform);
+        };
+        let platform = setup_with(config, &owner, &contract, &begin, platform_version);
+        let app = ConsensusAbciApplication::new(&platform.platform);
+        let response = app.complete_order(request.clone(), None);
+        response
+            .map(|response| {
+                let codes = response.tx_results.iter().map(|result| result.code);
+                (response.app_hash.clone(), codes.collect::<Vec<_>>())
+            })
+            .map_err(|exception| exception.error)
+    };
+    let without_triggers = |config: &mut PlatformConfig| {
+        config.execution.use_document_triggers = false;
+    };
+    let without_credits = |config: &mut PlatformConfig| {
+        config.execution.verify_sum_trees = false;
+    };
+    let without_tokens = |config: &mut PlatformConfig| {
+        config.execution.verify_token_sum_trees = false;
+    };
+
+    // The mint and the transfer change balances of tokens, and the fees those of credits.
+    let expected = complete(&|_| {}, &|_| {}).unwrap();
+    // 40500 is the error of a trigger.
+    assert_eq!(expected.1, [0, 0, 40500]);
+    assert_eq!(complete(&without_credits, &|_| {}).unwrap(), expected);
+    assert_eq!(complete(&without_tokens, &|_| {}).unwrap(), expected);
+    let trusting = complete(&without_triggers, &|_| {}).unwrap();
+    assert_eq!(trusting.1, [0, 0, 0]);
+    assert_ne!(trusting.0, expected.0);
+
+    // A node that does not check goes on where the others stop.
+    let more_credits = |platform: &Platform| {
+        let drive = &platform.drive;
+        drive
+            .add_to_system_credits(1, None, platform_version)
+            .unwrap();
+    };
+    let error = complete(&|_| {}, &more_credits).unwrap_err();
+    assert!(error.contains("credits are not balanced"), "{error}");
+    assert!(complete(&without_credits, &more_credits).is_ok());
+    let more_tokens = |platform: &Platform| {
+        let drive = &platform.drive;
+        drive
+            .add_to_identity_token_balance(
+                token.to_buffer(),
+                owner.id().to_buffer(),
+                1,
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .unwrap();
+    };
+    let error = complete(&|_| {}, &more_tokens).unwrap_err();
+    assert!(error.contains("tokens are not balanced"), "{error}");
+    assert!(complete(&without_tokens, &more_tokens).is_ok());
 }
