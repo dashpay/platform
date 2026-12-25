@@ -1603,6 +1603,7 @@ mod tests {
         let unconfirmed = map_tip_send_result(Err(PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: "transfer",
             reason: "result wait timed out".to_string(),
+            refusal: None,
         }));
         assert_eq!(
             unconfirmed.code,

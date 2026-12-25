@@ -529,7 +529,9 @@ impl Sdk {
     ///
     /// Nodes serve the stream from protocol version 16. Before the network is proven to run it,
     /// the call is refused with [`Error::ProtocolVersionNotActive`] and no stream is opened. A
-    /// number of sources outside 1 to [`MAX_SOURCES`] is refused with [`Error::Config`].
+    /// number of sources outside 1 to [`MAX_SOURCES`] is refused with [`Error::Config`], and
+    /// filters no node takes, whatever their data contracts say, with
+    /// [`Error::InvalidRequest`], both before anything is sent.
     pub async fn subscribe_to_events(
         &self,
         filters: Vec<StateTransitionFilter>,

@@ -164,6 +164,49 @@ impl DocumentActionMatch {
             || !self.owner_ids.is_empty()
             || self.price.is_some()
     }
+
+    /// Checks the rules on one action match that read no data contract, and gives its action.
+    /// `has_document_type` tells whether its filter names a document type.
+    fn check(&self, has_document_type: bool) -> Result<DocumentAction, String> {
+        if !has_document_type && self.has_constraints() {
+            return Err("action clauses need a document type".to_string());
+        }
+        let action = self.action.ok_or_else(missing_action)?;
+        for (clauses, side) in [
+            (&self.new_document_where, "new document"),
+            (&self.original_document_where, "original document"),
+        ] {
+            if clauses.len() > MAX_CLAUSES_PER_ACTION {
+                return Err(format!(
+                    "at most {MAX_CLAUSES_PER_ACTION} {side} clauses are allowed, got {}",
+                    clauses.len()
+                ));
+            }
+        }
+        if self.owner_ids.len() > MAX_OWNER_IDS_PER_ACTION {
+            return Err(format!(
+                "at most {MAX_OWNER_IDS_PER_ACTION} owner ids are allowed, got {}",
+                self.owner_ids.len()
+            ));
+        }
+        if !matches!(action, DocumentAction::Create | DocumentAction::Replace)
+            && !self.new_document_where.is_empty()
+        {
+            return Err("new document clauses apply only to create and replace".to_string());
+        }
+        if action == DocumentAction::Create && !self.original_document_where.is_empty() {
+            return Err("a create has no original document".to_string());
+        }
+        if !matches!(action, DocumentAction::Transfer | DocumentAction::Purchase)
+            && !self.owner_ids.is_empty()
+        {
+            return Err("owner ids apply only to transfer and purchase".to_string());
+        }
+        if action != DocumentAction::UpdatePrice && self.price.is_some() {
+            return Err("a price clause applies only to update price".to_string());
+        }
+        Ok(action)
+    }
 }
 
 /// Document transitions, in batch transitions, on one data contract.
@@ -263,6 +306,24 @@ impl StateTransitionFilter {
             }
         }
     }
+
+    /// Checks every rule on the filter that reads no data contract.
+    fn check(&self) -> Result<(), String> {
+        match self {
+            StateTransitionFilter::Documents(filter) => {
+                check_action_count(filter.actions.len())?;
+                filter.actions.iter().try_for_each(|action| {
+                    action.check(filter.document_type_name.is_some()).map(drop)
+                })
+            }
+            StateTransitionFilter::Addresses { addresses, .. } => {
+                check_address_count(addresses.len())
+            }
+            StateTransitionFilter::Identities { identity_ids, .. } => {
+                check_identity_count(identity_ids.len())
+            }
+        }
+    }
 }
 
 /// Why a subscription's filters cannot be served.
@@ -290,6 +351,45 @@ pub fn check_filter_count(count: usize) -> Result<(), SubscriptionFilterError> {
         return Err(SubscriptionFilterError::InvalidRequest(format!(
             "a subscription takes 1 to {MAX_FILTERS} filters, got {count}"
         )));
+    }
+    Ok(())
+}
+
+/// Checks `filters` by every rule that reads no data contract, so that a client refuses what
+/// no node takes before it sends anything. [`ResolvedFilters::resolve`] checks the same rules
+/// and the ones that read the contract.
+fn check_filters(filters: &[StateTransitionFilter]) -> Result<(), SubscriptionFilterError> {
+    check_filter_count(filters.len())?;
+    filters.iter().enumerate().try_for_each(|(index, filter)| {
+        filter
+            .check()
+            .map_err(|message| SubscriptionFilterError::filter(index, message))
+    })
+}
+
+fn check_action_count(count: usize) -> Result<(), String> {
+    if count > MAX_ACTIONS_PER_DOCUMENT_FILTER {
+        return Err(format!(
+            "at most {MAX_ACTIONS_PER_DOCUMENT_FILTER} actions are allowed, got {count}"
+        ));
+    }
+    Ok(())
+}
+
+fn check_address_count(count: usize) -> Result<(), String> {
+    if count == 0 || count > MAX_ADDRESSES_PER_FILTER {
+        return Err(format!(
+            "an address filter takes 1 to {MAX_ADDRESSES_PER_FILTER} addresses, got {count}"
+        ));
+    }
+    Ok(())
+}
+
+fn check_identity_count(count: usize) -> Result<(), String> {
+    if count == 0 || count > MAX_IDENTITIES_PER_FILTER {
+        return Err(format!(
+            "an identity filter takes 1 to {MAX_IDENTITIES_PER_FILTER} identities, got {count}"
+        ));
     }
     Ok(())
 }
