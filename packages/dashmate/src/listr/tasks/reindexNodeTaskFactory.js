@@ -86,7 +86,7 @@ export default function reindexNodeTaskFactory(
       {
         title: 'Start Core in reindex mode',
         task: async () => {
-          if (config.options?.core?.local?.chain?.imageId) {
+          if (config.options?.core?.local?.chain?.profile) {
             const { pins } = await dockerCompose.prepareImages(config, { serviceNames: ['core'] });
             await dockerCompose.guardLocalCore(config, pins);
           }

@@ -43,3 +43,21 @@ class LocalNetworkScripts(unittest.TestCase):
         self.assertIn('Internal error', result.stdout)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.run_script('configure_test_suite', mint_status=17).returncode, 17)
+
+    def test_should_keep_the_dedicated_seed_when_its_miner_is_disabled(self):
+        node = {'group': 'local', 'core': {'miner': {'enable': False}}}
+        (self.root / '.dashmate/config.json').write_text(
+            json.dumps({'configs': {'local_1': node, 'local_seed': node}}))
+        result = self.run_script('get_local_seed')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'local_seed')
+
+    def test_should_read_the_options_of_a_seed_with_punctuation_in_its_name(self):
+        seed = {'group': 'local', 'core': {
+            'miner': {'enable': True}, 'rpc': {'port': 20302}}}
+        (self.root / '.dashmate/config.json').write_text(
+            json.dumps({'configs': {'dev-seed.a': seed}}))
+        result = self.run_script('configure_dotenv')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('DASH_SDK_CORE_PORT="20302"', (self.root / 'packages/rs-sdk/tests/.env').read_text())
+

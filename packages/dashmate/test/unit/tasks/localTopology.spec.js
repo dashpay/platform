@@ -3,6 +3,7 @@ import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory
 import getLocalConfigFactory from '../../../configs/defaults/getLocalConfigFactory.js';
 import HomeDir from '../../../src/config/HomeDir.js';
 import ConfigFile from '../../../src/config/configFile/ConfigFile.js';
+import getLocalSeedConfig from '../../../src/config/getLocalSeedConfig.js';
 import setupLocalPresetTaskFactory from '../../../src/listr/tasks/setup/setupLocalPresetTaskFactory.js';
 import configureTenderdashTaskFactory from '../../../src/listr/tasks/setup/local/configureTenderdashTaskFactory.js';
 import configureCoreTaskFactory, { collateralFunding } from '../../../src/listr/tasks/setup/local/configureCoreTaskFactory.js';
@@ -44,6 +45,20 @@ describe('local topology', () => {
       home.remove();
     });
   }
+});
+
+describe('local seed', () => {
+  const node = (name, mining) => ({ getName: () => name, get: () => mining });
+
+  it('should stay the dedicated node of a group when its miner is disabled', () => {
+    const group = [node('local_1', false), node('local_seed', false)];
+    expect(getLocalSeedConfig(group)).to.equal(group[1]);
+  });
+
+  it('should be the only node of a one-node group, whether or not it mines', () => {
+    const group = [node('local_1', false)];
+    expect(getLocalSeedConfig(group)).to.equal(group[0]);
+  });
 });
 
 describe('local Core setup', () => {

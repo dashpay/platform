@@ -1,6 +1,5 @@
 import { Listr } from 'listr2';
 import DashCoreLib from '@dashevo/dashcore-lib';
-import getLocalSeedConfig from '../../config/getLocalSeedConfig.js';
 import { NETWORK_LOCAL } from '../../constants.js';
 import selectGroupBuildConfigs from '../../util/selectGroupBuildConfigs.js';
 
@@ -43,7 +42,7 @@ export default function startGroupNodesTaskFactory(
   function startGroupNodesTask(configGroup) {
     let coreRpcClients = [];
 
-    const minerConfig = getLocalSeedConfig(configGroup);
+    const minerConfig = configGroup.find((config) => config.get('core.miner.enable'));
     const isLocalMinerEnabled = () => (
       minerConfig && minerConfig.get('network') === NETWORK_LOCAL
     );

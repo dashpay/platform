@@ -98,7 +98,7 @@ export default class GroupRestartCommand extends GroupBaseCommand {
                   },
                 });
                 for (const config of configGroup) {
-                  if (config.get('core.local.chain.imageId')) {
+                  if (config.get('core.local.chain.profile')) {
                     await dockerCompose.guardLocalCore(config, ctx.imagePins.get(config.getName()));
                   }
                 }

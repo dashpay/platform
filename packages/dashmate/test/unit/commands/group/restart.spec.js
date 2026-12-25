@@ -60,7 +60,9 @@ describe('Group restart command', () => {
 
   it('should refuse an incompatible prepared image before stopping the miner', async function test() {
     configGroup = [configGroup[0]];
-    configGroup[0].get.withArgs('core.local.chain.imageId').returns('previous');
+    // A reset leaves the profile without an image record
+    configGroup[0].get.withArgs('core.local.chain.profile').returns('rotation');
+    configGroup[0].get.withArgs('core.local.chain.imageId').returns(null);
     const pins = { core: { imageId: 'next' } };
     dockerCompose.pullMissingImages.callsFake(async (_, { prepared }) => prepared.set(configGroup[0].getName(), pins));
     dockerCompose.guardLocalCore = this.sinon.stub().rejects(new Error('incompatible'));

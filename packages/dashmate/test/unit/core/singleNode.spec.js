@@ -6,6 +6,7 @@ import detectSingleNodeQuorumSupport from '../../../src/core/quorum/detectSingle
 import DockerCompose from '../../../src/docker/DockerCompose.js';
 import reindexNodeTaskFactory from '../../../src/listr/tasks/reindexNodeTaskFactory.js';
 import startCoreFactory from '../../../src/core/startCoreFactory.js';
+import writeWalletCoreConfig from '../../../src/core/writeWalletCoreConfig.js';
 import renderTemplateFactory from '../../../src/templates/renderTemplateFactory.js';
 import MintCommand from '../../../src/commands/wallet/mint.js';
 import generateToAddressTaskFactory from '../../../src/listr/tasks/wallet/generateToAddressTaskFactory.js';
@@ -64,6 +65,29 @@ describe('single-node Core', () => {
     expect(probe).not.to.have.been.called();
   });
 
+  it('should check profile support after a reset cleared the image record', async () => {
+    config.set('core.local.chain', { profile: 'rotation', coreVersion: null, imageId: null });
+    await expect(compose.up(config, { pins })).to.be.rejectedWith(/rotation is unavailable.*--hard/);
+    probe.resolves({ profile: 'rotation', coreVersion: '24.1.0' });
+    await compose.guardLocalCore(config, pins);
+    expect(config.get('core.local.chain')).to.deep.equal({ profile: 'rotation', imageId: 'new', coreVersion: '24.1.0' });
+  });
+
+  it('should record the image while a reset has not yet saved the cleared record', async function test() {
+    // A group reset clears the record in memory and saves it when it ends
+    const stored = getLocalConfigFactory(getBaseConfigFactory(homeDir))();
+    stored.set('core.local.chain', chain);
+    const resetting = new DockerCompose(null, null, homeDir, null, null, null, {
+      update: (change) => change({ getConfig: () => stored }),
+    });
+    this.sinon.stub(resetting, 'probeLocalCore').resolves({ profile: 'rotation', coreVersion: '24.1.0' });
+    config.set('core.local.chain', { profile: 'rotation', coreVersion: null, imageId: null });
+    await resetting.guardLocalCore(config, pins);
+    const record = { profile: 'rotation', imageId: 'new', coreVersion: '24.1.0' };
+    expect(config.get('core.local.chain')).to.deep.equal(record);
+    expect(stored.get('core.local.chain')).to.deep.equal(record);
+  });
+
   it('should guard direct starts, prepared group restarts and one-off wallets before launch', async () => {
     await expect(compose.up(config)).to.be.rejectedWith(/old.*new.*--hard/);
     await expect(compose.up(config, { pins })).to.be.rejectedWith(/old.*new.*--hard/);
@@ -110,6 +134,35 @@ describe('single-node Core', () => {
     const task = reindexNodeTaskFactory(compose, null, null, null, null, null, renderTemplateFactory(), null, write);
     await expect(task(config).run({ isForce: true })).to.be.rejectedWith(/--hard/);
     expect(write).not.to.have.been.called();
+  });
+
+  [[0o600, 0o022], [0o644, 0o077]].forEach(([mode, umask]) => {
+    it(`should give the wallet config the mode ${mode.toString(8)} of the node config`, () => {
+      const dir = homeDir.joinPath('local', 'core');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(`${dir}/dash.conf`, 'normal');
+      fs.chmodSync(`${dir}/dash.conf`, mode);
+      const previous = process.umask(umask);
+      try {
+        const file = writeWalletCoreConfig(config, homeDir, renderTemplateFactory());
+        // eslint-disable-next-line no-bitwise
+        expect(fs.statSync(file).mode & 0o777).to.equal(mode);
+      } finally {
+        process.umask(previous);
+      }
+    });
+  });
+
+  it('should not leave a partial wallet config behind when writing it fails', function test() {
+    const dir = homeDir.joinPath('local', 'core');
+    fs.mkdirSync(dir, { recursive: true });
+    const write = fs.writeFileSync;
+    this.sinon.stub(fs, 'writeFileSync').callsFake((file, data, options) => {
+      write(file, 'partial', options);
+      throw new Error('disk full');
+    });
+    expect(() => writeWalletCoreConfig(config, homeDir, renderTemplateFactory())).to.throw('disk full');
+    expect(fs.existsSync(`${dir}/dash.wallet.conf`)).to.equal(false);
   });
 
   [null, 'operator'].forEach((key) => {
@@ -168,7 +221,7 @@ describe('single-node Core', () => {
       } else {
         await result;
       }
-      expect(wallet.stop).to.have.been.calledBefore(start.secondCall);
+      expect(wallet.stop.firstCall.calledBefore(start.secondCall)).to.equal(true);
       expect(start.secondCall.args).to.deep.equal([config, { wallet: false }]);
       expect(sync).to.have.been.calledWith('rpc');
       expect(refresh).to.have.been.calledWith(signer, 'rotation', false);

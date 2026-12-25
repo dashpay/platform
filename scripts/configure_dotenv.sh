@@ -23,7 +23,7 @@ WALLET_LIB_PATH="${PACKAGES_PATH}"/wallet-lib
 #   get_config core.rpc.port
 function get_config() {
     # We use `jq` because it's much faster than `yarn dashmate config get`
-    jq ".configs.${CONFIG}.$1" <"${DASHMATE_HOME_DIR:-$HOME/.dashmate}/config.json"
+    jq --arg config "${CONFIG}" ".configs[\$config].$1" <"${DASHMATE_HOME_DIR:-$HOME/.dashmate}/config.json"
 }
 
 touch "${LOGS_PATH}"/mint.log

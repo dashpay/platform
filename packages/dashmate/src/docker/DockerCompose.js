@@ -115,7 +115,7 @@ export default class DockerCompose {
   async guardLocalCore(config, pins, { reset = false } = {}) {
     if (!pins.core) { return; }
     const chain = config.options?.core?.local?.chain;
-    if (!chain?.profile || (!reset && (!chain.imageId || chain.imageId === pins.core.imageId))) { return; }
+    if (!chain?.profile || (!reset && chain.imageId === pins.core.imageId)) { return; }
     const image = { ...await this.probeLocalCore(pins.core), imageId: pins.core.imageId };
     // A soft reset replaces the data but retains the quorum profile. Check
     // support before removing anything, then record the image at setup.
@@ -128,7 +128,9 @@ export default class DockerCompose {
     this.#configFileRepository.update((file) => {
       const node = file.getConfig(config.getName());
       const current = node.get('core.local.chain');
-      if (current.profile !== chain.profile || current.imageId !== chain.imageId) {
+      // A reset clears the record in memory and saves it when it ends, so the
+      // stored copy can still name the previous image here.
+      if (current.profile !== chain.profile || (chain.imageId && current.imageId !== chain.imageId)) {
         throw new Error('Local chain changed while checking the Core image. Retry the command.');
       }
       node.set('core.local.chain', record);
