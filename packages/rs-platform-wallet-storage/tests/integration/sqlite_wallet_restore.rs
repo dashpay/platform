@@ -10,6 +10,7 @@ use key_wallet::account::StandardAccountType;
 use key_wallet::bip32::ChildIndex;
 #[cfg(feature = "shielded")]
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use key_wallet::Seed;
 use key_wallet::{
     account::AccountType,
     managed_account::address_pool::{AddressPool, AddressState, KeySource},
@@ -1870,7 +1871,7 @@ const EXTERNAL_CONTACT: AccountType = AccountType::DashpayExternalAccount {
 };
 
 fn contact_wallet(seed: u8, options: WalletAccountCreationOptions) -> Wallet {
-    let mut wallet = Wallet::from_seed_bytes([seed; 64], Network::Testnet, options).unwrap();
+    let mut wallet = Wallet::from_seed(Seed::new([seed; 64]), Network::Testnet, options).unwrap();
     wallet.add_account(EXTERNAL_CONTACT, None).unwrap();
     wallet
 }

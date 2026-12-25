@@ -1030,6 +1030,7 @@ unsafe fn accept_contact_request_replying_in_kind_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::Seed;
     use std::ffi::CStr;
 
     /// A private reply the FFI itself could not pay for comes back unclassified:
@@ -1476,8 +1477,8 @@ mod tests {
             let seed = *Mnemonic::from_phrase(phrase)
                 .expect("test mnemonic")
                 .to_seed("");
-            let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-                seed,
+            let wallet = key_wallet::wallet::Wallet::from_seed(
+                Seed::new(seed),
                 key_wallet::Network::Testnet,
                 WalletAccountCreationOptions::None,
             )

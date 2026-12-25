@@ -14,6 +14,7 @@ use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, P
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::{AddressInfo, Network, Utxo};
 use platform_wallet::changeset::{
     AccountAddressPoolEntry, CoreChangeSet, PersistenceError, PlatformWalletChangeSet,
@@ -27,8 +28,8 @@ use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig, WalletStor
 /// Real external-pool `AddressInfo`s for a wallet's Standard BIP44 account 0,
 /// sorted by derivation index — genuine scripts that round-trip.
 fn external_infos(seed_byte: u8) -> Vec<AddressInfo> {
-    let wallet = Wallet::from_seed_bytes(
-        [seed_byte; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([seed_byte; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -888,8 +889,8 @@ fn distinct_dashpay_friends_do_not_collide_in_pool() {
 /// Reference: dashpay/platform#4113.
 #[test]
 fn platform_node_key_public_keys_survive_sqlite_store_and_load() {
-    let wallet = Wallet::from_seed_bytes(
-        [0x33u8; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x33u8; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1015,8 +1016,8 @@ fn platform_node_key_public_keys_survive_sqlite_store_and_load() {
 
 #[test]
 fn conflicting_typed_pool_key_is_rejected_and_original_survives_load() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xA1; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xA1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1068,8 +1069,8 @@ fn conflicting_typed_pool_key_is_rejected_and_original_survives_load() {
 
 #[test]
 fn untyped_pool_key_cannot_overwrite_persisted_typed_key() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xA3; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xA3; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1215,8 +1216,8 @@ fn typed_pool_loader_rejects_mismatched_key_nullability() {
 
 #[test]
 fn identical_typed_pool_key_is_idempotent() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xB1; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xB1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1256,8 +1257,8 @@ fn identical_typed_pool_key_is_idempotent() {
 
 #[test]
 fn typed_pool_key_at_fresh_index_succeeds() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xC1; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xC1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
