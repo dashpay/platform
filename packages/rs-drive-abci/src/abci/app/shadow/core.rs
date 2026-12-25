@@ -179,6 +179,17 @@ impl<C: CoreRPCLike> CoreRPCLike for ShadowCore<'_, C> {
         )
     }
 
+    fn get_quorum_info_within_deadline(
+        &self,
+        quorum_type: QuorumType,
+        hash: &QuorumHash,
+    ) -> Result<QuorumInfoResult, Error> {
+        self.noted(
+            "get_quorum_info_within_deadline",
+            self.core.get_quorum_info_within_deadline(quorum_type, hash),
+        )
+    }
+
     fn get_protx_diff_with_masternodes(
         &self,
         base_block: Option<u32>,

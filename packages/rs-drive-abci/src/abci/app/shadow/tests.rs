@@ -419,6 +419,8 @@ fn the_shadow_asks_core_through_the_primarys_client_and_sends_nothing() {
         .returning(|_| Err(refused()));
     core.expect_get_quorum_info()
         .returning(|_, _, _| Err(refused()));
+    core.expect_get_quorum_info_within_deadline()
+        .returning(|_, _| Err(refused()));
     core.expect_get_protx_diff_with_masternodes()
         .returning(|_, _| Err(refused()));
     core.expect_get_masternode_state()
@@ -471,6 +473,15 @@ fn the_shadow_asks_core_through_the_primarys_client_and_sends_nothing() {
     assert!(shadow
         .get_quorum_info(QuorumType::LlmqTest, &QuorumHash::all_zeros(), None)
         .is_err());
+    // The trait answers this one itself for a client that does not implement it, with an
+    // error that names no question: the error here is the primary's client's.
+    assert_eq!(
+        shadow
+            .get_quorum_info_within_deadline(QuorumType::LlmqTest, &QuorumHash::all_zeros())
+            .expect_err("asked")
+            .to_string(),
+        refused().to_string()
+    );
     assert!(shadow.get_protx_diff_with_masternodes(None, 5).is_err());
     assert!(shadow
         .get_masternode_state(&ProTxHash::all_zeros(), 5)
@@ -513,6 +524,7 @@ fn the_shadow_asks_core_through_the_primarys_client_and_sends_nothing() {
             "get_block_json",
             "get_quorum_listextended",
             "get_quorum_info",
+            "get_quorum_info_within_deadline",
             "get_protx_diff_with_masternodes",
             "get_masternode_state",
             "masternode_sync_status",
