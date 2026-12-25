@@ -24,19 +24,20 @@ use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionError;
 use key_wallet::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
 use key_wallet::wallet::managed_wallet_info::transaction_builder::BuilderError;
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 
 use crate::changeset::{
-    AccountAddressPoolEntry, AccountRegistrationEntry, AssetLockChangeSet, PersistenceCapabilities,
-    PersistenceError, PlatformWalletChangeSet,
+    AccountAddressPoolEntry, AccountRegistrationEntry, AssetLockChangeSet, CoreChangeSet,
+    DurableCursor, PersistenceCapabilities, PersistenceError, PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::core::{InBroadcastPin, WalletGeneration, CORE_FEE_RATE_DUFFS_PER_KB};
 use crate::wallet::ledger::Refusal;
 use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs;
-use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::PlatformWallet;
 use crate::ASSET_LOCK_FUNDING_SOURCES;
 
@@ -430,6 +431,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // spend the replacement's funds. Checked before anything is derived,
         // reserved or signed, under the write guard the pin is created under,
         // so the generation cannot change in between.
+        // Its order is before the wallet manager's lock, and only a top-up can add an account.
+        let mut durable_cursors = match funding_type {
+            AssetLockFundingType::IdentityTopUp => Some(self.durable_cursors.lock().await),
+            _ => None,
+        };
         let mut state = self
             .core
             .ledger()
@@ -444,9 +450,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             })?;
         let (wallet, info) = state.wallet_mut_and_info_mut();
 
-        if funding_type == AssetLockFundingType::IdentityTopUp {
-            self.ensure_identity_topup_account(wallet, info, identity_index, signer)
-                .await?;
+        if let Some(mut durable_cursors) = durable_cursors.take() {
+            self.ensure_identity_topup_account(
+                wallet,
+                info,
+                identity_index,
+                signer,
+                &mut durable_cursors,
+            )
+            .await?;
         }
 
         let funding_address = Self::peek_next_funding_address(
@@ -725,6 +737,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         info: &mut PlatformWalletInfo,
         identity_index: ChildIndex,
         signer: &S,
+        durable_cursors: &mut BTreeMap<WalletId, DurableCursor>,
     ) -> WalletResult<()> {
         let account_type = AccountType::IdentityTopUp {
             registration_index: identity_index,
@@ -742,7 +755,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         } else {
             None
         };
-        self.register_identity_topup_account(wallet, info, identity_index, account_xpub)
+        self.register_identity_topup_account(
+            wallet,
+            info,
+            identity_index,
+            account_xpub,
+            durable_cursors,
+        )
     }
 
     /// Registers and stores the top-up account of the identity at `identity_index`. A no-op when
@@ -750,12 +769,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// key.
     ///
     /// Adding the account rewinds the Core scan, which then finds the identity's earlier top-ups.
+    /// The rewound position is stored with the account: a wallet that holds the account is not
+    /// rewound again, so a restart that kept only the account would never run that scan.
+    /// `durable_cursors` is the locked [`Self::durable_cursors`], taken before the wallet manager's
+    /// lock.
     pub(crate) fn register_identity_topup_account(
         &self,
         wallet: &mut Wallet,
         info: &mut PlatformWalletInfo,
         identity_index: ChildIndex,
         account_xpub: Option<ExtendedPubKey>,
+        durable_cursors: &mut BTreeMap<WalletId, DurableCursor>,
     ) -> WalletResult<()> {
         let account_type = AccountType::IdentityTopUp {
             registration_index: identity_index,
@@ -821,6 +845,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 managed.managed_account_type().address_pools(),
             );
         }
+        let wallet_id = self.core.wallet_id;
+        let rewound_to = info.core_wallet.synced_height();
+        let host_is_ahead = durable_cursors
+            .get(&wallet_id)
+            .is_none_or(|durable| rewound_to < durable.height);
+        if host_is_ahead {
+            cs.core = Some(CoreChangeSet {
+                synced_height: Some(rewound_to),
+                synced_height_is_rewind: true,
+                ..CoreChangeSet::default()
+            });
+        }
         if let Err(e) = self.persister.store(cs) {
             if created_xpub_side {
                 wallet.accounts.identity_topup.remove(&identity_index);
@@ -835,6 +871,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 "Failed to persist identity top-up account registration for index {}: {}",
                 identity_index, e
             )));
+        }
+        if host_is_ahead {
+            durable_cursors.insert(wallet_id, DurableCursor::at(rewound_to));
         }
 
         Ok(())

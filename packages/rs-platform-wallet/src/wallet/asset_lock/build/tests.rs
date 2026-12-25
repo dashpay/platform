@@ -68,7 +68,7 @@ use crate::{
 };
 use key_wallet::managed_account::address_pool::AddressState;
 
-use super::{AssetLockBuildAmount, AssetLockOperationContext};
+use super::{AssetLockBuildAmount, AssetLockOperationContext, DurableCursor};
 
 impl<B: TransactionBroadcaster> AssetLockManager<B> {
     async fn build_registration(
@@ -4406,6 +4406,47 @@ async fn should_fund_more_top_ups_of_one_identity_than_its_account_starts_with()
         info.check_core_transaction(&transaction, context, wallet, true, true)
             .await;
     }
+}
+
+/// An identity's first top-up adds its account, which rewinds the scan. The rewound position is
+/// stored with the account, or a restart before the scan is done would never run it.
+#[tokio::test]
+async fn should_store_the_rewound_scan_with_the_account_a_first_top_up_adds() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, persistence) = funded_asset_lock_manager(broadcaster).await;
+    manager
+        .core
+        .wallet_manager
+        .write()
+        .await
+        .info_mut(&manager.core.wallet_id)
+        .core_wallet
+        .metadata
+        .synced_height = 500;
+
+    manager
+        .broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityTopUp,
+            0,
+            &signer,
+        )
+        .await
+        .unwrap();
+
+    let stored: Vec<_> = persistence
+        .stored
+        .lock()
+        .unwrap()
+        .drain(..)
+        .filter(|changeset| !changeset.account_registrations.is_empty())
+        .map(|changeset| changeset.core.expect("the scan position"))
+        .map(|core| (core.synced_height, core.synced_height_is_rewind))
+        .collect();
+    assert_eq!(stored, [(Some(0), true)]);
+    let cursors = manager.durable_cursors.lock().await;
+    assert_eq!(cursors[&manager.core.wallet_id], DurableCursor::at(0));
 }
 
 /// With no address to fund the lock from, nothing is built: the failure says so instead of

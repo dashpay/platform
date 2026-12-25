@@ -242,6 +242,7 @@ impl IdentityWallet {
                     "Invalid identity index for a top-up account",
                 ))?;
             let account_type = AccountType::IdentityTopUp { registration_index };
+            let mut durable_cursors = self.asset_locks.durable_cursors.lock().await;
             let mut state = self.core.ledger().write().await?;
             let (wallet, info) = state.wallet_mut_and_info_mut();
             if info
@@ -268,6 +269,7 @@ impl IdentityWallet {
                 info,
                 registration_index,
                 account_xpub,
+                &mut durable_cursors,
             )
         }
         .await;
