@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     case, cases,
     context::{offline, CaseContext, HarnessError, WriteKind::*},
+    core::{funding::schedule as funding_schedule, lock_stream::LockLimits},
 };
 use anyhow::bail;
 use dash_sdk::platform::transition::broadcast::{StateBeforeBlockVerification, TypedWaitResult};
@@ -590,6 +591,57 @@ fn should_price_shared_fixtures_once_and_charge_no_fee_for_readers() {
         ..pass()
     };
     assert_eq!(declared_cost(&[case, case]), (7, 30_118_000));
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_allow_all_sequential_smoke_lock_waits_before_the_case_timeout() {
+    for seconds in [10, 60, 150] {
+        let mut ctx = offline(15);
+        Arc::get_mut(&mut ctx).unwrap().facts.core_block_seconds = seconds;
+        let mut planned = Vec::new();
+        for mut case in cases::all()
+            .into_iter()
+            .filter(|c| c.tier == Tier::Smoke && c.requires.contains(&Requirement::Faucet))
+        {
+            case.steps = &[];
+            case.run = |ctx| {
+                Box::pin(async move {
+                    // Either document case may be first to fund the shared fixture.
+                    let locks = funding_schedule(&[&ctx.case])
+                        .into_iter()
+                        .filter(|s| matches!(s.kind, Funding::AssetLock(_)))
+                        .count();
+                    let limit = LockLimits::new(ctx.e2e().facts.core_block_seconds).overall;
+                    sleep(limit * locks as u32 + SECOND).await;
+                    Ok(())
+                })
+            };
+            planned.push(Run(case));
+        }
+        assert!(!planned.is_empty());
+        let report = run(planned, ctx, &serial()).await;
+        for result in report.results {
+            assert_eq!(result.outcome, Pass, "{} at {seconds}s", result.case.name);
+        }
+    }
+}
+
+#[test]
+fn should_require_protocol_15_for_smoke_writes_using_new_contract_schemas() {
+    for case in cases::all() {
+        if case.tier == Tier::Smoke
+            && case.requires.contains(&Requirement::Faucet)
+            && ["contracts::", "documents::", "dpns::"]
+                .iter()
+                .any(|prefix| case.name.starts_with(prefix))
+        {
+            assert!(
+                case.requires.contains(&Requirement::MinProtocol(15)),
+                "{}",
+                case.name
+            );
+        }
+    }
 }
 
 #[test]

@@ -37,6 +37,7 @@ pub fn cases() -> Vec<Case> {
         ),
         Case {
             requires: &[Requirement::Faucet],
+            core_blocks: 1,
             funding: &[AssetLock(1_000_000)],
             steps: &["create", "fetch by id", "fetch by public key hash"],
             ..case!(
@@ -48,6 +49,7 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             requires: &[Requirement::Faucet],
+            core_blocks: 2,
             funding: &[AssetLock(1_000_000), AssetLock(1_000_000)],
             ..case!(
                 "identities::should_top_up_an_identity",
@@ -58,6 +60,7 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             requires: &[Requirement::Faucet],
+            core_blocks: 2,
             funding: &[AssetLock(1_000_000), AssetLock(1_000_000)],
             ..case!(
                 "identities::should_transfer_credits_between_identities",
@@ -68,6 +71,7 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             requires: &[Requirement::Faucet],
+            core_blocks: 1,
             funding: &[AssetLock(197_000)],
             ..case!(
                 "identities::should_refuse_an_identity_funded_below_the_minimum",

@@ -26,7 +26,8 @@ use std::{collections::BTreeMap, sync::Arc};
 pub fn cases() -> Vec<Case> {
     vec![
         Case {
-            requires: &[Requirement::Faucet],
+            requires: &[Requirement::Faucet, Requirement::MinProtocol(15)],
+            core_blocks: 2,
             funding: &[Funding::AssetLock(1_000_000)],
             fixtures: &[Fixture::SharedDocumentsContract],
             steps: &["create", "fetch by id"],
@@ -38,7 +39,8 @@ pub fn cases() -> Vec<Case> {
             )
         },
         Case {
-            requires: &[Requirement::Faucet],
+            requires: &[Requirement::Faucet, Requirement::MinProtocol(15)],
+            core_blocks: 2,
             funding: &[Funding::AssetLock(1_000_000)],
             fixtures: &[Fixture::SharedDocumentsContract],
             ..case!(
