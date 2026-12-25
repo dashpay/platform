@@ -154,7 +154,12 @@ fun MissingDashPayKeysCards(
                     },
                     walletId = wallet.walletId,
                     persister = IdentityKeyPersistence.PrivateKeyPersister { hex, privateKey, owner ->
-                        walletStorage.storePrivateKey(hex, privateKey, ownerWalletId = owner)
+                        walletStorage.storePrivateKey(
+                            hex,
+                            privateKey,
+                            ownerWalletId = owner,
+                            forIdentityId = identityId,
+                        )
                     },
                     update = { rows ->
                         manager.identityUpdates.update(

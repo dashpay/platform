@@ -82,12 +82,15 @@ export function Flow({
   title,
   run,
   clearKey,
+  disabled,
   children,
 }: {
   name: string;
   title: string;
   run: () => Promise<unknown>;
   clearKey?: number;
+  /** Turns the button off; a run in flight goes on. */
+  disabled?: boolean;
   children?: ReactNode;
 }) {
   const palette = usePalette();
@@ -127,7 +130,7 @@ export function Flow({
     <View style={styles.flow}>
       {children}
       <View style={styles.flowRow}>
-        <Button testID={`${name}-button`} title={title} onPress={press} />
+        <Button testID={`${name}-button`} title={title} onPress={press} disabled={disabled} />
         <IdText
           testID={`${name}-status`}
           style={[styles.status, { color: palette.muted }]}

@@ -1010,11 +1010,11 @@ impl<'a> WhereClause {
                         "starts with must have at least one character",
                     ))
                 })?;
-                *last_char = last_char.checked_add(1).ok_or(Error::Query(
-                    QuerySyntaxError::InvalidStartsWithClause(
-                        "starts with cannot end with the greatest byte",
-                    ),
-                ))?;
+                *last_char = last_char.checked_add(1).ok_or({
+                    Error::Query(QuerySyntaxError::InvalidStartsWithClause(
+                        "startsWith prefix ends in 0xFF; cannot form half-open upper bound",
+                    ))
+                })?;
                 match starts_at_key_option {
                     None => query.insert_range(left_key..right_key),
                     Some((starts_at_key, included)) => {
@@ -1715,17 +1715,19 @@ fn meta_field_property_type(field: &str) -> Option<DocumentPropertyType> {
 #[cfg(test)]
 #[allow(clippy::approx_constant)]
 mod tests {
+    use crate::config::DriveConfig;
     use crate::error::query::QuerySyntaxError;
+    use crate::error::Error;
     use crate::query::conditions::WhereClause;
     use crate::query::conditions::{
         Between, BetweenExcludeBounds, BetweenExcludeLeft, BetweenExcludeRight, Equal, GreaterThan,
         GreaterThanOrEquals, In, LessThan, LessThanOrEquals, ValueClause,
     };
-    use crate::query::InternalClauses;
+    use crate::query::{DriveDocumentQuery, InternalClauses};
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
     use dpp::document::DocumentV0;
-    use dpp::platform_value::Value;
+    use dpp::platform_value::{platform_value, Value};
     use dpp::prelude::Identifier;
     use dpp::tests::fixtures::get_data_contract_fixture;
     use dpp::version::PlatformVersion;
@@ -1809,6 +1811,57 @@ mod tests {
 
             assert_eq!(actual.items, expected.items);
         }
+    }
+
+    #[test]
+    fn starts_with_ranges_to_the_next_last_byte_and_refuses_the_greatest() {
+        let platform_version = PlatformVersion::latest();
+        let contract = get_data_contract_fixture(None, 0, platform_version.protocol_version)
+            .data_contract_owned();
+        let document_type = contract
+            .document_type_for_name("indexedDocument")
+            .expect("document type exists");
+        let path_query = |last_byte: u8| {
+            let mut owner_id = [7; 32];
+            owner_id[31] = last_byte;
+            DriveDocumentQuery::from_decomposed_values(
+                platform_value!([["$ownerId", "startsWith", Identifier::from(owner_id)]]),
+                Some(platform_value!([["$ownerId", "asc"]])),
+                None,
+                None,
+                true,
+                None,
+                &contract,
+                document_type,
+                &DriveConfig::default(),
+                platform_version,
+            )
+            .expect("the query parses")
+            .construct_path_query(None, platform_version)
+        };
+
+        for last_byte in 0..u8::MAX {
+            let mut left_key = vec![7; 32];
+            left_key[31] = last_byte;
+            let mut right_key = left_key.clone();
+            right_key[31] = last_byte + 1;
+            let mut expected = Query::new_with_direction(true);
+            expected.insert_range(left_key..right_key);
+
+            assert_eq!(
+                path_query(last_byte)
+                    .expect("a last byte that has a next one")
+                    .query
+                    .query
+                    .items,
+                expected.items
+            );
+        }
+
+        assert!(matches!(
+            path_query(u8::MAX),
+            Err(Error::Query(QuerySyntaxError::InvalidStartsWithClause(_)))
+        ));
     }
 
     #[test]

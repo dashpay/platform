@@ -3395,11 +3395,15 @@ class PlatformWalletPersistenceHandlerTest {
     @Test
     fun persistedIdentityRemovalRecordsItsKeysAndDeletesItsWholeFootprint() = runTest {
         val recorded = mutableListOf<PendingIdentityKeyDelete>()
+        var removed: ByteArray? = null
         handler = PlatformWalletPersistenceHandler(
             db,
             Dispatchers.Unconfined,
             storedTransactionInputs = storedInputs,
-            recordRemovedIdentityKeys = { recorded += it },
+            recordRemovedIdentityKeys = { id, keys ->
+                removed = id
+                recorded += keys
+            },
         )
         val identityId = ByteArray(32) { 32 }
         seedIdentity(identityId)
@@ -3422,6 +3426,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(db.tokenDao().getBalancesOrderedByAmount().isEmpty())
         assertEquals(listOf(pubkey.toHex()), recorded.map { it.aliasHex })
         assertEquals(walletId.toHex(), recorded.single().walletId!!.toHex())
+        assertEquals(identityId.toHex(), removed?.toHex())
     }
 
     /**

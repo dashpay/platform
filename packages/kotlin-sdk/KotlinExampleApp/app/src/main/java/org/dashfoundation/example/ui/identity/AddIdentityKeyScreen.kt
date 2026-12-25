@@ -328,6 +328,7 @@ fun AddIdentityKeyScreen(identityIdHex: String, navController: NavHostController
                             identityIndex = ident.identityIndex,
                             walletStorage = container.walletStorage,
                             walletId = w.walletId,
+                            identityId = idBytes,
                             // Real slot derive of the spec's key type via the
                             // manager's resolver-keyed FFI; Rust gives the
                             // key's data as the identity will hold it.

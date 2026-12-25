@@ -128,13 +128,16 @@ describe('identities', () => {
     expect(native.registerIdentityWithFunding.mock.calls[0][2].keys).toBe(set.keys);
   });
 
-  it('should pass the prepared classical DashPay keys to an identity update unchanged', async () => {
+  it.each([
+    ['classical DashPay', 'prepareClassicalDashPayKeys', classicalDashPayRows],
+    ['key exchange', 'prepareKeyExchangeKeys', keyExchangeRows],
+  ] as const)('should pass the prepared %s keys to an identity update unchanged', async (_kind, prepare, rowsOf) => {
     const native = nativeModuleOf('DashSdkIdentities');
-    const rows = classicalDashPayRows();
-    native.prepareClassicalDashPayKeys.mockResolvedValueOnce(rows);
+    const rows = rowsOf();
+    native[prepare].mockResolvedValueOnce(rows);
     native.updateIdentity.mockResolvedValueOnce(undefined);
 
-    const prepared = await api.prepareClassicalDashPayKeys('m', 'aa'.repeat(32), 'bb'.repeat(32));
+    const prepared = await api[prepare]('m', 'aa'.repeat(32), 'bb'.repeat(32));
     await api.updateIdentity('m', 'aa'.repeat(32), 'bb'.repeat(32), {
       addPublicKeys: prepared,
       disablePublicKeyIds: [],
@@ -142,7 +145,7 @@ describe('identities', () => {
 
     const args = native.updateIdentity.mock.calls[0][3];
     expect(args.addPublicKeys).toBe(rows);
-    expect(args.addPublicKeys).toStrictEqual(classicalDashPayRows());
+    expect(args.addPublicKeys).toStrictEqual(rowsOf());
   });
 
   it("should reject a preparation of classical DashPay keys with the wallet's refusal unchanged", async () => {
@@ -342,6 +345,25 @@ function classicalDashPayRows(): IdentityKey[] {
       kind: 'singleContractDocumentType',
       id: 'cc'.repeat(32),
       documentTypeName: 'contactRequest',
+    },
+    totalBudget: null,
+    expiresAt: null,
+  }));
+}
+
+/** The keys for key exchanges, as `prepareKeyExchangeKeys` returns them for an identity with keys 0 to 5. */
+function keyExchangeRows(): IdentityKey[] {
+  return [
+    { keyId: 6, keyType: 13, purpose: 2, publicKey: '04'.repeat(1233) },
+    { keyId: 7, keyType: 10, purpose: 0, publicKey: '03'.repeat(49) },
+  ].map((role) => ({
+    ...role,
+    securityLevel: 3,
+    readOnly: false,
+    contractBounds: {
+      kind: 'singleContractDocumentType',
+      id: 'dd'.repeat(32),
+      documentTypeName: 'keyExchange',
     },
     totalBudget: null,
     expiresAt: null,

@@ -24,8 +24,9 @@ of screens. The screens so far, by tab:
   `parseShieldedTipAmount`, `reviewShieldedTip`, `sendShieldedTip`,
   `shieldedTransfer`, `shieldFromPlatformAddress`, `shieldFromIdentity`.
 - **DashPay > Contacts** (`contacts`): `sendContactRequest`, `sendPrivateContactRequest`,
-  `syncContactRequests`, `syncPrivateContactRequests`, `contactLists`,
-  `acceptContactRequest`, `privateContact`, `reserveContactPaymentAddress`.
+  `syncContactRequests`, `syncPrivateContactRequests`,
+  `syncKeyExchangeContactRequests`, `contactLists`, `acceptContactRequest`,
+  `privateContact`, `reserveContactPaymentAddress`.
 - **Wallets > Platform addresses** (`addresses`): Platform addresses
   (`platformAddresses`, `platformAddressBalances`,
   `platformAddressTotalCredits`, with a detail screen per stored row),
@@ -140,7 +141,7 @@ fill in a handle or a field, which stays editable:
 | `walletIdentityIds`, `discoverIdentities` | `identityId`, with the first id, when the list is not empty |
 | `parseShieldedTipAmount` | `sendShieldedTip`'s `amount`, with the credits returned |
 | `provisionNewIdentity` | the registrations' `identityIndex` and keys on Create identity (not the resume's `keySet.identityIndex`) |
-| `prepareClassicalDashPayKeys` | `updateIdentity`'s `addPublicKeys` on Add or disable keys, unless the screen names another identity, wallet or manager by then |
+| `prepareClassicalDashPayKeys`, `prepareKeyExchangeKeys` | `updateIdentity`'s `addPublicKeys` on Add or disable keys, unless the screen names another identity, wallet or manager by then |
 | `prepareShieldedIdentityKeys` (this app's step: one `provisionNewIdentity` call) | `shieldedIdentityCreateFromPool`'s `identityIndex` and `keys`. Changing `managerId` or `walletId` clears them, and so does a creation that succeeds or that sent nothing (`notSent`) |
 | `reviewShieldedTip` | `sendShieldedTip`'s `expectedRecipient`, with the JSON of the `recipient` returned |
 | `masternodeWithdrawalKeys` | `masternodeWithdraw`'s `signingKey`, with the result's `preferredSigningKey` (the Swift SDK's choice; `omitted` when it names none). Its `destinationAddress` stays empty, so the SDK pays the registered payout address unless one is typed. Changing `managerId`, `walletId`, `proTxHash` or `ownerKeyIndexHint` clears the keys, the key and the destination |
@@ -215,7 +216,9 @@ resolves `nil`, which reaches JavaScript as `undefined`, so `value` is left
 out; the Android module resolves `null`, so the output shows `"value": null`.
 `call` numbers the presses of that button: every press makes a
 call, also while an earlier one is still running, and the output is that of
-the last call to end. A failure shows every field of the `DashSdkError`:
+the last call to end. `updateIdentity` is the exception: while an update of the
+same identity runs, a press makes no call and its output says so, as two
+updates at once would be given the same key ids. A failure shows every field of the `DashSdkError`:
 
 ```json
 {

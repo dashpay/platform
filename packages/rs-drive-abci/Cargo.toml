@@ -57,6 +57,8 @@ tenderdash-abci = { git = "https://github.com/dashpay/rs-tenderdash-abci", tag =
   "grpc",
   "crypto",
 ] }
+# `replay` command: whether two paths name one file
+same-file = { version = "1.0", optional = true }
 time = { version = "0.3", optional = true, features = [
   "macros",
   "formatting",
@@ -162,7 +164,12 @@ testing-config = []
 shielded_test_data = ["drive/shielded_test_data"]
 grovedbg = ["drive/grovedbg"]
 # `abci-server replay` command
-replay = ["dep:time", "tenderdash-abci/serde"]
+replay = [
+  "dep:time",
+  "dep:same-file",
+  "serde_json/raw_value",
+  "tenderdash-abci/serde",
+]
 # Long-running shielded strategy tests (ZK proof generation)
 __shielded_strategy_tests = []
 [[bin]]

@@ -205,6 +205,9 @@ mod tests {
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::serialization::PlatformDeserializableFromVersionedStructureTrusted;
     use std::path::PathBuf;
+    use std::sync::Mutex;
+    use tracing_subscriber::layer::{Context, SubscriberExt};
+    use tracing_subscriber::Layer;
 
     fn platform() -> TempPlatform<MockCoreRPCLike> {
         TestPlatformBuilder::new()
@@ -387,5 +390,45 @@ mod tests {
 
             assert_checkpoint_registered(&platform, &context);
         }
+    }
+
+    /// Reports, at each failure to delete a pruned checkpoint, whether its database is closed.
+    struct DatabaseClosedAtDeletion {
+        database_path: PathBuf,
+        closed: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl<S: tracing::Subscriber> Layer<S> for DatabaseClosedAtDeletion {
+        fn on_event(&self, event: &tracing::Event<'_>, _context: Context<'_, S>) {
+            if *event.metadata().level() == tracing::Level::WARN {
+                // Opened before the lock is taken: a warning from it comes back here
+                let database_is_closed = GroveDb::open(&self.database_path).is_ok();
+                self.closed.lock().unwrap().push(database_is_closed);
+            }
+        }
+    }
+
+    /// RocksDB locks an open database, and a regular file cannot be removed as a directory, so
+    /// the failure logged for it shows whether the database was still open then.
+    #[test]
+    fn a_pruned_checkpoint_should_close_its_database_before_deleting_its_directory() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let database_path = directory.path().join("database");
+        let not_a_directory = directory.path().join("file");
+        std::fs::write(&not_a_directory, b"file").expect("write file");
+        let checkpoint = Checkpoint::new(
+            GroveDb::open(&database_path).expect("open database"),
+            not_a_directory,
+        );
+        checkpoint.mark_for_deletion();
+        let closed = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(DatabaseClosedAtDeletion {
+            database_path,
+            closed: Arc::clone(&closed),
+        });
+
+        tracing::subscriber::with_default(subscriber, || drop(checkpoint));
+
+        assert_eq!(*closed.lock().unwrap(), vec![true]);
     }
 }
