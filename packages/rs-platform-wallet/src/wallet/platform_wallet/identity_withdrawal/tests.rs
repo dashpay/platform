@@ -69,8 +69,11 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::on(fixtures::latest_sdk()).await
+    }
+
+    async fn on(mut sdk: dash_sdk::Sdk) -> Self {
         let identity_id = Identifier::from([5; 32]);
-        let mut sdk = fixtures::latest_sdk();
         // A provider holding no contract: the withdrawals contract is fetched, as on a
         // wallet that has not read it yet.
         sdk.set_context_provider(TestQuorum::new()).unwrap();
@@ -299,6 +302,39 @@ async fn should_leave_no_outbox_record_for_a_refused_withdrawal() {
         "{error:?}"
     );
     assert!(fixture.signer.asked().is_empty());
+    assert!(fixture.wallet.open_operations().is_empty());
+}
+
+/// The nonce read can teach the SDK a newer protocol version than the withdrawal was checked
+/// at. Its rules answer before anything is signed or recorded as signed.
+#[tokio::test]
+async fn should_refuse_a_withdrawal_the_version_learned_with_the_nonce_refuses() {
+    // The bare minimum passes at protocol version 13; from 14 it must also cover the Core fee.
+    let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::get(13).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock()
+        .set_response_protocol_version(PlatformVersion::latest().protocol_version);
+    let fixture = Fixture::on(sdk).await;
+    let minimum = PlatformVersion::latest()
+        .system_limits
+        .min_withdrawal_amount;
+
+    let error = fixture
+        .wallet
+        .withdraw_identity_credits(
+            &fixture.identity_id,
+            minimum,
+            &core_address(),
+            &fixture.signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(fixture.signer.asked().is_empty(), "{error:?}");
     assert!(fixture.wallet.open_operations().is_empty());
 }
 

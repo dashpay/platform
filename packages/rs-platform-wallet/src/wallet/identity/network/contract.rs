@@ -678,11 +678,18 @@ impl IdentityWallet {
         let network_version = PlatformVersion::get_optional(metadata.protocol_version)
             .filter(|_| metadata.height >= seen_height);
         if let Some(version) = network_version {
-            let validation = stored_config
-                .validate_update(format.config(), existing.id(), version)
-                .map_err(|error| PlatformWalletError::Sdk(error.into()))?;
-            if let Some(error) = validation.errors.into_iter().next() {
-                return Err(PlatformWalletError::Sdk(ProtocolError::from(error).into()));
+            let refusal = self.core.sdk.network_refusal(version, |judged| {
+                match stored_config.validate_update(format.config(), existing.id(), judged) {
+                    Ok(validation) => validation
+                        .errors
+                        .into_iter()
+                        .next()
+                        .map(|error| ProtocolError::from(error).into()),
+                    Err(error) => Some(error.into()),
+                }
+            });
+            if let Some(error) = refusal {
+                return Err(PlatformWalletError::Sdk(error));
             }
         }
 
@@ -700,9 +707,9 @@ impl IdentityWallet {
 
         if let Some(version) = network_version {
             if let Ok(proved_at) = block_info_from_metadata(&metadata) {
-                if let Some(error) =
-                    contract_update_refusal(&existing, &updated, &proved_at, version)
-                {
+                if let Some(error) = self.core.sdk.network_refusal(version, |judged| {
+                    contract_update_refusal(&existing, &updated, &proved_at, judged)
+                }) {
                     return Err(PlatformWalletError::Sdk(error));
                 }
             }

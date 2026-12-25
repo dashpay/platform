@@ -23,8 +23,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use dpp::identity::signer::Signer;
 
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
-use futures::TryFutureExt;
 
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
@@ -123,10 +121,11 @@ impl IdentityWallet {
                 &first_master_key.id(),
                 &add_public_keys,
                 &disable_public_keys,
-                PlaceholderSigner(&signer_ref),
+                &signer_ref,
                 settings,
             )
-            .await?;
+            .await
+            .map_err(|error| PlatformWalletError::Sdk(error).before_dispatch())?;
 
         let added_keys_for_local_apply = add_public_keys.clone();
         let disabled_ids_for_local_apply = disable_public_keys.clone();
@@ -342,7 +341,7 @@ impl IdentityWallet {
                 master_key_id,
                 &add_public_keys,
                 &disable_public_keys,
-                PlaceholderSigner(signer),
+                signer,
                 settings,
             )
             .await?;
@@ -375,30 +374,20 @@ impl IdentityWallet {
         master_key_id: &KeyID,
         add_public_keys: &[IdentityPublicKey],
         disable_public_keys: &[KeyID],
-        placeholder: PlaceholderSigner<'_, S>,
+        signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(IdentityNonce, UserFeeIncrease), dash_sdk::Error> {
         let sdk = &self.core.sdk;
         let user_fee_increase = settings
             .and_then(|s| s.user_fee_increase)
             .unwrap_or_default();
-        sdk.ensure_valid_before_signing(
+        sdk.ensure_identity_update_valid_before_signing(
+            identity,
+            master_key_id,
+            add_public_keys,
+            disable_public_keys,
+            signer,
             settings,
-            |version| {
-                IdentityUpdateTransition::try_from_identity_with_signer(
-                    identity,
-                    master_key_id,
-                    add_public_keys.to_vec(),
-                    disable_public_keys.to_vec(),
-                    PLACEHOLDER_NONCE,
-                    user_fee_increase,
-                    &placeholder,
-                    version,
-                    None,
-                )
-                .map_err(dash_sdk::Error::Protocol)
-            },
-            sdk.version(),
         )
         .await?;
         let nonce = sdk

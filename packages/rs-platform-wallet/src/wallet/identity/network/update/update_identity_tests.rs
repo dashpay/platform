@@ -118,6 +118,7 @@ async fn should_refuse_an_empty_identity_update_before_a_nonce() {
                 Some(10526),
                 "{error:?}"
             );
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
             assert_eq!(
                 direct.consensus_error().map(ErrorWithCode::code),
                 Some(10526),

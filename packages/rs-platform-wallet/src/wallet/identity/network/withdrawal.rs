@@ -92,31 +92,37 @@ impl IdentityWallet {
         let user_fee_increase = settings
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or_default();
-        self.core
-            .sdk
-            .ensure_valid_before_signing(
-                settings,
-                |version| {
-                    IdentityCreditWithdrawalTransition::try_from_identity(
-                        identity,
-                        Some(output_script.clone()),
-                        amount,
-                        Pooling::Never,
-                        DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
-                        user_fee_increase,
-                        PlaceholderSigner(signer),
-                        Some(&first_key),
-                        PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
-                        PLACEHOLDER_NONCE,
-                        version,
-                        None,
-                    )
-                    .map_err(dash_sdk::Error::Protocol)
-                },
-                self.core.sdk.version(),
-            )
-            .await
-            .map_err(|error| withdrawal_failure(error).before_dispatch())?;
+        // Run before the record, and again if the nonce read advances the protocol version.
+        let (checked_script, checked_key) = (&output_script, &first_key);
+        let ensure_valid = |checked: &'static PlatformVersion| async move {
+            self.core
+                .sdk
+                .ensure_valid_before_signing(
+                    settings,
+                    |version| {
+                        IdentityCreditWithdrawalTransition::try_from_identity(
+                            identity,
+                            Some(checked_script.clone()),
+                            amount,
+                            Pooling::Never,
+                            DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+                            user_fee_increase,
+                            PlaceholderSigner(signer),
+                            Some(checked_key),
+                            PreferredKeyPurposeForSigningWithdrawal::TransferPreferred,
+                            PLACEHOLDER_NONCE,
+                            version,
+                            None,
+                        )
+                        .map_err(dash_sdk::Error::Protocol)
+                    },
+                    checked,
+                )
+                .await
+                .map_err(|error| withdrawal_failure(error).before_dispatch())
+        };
+        let checked = self.core.sdk.version();
+        ensure_valid(checked).await?;
 
         // The lifecycle gate is held across the liveness check and the insert, and released
         // before the signer is asked: a removal purges the wallet's records under its teardown
@@ -140,13 +146,16 @@ impl IdentityWallet {
         };
         self.core.outbox.reached(Stage::Reserved);
 
-        let version = self.core.sdk.version();
         let nonce = self
             .core
             .sdk
             .get_identity_nonce(*identity_id, true, settings)
             .await
             .map_err(withdrawal_failure)?;
+        let version = self.core.sdk.version();
+        if version.protocol_version != checked.protocol_version {
+            ensure_valid(version).await?;
+        }
         let output_script = &output_script;
         let state_transition = signer
             .sign_with_a_usable_key_after(first_key, select, |signing_key| async move {
