@@ -649,6 +649,7 @@ struct LoadIdentityView: View {
                     let capturedPublicKeys = fetchedKeys.compactMap { $0.toIdentityPublicKey() }
                     if !walletHeld {
                         row.mergeFetchedPublicKeys(fetchedKeys)
+                        row.raiseRevision(toFetched: identityData)
                     }
 
                     // Match each user-provided private key to its

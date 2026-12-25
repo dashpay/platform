@@ -178,6 +178,19 @@ interface IdentityDao {
     )
     suspend fun recordResolvedMasternode(identityId: ByteArray, networkRaw: Int, proTxHash: ByteArray, roleRaw: String): Int
 
+    /**
+     * Store [revision], from a Platform fetch of the identity, when it is higher than the
+     * stored one (← `PersistentIdentity.raiseRevision(toFetched:)`). A lower one is an older
+     * answer. Only for an identity no wallet holds: the wallet's own persister writes the
+     * revision of the others, with the keys it belongs to.
+     */
+    @Query(
+        "UPDATE identities SET revision = :revision, lastUpdated = :nowMillis " +
+            "WHERE identityId = :identityId AND networkRaw = :networkRaw " +
+            "AND walletId IS NULL AND revision < :revision"
+    )
+    suspend fun raiseRevision(identityId: ByteArray, networkRaw: Int, revision: Long, nowMillis: Long): Int
+
     /** Mirror of `PersistentIdentity.updateBalance(in:identityId:balance:)`. */
     @Query(
         "UPDATE identities SET balance = :balance, lastUpdated = :nowMillis " +

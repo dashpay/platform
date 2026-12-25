@@ -37,10 +37,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.ContestDetail
@@ -127,7 +123,7 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
     var contestedNamesState by remember { mutableStateOf<ContestedNamesState>(ContestedNamesState.Loading) }
     var contestedNamesRetry by remember { mutableStateOf(0) }
 
-    // Pull the identity's on-chain balance (and revision) and persist it —
+    // Pull the identity's on-chain balance and revision and persist them:
     // port of `IdentityDetailView`'s toolbar refresh button. A credit
     // transfer credits the *recipient* identity, but nothing on this device
     // observes that until we re-fetch, so a loaded/received-into identity
@@ -199,12 +195,17 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                                 try {
                                     val json = activeSdk.identities.fetch(identityIdHex)
                                     if (json != null) {
-                                        val balance = runCatching {
-                                            Json.parseToJsonElement(json).jsonObject["balance"]
-                                                ?.jsonPrimitive?.longOrNull ?: 0L
-                                        }.getOrDefault(0L)
-                                        container.database.identityDao()
-                                            .updateBalance(idBytes, balance, System.currentTimeMillis())
+                                        val now = System.currentTimeMillis()
+                                        val dao = container.database.identityDao()
+                                        dao.updateBalance(idBytes, fetchedIdentityLong(json, "balance"), now)
+                                        identity?.let {
+                                            dao.raiseRevision(
+                                                idBytes,
+                                                it.networkRaw,
+                                                fetchedIdentityLong(json, "revision"),
+                                                now,
+                                            )
+                                        }
                                     }
                                 } catch (e: Exception) {
                                     // A manual refresh failing (DAPI/network
@@ -271,6 +272,11 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
 
             FormSection(title = "Balance") {
                 LabeledContent("Credits", "${identity?.balance ?: 0}")
+                LabeledContent(
+                    "Revision",
+                    "${identity?.revision ?: 0}",
+                    modifier = Modifier.testTag("identityDetail.revision"),
+                )
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 ListItem(
                     headlineContent = { Text("Top Up from Core") },

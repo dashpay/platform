@@ -110,6 +110,7 @@ enum IdentityKeyRefresher {
         // Merge the fetched keys into the existing rows, so an unchanged key
         // keeps its Keychain identifier, wallet id and derivation path.
         identity.mergeFetchedPublicKeys(fetchedKeys)
+        identity.raiseRevision(toFetched: fetchedIdentity)
         try? modelContext.save()
     }
 }
