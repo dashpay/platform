@@ -2600,7 +2600,10 @@ class PlatformWalletManager(
      * shielded builders carve fees with), so the preview can't drift from
      * the fee the consensus gate validates even when the connected network
      * hasn't activated the client's latest protocol version yet. No
-     * network round-trip. A single-note spend with change is
+     * network round-trip: configuring the shielded pool learns the network's
+     * version in the background, and an estimate read before that, or
+     * offline, is priced at the version the SDK starts from and can be
+     * lower. A single-note spend with change is
      * `numActions = 2`.
      */
     suspend fun estimateShieldedFee(
@@ -4192,7 +4195,8 @@ class PlatformWalletManager(
      * What a token pool spend of [kind] moving [amount] would take from
      * [account]'s notes, chosen as the spend chooses them: the fee in
      * credits (paid from the credit pool) and the token and credit note
-     * counts. Local state only: no network read, nothing reserved, no seed.
+     * counts. Local notes, priced at the network's protocol version, which one
+     * proved read learns first when it is not known yet. Nothing reserved, no seed.
      * Throws Rust's refusal when the spend would be refused on these notes
      * (a zero amount, too few tokens, too few credits for the fee, too many
      * notes); a form shows that message in place of the fee.

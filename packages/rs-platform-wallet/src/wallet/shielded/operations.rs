@@ -42,6 +42,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::broadcast::{
@@ -1931,7 +1932,8 @@ fn token_spend_fee(
 
 /// [`token_pool_spend_preview`] at the protocol version a spend through `sdk` would sign at, chosen
 /// as the spend chooses it ([`token_pool_paid_signing_version`]) from the network version `sdk`
-/// last verified, with no network read: an SDK whose version is not that one is refused here as the
+/// last verified, which it learns first when none was ([`learn_network_version`]). An SDK whose
+/// version is not that one is refused here as the
 /// spend refuses it ([`PlatformWalletError::ShieldedProtocolVersionMismatch`]).
 pub async fn token_pool_spend_preview_for<S>(
     sdk: &dash_sdk::Sdk,
@@ -1945,6 +1947,7 @@ pub async fn token_pool_spend_preview_for<S>(
 where
     S: ShieldedStore + TokenPoolConnection,
 {
+    learn_network_version(sdk).await;
     let platform_version = token_pool_paid_signing_version(
         sdk.version(),
         sdk.protocol_version_info().verified_version,
@@ -3545,11 +3548,46 @@ pub async fn plan_withdrawal<S: ShieldedStore>(
     note_selection::plan_withdrawal(&unspent, &script, amount, core_fee_per_byte, version)
 }
 
+/// How long a fee preview waits to learn the network's protocol version.
+const NETWORK_VERSION_WAIT: Duration = Duration::from_secs(5);
+
+/// Learn the network's protocol version, whose fees a preview quotes, unless a proved answer has
+/// shown it already. Until one has, `sdk` prices at the version it starts from, which can be older
+/// and cheaper.
+///
+/// One proved read ([`dash_sdk::Sdk::refresh_protocol_version`]), given up after
+/// [`NETWORK_VERSION_WAIT`]. A failure is logged and leaves the SDK's version, so a preview still
+/// answers while no node can be reached; nothing can be sent then either, and a spend checks the
+/// version again itself. The next preview asks again, so the right fee shows as soon as a node
+/// answers.
+///
+/// A pinned SDK builds and prices at its pin whatever the network runs, so it asks nothing.
+pub(crate) async fn learn_network_version(sdk: &dash_sdk::Sdk) {
+    if sdk.protocol_version_info().verified_version.is_some() {
+        return;
+    }
+    // Boxed: the read is rare, and inlined it would grow every preview's future.
+    let learned = Box::pin(sdk.refresh_protocol_version());
+    if tokio::time::timeout(NETWORK_VERSION_WAIT, learned)
+        .await
+        .is_err()
+    {
+        warn!(
+            version = sdk.protocol_version_number(),
+            "the network's protocol version was not learned in time; shielded fees are quoted at \
+             the SDK's own"
+        );
+    }
+}
+
+/// The unspent notes to plan with and the version to price at, the network's
+/// ([`learn_network_version`]).
 async fn planning_notes<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
 ) -> WalletResult<(Vec<ShieldedNote>, &'static PlatformVersion)> {
+    learn_network_version(sdk).await;
     let version = sdk.version();
     ensure_plan_version_matches_network(sdk, version)?;
     let unspent = store
