@@ -208,7 +208,7 @@ integrator should check the state of the SDK it targets. As this page is written
 | Key exchange contract and `privateContactRequestV2` type | In the protocol |
 | Sealing and opening exchanges and requests (`dash_sdk::platform::key_exchange`, `dash_sdk::platform::dashpay`) | In the Rust SDK |
 | The six-key identity set | In the Rust, JavaScript, Swift and Kotlin SDKs |
-| Adding the classical pair to an identity that lacks it, such as one created at version 16, by identity update (`classical_dashpay_key_slot`, `platform_wallet_classical_dashpay_keys`) | In the Rust wallet and its C interface. Not yet exposed to Swift, Kotlin or JavaScript |
+| Adding the classical pair to an identity that lacks it, such as one created at version 16, by identity update (`classical_dashpay_key_slot`, `platform_wallet_classical_dashpay_keys`) | In the Rust wallet, its C interface and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | Writing a key exchange (`send_key_exchange`) | In the Rust wallet and the Swift SDK. Not yet exposed to Kotlin or JavaScript |
 | Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift and Kotlin SDKs. Not yet exposed to JavaScript |
 | Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift and Kotlin SDKs |
@@ -224,8 +224,9 @@ The work is tracked in
   shielded payments on protocol version 15 and carry them across the upgrade by updating
   its SDK.
 - **A wallet that adds contacts on protocol version 15** builds the flow above. Its users'
-  existing contacts keep working after the upgrade, and identities created after it need
-  the key exchange flow.
+  existing contacts keep working after the upgrade. An identity created after it adds the
+  classical pair by an identity update, and then uses the same flow.
 - **A wallet that has no contacts yet** and will ship after protocol version 16 can go
   straight to the key exchange flow, once the pieces marked as not built are in the SDK it
-  uses.
+  uses. Until then, and for contacts it must pay on Core, it adds the classical pair and
+  uses the flow above.

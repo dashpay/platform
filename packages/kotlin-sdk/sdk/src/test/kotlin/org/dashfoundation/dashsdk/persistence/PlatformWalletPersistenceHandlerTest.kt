@@ -244,8 +244,8 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(1, handler.persistenceCapabilitiesVersion())
         // The private contact request scan state is bit 15 (0x8000); the
         // asset-lock sidecars are bits 13, 14, 18 and 19 (0x2000, 0x4000,
-        // 0x40000, 0x80000).
-        assertEquals(0xcebbfL, handler.persistenceCapabilitiesBits())
+        // 0x40000, 0x80000); tracked masternodes are bit 10 (0x400).
+        assertEquals(0xcefbfL, handler.persistenceCapabilitiesBits())
         // Android has no pending-contact-crypto callback, so it must not
         // attest that semantic contract.
         assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x40L)
@@ -260,6 +260,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.INVITATIONS))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.DPNS_NAME_STATES))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.TRACKED_ASSET_LOCKS))
+        assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.TRACKED_MASTERNODES))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.CORE_SWEEP_REMOVAL))
         assertTrue(
             diagnostic.contains(PlatformWalletPersistenceCapabilities.PRIVATE_CONTACT_REQUEST_SCAN_STATE),

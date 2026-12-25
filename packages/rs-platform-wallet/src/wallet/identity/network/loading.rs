@@ -235,6 +235,7 @@ impl IdentityWallet {
             )
             .await;
         }
+        self.read_nonces_again(&identity_id).await;
 
         match self.fetch_owned_dpns_names(identity_id, None).await {
             Ok((names, fetch)) => {
@@ -278,7 +279,20 @@ impl IdentityWallet {
     /// one they hold); a failed store is returned and leaves the cache unchanged so a retry still
     /// includes those keys.
     ///
+    /// With `key_seed`, the keys no refresh has checked yet are then checked against the wallet's
+    /// seed, and each one it derives at the identity's index and the key's id is stored with the
+    /// breadcrumb of that slot, as a load stores it. That makes a key added on another device with
+    /// the same recovery phrase usable here. A key the seed does not derive there never gets one.
+    /// The seed is read at most once, and only when there is a key to check: on the first such
+    /// refresh after a start, then only once a new key arrived. When it cannot be read, or is
+    /// another wallet's, the refresh still succeeds and the next one asks again. Pass `None` where
+    /// nothing may ask for the seed, as a background read.
+    ///
     /// Returns the identity the cache holds afterwards.
+    ///
+    /// The identity's nonces are read from Platform again for its next transition
+    /// ([`Self::read_nonces_again`]), so that one follows what another client did with the
+    /// identity meanwhile.
     ///
     /// # Errors
     ///
@@ -286,10 +300,15 @@ impl IdentityWallet {
     ///   the manager.
     /// * An error if Platform does not return the identity (e.g. it was
     ///   deleted).
-    /// * [`PlatformWalletError::PersisterStore`] if the refreshed state cannot
-    ///   be stored.
-    pub async fn refresh_identity(&self, identity_id: &Identifier) -> WalletResult<Identity> {
-        self.fetch_and_fold_identity(identity_id, FoldStoreFailure::Return)
+    /// * [`PlatformWalletError::PersisterStore`] if the refreshed state, or a breadcrumb found
+    ///   for one of its keys, cannot be stored. A retry stores what is missing.
+    pub async fn refresh_identity(
+        &self,
+        identity_id: &Identifier,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+    ) -> WalletResult<Identity> {
+        let identity = self
+            .fetch_and_fold_identity(identity_id, FoldStoreFailure::Return)
             .await
             .map(|(identity, _)| identity)
             .map_err(|error| match error {
@@ -298,7 +317,12 @@ impl IdentityWallet {
                     identity_id, e
                 )),
                 other => other,
-            })
+            })?;
+        if let Some(resolve_seed) = key_seed {
+            self.link_keys_the_seed_derives(identity_id, resolve_seed)
+                .await?;
+        }
+        Ok(identity)
     }
 
     /// Refresh an identity using an externally-provided identity ID.
@@ -433,6 +457,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// a caller that made the proved fetch itself. Applied only while the wallet is
     /// still this handle's generation, and only to an identity it still holds
     /// ([`PlatformWalletError::IdentityNotFound`] for one removed meanwhile).
+    ///
+    /// Once the fold is in the cache, the identity's nonces are read from Platform again for
+    /// its next transition ([`Self::read_nonces_again`]).
     pub(crate) async fn fold_fetched_identity(
         &self,
         identity_id: &Identifier,
@@ -440,23 +467,42 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         block_time: BlockTime,
         on_store_failure: FoldStoreFailure,
     ) -> WalletResult<Identity> {
-        let mut info = self.core.ledger().write().await?;
-        let managed = info
-            .identity_manager
-            .managed_identity_mut(identity_id)
-            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-        let mut refreshed = managed.clone();
-        refreshed.status = IdentityStatus::Active;
-        if let Err(e) = refreshed.store_fetched_identity(identity, block_time, &self.persister) {
-            match on_store_failure {
-                FoldStoreFailure::Log => {
-                    tracing::error!("Failed to persist changeset: {}", e)
+        let folded = {
+            let mut info = self.core.ledger().write().await?;
+            let managed = info
+                .identity_manager
+                .managed_identity_mut(identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+            let mut refreshed = managed.clone();
+            refreshed.status = IdentityStatus::Active;
+            if let Err(e) = refreshed.store_fetched_identity(identity, block_time, &self.persister)
+            {
+                match on_store_failure {
+                    FoldStoreFailure::Log => {
+                        tracing::error!("Failed to persist changeset: {}", e)
+                    }
+                    FoldStoreFailure::Return => {
+                        return Err(self.persister.classify_store_failure(e))
+                    }
                 }
-                FoldStoreFailure::Return => return Err(self.persister.classify_store_failure(e)),
             }
-        }
-        *managed = refreshed;
-        Ok(managed.identity.clone())
+            *managed = refreshed;
+            managed.identity.clone()
+        };
+        self.read_nonces_again(identity_id).await;
+        Ok(folded)
+    }
+
+    /// Have the next transition of `identity_id` read the identity's nonces from Platform
+    /// again: what every fold of a proved read of the whole identity ends with.
+    ///
+    /// Another client holding the same keys may have made transitions for the identity since
+    /// the SDK last read its nonces, which the SDK otherwise serves from its cache for twenty
+    /// minutes, and the wallet's next transition would sign a nonce that client used. The SDK
+    /// keeps the higher of its own nonce and Platform's, so a nonce this wallet signed is not
+    /// handed out again. Called without the ledger lock.
+    pub(super) async fn read_nonces_again(&self, identity_id: &Identifier) {
+        self.core.sdk.refresh_identity_nonce(identity_id).await;
     }
 }
 

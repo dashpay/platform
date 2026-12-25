@@ -4,9 +4,9 @@ use super::super::decision_proposal::tests::{
 use super::*;
 use crate::test_support::signing::{
     assert_sent_once_with_the_next_key, available, identity, lock_checking_signer,
-    wallet_with_signing_keys_on, MismatchedStoredKeys,
+    wallet_with_signing_keys_on, CancelledPrompt, MismatchedStoredKeys,
 };
-use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*};
+use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, PaymentDelivery};
 use dash_sdk::{
     dapi_grpc::platform::v0::{GetContestedResourceVoteStateRequest, GetDocumentsRequest},
     drive::{
@@ -26,6 +26,7 @@ use dash_sdk::{
     query_types::{Contenders, IdentityContractNonceFetcher},
 };
 use dpp::{
+    consensus::{basic::BasicError, ConsensusError},
     data_contract::accessors::v0::DataContractV0Getters,
     decision_proposal::multiple_choice::proposal_properties,
     document::{DocumentV0Setters, INITIAL_REVISION},
@@ -138,13 +139,7 @@ fn owners_first_key() -> IdentityPublicKey {
 #[test]
 fn should_move_the_proposal_read_to_its_next_revision_with_only_the_edited_fields() {
     let read = stored_proposal(owner());
-    let replacement = multiple_choice_proposal_replacement(
-        &owner(),
-        &read.id(),
-        Some(read.clone()),
-        &readdress(),
-    )
-    .unwrap();
+    let replacement = multiple_choice_proposal_replacement(&owner(), &read, &readdress()).unwrap();
 
     assert_eq!(replacement.id(), read.id());
     assert_eq!(replacement.owner_id(), owner());
@@ -170,8 +165,7 @@ fn should_refuse_an_edit_that_changes_nothing() {
     let read = stored_proposal(owner());
     let error = multiple_choice_proposal_replacement(
         &owner(),
-        &read.id(),
-        Some(read.clone()),
+        &read,
         &MultipleChoiceProposalEdit {
             title: Some(input().title),
             description_document: Some(Some(description_document())),
@@ -439,4 +433,165 @@ async fn should_send_a_multiple_choice_write_once_signed_with_the_next_key() {
         .await
         .unwrap_err();
     assert_sent_once_with_the_next_key(&signer, &[1], 2, &("choice", error));
+}
+
+/// A wallet that can create a multiple choice proposal, edit `stored` and enter a choice.
+async fn wallet_writing(stored: &Document) -> Arc<PlatformWallet> {
+    let mut sdk = sdk_storing(stored.id(), Some(stored.clone())).await;
+    sdk.mock()
+        .expect_fetch_many::<_, ContenderWithSerializedDocument, _, Contenders>(
+            contest_fund_query(choice_input().proposal_id),
+            Some(Contenders::default()),
+        )
+        .await
+        .unwrap();
+    sdk.mock()
+        .expect_fetch(
+            (owner(), DECISION_PROPOSALS_CONTRACT_ID),
+            Some(IdentityContractNonceFetcher(STORED_NONCE)),
+        )
+        .await
+        .unwrap();
+    wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
+}
+
+/// Create a proposal, edit `stored` and enter a choice, each with `title`, and return the errors.
+async fn write_each_titled(
+    wallet: &PlatformWallet,
+    stored: &Document,
+    title: &str,
+    signer: &impl Signer<IdentityPublicKey>,
+) -> [(&'static str, PlatformWalletError); 3] {
+    let identity = wallet.identity();
+    let title = title.to_string();
+    [
+        (
+            "create",
+            identity
+                .create_multiple_choice_proposal_with_signer(
+                    &owner(),
+                    &MultipleChoiceProposalInput {
+                        title: title.clone(),
+                        ..input()
+                    },
+                    signer,
+                )
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "edit",
+            identity
+                .edit_multiple_choice_proposal_with_signer(
+                    &owner(),
+                    &stored.id(),
+                    &MultipleChoiceProposalEdit {
+                        title: Some(title.clone()),
+                        ..Default::default()
+                    },
+                    signer,
+                )
+                .await
+                .unwrap_err(),
+        ),
+        (
+            "choice",
+            identity
+                .enter_choice_with_signer(
+                    &owner(),
+                    &ChoiceInput {
+                        title,
+                        ..choice_input()
+                    },
+                    signer,
+                )
+                .await
+                .unwrap_err(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn should_refuse_a_multiple_choice_write_its_contract_refuses_before_signing() {
+    let stored = stored_proposal(owner());
+    let wallet = wallet_writing(&stored).await;
+    for title in [String::new(), "x".repeat(1_000)] {
+        let signer = MismatchedStoredKeys::holding_every_key();
+        for (write, error) in write_each_titled(&wallet, &stored, &title, &signer).await {
+            assert_matches!(
+                error.consensus_error(),
+                Some(ConsensusError::BasicError(BasicError::JsonSchemaError(_))),
+                "{write}: {error:?}"
+            );
+            assert_eq!(
+                error.payment_delivery(),
+                PaymentDelivery::NotSent,
+                "{write}"
+            );
+        }
+        assert!(signer.asked().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_proposal_described_nowhere_before_signing() {
+    let stored = stored_proposal(owner());
+    let wallet = wallet_writing(&stored).await;
+    let identity = wallet.identity();
+    let signer = MismatchedStoredKeys::holding_every_key();
+    let created = identity
+        .create_multiple_choice_proposal_with_signer(
+            &owner(),
+            &MultipleChoiceProposalInput {
+                description_document: None,
+                url: None,
+                ..input()
+            },
+            &signer,
+        )
+        .await
+        .unwrap_err();
+    let edited = identity
+        .edit_multiple_choice_proposal_with_signer(
+            &owner(),
+            &stored.id(),
+            &MultipleChoiceProposalEdit {
+                description_document: Some(None),
+                url: Some(None),
+                ..Default::default()
+            },
+            &signer,
+        )
+        .await
+        .unwrap_err();
+    for (write, error) in [("create", created), ("edit", edited)] {
+        assert_matches!(
+            error.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::DocumentPropertyConstraintViolatedError(_)
+            )),
+            "{write}: {error:?}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{write}"
+        );
+    }
+    assert!(signer.asked().is_empty());
+}
+
+#[tokio::test]
+async fn should_report_a_multiple_choice_write_whose_signature_was_cancelled_as_not_sent() {
+    let stored = stored_proposal(owner());
+    let wallet = wallet_writing(&stored).await;
+    let signer = CancelledPrompt::default();
+    for (write, error) in write_each_titled(&wallet, &stored, "Another title", &signer).await {
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{write}: {error:?}"
+        );
+    }
+    assert_eq!(signer.times_asked(), 3);
 }

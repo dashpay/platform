@@ -438,6 +438,7 @@ impl IdentityWallet {
                             }
                         }
                         drop(info_guard);
+                        self.read_nonces_again(&identity_id).await;
 
                         if is_new && !index_taken {
                             self.watch_earlier_top_ups(
