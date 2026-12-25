@@ -1139,6 +1139,7 @@ async fn should_report_no_usable_master_key_as_a_typed_error() {
             vec![],
             &KeyFilter(|_| true),
             None,
+            None,
         )
         .await
         .unwrap_err();
