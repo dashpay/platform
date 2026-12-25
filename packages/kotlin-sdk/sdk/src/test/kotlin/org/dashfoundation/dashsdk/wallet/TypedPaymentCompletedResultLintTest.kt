@@ -91,6 +91,7 @@ class TypedPaymentCompletedResultLintTest {
                 "fundFromAssetLockExternalToDestinations",
                 "resumeFundFromAssetLockExternalToDestinations",
                 "resumeFundFromAssetLockToRecordedRecipients",
+                "refundUnpayableExternalFunding",
                 "transferCreditsToDestinations",
             ),
         )

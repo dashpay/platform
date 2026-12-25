@@ -1,7 +1,8 @@
 /**
  * Top up an identity, as the reference apps' top-up screens: from the
- * wallet's Platform addresses (picked from their balances for an amount, the
- * largest first as both apps do, or typed as JSON), from a new Core asset lock,
+ * Platform addresses of an account, which Rust picks, from P2PKH addresses
+ * named here (picked from their balances for an amount, the largest first, or
+ * typed as JSON), from a new Core asset lock,
  * or from a tracked asset lock (opened from the Identities list with its
  * outpoint): into this identity, into the identity the lock records, or by
  * first recording a recipient for a lock that records none.
@@ -12,6 +13,7 @@ import {
   platformAddressBalances,
   resumeTopUpToRecordedRecipient,
   resumeTopUpWithAssetLock,
+  topUpIdentityFromAccountAddresses,
   topUpIdentityFromAddresses,
   topUpIdentityFromCore,
 } from '@dashevo/react-native-sdk';
@@ -21,7 +23,7 @@ import type {
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
-import { jsonArg, requiredNumberArg } from '../../inputs';
+import { jsonArg, optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useScoped } from '../../scoped';
 import { useSession } from '../../session';
@@ -41,6 +43,9 @@ export function TopUpScreen({ params }: ScreenProps) {
   const [scopedInputs, setInputs] = useScoped<string>(handles);
   const inputs = scopedInputs ?? '';
   const [amountCredits, setAmountCredits] = useState('');
+  const [paymentAccount, setPaymentAccount] = useState('0');
+  const [accountCredits, setAccountCredits] = useState('');
+  const [feeReserve, setFeeReserve] = useState('');
   const [amountDuffs, setAmountDuffs] = useState('');
   const [accountIndex, setAccountIndex] = useState('0');
   const [txid, setTxid] = useState(params.outPointTxid ?? '');
@@ -54,9 +59,45 @@ export function TopUpScreen({ params }: ScreenProps) {
         <TextField testID="identity-top-up-identityId-input" label="identityId" value={identityId} onChangeText={setIdentityId} />
       </Section>
 
+      <Action
+        call="topUpIdentityFromAccountAddresses"
+        note="Uses managerId, walletId and identityId. Rust picks the account's Platform addresses, post-quantum ones included, and pays the fee on top."
+        run={() =>
+          topUpIdentityFromAccountAddresses(
+            managerId,
+            walletId,
+            identityId,
+            withoutOmitted({
+              accountIndex: requiredNumberArg(paymentAccount),
+              amountCredits: accountCredits,
+              feeReserveCredits: optionalText(feeReserve),
+            }),
+          )
+        }
+      >
+        <TextField
+          testID="topUpIdentityFromAccountAddresses-accountIndex-input"
+          label="accountIndex (the Platform payment account)"
+          value={paymentAccount}
+          onChangeText={setPaymentAccount}
+        />
+        <TextField
+          testID="topUpIdentityFromAccountAddresses-amountCredits-input"
+          label="amountCredits"
+          value={accountCredits}
+          onChangeText={setAccountCredits}
+        />
+        <TextField
+          testID="topUpIdentityFromAccountAddresses-feeReserveCredits-input"
+          label="feeReserveCredits (empty: left out, Rust's minimum)"
+          value={feeReserve}
+          onChangeText={setFeeReserve}
+        />
+      </Action>
+
       <Section
-        title="Inputs from the Platform balances"
-        note="Uses managerId and walletId. Picks the largest balances first, up to the amount, and fills the inputs below; check them before the top-up. The balances are what the last Platform address sync found."
+        title="Inputs from the P2PKH balances"
+        note="Uses managerId and walletId. For topUpIdentityFromAddresses, which takes P2PKH addresses only. Picks the largest balances first, up to the amount, and fills the inputs below; check them before the top-up. The balances are what the last Platform address sync found."
       >
         <TextField
           testID="identity-top-up-pick-credits-input"
@@ -89,7 +130,7 @@ export function TopUpScreen({ params }: ScreenProps) {
 
       <Action
         call="topUpIdentityFromAddresses"
-        note="Uses managerId, walletId and identityId. The Platform addresses to spend, as JSON: picked above, or typed."
+        note="Uses managerId, walletId and identityId. The P2PKH addresses to spend, as JSON: picked above, or typed."
         run={() => topUpIdentityFromAddresses(managerId, walletId, identityId, jsonArg(inputs) as AddressCredits[])}
       >
         <TextField

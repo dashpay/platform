@@ -565,9 +565,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorNewIdentityKeysRefused = 117
     /// The data contract the network holds closes the document type to new
     /// documents, so the create was refused before anything was signed, paid
-    /// or sent. From protocol version 16 DashPay closes `contactRequest` and
-    /// `privateContactRequest`: it comes from sending or accepting a public
-    /// or a version 1 private contact request. Not retryable. The message
+    /// or sent. It comes from sending or accepting a public or a version 1
+    /// private contact request where the network's DashPay closes
+    /// `contactRequest` or `privateContactRequest`; protocol version 16 keeps
+    /// both open, and a later version is expected to close them. Not retryable. The message
     /// names the document type and the contract.
     case errorDocumentTypeClosedToNewDocuments = 118
     /// Platform's rules for an identity's keys, at the protocol version the
@@ -1318,9 +1319,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// The data contract the network holds closes the document type to new
     /// documents (code 118), and Rust refused the create before anything was
     /// signed, paid or sent: `payment` is `.notSent` and nothing was charged.
-    /// From protocol version 16 DashPay closes `contactRequest` and
-    /// `privateContactRequest`, so sending or accepting a public or a
-    /// version 1 private contact request ends here. The same send meets the
+    /// Where the network's DashPay closes `contactRequest` or
+    /// `privateContactRequest`, sending or accepting a public or a version 1
+    /// private contact request ends here; protocol version 16 keeps both
+    /// open, and a later version is expected to close them. The same send meets the
     /// same refusal. The message names the document type and the contract.
     case documentTypeClosedToNewDocuments(String, payment: PlatformPaymentClass? = nil)
     /// Platform's rules for an identity's keys, at the protocol version the
@@ -1383,6 +1385,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// funding (`TrackedAssetLock.hasPlatformAddressRecipients`) resumed as the
     /// wallet's own or to other addresses than it recorded: finish it with
     /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`.
+    /// Its refund (`refundUnpayableExternalFunding`) is refused with this too
+    /// while the payment can still be made, or for other recipients than it
+    /// recorded.
     ///
     /// `payment` is Rust's class; read `delivery`, not this case: `.lockHeld`
     /// supplies the tracked lock to resume with the recorded recipient;

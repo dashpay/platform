@@ -222,7 +222,9 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     ///
     /// Show them before
     /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`,
-    /// which pays what the lock records when that call runs. Bridges
+    /// which pays what the lock records when that call runs, and before
+    /// `ManagedPlatformAddressWallet.refundUnpayableExternalFunding`, which
+    /// takes this list as the one the user confirmed. Bridges
     /// `platform_wallet_get_asset_lock_platform_address_recipients`; it waits
     /// for the wallet's in-memory state, so call it off the main actor.
     ///

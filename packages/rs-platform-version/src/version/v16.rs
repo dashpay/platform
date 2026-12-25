@@ -732,10 +732,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       holds, byte for byte, or none. A create that carries one, and a replace that adds
 ///       or changes one, is refused (10422). An address already published stays until its
 ///       owner removes it.
-///     - `corePaymentAddress`, `shieldedAddress` and every other document type are as v3 has
-///       them, but that `contactRequest` and the 589-byte `privateContactRequest` take no new
-///       document or entry (note 26). The contract has no data trigger, as from protocol
-///       version 15.
+///     - `corePaymentAddress`, `shieldedAddress` and every other document type, `contactRequest`
+///       and the 589-byte `privateContactRequest` included, are as v3 has them (note 26). The
+///       contract has no data trigger, as from protocol version 15.
 ///     - No fee number changes. The rule reads the stored profile a replace has fetched
 ///       already, so it adds no state read.
 ///
@@ -835,18 +834,18 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     addresses in place of an extended public key. The upgrade creates its 256 stores, as a
 ///     contract update adding a private type does. Where an entry is appended and which address
 ///     a payer uses are client rules; the chain stores the entries without reading them.
-///     - It is the only contact request that can be created from this version. DashPay v4
-///       declares `creationRestrictionMode` 2 (nobody creates) on the public `contactRequest`
-///       and on the 589-byte `privateContactRequest` of protocol version 15: a public request
-///       names both identities on chain, and both types exchange keys over secp256k1 alone.
-///       Their properties, indices and stores are as v3 has them, so every request sent before
-///       the upgrade still reads, proves and decrypts. A `contactRequest` create is refused
-///       as any create of a type nobody creates is (10416, document create structure). A
-///       private type may declare the keyword from this version, as 0 or 2
+///     - The public `contactRequest` and the 589-byte `privateContactRequest` of protocol
+///       version 15 are as v3 has them, to the byte, and both still take new requests beside
+///       the new type. They are the only contact requests that carry a key Core can pay
+///       while Core has no post-quantum addresses. Both exchange keys over secp256k1 alone,
+///       and a public request names both identities on chain; a later protocol version is
+///       expected to close them to new requests once Core pays the roots.
+///     - A private type may declare `creationRestrictionMode` from this version, as 0 or 2
 ///       (`parse_private_document` 1; 1, the contract owner alone, is refused at
 ///       registration), and the private document create from shielded pool
-///       `transform_into_action` 1 refuses an append to a type declaring 2, with 10416 and
-///       without a fee, as every refusal of that transition is.
+///       `transform_into_action` 1 refuses an append to a type declaring 2 (nobody creates),
+///       with `DocumentCreationNotAllowedError` (10416) and without a fee, as every refusal
+///       of that transition is. No system contract declares it on a private type.
 ///     - No fee number changes: an append pays the ordinary private entry fee for its size.
 ///
 /// 27. **Private document types in buckets**: a private document type may spread its entries

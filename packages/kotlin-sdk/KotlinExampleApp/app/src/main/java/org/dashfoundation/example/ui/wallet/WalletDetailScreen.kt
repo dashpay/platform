@@ -527,6 +527,7 @@ fun WalletDetailScreen(
     revealedMnemonic?.let { phrase ->
         SeedPhraseRevealSheet(
             mnemonic = phrase,
+            clipboardScope = container.applicationScope,
             onDismiss = { revealedMnemonic = null },
         )
     }

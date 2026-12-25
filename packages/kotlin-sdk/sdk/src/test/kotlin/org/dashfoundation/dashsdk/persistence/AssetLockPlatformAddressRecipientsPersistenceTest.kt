@@ -304,6 +304,93 @@ class AssetLockPlatformAddressRecipientsPersistenceTest {
         assertEquals(4, row(op).statusRaw)
     }
 
+    /**
+     * Rust's `is_completion_receipt` and `is_consumed` rules
+     * (`rs-platform-wallet`, `wallet::asset_lock::tracked`), which
+     * `AssetLockChangeSet::merge` applies: nothing replaces a receipt (6, 7),
+     * and Consumed (4) only gives way to a terminal status.
+     */
+    @Test
+    fun shouldLetNoLaterStatusReplaceARefundedLock() {
+        val receipts = setOf(6, 7)
+        val terminal = receipts + 4
+        for (existing in 0..7) {
+            for (incoming in 0..7) {
+                val regresses = when (existing) {
+                    in receipts -> incoming != existing
+                    in terminal -> incoming !in terminal
+                    else -> false
+                }
+                assertEquals(
+                    "existing $existing, incoming $incoming",
+                    regresses,
+                    PlatformWalletPersistenceHandler.assetLockUpsertRegressesTerminal(existing, incoming),
+                )
+            }
+            assertEquals(existing in terminal, PlatformWalletPersistenceHandler.isTerminalAssetLockStatus(existing))
+        }
+    }
+
+    /**
+     * A refunded lock keeps the payees that were not paid, and a stale
+     * snapshot turns it neither into a payment (Consumed) nor into a lock that
+     * can be resumed. A stale removal leaves it too.
+     */
+    @Test
+    fun shouldKeepARefundedLockAndItsUnpaidRecipientsAgainstStaleWrites() = runTest {
+        for ((seed, before) in listOf(30 to 3, 31 to 4)) {
+            val op = outpoint(seed)
+            storeLockWithRecipients(op, status = before)
+            assertEquals(0, storeLockWithRecipients(op, status = 7))
+            assertEquals("refunded after $before", 7, row(op).statusRaw)
+
+            for (stale in listOf(0, 1, 2, 3, 4, 5, 6)) {
+                assertEquals(0, storeLockWithRecipients(op, status = stale))
+                assertEquals("after a stale $stale", 7, row(op).statusRaw)
+            }
+            // Naming other recipients, even at 7, is stale as well, not an error.
+            for (status in listOf(4, 7)) {
+                assertEquals(0, storeLockWithRecipients(op, status, otherRecipients))
+            }
+            assertEquals(0, round { handler.onPersistAssetLockRemoval(walletId, op) })
+
+            assertEquals(7, row(op).statusRaw)
+            assertArrayEquals(recipients, load(op))
+        }
+    }
+
+    /** What a restart hands back to Rust: the lock at 7 with the payees it did not pay. */
+    @Test
+    fun shouldLoadARefundedLockAfterTheStoreIsReopened() = runTest {
+        val file = File.createTempFile("refunded", ".db").also { it.delete() }
+        fun open() = Room.databaseBuilder(
+            ApplicationProvider.getApplicationContext(),
+            DashDatabase::class.java,
+            file.absolutePath,
+        ).allowMainThreadQueries().build()
+        val op = outpoint(32)
+        try {
+            open().also { first ->
+                val writer = PlatformWalletPersistenceHandler(first, Dispatchers.Unconfined)
+                // A wallet with an account, which the load needs to list it.
+                writer.onPersistWalletMetadata(walletId, 1, ByteArray(32) { 2 }, 0)
+                writer.onPersistAccountRegistration(
+                    walletId, 0, 0, 0, 0, 0, ByteArray(0), ByteArray(0), ByteArray(78) { 30 },
+                )
+                assertEquals(0, storeLockWithRecipients(op, status = 7, into = writer))
+            }.close()
+            open().also { second ->
+                val reader = PlatformWalletPersistenceHandler(second, Dispatchers.Unconfined)
+                val lock = reader.onLoadWalletList().single().trackedAssetLocks.single()
+                assertEquals(7.toByte(), lock.status)
+                assertArrayEquals(op, lock.outPoint)
+                assertArrayEquals(recipients, reader.onLoadAssetLockPlatformAddressRecipients(walletId, op))
+            }.close()
+        } finally {
+            for (suffix in listOf("", "-wal", "-shm")) File(file.absolutePath + suffix).delete()
+        }
+    }
+
     /** A late snapshot fills what a consumed row lacks, as the SQLite store does. */
     @Test
     fun shouldFillTheRecipientsAConsumedRowLacksWithoutReopeningIt() = runTest {

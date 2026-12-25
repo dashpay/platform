@@ -559,7 +559,7 @@ private fun DecisionProposalVoteDialog(
 }
 
 /**
- * The properties of a dialog that can take a voting private key. A dialog is a window of its
+ * The properties of a dialog that shows or takes a secret, such as a private key. A dialog is a window of its
  * own: FLAG_SECURE on the app window reaches it only when the dialog reads its parent's
  * flags, so the dialog sets the flag itself when [secure] (the vote dialogs pass
  * `BuildConfig.DEBUG`: only a debug build shows a raw key field there). [dismissible] false

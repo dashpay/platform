@@ -129,6 +129,7 @@ struct SwiftExampleAppApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(isInitialized: isInitialized, bootstrapError: bootstrapError, onRetry: retryBootstrap)
+                .dragClosesKeyboard()
                 .environmentObject(platformState)
                 // Re-injected on every body invocation. When the
                 // store swaps `activeManager` (network switch), the
