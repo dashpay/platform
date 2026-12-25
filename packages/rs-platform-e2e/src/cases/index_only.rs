@@ -12,8 +12,9 @@ use crate::{
 };
 use anyhow::{bail, ensure, Context, Result};
 use dapi_grpc::platform::v0::{get_documents_request::Version, GetDocumentsRequest};
+use dapi_grpc::tonic::{Code, Status};
 use dash_sdk::{
-    drive::query::{WhereClause, WhereOperator},
+    drive::query::{OrderClause, WhereClause, WhereOperator},
     platform::{
         documents::transitions::DocumentDeleteTransitionBuilder, ChainedDocumentQuery,
         ChainedDocuments, CompositeDocuments, CompositeSubQuery, CompositeSubQueryResult,
@@ -171,6 +172,24 @@ async fn covering_likes(
     let query = DocumentQuery::new(contract.clone(), "like")?
         .with_where(equals("hashtag", TAG))
         .with_where(equals("postId", post));
+    likes_at_height(ctx, query, min_height).await
+}
+
+fn hashtag_index_query(contract: &Arc<DataContract>) -> Result<DocumentQuery> {
+    // A filter on a specific tag would miss an untagged like indexed under the empty key.
+    Ok(
+        DocumentQuery::new(contract.clone(), "like")?.with_order_by(OrderClause {
+            field: "hashtag".into(),
+            ascending: true,
+        }),
+    )
+}
+
+async fn likes_at_height(
+    ctx: &CaseContext,
+    query: DocumentQuery,
+    min_height: u64,
+) -> Result<Vec<Document>> {
     let rows = ctx
         .eventually("covering index at the write height or later", || async {
             let (rows, metadata) =
@@ -294,9 +313,13 @@ async fn refuse_query(sdk: &Sdk, query: DocumentQuery, message: &str) -> Result<
     let DapiClientError::Transport(TransportError::Grpc(status)) = error else {
         return Err(error.into());
     };
+    check_query_refusal(&status, message)
+}
+
+fn check_query_refusal(status: &Status, message: &str) -> Result<()> {
     ensure!(
-        status.message().contains(message),
-        "Expected {message:?}, got {status}"
+        status.code() == Code::InvalidArgument && status.message().contains(message),
+        "Expected InvalidArgument containing {message:?}, got {status}"
     );
     Ok(())
 }
@@ -445,8 +468,9 @@ async fn untagged(ctx: Arc<CaseContext>) -> Result<()> {
     refuse_and_settle(&ctx, mismatch, 40127).await?;
 
     ctx.step("untagged like is not in the hashtag index")?;
+    let query = hashtag_index_query(&contract)?;
     ensure!(
-        covering_likes(&ctx, &contract, target, created.metadata.height)
+        likes_at_height(&ctx, query, created.metadata.height)
             .await?
             .is_empty(),
         "Untagged like found in the hashtag index"
@@ -487,6 +511,25 @@ mod tests {
     use super::*;
     use dash_sdk::platform::DriveDocumentQuery;
     use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+
+    #[test]
+    fn should_scan_the_whole_hashtag_index_including_the_empty_key() {
+        let id = Identifier::from([42; 32]);
+        let contract = Arc::new(yappr(id, PlatformVersion::latest()).unwrap());
+        let query = hashtag_index_query(&contract).unwrap();
+        assert!(query.where_clauses.is_empty());
+        assert!(
+            matches!(query.order_by_clauses.as_slice(), [order] if order.field == "hashtag" && order.ascending)
+        );
+    }
+
+    #[test]
+    fn should_require_invalid_argument_and_the_expected_query_error() {
+        let message = "does not cover every property";
+        check_query_refusal(&Status::invalid_argument(message), message).unwrap();
+        assert!(check_query_refusal(&Status::internal(message), message).is_err());
+        assert!(check_query_refusal(&Status::invalid_argument("other"), message).is_err());
+    }
 
     #[test]
     fn should_validate_both_joins_against_the_published_contract_shape() {

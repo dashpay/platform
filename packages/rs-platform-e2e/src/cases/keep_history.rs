@@ -8,7 +8,6 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use dash_sdk::{
-    drive::query::document_history_drive_query::DocumentHistoryState,
     platform::{
         document_history::fetch_document_history_with_lifecycle,
         documents::transitions::{
@@ -17,6 +16,7 @@ use dash_sdk::{
         },
         DocumentHistoryQuery, DocumentQuery, Fetch,
     },
+    query_types::{DocumentHistoryEntry, DocumentHistoryState},
 };
 use dpp::{
     data_contract::{
@@ -30,6 +30,27 @@ use dpp::{
     prelude::DataContract,
 };
 use std::{collections::BTreeMap, sync::Arc};
+
+const MESSAGES: &[&str] = &["first", "second", "third"];
+
+fn check_revisions(entries: &[DocumentHistoryEntry], messages: &[&str]) -> Result<()> {
+    ensure!(
+        entries.len() == messages.len(),
+        "Expected {} note revisions, got {}",
+        messages.len(),
+        entries.len()
+    );
+    for (index, (entry, message)) in entries.iter().zip(messages).enumerate() {
+        let revision = index as u64 + 1;
+        let actual = entry.document.get("message").and_then(Value::as_str);
+        ensure!(
+            entry.revision == revision && actual == Some(*message),
+            "Expected note revision {revision} with {message:?}, got {} with {actual:?}",
+            entry.revision
+        );
+    }
+    Ok(())
+}
 
 pub fn cases() -> Vec<Case> {
     vec![Case {
@@ -64,9 +85,10 @@ async fn check_history(
     ctx: &CaseContext,
     query: &DocumentHistoryQuery,
     expected: DocumentHistoryState,
-    revisions: u64,
+    messages: &[&str],
 ) -> Result<()> {
-    let lifecycle = ctx
+    let revisions = messages.len() as u64;
+    let (lifecycle, entries) = ctx
         .eventually("note history and lifecycle", || async {
             let history =
                 fetch_document_history_with_lifecycle(&ctx.e2e().sdk, query.clone(), None)
@@ -79,9 +101,10 @@ async fn check_history(
                 lifecycle.state == expected && lifecycle.remaining_revisions == revisions,
                 "Expected {expected:?} with {revisions} revisions, got {lifecycle:?}"
             );
-            Ok(Some(lifecycle))
+            Ok(Some((lifecycle, history.entries)))
         })
         .await?;
+    check_revisions(&entries, messages)?;
     let times = lifecycle.times;
     if expected == DocumentHistoryState::Active {
         ensure!(
@@ -159,7 +182,7 @@ async fn revisions(ctx: Arc<CaseContext>) -> Result<()> {
         );
         note = updated;
     }
-    check_history(&ctx, &history, DocumentHistoryState::Active, 3).await?;
+    check_history(&ctx, &history, DocumentHistoryState::Active, MESSAGES).await?;
 
     ctx.step("delete, lifecycle DELETED, 3 revisions")?;
     let delete =
@@ -176,13 +199,14 @@ async fn revisions(ctx: Arc<CaseContext>) -> Result<()> {
         Ok((metadata.height >= result.metadata.height && found.is_none()).then_some(()))
     })
     .await?;
-    check_history(&ctx, &history, DocumentHistoryState::Deleted, 3).await?;
+    check_history(&ctx, &history, DocumentHistoryState::Deleted, MESSAGES).await?;
 
     ctx.step("refuse a second delete")?;
     let transition = delete()
         .sign(sdk, key, &owner.signer, sdk.version())
         .await?;
     refuse_and_settle(&ctx, transition, 40101).await?;
+    check_history(&ctx, &history, DocumentHistoryState::Deleted, MESSAGES).await?;
 
     ctx.step("erase, lifecycle ABSENT")?;
     let erase = || {
@@ -198,7 +222,7 @@ async fn revisions(ctx: Arc<CaseContext>) -> Result<()> {
         .document_erase_with_wait_result(erase(), key, &owner.signer)
         .await?;
     ctx.accept(&result, WriteKind::DocumentErase)?;
-    check_history(&ctx, &history, DocumentHistoryState::Absent, 0).await?;
+    check_history(&ctx, &history, DocumentHistoryState::Absent, &[]).await?;
 
     ctx.step("refuse a second erase")?;
     let transition = erase().sign(sdk, key, &owner.signer, sdk.version()).await?;
@@ -206,4 +230,35 @@ async fn revisions(ctx: Arc<CaseContext>) -> Result<()> {
         .await?
         .expect_code(40101)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::document::DocumentV0;
+
+    #[test]
+    fn should_verify_each_retained_revision_and_an_empty_erased_page() {
+        let mut entries: Vec<_> = MESSAGES
+            .iter()
+            .enumerate()
+            .map(|(i, message)| DocumentHistoryEntry {
+                time_ms: 1,
+                revision: i as u64 + 1,
+                document: Document::V0(DocumentV0 {
+                    properties: BTreeMap::from([("message".into(), Value::from(*message))]),
+                    ..Default::default()
+                }),
+            })
+            .collect();
+        check_revisions(&entries, MESSAGES).unwrap();
+        check_revisions(&[], &[]).unwrap();
+        assert!(check_revisions(&entries, &[]).is_err());
+        assert!(check_revisions(&entries[..2], MESSAGES).is_err());
+        entries[0].revision = 2;
+        assert!(check_revisions(&entries, MESSAGES).is_err());
+        entries[0].revision = 1;
+        entries[0].document.set("message", Value::from("third"));
+        assert!(check_revisions(&entries, MESSAGES).is_err());
+    }
 }
