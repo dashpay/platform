@@ -281,8 +281,10 @@ pub(super) fn fresh_address(ctx: &CaseContext) -> Result<Address> {
 }
 
 async fn broadcast(ctx: Arc<CaseContext>) -> Result<()> {
-    ctx.pay(&fresh_address(&ctx)?, PAYMENT).await?;
-    Ok(())
+    let (_, evidence) = ctx
+        .pay_with_evidence(&fresh_address(&ctx)?, PAYMENT)
+        .await?;
+    evidence.require_reply()
 }
 
 async fn transaction(ctx: Arc<CaseContext>) -> Result<()> {

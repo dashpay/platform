@@ -345,7 +345,7 @@ async fn should_require_a_broadcast_reply_even_if_the_payment_is_found() {
     let accepted = broadcast(&api, &lock(), &RunOptions::default())
         .await
         .unwrap();
-    assert!(accepted.require_reply().is_err());
+    assert!(!accepted.require_reply().unwrap_err().is::<HarnessError>());
     assert_eq!(api.sent.load(Relaxed), 1);
     assert_eq!(api.reads.load(Relaxed), 1);
 }

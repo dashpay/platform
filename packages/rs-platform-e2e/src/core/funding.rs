@@ -10,7 +10,7 @@ use crate::{
     runner::{Case, Fixture, Funding, RunOptions},
     wait,
 };
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use dapi_grpc::{core::v0::BroadcastTransactionRequest, tonic::Code};
 use dash_sdk::Sdk;
@@ -259,19 +259,18 @@ impl Broadcast for Sdk {
 }
 
 #[derive(Debug)]
-pub(super) enum BroadcastEvidence {
+pub(crate) enum BroadcastEvidence {
     MatchingReply,
     FoundAfterTransportError(Txid, String),
 }
 
 impl BroadcastEvidence {
-    pub(super) fn require_reply(self) -> Result<()> {
+    pub(crate) fn require_reply(self) -> Result<()> {
         match self {
             Self::MatchingReply => Ok(()),
-            Self::FoundAfterTransportError(id, error) => Err(HarnessError(format!(
-                "Payment {id} was accepted but DAPI did not return its txid: {error}"
-            ))
-            .into()),
+            Self::FoundAfterTransportError(id, error) => {
+                bail!("Payment {id} was accepted but DAPI did not return its txid: {error}")
+            }
         }
     }
 }
@@ -455,6 +454,15 @@ impl CaseContext {
     }
 
     pub async fn pay(&self, to: &Address, amount_duffs: u64) -> Result<Transaction> {
+        let (tx, _) = self.pay_with_evidence(to, amount_duffs).await?;
+        Ok(tx)
+    }
+
+    pub(crate) async fn pay_with_evidence(
+        &self,
+        to: &Address,
+        amount_duffs: u64,
+    ) -> Result<(Transaction, BroadcastEvidence)> {
         let faucet = self.faucet()?;
         let slot = Funding::Payment(amount_duffs);
         let input = faucet.pool.take(SlotOwner::Case(self.case.name), slot)?;
@@ -468,8 +476,7 @@ impl CaseContext {
             &faucet.key,
             faucet.network,
         )?;
-        // A lookup can establish spend but cannot establish what broadcastTransaction returned.
-        self.spend(&tx, slot).await?.require_reply()?;
-        Ok(tx)
+        let evidence = self.spend(&tx, slot).await?;
+        Ok((tx, evidence))
     }
 }
