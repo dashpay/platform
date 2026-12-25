@@ -11089,24 +11089,23 @@ async fn should_keep_a_private_request_whose_payment_failed_as_possibly_sent() {
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 }
 
+/// Every read of the private store fails from here on.
+async fn fail_store_reads(wallet: &PlatformWallet) {
+    let mut sdk = (*wallet.identity().core.sdk).clone();
+    sdk.mock()
+        .remove_fetch_expectation::<PrivateDocumentEntries, _>(PrivateDocumentEntriesQuery::new(
+            dashpay_contract().unwrap().id(),
+            PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+            0,
+        ))
+        .await;
+}
+
 /// The store read every contact request starts with runs before the pair is claimed, so its
 /// failure sent nothing; while an earlier request of the pair is unconfirmed, that one may
 /// still execute and the failure stays possibly sent.
 #[tokio::test]
 async fn should_report_a_failed_store_read_as_not_sent_unless_an_earlier_request_is_open() {
-    async fn fail_store_reads(wallet: &PlatformWallet) {
-        let mut sdk = (*wallet.identity().core.sdk).clone();
-        sdk.mock()
-            .remove_fetch_expectation::<PrivateDocumentEntries, _>(
-                PrivateDocumentEntriesQuery::new(
-                    dashpay_contract().unwrap().id(),
-                    PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
-                    0,
-                ),
-            )
-            .await;
-    }
-
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
@@ -11149,4 +11148,64 @@ async fn should_report_a_failed_store_read_as_not_sent_unless_an_earlier_request
         .unwrap_err();
     assert_matches!(&again, PlatformWalletError::Sdk(_));
     assert_eq!(again.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+}
+
+/// The same while an earlier private request of the pair may have been paid: it may still
+/// execute, so no send and no accept that fails its store read says nothing was sent.
+#[tokio::test]
+async fn should_keep_a_failed_store_read_possibly_sent_while_a_private_request_is_pending() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let alice_signer = signer(ALICE_PHRASE, &alice);
+    let request = public_request(&bob, &alice, 0);
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    let view = alice_wallet.test_dashpay();
+
+    view.send_private(
+        &alice,
+        &bob,
+        &alice_signer,
+        &alice_crypto,
+        |_: BinaryData, started: PaymentStarted| {
+            started.mark();
+            std::future::ready(Err(PlatformWalletError::InvalidIdentityData(
+                "the payment's outcome is unknown".to_string(),
+            )))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(pending_to(&alice_wallet, ALICE, &bob).await);
+    fail_store_reads(&alice_wallet).await;
+
+    let private = view
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
+        .await
+        .unwrap_err();
+    let public = view
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
+        .await
+        .unwrap_err();
+    let accepted_privately = view
+        .accept_private_contact_request(&request, &alice_signer, &alice_crypto, no_payment)
+        .await
+        .unwrap_err();
+    let accepted_in_kind = view
+        .accept_contact_request_replying_in_kind(&request, &alice_signer, &alice_crypto, no_payment)
+        .await
+        .unwrap_err();
+    let accepted_publicly = view
+        .accept_contact_request_with_external_signer(&request, &alice_signer, &alice_crypto)
+        .await
+        .unwrap_err();
+    for error in [
+        private,
+        public,
+        accepted_privately,
+        accepted_in_kind,
+        accepted_publicly,
+    ] {
+        assert_matches!(&error, PlatformWalletError::Sdk(_));
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+    }
 }
