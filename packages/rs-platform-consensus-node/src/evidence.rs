@@ -5,8 +5,8 @@ use std::sync::Arc;
 use platform_consensus::proto::types::evidence::Sum;
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Evidence, EvidenceList};
 use platform_consensus::{
-    duplicate_vote, duplicate_vote_evidence, verify_duplicate_vote, ChainState, SignatureScheme,
-    Time, ValidatorSet, Vote,
+    duplicate_vote, duplicate_vote_evidence, twin_chain_id, verify_duplicate_vote, ChainState,
+    ConsensusError, SignatureScheme, Time, ValidatorSet, Vote,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -38,6 +38,8 @@ pub struct EvidencePool {
     validated: Vec<DuplicateVoteEvidence>,
     /// What was proven. Peers can write one proof in many ways, and one is enough.
     proven: BTreeSet<Accusation>,
+    /// The blocks that a chain of orders goes with. It has none of its own before its first order.
+    completed: Option<Store>,
 }
 
 /// Whether a piece of evidence is good.
@@ -151,7 +153,7 @@ pub(crate) fn may_be_news(store: &Store, evidence: &DuplicateVoteEvidence) -> io
 }
 
 /// Whether evidence waits for a block or is in one.
-fn is_held(store: &Store, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
+pub(crate) fn is_held(store: &Store, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
     let database = store.database();
     Ok(database.get(&key(PENDING, evidence))?.is_some()
         || database.get(&key(COMMITTED, evidence))?.is_some())
@@ -182,7 +184,32 @@ impl EvidencePool {
             conflicting: Vec::new(),
             validated: Vec::new(),
             proven: BTreeSet::new(),
+            completed: None,
         }
+    }
+
+    /// Lets the pool of a chain of orders look at the blocks it goes with, for heights that it does
+    /// not have.
+    pub(crate) fn look_at(&mut self, completed: Store) {
+        self.completed = Some(completed);
+    }
+
+    fn stores(&self) -> impl Iterator<Item = &Store> {
+        [Some(&self.store), self.completed.as_ref()]
+            .into_iter()
+            .flatten()
+    }
+
+    /// The chains whose votes the evidence can be about. A validator that votes on orders and on
+    /// blocks can vote twice on either, and both count at once.
+    fn accused_chains(&self) -> Vec<String> {
+        let chain_id = &self.chain.chain_id;
+        let twin = self.chain.params.fixes_validators();
+        let twin = twin.then(|| twin_chain_id(chain_id));
+        [Some(chain_id.clone()), twin]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// The evidence that proved to be good since the last time.
@@ -270,8 +297,10 @@ impl EvidencePool {
         if database.get(&key(PENDING, evidence))?.is_some() {
             return Ok(Verdict::Pending);
         }
-        if database.get(&key(COMMITTED, evidence))?.is_some() {
-            return Ok(Verdict::Committed);
+        for store in self.stores() {
+            if store.database().get(&key(COMMITTED, evidence))?.is_some() {
+                return Ok(Verdict::Committed);
+            }
         }
         let height = height_of(evidence);
         let Some(time) = self.block_time(height)? else {
@@ -285,14 +314,12 @@ impl EvidencePool {
             let reason = format!("there are no validators for height {height} here");
             return Ok(Verdict::Useless(reason));
         };
-        let corrected = verify_duplicate_vote(
-            self.bls.as_ref(),
-            &self.chain.chain_id,
-            evidence,
-            time,
-            &validators,
-        );
-        let corrected = match corrected {
+        let mut verdicts = self.accused_chains().into_iter().map(|chain_id| {
+            let bls = self.bls.as_ref();
+            verify_duplicate_vote(bls, &chain_id, evidence, time, &validators)
+        });
+        let first = verdicts.next().unwrap_or(Err(ConsensusError::Rejected));
+        let corrected = match first.or_else(|error| verdicts.next().unwrap_or(Err(error))) {
             Ok(corrected) => corrected,
             Err(error) => return Ok(Verdict::Bad(error.to_string())),
         };
@@ -310,7 +337,12 @@ impl EvidencePool {
 
     /// Peers can ask for these at any time, so they must cost little.
     fn validators(&self, height: i64) -> io::Result<Option<ValidatorSet>> {
-        self.store.own_validators(height)
+        for store in self.stores() {
+            if let Some(validators) = store.own_validators(height)? {
+                return Ok(Some(validators));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether what evidence says is proven already, in these words or in others.
@@ -337,8 +369,13 @@ impl EvidencePool {
     }
 
     fn block_time(&self, height: i64) -> io::Result<Option<Timestamp>> {
-        let header = self.store.meta(height)?.and_then(|meta| meta.header);
-        Ok(header.and_then(|header| header.time))
+        for store in self.stores() {
+            let header = store.meta(height)?.and_then(|meta| meta.header);
+            if let Some(time) = header.and_then(|header| header.time) {
+                return Ok(Some(time));
+            }
+        }
+        Ok(None)
     }
 
     /// Lets evidence wait for a block, unless it waits or is in one.
@@ -410,7 +447,7 @@ impl EvidencePool {
         for (first, second) in std::mem::take(&mut self.conflicting) {
             let height = first.height;
             let (Some(time), Some(validators)) =
-                (self.block_time(height)?, self.store.own_validators(height)?)
+                (self.block_time(height)?, self.validators(height)?)
             else {
                 continue;
             };

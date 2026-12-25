@@ -3,6 +3,7 @@
 //! validators vote twice. The same seed always gives the same run.
 
 pub mod ahead;
+pub mod ahead_live;
 pub mod live;
 pub mod moves;
 mod parts;

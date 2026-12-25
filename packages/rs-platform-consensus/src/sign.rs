@@ -64,6 +64,14 @@ pub fn order_chain_id(chain_id: &str) -> String {
     format!("{chain_id}{ORDER_CHAIN_SUFFIX}")
 }
 
+/// The other one of a chain of blocks and the chain of their orders.
+pub fn twin_chain_id(chain_id: &str) -> String {
+    match chain_id.strip_suffix(ORDER_CHAIN_SUFFIX) {
+        Some(blocks) => blocks.to_string(),
+        None => order_chain_id(chain_id),
+    }
+}
+
 /// Whether this names a chain of orders.
 pub fn is_order_chain(chain_id: &str) -> bool {
     chain_id.ends_with(ORDER_CHAIN_SUFFIX)

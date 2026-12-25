@@ -260,6 +260,8 @@ struct State {
     room: Room,
     /// Whether the node was told at this height that transactions wait.
     is_announced: bool,
+    /// Those that their block left out after they were ordered, to be checked again.
+    left_out: Vec<Witnessed>,
 }
 
 /// The transactions that wait for a block. Clones share them.
@@ -278,6 +280,14 @@ fn size_of(offered: &Witnessed) -> usize {
 }
 
 impl State {
+    /// Follows the chain, or the one of its orders, which is ahead of it.
+    fn follow_height(&mut self, height: i64) {
+        if height > self.height {
+            self.height = height;
+            self.is_announced = false;
+        }
+    }
+
     fn remember(&mut self, hash: Hash, most: usize) -> bool {
         if self.known.contains_key(&hash) {
             return false;
@@ -603,6 +613,17 @@ impl Mempool {
         &self.settings
     }
 
+    /// Gives the transactions that came back since the last time. What is known of them does not
+    /// count any more.
+    pub(crate) fn take_left_out(&self) -> Vec<Witnessed> {
+        let mut state = self.state();
+        let left_out = std::mem::take(&mut state.left_out);
+        for offered in &left_out {
+            state.forget(&hash(&offered.transaction));
+        }
+        left_out
+    }
+
     /// The number of transactions that wait, and their size.
     pub fn size(&self) -> (usize, usize) {
         let state = self.state();
@@ -709,12 +730,26 @@ impl Transactions for Mempool {
         Self::follow_params(self, params);
     }
 
+    fn ordered(&mut self, height: i64, transactions: &[Vec<u8>]) {
+        let mut state = self.state();
+        state.follow_height(height);
+        for transaction in transactions {
+            let hash = hash(transaction);
+            // Whoever sends it again hears that it is known.
+            state.remember(hash, self.settings.remembered);
+            if let Some(number) = state.by_hash.get(&hash).copied() {
+                state.remove(number);
+            }
+        }
+    }
+
+    fn came_back(&mut self, transactions: Vec<Witnessed>) {
+        self.state().left_out.extend(transactions);
+    }
+
     fn decided(&mut self, height: i64, transactions: &[Vec<u8>], results: &[ExecTxResult]) {
         let mut state = self.state();
-        if state.height != height {
-            state.height = height;
-            state.is_announced = false;
-        }
+        state.follow_height(height);
         for (transaction, result) in transactions.iter().zip(results) {
             let hash = hash(transaction);
             state.commit(hash, height, self.settings.committed);

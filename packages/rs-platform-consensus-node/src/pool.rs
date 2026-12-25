@@ -18,6 +18,18 @@ pub trait Transactions: Send {
     /// Forgets the transactions of a decided block.
     fn decided(&mut self, height: i64, transactions: &[Vec<u8>], results: &[ExecTxResult]);
 
+    /// Forgets the transactions that an order holds, whose block is to run now.
+    fn ordered(&mut self, height: i64, transactions: &[Vec<u8>]) {
+        let _ = height;
+        for transaction in transactions {
+            self.remove(transaction);
+        }
+    }
+
+    /// Takes back transactions of an order that their block left out. They are checked as if they
+    /// were new.
+    fn came_back(&mut self, _: Vec<Witnessed>) {}
+
     /// Follows the parameters that hold for the next block.
     fn follow_params(&mut self, _: &ConsensusParams) {}
 }

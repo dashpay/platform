@@ -94,3 +94,60 @@ pub fn completer(
         .ok_or(ConsensusError::UnknownProposer)?;
     Ok(proposers[(place + round.max(0) as usize) % proposers.len()])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Validator, VALIDATOR_POWER};
+
+    /// Validators 1 to 6, of which 1, 4 and 6 only vote.
+    fn validators() -> ValidatorSet {
+        let member = |number: u8| Validator {
+            pro_tx_hash: [number; 32],
+            public_key: None,
+            voting_power: VALIDATOR_POWER,
+            node_address: String::new(),
+            only_votes: [1, 4, 6].contains(&number),
+        };
+        ValidatorSet {
+            validators: (1..=6).map(member).collect(),
+            threshold_public_key: vec![1; 48],
+            quorum_hash: [2; 32],
+            quorum_type: 100,
+            voting_power_threshold: 0,
+            has_public_keys: false,
+        }
+    }
+
+    #[test]
+    fn should_choose_the_next_that_proposes_after_one_that_does_not() {
+        let validators = validators();
+        let after = |number: u8, round| {
+            let previous = PreviousBlock {
+                proposer: [number; 32],
+                round: 7,
+                validators_hash: validators.hash(),
+            };
+            let index = next_proposer(&validators, Some(&previous), round);
+            validators.validators[index.expect("a proposer")].pro_tx_hash[0]
+        };
+        // The round of the last block does not count: a block can have commits of two rounds.
+        assert_eq!(
+            [1, 2, 3, 4, 5, 6].map(|last| after(last, 0)),
+            [2, 3, 5, 5, 2, 2]
+        );
+        assert_eq!([0, 1, 2, 3].map(|round| after(3, round)), [5, 2, 3, 5]);
+        assert_eq!(next_proposer(&validators, None, 0).ok(), Some(1));
+    }
+
+    #[test]
+    fn should_let_others_complete_a_block_after_the_proposer_of_its_order() {
+        let validators = validators();
+        let of_round = |round| completer(&validators, &[3; 32], round).ok();
+        assert_eq!(
+            [0, 1, 2, 3].map(of_round),
+            [Some(2), Some(4), Some(1), Some(2)]
+        );
+        assert!(completer(&validators, &[4; 32], 0).is_err());
+    }
+}

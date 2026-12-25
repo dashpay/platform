@@ -2,12 +2,13 @@
 //!
 //! The state machine never waits for a run: it asks for one, goes on with votes, and hears of the
 //! end. What it asks the application about a block after that is answered from here. The
-//! application itself knows one block at a time, and may be busy with another one.
+//! application itself knows one block at a time, and may be busy with another one: whoever asks
+//! about a block that ran does not wait for it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use platform_consensus::machine::{RunResult, Task};
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
@@ -29,10 +30,14 @@ pub struct Control(Arc<Signal>);
 
 #[derive(Debug)]
 struct Signal {
-    started: Instant,
+    made: Instant,
+    /// When the run started, in milliseconds after this was made.
+    started: AtomicU64,
     is_off: AtomicBool,
     /// When to end with what there is, in milliseconds after the start.
     end: AtomicU64,
+    /// When the run looked at this last, in the same way.
+    looked: AtomicU64,
 }
 
 /// What a run has to do before its next transaction.
@@ -49,9 +54,11 @@ pub enum Order {
 impl Default for Control {
     fn default() -> Self {
         Self(Arc::new(Signal {
-            started: Instant::now(),
+            made: Instant::now(),
+            started: AtomicU64::new(0),
             is_off: AtomicBool::new(false),
             end: AtomicU64::new(u64::MAX),
+            looked: AtomicU64::new(0),
         }))
     }
 }
@@ -62,18 +69,42 @@ impl Control {
         self.0.is_off.store(true, Ordering::Relaxed);
     }
 
-    /// Has the run end with what there is after this many nanoseconds.
-    pub fn finish_within(&self, nanos: i64) {
-        let end = self.0.started.elapsed().as_millis() as u64 + nanos.max(0) as u64 / 1_000_000;
+    /// Whether the run was called off.
+    pub fn is_off(&self) -> bool {
+        self.0.is_off.load(Ordering::Relaxed)
+    }
+
+    /// Has the time of the run count from now on.
+    pub(crate) fn start(&self) {
+        let now = self.0.made.elapsed().as_millis() as u64;
+        self.0.started.store(now, Ordering::Relaxed);
+    }
+
+    /// Has the run end with what there is this many nanoseconds after its start.
+    pub fn finish_at(&self, nanos: i64) {
+        let end = nanos.max(0) as u64 / 1_000_000;
         self.0.end.fetch_min(end, Ordering::Relaxed);
+    }
+
+    /// How long the run has gone on.
+    pub fn elapsed(&self) -> Duration {
+        let started = Duration::from_millis(self.0.started.load(Ordering::Relaxed));
+        self.0.made.elapsed().saturating_sub(started)
+    }
+
+    /// How long ago the run looked at its orders last, which it does before every transaction.
+    pub fn silence(&self) -> Duration {
+        let looked = Duration::from_millis(self.0.looked.load(Ordering::Relaxed));
+        self.elapsed().saturating_sub(looked)
     }
 
     /// What to do now.
     pub fn order(&self) -> Order {
-        if self.0.is_off.load(Ordering::Relaxed) {
+        let elapsed = self.elapsed().as_millis() as u64;
+        self.0.looked.store(elapsed, Ordering::Relaxed);
+        if self.is_off() {
             return Order::Stop;
         }
-        let elapsed = self.0.started.elapsed().as_millis() as u64;
         match elapsed >= self.0.end.load(Ordering::Relaxed) {
             true => Order::Finish,
             false => Order::GoOn,
@@ -87,6 +118,22 @@ struct Ran {
     request: RequestProcessProposal,
     response: ResponseProcessProposal,
     extensions: Option<Vec<ExtendVoteExtension>>,
+}
+
+/// What is known of the blocks of a height.
+#[derive(Default)]
+struct Known {
+    height: i64,
+    ran: BTreeMap<Vec<u8>, Ran>,
+    /// The blocks it built whose hashes it has not heard.
+    built: Vec<(RequestProcessProposal, ResponseProcessProposal)>,
+    /// Whether the state machine asks for runs now. It runs each block itself otherwise, and this
+    /// only passes everything on.
+    is_beside: bool,
+    /// The last height that the application committed since then.
+    committed: i64,
+    /// The way to the run in progress.
+    control: Option<Control>,
 }
 
 /// What the application knows at the moment.
@@ -103,19 +150,16 @@ enum Current {
 
 struct Held {
     app: Box<dyn Application>,
-    height: i64,
-    ran: BTreeMap<Vec<u8>, Ran>,
-    /// The blocks it built whose hashes it has not heard.
-    built: Vec<(RequestProcessProposal, ResponseProcessProposal)>,
     current: Current,
-    /// Whether the state machine asks for runs now. It runs each block itself otherwise, and this
-    /// only passes everything on.
-    is_beside: bool,
 }
 
 /// An application that runs blocks beside the state machine. Clones share it.
 #[derive(Clone)]
-pub struct Runner(Arc<Mutex<Held>>);
+pub struct Runner {
+    /// Taken for as long as the application works, and before the other lock.
+    held: Arc<Mutex<Held>>,
+    known: Arc<Mutex<Known>>,
+}
 
 /// A block as far as its run depends on it.
 fn contents(request: &RequestProcessProposal) -> RequestProcessProposal {
@@ -149,37 +193,7 @@ fn accepted(response: &ResponsePrepareProposal) -> ResponseProcessProposal {
     }
 }
 
-impl Runner {
-    /// Takes over an application.
-    pub fn new(app: Box<dyn Application>) -> Self {
-        Self(Arc::new(Mutex::new(Held {
-            app,
-            height: 0,
-            ran: BTreeMap::new(),
-            built: Vec::new(),
-            current: Current::Nothing,
-            is_beside: false,
-        })))
-    }
-
-    fn held(&self) -> MutexGuard<'_, Held> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Runs what the state machine asked for. Gives nothing when it was called off.
-    pub fn run(&self, task: &Task, control: &Control) -> Result<Option<RunResult>, String> {
-        let mut held = self.held();
-        match task {
-            Task::Build { order, without } => held.build(order, without, control),
-            Task::Check(request) => {
-                held.check(request)?;
-                Ok(Some(RunResult::Checked))
-            }
-        }
-    }
-}
-
-impl Held {
+impl Known {
     fn turn_to(&mut self, height: i64) {
         if self.height != height {
             self.height = height;
@@ -188,15 +202,78 @@ impl Held {
         }
     }
 
+    fn keep(&mut self, request: &RequestProcessProposal, response: &ResponseProcessProposal) {
+        self.turn_to(request.height);
+        let ran = Ran {
+            request: request.clone(),
+            response: response.clone(),
+            extensions: None,
+        };
+        self.ran.insert(request.hash.clone(), ran);
+    }
+
+    fn extensions(&self, hash: &[u8]) -> Option<Vec<ExtendVoteExtension>> {
+        self.ran.get(hash)?.extensions.clone()
+    }
+}
+
+impl Runner {
+    /// Takes over an application.
+    pub fn new(app: Box<dyn Application>) -> Self {
+        Self {
+            held: Arc::new(Mutex::new(Held {
+                app,
+                current: Current::Nothing,
+            })),
+            known: Arc::default(),
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_beside(&self) -> bool {
+        self.known().is_beside
+    }
+
+    /// Runs what the state machine asked for. Gives nothing when it was called off, or came too
+    /// late.
+    pub fn run(&self, task: &Task, control: &Control) -> Result<Option<RunResult>, String> {
+        let mut held = self.held();
+        let height = match task {
+            Task::Build { order, .. } => order.height,
+            Task::Check(request) => request.height,
+        };
+        {
+            let mut known = self.known();
+            if control.is_off() || !known.is_beside || height <= known.committed {
+                return Ok(None);
+            }
+            known.control = Some(control.clone());
+        }
+        match task {
+            Task::Build { order, without } => self.build(&mut held, order, without, control),
+            Task::Check(request) => {
+                let result = self.check(&mut held, request, control)?;
+                Ok(result.map(|_| RunResult::Checked))
+            }
+        }
+    }
+
     fn build(
-        &mut self,
+        &self,
+        held: &mut Held,
         order: &RequestProcessProposal,
         without: &BTreeSet<usize>,
         control: &Control,
     ) -> Result<Option<RunResult>, String> {
-        self.turn_to(order.height);
-        self.current = Current::Nothing;
-        let (response, is_cut) = match self.app.build(order, without, control)? {
+        held.current = Current::Nothing;
+        let (response, is_cut) = match held.app.build(order, without, control)? {
             Built::Block { response, is_cut } => (response, is_cut),
             Built::Failed { at } => return Ok(Some(RunResult::Failed { at })),
             Built::Stopped => return Ok(None),
@@ -210,113 +287,126 @@ impl Held {
             ..contents(order)
         };
         let answer = accepted(&response);
-        self.built.push((request.clone(), answer.clone()));
-        self.current = Current::Built(Box::new((request, answer)));
+        let mut known = self.known();
+        known.turn_to(order.height);
+        known.built.push((request.clone(), answer.clone()));
+        held.current = Current::Built(Box::new((request, answer)));
         Ok(Some(RunResult::Built { response, is_cut }))
     }
 
     /// The answer to a block, which runs only the first time.
-    fn run(&mut self, request: &RequestProcessProposal) -> Result<ResponseProcessProposal, String> {
-        self.turn_to(request.height);
-        if let Some(ran) = self.ran.get(&request.hash) {
-            return Ok(ran.response.clone());
-        }
+    fn answer(&self, request: &RequestProcessProposal) -> Result<ResponseProcessProposal, String> {
         let contents = contents(request);
-        let built = self.built.iter().find(|(built, _)| *built == contents);
-        let response = match built.cloned() {
-            Some((_, response)) => {
-                if matches!(&self.current, Current::Built(own) if own.0 == contents) {
-                    self.app.adopt(request)?;
-                    self.current = Current::Block(request.hash.clone());
-                }
-                response
+        let response = {
+            let mut known = self.known();
+            known.turn_to(request.height);
+            if let Some(ran) = known.ran.get(&request.hash) {
+                return Ok(ran.response.clone());
             }
-            None => return self.check(request),
+            let built = known.built.iter().find(|(built, _)| *built == contents);
+            built.map(|(_, response)| response.clone())
         };
-        self.keep(request, response)
+        let mut held = self.held();
+        let Some(response) = response else {
+            let response = self.check(&mut held, request, &Control::default())?;
+            return response.ok_or_else(|| "a run ended that nobody called off".to_string());
+        };
+        if matches!(&held.current, Current::Built(own) if own.0 == contents) {
+            held.app.adopt(request)?;
+            held.current = Current::Block(request.hash.clone());
+        }
+        self.keep(&mut held, request, response)
     }
 
     /// Runs a block, whether it ran before or not: the state machine asks a second time only when
     /// it does not trust the first.
     fn check(
-        &mut self,
+        &self,
+        held: &mut Held,
         request: &RequestProcessProposal,
-    ) -> Result<ResponseProcessProposal, String> {
-        self.turn_to(request.height);
-        self.ran.remove(&request.hash);
-        self.current = Current::Nothing;
-        let response = self.app.process_proposal(request.clone())?;
-        self.current = Current::Block(request.hash.clone());
-        self.keep(request, response)
+        control: &Control,
+    ) -> Result<Option<ResponseProcessProposal>, String> {
+        self.known().ran.remove(&request.hash);
+        held.current = Current::Nothing;
+        let Some(response) = held.app.check(request, control)? else {
+            return Ok(None);
+        };
+        held.current = Current::Block(request.hash.clone());
+        self.keep(held, request, response).map(Some)
     }
 
     fn keep(
-        &mut self,
+        &self,
+        held: &mut Held,
         request: &RequestProcessProposal,
         response: ResponseProcessProposal,
     ) -> Result<ResponseProcessProposal, String> {
-        let is_good = response.status() == ProposalStatus::Accept;
-        let ran = Ran {
-            request: request.clone(),
-            response: response.clone(),
-            extensions: None,
-        };
-        self.ran.insert(request.hash.clone(), ran);
-        if is_good && self.is_current(&request.hash) {
-            self.extend(&request.hash)?;
+        self.known().keep(request, &response);
+        if response.status() == ProposalStatus::Accept && held.has(&request.hash) {
+            self.extend(held, &request.hash)?;
         }
         Ok(response)
     }
 
-    fn is_current(&self, hash: &[u8]) -> bool {
-        matches!(&self.current, Current::Block(current) if current == hash)
-    }
-
     /// Has the application know a block again, for a round.
-    fn recall(&mut self, hash: &[u8], round: i32) -> Result<bool, String> {
-        let Some(ran) = self.ran.get(hash) else {
-            return Ok(false);
+    fn recall(&self, held: &mut Held, hash: &[u8], round: i32) -> Result<(), String> {
+        let Some(ran) = self.known().ran.get(hash).cloned() else {
+            return Ok(());
         };
         let request = RequestProcessProposal {
             round,
-            ..ran.request.clone()
+            ..ran.request
         };
-        if self.is_current(hash) {
-            self.app.adopt(&request)?;
-            return Ok(true);
+        if held.has(hash) {
+            return held.app.adopt(&request);
         }
-        let known = ran.response.clone();
-        self.current = Current::Nothing;
-        let response = self.app.process_proposal(request)?;
+        held.current = Current::Nothing;
+        let response = held.app.process_proposal(request)?;
+        let known = &ran.response;
         if (response.status, &response.app_hash) != (known.status, &known.app_hash) {
             return Err("the application runs a block differently than before".to_string());
         }
-        self.current = Current::Block(hash.to_vec());
-        Ok(true)
+        held.current = Current::Block(hash.to_vec());
+        Ok(())
     }
 
     /// The extensions that the votes for a block have. They follow from the block, so that they are
     /// the same in every round.
-    fn extend(&mut self, hash: &[u8]) -> Result<Vec<ExtendVoteExtension>, String> {
-        let Some(ran) = self.ran.get(hash) else {
+    fn extend(&self, held: &mut Held, hash: &[u8]) -> Result<Vec<ExtendVoteExtension>, String> {
+        let Some(ran) = self.known().ran.get(hash).cloned() else {
             return Err("asked to extend a vote for a block that did not run".to_string());
         };
-        if let Some(extensions) = &ran.extensions {
-            return Ok(extensions.clone());
+        if let Some(extensions) = ran.extensions {
+            return Ok(extensions);
         }
         let (height, round) = (ran.request.height, ran.request.round);
-        if !self.is_current(hash) {
-            self.recall(hash, round)?;
+        if !held.has(hash) {
+            self.recall(held, hash, round)?;
         }
-        let response = self.app.extend_vote(RequestExtendVote {
+        let response = held.app.extend_vote(RequestExtendVote {
             hash: hash.to_vec(),
             height,
             round,
         })?;
-        if let Some(ran) = self.ran.get_mut(hash) {
+        if let Some(ran) = self.known().ran.get_mut(hash) {
             ran.extensions = Some(response.vote_extensions.clone());
         }
         Ok(response.vote_extensions)
+    }
+
+    /// The extensions of a block that ran, without a wait for the application when they are here.
+    fn extensions(&self, hash: &[u8]) -> Result<Vec<ExtendVoteExtension>, String> {
+        let ready = self.known().extensions(hash);
+        match ready {
+            Some(extensions) => Ok(extensions),
+            None => self.extend(&mut self.held(), hash),
+        }
+    }
+}
+
+impl Held {
+    fn has(&self, hash: &[u8]) -> bool {
+        matches!(&self.current, Current::Block(current) if current == hash)
     }
 }
 
@@ -342,38 +432,31 @@ impl Application for Runner {
         &mut self,
         request: RequestProcessProposal,
     ) -> Result<ResponseProcessProposal, String> {
-        let mut held = self.held();
-        match held.is_beside {
-            true => held.run(&request),
-            false => held.app.process_proposal(request),
+        match self.is_beside() {
+            true => self.answer(&request),
+            false => self.held().app.process_proposal(request),
         }
     }
 
     fn remember(&mut self, request: RequestProcessProposal, response: ResponseProcessProposal) {
-        let mut held = self.held();
-        held.turn_to(request.height);
-        let ran = Ran {
-            request: request.clone(),
-            response,
-            extensions: None,
-        };
-        held.ran.insert(request.hash, ran);
+        self.known().keep(&request, &response);
     }
 
     fn run_beside(&mut self, is_beside: bool) {
         let mut held = self.held();
-        held.is_beside = is_beside;
-        held.turn_to(0);
+        *self.known() = Known {
+            is_beside,
+            ..Known::default()
+        };
         held.current = Current::Nothing;
         held.app.run_beside(is_beside);
     }
 
     fn extend_vote(&mut self, request: RequestExtendVote) -> Result<ResponseExtendVote, String> {
-        let mut held = self.held();
-        if !held.is_beside {
-            return held.app.extend_vote(request);
+        if !self.is_beside() {
+            return self.held().app.extend_vote(request);
         }
-        let vote_extensions = held.extend(&request.hash)?;
+        let vote_extensions = self.extensions(&request.hash)?;
         Ok(ResponseExtendVote { vote_extensions })
     }
 
@@ -381,13 +464,12 @@ impl Application for Runner {
         &mut self,
         request: RequestVerifyVoteExtension,
     ) -> Result<ResponseVerifyVoteExtension, String> {
-        let mut held = self.held();
-        if !held.is_beside {
-            return held.app.verify_vote_extension(request);
+        if !self.is_beside() {
+            return self.held().app.verify_vote_extension(request);
         }
-        let is_known = held.ran.contains_key(&request.hash);
+        let is_known = self.known().ran.contains_key(&request.hash);
         let is_good = is_known && {
-            let own = held.extend(&request.hash)?;
+            let own = self.extensions(&request.hash)?;
             let asked = &request.vote_extensions;
             own.len() == asked.len() && own.iter().zip(asked).all(|(a, b)| is_same(a, b))
         };
@@ -422,14 +504,21 @@ impl Application for Runner {
         &mut self,
         request: RequestFinalizeBlock,
     ) -> Result<ResponseFinalizeBlock, String> {
+        // Whatever still runs is of no use to anybody.
+        if let Some(control) = self.known().control.take() {
+            control.stop();
+        }
         let mut held = self.held();
-        if !held.is_beside {
+        if !self.is_beside() {
             return held.app.finalize_block(request);
         }
-        held.recall(&request.hash, request.round)?;
+        let height = request.height;
+        self.recall(&mut held, &request.hash, request.round)?;
         let response = held.app.finalize_block(request)?;
         held.current = Current::Nothing;
-        held.turn_to(0);
+        let mut known = self.known();
+        known.turn_to(0);
+        known.committed = height;
         Ok(response)
     }
 }

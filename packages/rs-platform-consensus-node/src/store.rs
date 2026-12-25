@@ -130,6 +130,8 @@ pub struct Store {
     /// How many of the latest blocks to keep the witnesses of, beyond what the chain asks for.
     /// Without it they all stay.
     witness_retention: Option<i64>,
+    /// Whether nothing of a block stays when it goes.
+    forgets_all: bool,
 }
 
 fn damaged(what: &str, reason: impl ToString) -> io::Error {
@@ -197,6 +199,15 @@ impl Store {
         Self {
             database,
             witness_retention: None,
+            forgets_all: false,
+        }
+    }
+
+    /// The same store, but with nothing left of the blocks that are pruned.
+    pub fn forgetting_all(self) -> Self {
+        Self {
+            forgets_all: true,
+            ..self
         }
     }
 
@@ -356,6 +367,21 @@ impl Store {
             missing.encode_to_vec(),
         ));
         self.database.write(batch, true)
+    }
+
+    /// Has the store begin with a block and the state after it. Whatever it had before goes. This is
+    /// on disk when it returns.
+    pub(crate) fn begin_with(
+        &self,
+        state: &ChainState,
+        (block, parts, commit): (&Block, &PartSet, &Commit),
+        witnesses: Option<&PartSet>,
+    ) -> io::Result<()> {
+        let mut batch = block_batch(block, parts, commit, witnesses, false)?;
+        batch.extend(self.state_batch(state)?);
+        batch.push(Write::Put(FIRST.to_vec(), key(META, block.height())));
+        self.database.write(batch, true)?;
+        self.prune(block.height())
     }
 
     /// The headers this node still has to fetch, if any.
@@ -751,7 +777,7 @@ impl Store {
 
     /// Notes the transactions of a block that is about to go.
     fn keep_transactions(&self, meta: &BlockMeta) -> io::Result<()> {
-        if meta.is_header || meta.transactions == 0 {
+        if self.forgets_all || meta.is_header || meta.transactions == 0 {
             return Ok(());
         }
         let height = meta.header.as_ref().map_or(0, |header| header.height);

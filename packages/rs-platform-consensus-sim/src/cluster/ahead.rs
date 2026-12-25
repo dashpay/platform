@@ -7,6 +7,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use platform_consensus::machine::{
     Announcement, Config, Input, Output, Run, RunResult, Silence, SkipSignature, Task, Timeout,
@@ -19,9 +20,9 @@ use platform_consensus::{
     VoteType, Witnesses, MILLISECOND, SECOND,
 };
 use platform_consensus_node::{
-    describe_log, order_genesis, ready_input, Application, Chain, CompletedChain, Control, Genesis,
-    Gossip, GossipSettings, LogStore, Node, NodeError, OrderedChain, Orderer, OtherChain, Parts,
-    Runner, Store, Validator, View, STATE_CHANNEL,
+    adopt_order, describe_log, order_start, ready_input, Application, Chain, CompletedChain,
+    Control, Genesis, Gossip, GossipSettings, LogStore, Node, NodeError, OrderStart, OrderedChain,
+    Orderer, OtherChain, Parts, Runner, Store, Validator, View, STATE_CHANNEL,
 };
 use platform_consensus_safety::Guard;
 use prost::Message as _;
@@ -100,6 +101,8 @@ pub struct Report {
     pub halts: usize,
     /// How often all nodes died at once while one of them was locked on a block.
     pub locked_blackouts: usize,
+    /// How often a node took an order from another one to go on.
+    pub fetched: usize,
     /// Whether the network stopped for good before ordering ahead began.
     pub old_stalls: usize,
     /// The restarts that were checked to end in the state from before.
@@ -707,6 +710,7 @@ impl AheadCluster {
             node: index,
             is_repaired: self.is_repaired.clone(),
             cut: member.cut.clone(),
+            pace: Duration::ZERO,
             ran: None,
         }));
         member.runner = Some(runner.clone());
@@ -766,7 +770,9 @@ impl AheadCluster {
                 if !chain.params.orders_ahead() {
                     return Ok(());
                 }
-                self.start_orders(index, &chain)?;
+                if !self.start_orders(index, &chain)? {
+                    return Ok(());
+                }
                 continue;
             };
             if !chain.params.orders_ahead() {
@@ -793,49 +799,54 @@ impl AheadCluster {
         }
     }
 
-    fn start_orders(&mut self, index: usize, chain: &ChainState) -> Result<(), Failure> {
-        let store = self.store(index, Orders);
-        let state = store
-            .state(self.bls.as_ref())
-            .map_err(|error| error.to_string())?;
-        let member = &mut self.members[index];
+    /// Starts to order blocks. Says whether that worked: a node that lacks the order of the last
+    /// completed block takes it from another one, when there is one that has it.
+    fn start_orders(&mut self, index: usize, chain: &ChainState) -> Result<bool, Failure> {
         let first_order = chain.params.ordered_from;
-        let is_same_run = |state: &ChainState| state.initial_height == first_order;
-        let genesis = match state.filter(is_same_run) {
-            Some(_) => Genesis {
-                chain: Chain {
-                    chain_id: order_chain_id(&chain.chain_id),
-                    initial_height: first_order,
-                },
-                ..order_genesis(chain)
-            },
-            None if chain.next_height() != first_order => {
-                return Err(format!("node {index} lost its orders"));
-            }
-            None => {
-                // What is there of these orders may hold the block that this validator is locked
-                // on, though none is decided. The record goes on, as heights only rise.
-                if member.orders_from != first_order {
-                    member.orders = Disk {
-                        record: member.orders.record.clone(),
-                        ..Disk::default()
+        let member = &mut self.members[index];
+        // What is there of these orders may hold the block that this validator is locked on, though
+        // none is decided. The record goes on, as heights only rise.
+        if member.orders_from != first_order {
+            member.orders = Disk {
+                record: member.orders.record.clone(),
+                ..Disk::default()
+            };
+            member.orders_from = first_order;
+        }
+        let (blocks, orders) = (self.store(index, Blocks), self.store(index, Orders));
+        let genesis = loop {
+            let start = order_start(chain, &orders, self.bls.as_ref());
+            match start.map_err(|error| error.to_string())? {
+                OrderStart::Go(genesis) => break *genesis,
+                OrderStart::Fetch(height) => {
+                    let Some((parts, commit)) = self.order_of_others(index, height)? else {
+                        return Ok(false);
                     };
-                    member.orders_from = first_order;
+                    let bytes = parts.bytes().ok_or("a part is gone")?;
+                    let commit = commit.to_proto().encode_to_vec();
+                    let order = (bytes.as_slice(), commit.as_slice(), None);
+                    let adopted = adopt_order(chain, &blocks, &orders, self.bls.as_ref(), order);
+                    match adopted {
+                        Ok(()) => self.report.fetched += 1,
+                        Err(error) if error.to_string().contains(CRASH) => {
+                            return self.fall(index, CRASH).map(|()| false);
+                        }
+                        Err(error) => {
+                            return Err(format!("node {index}, height {height}: {error}"))
+                        }
+                    }
                 }
-                order_genesis(chain)
             }
         };
-        let store = self.store(index, Orders);
         let completed = CompletedChain {
-            store: self.store(index, Blocks),
+            store: blocks,
             first_order,
             bls: self.bls.clone(),
         };
-        let orderer = Orderer::new(completed.clone(), store, super::platform::VERSION);
+        let orderer = Orderer::new(completed.clone(), orders.clone());
         // The other chain's files are of a later life than this one's.
-        let blocks = OrderedChain(self.store(index, Orders));
         if let Some(lane) = self.members[index].lanes.get_mut(&Blocks) {
-            lane.node.link(Box::new(blocks));
+            lane.node.link(Box::new(OrderedChain(orders)));
         }
         self.open(
             index,
@@ -843,7 +854,31 @@ impl AheadCluster {
             genesis,
             Box::new(orderer),
             Box::new(completed),
-        )
+        )?;
+        Ok(true)
+    }
+
+    /// The order of a height with its commit, from another node that is up.
+    fn order_of_others(
+        &mut self,
+        index: usize,
+        height: i64,
+    ) -> Result<Option<(Arc<PartSet>, Commit)>, Failure> {
+        let text = |error: std::io::Error| error.to_string();
+        let start = self.random.below(self.members.len());
+        let others = (0..self.members.len()).map(|offset| (start + offset) % self.members.len());
+        for other in others.filter(|other| *other != index) {
+            if !self.members[other].lanes.contains_key(&Orders) {
+                continue;
+            }
+            let store = self.store(other, Orders);
+            let block = store.block(height).map_err(text)?;
+            let commit = store.seen_commit(height).map_err(text)?;
+            if let Some(((_, parts), commit)) = block.zip(commit) {
+                return Ok(Some((parts, commit)));
+            }
+        }
+        Ok(None)
     }
 
     /// Lets a node die, if that is what the error is about.
@@ -1110,12 +1145,8 @@ impl AheadCluster {
         Ok(())
     }
 
-    /// Runs all completed blocks through an application that knows nothing of orders, and through
-    /// the checks of a node that syncs blocks.
     fn replay(&self) -> Result<(), Failure> {
-        let store = self.store(0, Blocks);
-        let text = |error: std::io::Error| error.to_string();
-        let mut app = Platform {
+        let app = Platform {
             world: self.world.clone(),
             core: self.core.clone(),
             state: Arc::default(),
@@ -1123,61 +1154,17 @@ impl AheadCluster {
             node: 0,
             is_repaired: Arc::new(Mutex::new(true)),
             cut: Arc::default(),
+            pace: Duration::ZERO,
             ran: None,
         };
-        let genesis = &self.genesis;
-        let validators = genesis.validators.clone().ok_or("no validators")?;
-        let mut chain = ChainState {
-            chain_id: CHAIN.to_string(),
-            initial_height: 1,
-            last_height: 0,
-            last_block_id: BlockId::default(),
-            last_block_time: genesis.time.into(),
-            last_core_chain_locked_height: genesis.core_height,
-            last_validators: validators.clone(),
-            validators,
-            params: genesis.params.clone(),
-            last_app_version: 0,
-            last_app_hash: vec![5; 32],
-            last_results_hash: digest::results_hash(&[]).to_vec(),
-            previous: None,
-        };
-        for height in 1..=lock(&self.members[0].state).height {
-            let (block, parts) = store
-                .block(height)
-                .map_err(text)?
-                .ok_or("a block is gone")?;
-            let commit = store
-                .seen_commit(height)
-                .map_err(text)?
-                .ok_or("a commit is gone")?;
-            let bytes = parts.bytes().ok_or("a part is gone")?;
-            let verified: VerifiedBlock = chain
-                .verify(
-                    self.bls.as_ref(),
-                    &bytes,
-                    &commit.to_proto().encode_to_vec(),
-                )
-                .map_err(|error| format!("the block of height {height}: {error}"))?;
-            let request = platform_consensus::proto::abci::RequestProcessProposal::from_block(
-                &block,
-                commit.round,
-                1,
-                &chain.validators,
-                Witnesses::None,
-            );
-            let response = app.process_proposal(request)?;
-            chain = chain
-                .apply(self.bls.as_ref(), &verified, &response)
-                .map_err(|error| format!("height {height} in a serial run: {error}"))?;
-            app.finalize_block(platform_consensus::proto::abci::RequestFinalizeBlock {
-                height,
-                round: commit.round,
-                hash: block.id.hash.clone(),
-                ..Default::default()
-            })?;
-        }
-        Ok(())
+        let last = lock(&self.members[0].state).height;
+        replay(
+            &self.store(0, Blocks),
+            &self.genesis,
+            self.bls.as_ref(),
+            app,
+            last,
+        )
     }
 
     /// Counts how often ordering ahead was turned on, and the serial blocks after that.
@@ -1635,9 +1622,14 @@ impl AheadCluster {
         self.members[index].note.is_running = false;
         self.links
             .retain(|(_, one, other), _| *one != index && *other != index);
+        let fetched = self.report.fetched;
         self.start(index)?;
         let after = states(&self.members[index]);
         for (side, before) in &before {
+            // Orders that are behind the completed blocks do not go on where they were.
+            if *side == Orders && self.report.fetched > fetched {
+                continue;
+            }
             let Some(after) = after.get(side).filter(|after| *after != before) else {
                 continue;
             };
@@ -1831,6 +1823,7 @@ impl AheadCluster {
             node: target,
             is_repaired: self.is_repaired.clone(),
             cut: Arc::default(),
+            pace: Duration::ZERO,
             ran: None,
         };
         let last_commit = state.last_commit.as_deref()?.clone();
@@ -1873,7 +1866,7 @@ impl AheadCluster {
             .encode_to_vec();
             let transactions = vec![format!("plain false {draw}").into_bytes()];
             let store = self.store(target, Orders);
-            let mut orderer = Orderer::new(completed, store, super::platform::VERSION);
+            let mut orderer = Orderer::new(completed, store);
             let request = platform_consensus::proto::abci::RequestProcessProposal {
                 txs: transactions.clone(),
                 height: state.height,
@@ -1957,4 +1950,64 @@ impl AheadCluster {
             );
         }
     }
+}
+
+/// Runs completed blocks through an application that knows nothing of orders, and through the checks
+/// of a node that syncs blocks.
+pub(super) fn replay(
+    store: &Store,
+    genesis: &Genesis,
+    bls: &dyn SignatureScheme,
+    mut app: Platform,
+    last: i64,
+) -> Result<(), Failure> {
+    let text = |error: std::io::Error| error.to_string();
+    let validators = genesis.validators.clone().ok_or("no validators")?;
+    let mut chain = ChainState {
+        chain_id: genesis.chain.chain_id.clone(),
+        initial_height: 1,
+        last_height: 0,
+        last_block_id: BlockId::default(),
+        last_block_time: genesis.time.into(),
+        last_core_chain_locked_height: genesis.core_height,
+        last_validators: validators.clone(),
+        validators,
+        params: genesis.params.clone(),
+        last_app_version: 0,
+        last_app_hash: vec![5; 32],
+        last_results_hash: digest::results_hash(&[]).to_vec(),
+        previous: None,
+    };
+    for height in 1..=last {
+        let (block, parts) = store
+            .block(height)
+            .map_err(text)?
+            .ok_or("a block is gone")?;
+        let commit = store
+            .seen_commit(height)
+            .map_err(text)?
+            .ok_or("a commit is gone")?;
+        let bytes = parts.bytes().ok_or("a part is gone")?;
+        let verified: VerifiedBlock = chain
+            .verify(bls, &bytes, &commit.to_proto().encode_to_vec())
+            .map_err(|error| format!("the block of height {height}: {error}"))?;
+        let request = platform_consensus::proto::abci::RequestProcessProposal::from_block(
+            &block,
+            commit.round,
+            1,
+            &chain.validators,
+            Witnesses::None,
+        );
+        let response = app.process_proposal(request)?;
+        chain = chain
+            .apply(bls, &verified, &response)
+            .map_err(|error| format!("height {height} in a serial run: {error}"))?;
+        app.finalize_block(platform_consensus::proto::abci::RequestFinalizeBlock {
+            height,
+            round: commit.round,
+            hash: block.id.hash.clone(),
+            ..Default::default()
+        })?;
+    }
+    Ok(())
 }

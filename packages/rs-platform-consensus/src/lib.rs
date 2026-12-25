@@ -50,8 +50,8 @@ pub use proposal::Proposal;
 pub use proposer::{completer, proposer, PreviousBlock};
 pub use round_skip::{ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote};
 pub use sign::{
-    block_seed_sign_item, is_order_chain, order_chain_id, SignItem, MAX_VOTE_EXTENSIONS,
-    ORDER_CHAIN_SUFFIX,
+    block_seed_sign_item, is_order_chain, order_chain_id, twin_chain_id, SignItem,
+    MAX_VOTE_EXTENSIONS, ORDER_CHAIN_SUFFIX,
 };
 pub use time::{Time, MILLISECOND, SECOND};
 pub use validator_set::{quorum_params, Validator, ValidatorSet, VALIDATOR_POWER};

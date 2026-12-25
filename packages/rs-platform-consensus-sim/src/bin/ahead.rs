@@ -101,6 +101,7 @@ struct Sums {
     crashes: usize,
     halts: usize,
     old_stalls: usize,
+    fetched: usize,
     locked_blackouts: usize,
     replays: usize,
     handovers: usize,
@@ -118,6 +119,7 @@ impl Sums {
         self.crashes += report.crashes;
         self.halts += report.halts;
         self.old_stalls += report.old_stalls;
+        self.fetched += report.fetched;
         self.locked_blackouts += report.locked_blackouts;
         self.replays += report.replays;
         self.handovers += report.handovers;
@@ -181,8 +183,8 @@ fn main() {
     );
     println!("blocks by the round that completed them: {:?}", sums.rounds);
     println!(
-        "{} networks stopped before the new rules began",
-        sums.old_stalls
+        "{} orders taken from others, {} networks stopped before the new rules began",
+        sums.fetched, sums.old_stalls
     );
     println!("{} failures", sums.failures.len());
     for (seed, failure) in &sums.failures {

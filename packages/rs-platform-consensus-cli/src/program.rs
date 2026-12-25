@@ -7,9 +7,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use platform_consensus::{Bls, SignatureScheme, Time};
 use platform_consensus_node::{
-    run_seed, start, Application, Checker, FileLogs, Genesis, GossipSettings, OpenSeedGuard,
-    QuorumSource, RocksDatabase, RuntimeParts, SeedGuard, SnapshotSource, StateSyncSettings, Store,
-    Validator, SEED_WINDOW,
+    run_seed, start, Application, Checker, Deaths, FileLogs, Genesis, GossipSettings,
+    OpenSeedGuard, QuorumSource, RocksDatabase, RuntimeParts, SeedGuard, SnapshotSource,
+    StateSyncSettings, Store, Validator, SEED_WINDOW,
 };
 use platform_consensus_p2p::{NodeAddress, NodeInfo, NodeKey, RouterSettings, P2P_VERSION};
 use platform_consensus_rpc::{serve, serve_metrics, AppVersion, Queries, RpcParts};
@@ -22,6 +22,7 @@ use tracing::warn;
 
 use crate::home::{Home, Mode, SignerSettings};
 use crate::keys::FileSigner;
+use crate::orders::OrderFiles;
 
 /// The version of the blocks, and the version of Tenderdash whose peers and clients this engine
 /// can talk to.
@@ -54,7 +55,7 @@ type Signer = Box<dyn QuorumSigner + Send>;
 
 impl SignerSettings {
     /// The masternode to sign for, and two ways to its signer.
-    fn open(&self) -> Result<([u8; 32], Signer, Signer), Box<dyn Error>> {
+    pub(crate) fn open(&self) -> Result<([u8; 32], Signer, Signer), Box<dyn Error>> {
         Ok(match self {
             Self::Core {
                 host,
@@ -235,6 +236,8 @@ pub async fn run(
             store,
             logs: Box::new(FileLogs::open(&home.data.join("log"))?),
             validator,
+            orders: Some(Box::new(OrderFiles::new(&home.data, home.signer.clone()))),
+            deaths: Deaths::open(&home.data.join("run.json"))?,
             seed_guard,
             seed_window: SEED_WINDOW,
             mempool: home.mempool,

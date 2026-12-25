@@ -77,6 +77,15 @@ pub trait Application: Send {
     ) -> Result<Built, String> {
         Err("it builds no blocks from orders".to_string())
     }
+    /// Runs a block that others built, as [`Self::process_proposal`] does. Gives nothing when
+    /// `control` called it off. Whoever never looks at that runs to the end.
+    fn check(
+        &mut self,
+        request: &RequestProcessProposal,
+        _control: &Control,
+    ) -> Result<Option<ResponseProcessProposal>, String> {
+        self.process_proposal(request.clone()).map(Some)
+    }
     /// Hears that the block it ran or built last is this one, decided or voted for in this round.
     /// What it knows of the block counts for that round from now on.
     fn adopt(&mut self, request: &RequestProcessProposal) -> Result<(), String> {

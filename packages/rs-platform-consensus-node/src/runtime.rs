@@ -1,7 +1,7 @@
 //! Runs a node: connects it to its peers, catches up with the chain and takes part from there.
 
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{pending, Future};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -24,10 +24,12 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
 use tokio::time::{interval, sleep, MissedTickBehavior};
 use tracing::{debug, info, warn};
 
+use crate::ahead::OrderedChain;
 use crate::app::{Application, Genesis};
 use crate::archive::{archive_channels, run_archive, Archive, SnapshotSource};
 use crate::block_seed::{OpenSeedGuard, SeedWave};
-use crate::engine::{run_engine, run_liveness, StepDone};
+use crate::deaths::Deaths;
+use crate::engine::{run_engine, run_liveness, Progress};
 use crate::evidence::Verdict;
 use crate::follower::{ApplyError, Follower, TrustAnchor};
 use crate::gossip::{
@@ -41,7 +43,11 @@ use crate::mempool::{Checker, Mempool, MempoolSettings};
 use crate::neighbours::neighbours;
 use crate::news::{News, Newsroom};
 use crate::node::{halt, Node, NodeError, Parts};
+use crate::orders::{OrderEngine, OrderSync};
+use crate::pair::{Aside, Completing, Following, OrderPlaces, Pair, Route};
 use crate::pool::Transactions;
+use crate::runner::Runner;
+use crate::runs::Runs;
 use crate::services::{
     address_channel, evidence_channel, run_addresses, run_evidence, run_transactions,
     transaction_channel, TransactionGate,
@@ -68,6 +74,31 @@ fn consensus_channels() -> Vec<Channel> {
         max_message: MAX_MESSAGE,
     })
     .collect()
+}
+
+/// How far the channels of the orders are from those of the blocks.
+const ORDERS: u8 = 4;
+/// The channel on which peers give orders to each other.
+const ORDER_SYNC_CHANNEL: u8 = VOTE_SET_CHANNEL + ORDERS;
+
+/// The channel that carries what is said on another one about orders. A node has room for no more
+/// than sixteen channels, so two go together.
+fn channel_of_orders(channel: u8) -> u8 {
+    match channel {
+        VOTE_SET_CHANNEL => STATE_CHANNEL + ORDERS,
+        channel => channel + ORDERS,
+    }
+}
+
+fn order_channels() -> Vec<Channel> {
+    let channels = consensus_channels().into_iter();
+    channels
+        .filter(|channel| channel.id != VOTE_SET_CHANNEL)
+        .map(|channel| Channel {
+            id: channel_of_orders(channel.id),
+            ..channel
+        })
+        .collect()
 }
 
 fn block_channel() -> Channel {
@@ -102,6 +133,11 @@ pub struct RuntimeParts {
     /// The validator, for a node that is one, and a second way to its signer for what cannot
     /// conflict.
     pub validator: Option<(Validator, Box<dyn QuorumSigner + Send>)>,
+    /// Where to keep the orders of blocks that are ordered ahead. Without it the node only follows
+    /// the completed ones.
+    pub orders: Option<Box<dyn OrderPlaces>>,
+    /// The deaths of this node while it ran a block.
+    pub deaths: Deaths,
     /// How this validator signs the seeds of blocks. Without it, it takes them from the others.
     pub seed_guard: Option<OpenSeedGuard>,
     /// How many of the last blocks to collect seeds for: [`SEED_WINDOW`](crate::SEED_WINDOW) on a
@@ -237,8 +273,8 @@ fn ended_early(result: io::Result<()>) -> NodeError {
     }
 }
 
-/// Closes the inbox when it goes, so that the threads end with the node.
-struct CloseOnDrop(Arc<Inbox>);
+/// Closes the inboxes when it goes, so that the threads end with the node.
+struct CloseOnDrop(Arc<Inbox>, Option<Arc<Pair>>);
 
 /// Ends the threads that collect seeds.
 struct CloseSeeds(SeedWave);
@@ -252,6 +288,9 @@ impl Drop for CloseSeeds {
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
         self.0.close();
+        if let Some(pair) = &self.1 {
+            pair.close();
+        }
     }
 }
 
@@ -276,6 +315,8 @@ pub fn start(
         store,
         logs,
         validator,
+        orders,
+        deaths,
         seed_guard,
         seed_window,
         mempool,
@@ -296,6 +337,18 @@ pub fn start(
     let evidence_events = builder.open(vec![evidence_channel()], 32);
     let address_events = builder.open(vec![address_channel()], 128);
     let archive_events = builder.open(archive_channels(), 32);
+    let own = validator
+        .as_ref()
+        .map(|(validator, _)| validator.pro_tx_hash);
+    // Only validators vote on orders, and a node that is none has no use for them.
+    let orders = orders.zip(own).map(|(places, own)| {
+        let events = builder.open(order_channels(), 1024);
+        let sync = Channel {
+            id: ORDER_SYNC_CHANNEL,
+            ..block_channel()
+        };
+        (places, own, events, builder.open(vec![sync], 64))
+    });
     let router = builder.build();
 
     let origin = Origin::find(
@@ -310,15 +363,23 @@ pub fn start(
         Origin::Middle { .. } => 0,
     };
     let inbox = Arc::new(Inbox::default());
-    let own = validator
-        .as_ref()
-        .map(|(validator, _)| validator.pro_tx_hash);
     let workers = Arc::new(Workers::start(bls.clone(), inbox.clone(), own));
     let mempool = Mempool::new(mempool, last_height);
     if let Origin::Blocks(follower) = &origin {
         mempool.follow_params(&follower.chain().params);
     }
-    let transactions = TransactionGate::new(mempool.clone(), checker, inbox.clone());
+    let mut order_parts = None;
+    if let Some((places, own, events, sync_events)) = orders {
+        let order_inbox = Arc::new(Inbox::default());
+        let pair = Arc::new(Pair::new(places, inbox.clone(), order_inbox));
+        order_parts = Some((pair, own, events, sync_events));
+    }
+    let pair = order_parts.as_ref().map(|(pair, ..)| pair.clone());
+    let route = Route {
+        blocks: (inbox.clone(), store.clone()),
+        pair: pair.clone(),
+    };
+    let transactions = TransactionGate::new(mempool.clone(), checker, route.clone());
     let (view_sender, view) = watch::channel(None);
     let (height_sender, height) = watch::channel(last_height);
     let stopwatch = Stopwatch(Instant::now());
@@ -343,8 +404,9 @@ pub fn start(
     };
     let (steps, step_events) = mpsc::unbounded_channel();
     let decided = Arc::new(Notify::new());
+    let transactions_of_orders = transactions.clone();
     let transaction_task = run_transactions(transactions, transaction_events, decided.clone());
-    let evidence_task = run_evidence(store.clone(), inbox.clone(), evidence_events);
+    let evidence_task = run_evidence(route, evidence_events);
     let address_task = run_addresses(router.clone(), address_events);
     let archive = Archive {
         store: store.clone(),
@@ -366,20 +428,59 @@ pub fn start(
         own,
         seed_guard,
     );
+    let neighbourhood = Arc::new(Neighbourhood::new(router.clone()));
+    let order_tasks = order_parts.map(|(pair, own, events, sync_events)| {
+        let (steps, step_events) = mpsc::unbounded_channel();
+        let sync = Arc::new(OrderSync::new(store.clone()));
+        let engine = OrderEngine {
+            pair: pair.clone(),
+            blocks: store.clone(),
+            sync: sync.clone(),
+            config: config.clone(),
+            mempool: mempool.clone(),
+            bls: bls.clone(),
+            clock,
+            own,
+            steps,
+        };
+        let task = ConsensusTask {
+            lane: Lane::Orders(transactions_of_orders),
+            settings: gossip,
+            gossip: Gossip::new(gossip, Some(own), store.clone(), rand::random()),
+            height: 0,
+            neighbourhood: neighbourhood.clone(),
+            inbox: pair.orders.clone(),
+            workers: Arc::new(Workers::start(bls.clone(), pair.orders.clone(), Some(own))),
+            peers: BTreeMap::new(),
+            own: Some(own),
+            quorum: None,
+            stopwatch,
+        };
+        let (_never, unasked) = mpsc::channel(1);
+        let task = async move {
+            // Nobody asks about the orders yet.
+            let _never = _never;
+            task.run(events, step_events, unasked).await
+        };
+        (pair, engine, task, run_order_sync(sync, sync_events))
+    });
     let gossip = ConsensusTask {
-        seeds: seeds.clone(),
+        lane: Lane::Blocks(BlockLane {
+            seeds: seeds.clone(),
+            decided,
+            news: news.clone(),
+            view: view_sender,
+            stored: height_sender.clone(),
+        }),
+        settings: gossip,
         gossip: Gossip::new(gossip, own, store.clone(), rand::random()),
         height: 0,
-        decided,
-        router: router.clone(),
+        neighbourhood,
         inbox: inbox.clone(),
         workers: workers.clone(),
         peers: BTreeMap::new(),
         own,
         quorum: None,
-        news: news.clone(),
-        view: view_sender,
-        stored: height_sender.clone(),
         stopwatch,
     };
     let archives = WitnessArchives::new(router.clone(), witness_archives);
@@ -387,7 +488,7 @@ pub fn start(
     let gossip_task = gossip.run(consensus_events, step_events, asked);
 
     let running = async move {
-        let _closer = CloseOnDrop(inbox.clone());
+        let _closer = CloseOnDrop(inbox.clone(), pair.clone());
         let _seeds = CloseSeeds(seeds.clone());
         let engine = Engine {
             seeds,
@@ -396,6 +497,8 @@ pub fn start(
             store,
             logs,
             validator,
+            pair,
+            deaths,
             own,
             mempool,
             state_sync,
@@ -419,8 +522,31 @@ pub fn start(
                 let _ = done.send(engine.run(origin, start_events));
             })
             .map_err(halt)?;
+        let ordering = async move {
+            let Some((pair, engine, task, sync_task)) = order_tasks else {
+                return pending().await;
+            };
+            let (done, ended) = oneshot::channel();
+            thread::Builder::new()
+                .name("orders".to_string())
+                .spawn(move || {
+                    let _ = done.send(engine.run());
+                })
+                .map_err(halt)?;
+            tokio::select! {
+                result = ended => match result.unwrap_or_else(|_| Err(halt("the orders are gone"))) {
+                    // The node stops, for which the other thread takes its time.
+                    Ok(()) if pair.orders.is_closed() => pending().await,
+                    Ok(()) => Err(halt("the orders ended")),
+                    Err(error) => Err(error),
+                },
+                result = task => Err(ended_early(result)),
+                result = sync_task => Err(ended_early(result)),
+            }
+        };
         tokio::select! {
             result = ended => result.unwrap_or_else(|_| Err(halt("the engine is gone"))),
+            result = ordering => result,
             () = router.run(listener) => Err(halt("the router is gone")),
             result = block_task => Err(ended_early(result)),
             result = gossip_task => Err(ended_early(result)),
@@ -535,6 +661,8 @@ struct Engine {
     store: Store,
     logs: Box<dyn LogStore>,
     validator: Option<(Validator, Box<dyn QuorumSigner + Send>)>,
+    pair: Option<Arc<Pair>>,
+    deaths: Deaths,
     own: Option<[u8; 32]>,
     mempool: Mempool,
     state_sync: Option<StateSyncSettings>,
@@ -547,7 +675,7 @@ struct Engine {
     blocks: Arc<Mutex<BlockSync>>,
     height: watch::Sender<i64>,
     news: Newsroom,
-    steps: mpsc::UnboundedSender<StepDone>,
+    steps: mpsc::UnboundedSender<Progress>,
     stopwatch: Stopwatch,
 }
 
@@ -804,18 +932,32 @@ impl Engine {
     /// Decides blocks with the others until the node is to stop. `decided` is the last height that
     /// is decided already as far as peers can be believed.
     fn take_part(self, app: Box<dyn Application>, decided: Option<i64>) -> Result<(), NodeError> {
+        let chain = self.store.state(self.bls.as_ref()).map_err(halt)?;
+        let first = chain.map_or(0, |chain| chain.params.ordered_from);
+        let orders = self.pair.as_ref().filter(|_| first > 0);
+        let orders = orders.map(|pair| pair.store(first)).transpose();
+        let other = orders
+            .map_err(halt)?
+            .map(|store| Box::new(OrderedChain(store)) as Box<_>);
+        let careful = self.deaths.careful_height();
+        let runner = Runner::new(app);
+        let runs = Runs::start(runner.clone(), self.inbox.clone(), self.deaths).map_err(halt)?;
+        let mut aside: Box<dyn Aside> = match self.pair {
+            Some(pair) => Box::new(Completing::new(pair, runs, careful, first)),
+            None => Box::new(Following(runs)),
+        };
         let (validator, signer) = self.validator.unzip();
         let (mut node, mut outputs) = Node::open(Parts {
             config: self.config,
             genesis: self.genesis,
-            app,
+            app: Box::new(runner),
             store: self.store,
             logs: self.logs,
             validator,
             transactions: Box::new(self.mempool),
             bls: self.bls.clone(),
             clock: Box::new(clock),
-            other: None,
+            other,
         })?;
         node.release_seeds(self.seeds)?;
         let state = node.machine().state();
@@ -836,13 +978,22 @@ impl Engine {
             });
             tasks
         });
-        run_engine(node, outputs, &self.inbox, &self.steps, liveness.as_ref())
+        run_engine(
+            node,
+            outputs,
+            &self.inbox,
+            &self.steps,
+            liveness.as_ref(),
+            aside.as_mut(),
+        )
     }
 }
 
 /// The peers of a task, by the numbers of their connections.
-#[derive(Default)]
-struct BlockPeers(BTreeMap<u64, Peer>);
+struct BlockPeers {
+    peers: BTreeMap<u64, Peer>,
+    channel: u8,
+}
 
 impl SyncWire for BlockPeers {
     fn ask(&mut self, peer: u64, request_id: &str, message: Sum) -> bool {
@@ -851,25 +1002,25 @@ impl SyncWire for BlockPeers {
             request_id: Some(request_id.to_string()),
             response_id: None,
         };
-        self.0
+        self.peers
             .get(&peer)
-            .is_some_and(|peer| peer.try_send(BLOCK_CHANNEL, letter) == Sent::Queued)
+            .is_some_and(|peer| peer.try_send(self.channel, letter) == Sent::Queued)
     }
 
     fn answer(&mut self, peer: u64, request_id: &str, message: Sum) {
-        if let Some(peer) = self.0.get(&peer) {
-            peer.try_send(BLOCK_CHANNEL, Letter::response(request_id, message));
+        if let Some(peer) = self.peers.get(&peer) {
+            peer.try_send(self.channel, Letter::response(request_id, message));
         }
     }
 
     fn has_room(&self, peer: u64) -> bool {
-        self.0
+        self.peers
             .get(&peer)
-            .is_some_and(|peer| peer.has_room(BLOCK_CHANNEL))
+            .is_some_and(|peer| peer.has_room(self.channel))
     }
 
     fn condemn(&mut self, peer: u64, reason: &str) {
-        if let Some(peer) = self.0.get(&peer) {
+        if let Some(peer) = self.peers.get(&peer) {
             peer.condemn(&reason);
         }
     }
@@ -934,7 +1085,10 @@ async fn run_block_sync(
     mut archives: WitnessArchives,
     stopwatch: Stopwatch,
 ) -> io::Result<()> {
-    let mut peers = BlockPeers::default();
+    let mut peers = BlockPeers {
+        peers: BTreeMap::new(),
+        channel: BLOCK_CHANNEL,
+    };
     let mut ticks = interval(Duration::from_millis(20));
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -942,11 +1096,11 @@ async fn run_block_sync(
             event = events.recv() => match event {
                 Some(Event::Up(peer)) => {
                     let number = peer.number();
-                    peers.0.insert(number, peer);
+                    peers.peers.insert(number, peer);
                     lock(&blocks).peer_up(number, &mut peers)?;
                 }
                 Some(Event::Down(peer)) => {
-                    peers.0.remove(&peer.number());
+                    peers.peers.remove(&peer.number());
                     lock(&blocks).peer_down(peer.number());
                 }
                 Some(Event::Message { from, message, .. }) => {
@@ -971,33 +1125,145 @@ async fn run_block_sync(
     }
 }
 
+/// Gives orders to peers, and takes them from peers.
+async fn run_order_sync(
+    orders: Arc<OrderSync>,
+    mut events: mpsc::Receiver<Event>,
+) -> io::Result<()> {
+    let mut peers = BlockPeers {
+        peers: BTreeMap::new(),
+        channel: ORDER_SYNC_CHANNEL,
+    };
+    let mut stretch = 0;
+    let mut ticks = interval(Duration::from_millis(20));
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        let event = tokio::select! {
+            event = events.recv() => Some(event),
+            _ = ticks.tick() => None,
+        };
+        let mut sync = orders.lock();
+        if stretch != orders.stretch() {
+            stretch = orders.stretch();
+            let numbers: Vec<u64> = peers.peers.keys().copied().collect();
+            for number in numbers {
+                sync.peer_up(number, &mut peers)?;
+            }
+        }
+        match event {
+            None => sync.tick(orders.now(), &mut peers)?,
+            Some(None) => return Ok(()),
+            Some(Some(Event::Up(peer))) => {
+                let number = peer.number();
+                peers.peers.insert(number, peer);
+                sync.peer_up(number, &mut peers)?;
+            }
+            Some(Some(Event::Down(peer))) => {
+                peers.peers.remove(&peer.number());
+                sync.peer_down(peer.number());
+            }
+            Some(Some(Event::Message { from, message, .. })) => {
+                let Letter {
+                    body,
+                    request_id,
+                    response_id,
+                } = *message;
+                sync.receive(
+                    from.number(),
+                    request_id.as_deref(),
+                    response_id.as_deref(),
+                    body,
+                    &mut peers,
+                )?;
+            }
+        }
+    }
+}
+
+/// The validators to keep connections with: those of the quorum that completes blocks, and those
+/// of the one that orders the next ones.
+struct Neighbourhood {
+    router: Router,
+    wanted: Mutex<[Vec<NodeAddress>; 2]>,
+}
+
+impl Neighbourhood {
+    fn new(router: Router) -> Self {
+        Self {
+            router,
+            wanted: Mutex::default(),
+        }
+    }
+
+    fn look_for(&self, lane: usize, addresses: Vec<NodeAddress>) {
+        let mut wanted = lock(&self.wanted);
+        wanted[lane] = addresses;
+        let mut all = wanted.concat();
+        all.sort_unstable();
+        all.dedup();
+        self.router.protect(&all);
+    }
+}
+
+/// What only the task of the blocks does.
+struct BlockLane {
+    seeds: SeedWave,
+    news: Newsroom,
+    view: watch::Sender<Option<Arc<View>>>,
+    stored: watch::Sender<i64>,
+    /// Who wants to hear of a new height.
+    decided: Arc<Notify>,
+}
+
+/// Which of the two chains a task is for.
+#[allow(clippy::large_enum_variant)]
+enum Lane {
+    Blocks(BlockLane),
+    /// The orders, for which transactions wait.
+    Orders(TransactionGate),
+}
+
 /// Gossips, and hands the state machine what peers say.
 struct ConsensusTask {
-    seeds: SeedWave,
+    lane: Lane,
+    settings: GossipSettings,
     gossip: Gossip,
-    router: Router,
+    neighbourhood: Arc<Neighbourhood>,
     inbox: Arc<Inbox>,
     workers: Arc<Workers>,
     peers: BTreeMap<String, Peer>,
     own: Option<[u8; 32]>,
     /// The quorum whose members this node looks for.
     quorum: Option<[u8; 32]>,
-    news: Newsroom,
-    view: watch::Sender<Option<Arc<View>>>,
-    stored: watch::Sender<i64>,
-    /// The height the node is at, and who wants to hear of a new one.
+    /// The height the node is at.
     height: i64,
-    decided: Arc<Notify>,
     stopwatch: Stopwatch,
 }
 
-struct ConsensusPeers<'a>(&'a BTreeMap<String, Peer>);
+struct ConsensusPeers<'a>(&'a BTreeMap<String, Peer>, bool);
 
 impl Wire for ConsensusPeers<'_> {
     fn send(&mut self, peer: &str, channel: u8, message: ConsensusSum) -> bool {
+        let channel = match self.1 {
+            true => channel_of_orders(channel),
+            false => channel,
+        };
         self.0
             .get(peer)
             .is_some_and(|peer| peer.try_send(channel, to_envelope(message)) == Sent::Queued)
+    }
+}
+
+impl Lane {
+    fn is_orders(&self) -> bool {
+        matches!(self, Self::Orders(_))
+    }
+}
+
+async fn news_of_seeds(lane: &Lane) {
+    match lane {
+        Lane::Blocks(lane) => lane.seeds.news().await,
+        Lane::Orders(_) => pending().await,
     }
 }
 
@@ -1043,7 +1309,7 @@ impl ConsensusTask {
     async fn run(
         mut self,
         mut events: mpsc::Receiver<Event>,
-        mut steps: mpsc::UnboundedReceiver<StepDone>,
+        mut steps: mpsc::UnboundedReceiver<Progress>,
         mut asked: mpsc::Receiver<oneshot::Sender<Vec<PeerReport>>>,
     ) -> io::Result<()> {
         let mut ticks = interval(Duration::from_millis(5));
@@ -1063,7 +1329,7 @@ impl ConsensusTask {
                     Some(event) => self.handle(event),
                     None => return Ok(()),
                 },
-                () = self.seeds.news() => self.send_seeds(),
+                () = news_of_seeds(&self.lane) => self.send_seeds(),
                 _ = ticks.tick() => {
                     self.tick()?;
                     self.send_seeds();
@@ -1093,13 +1359,16 @@ impl ConsensusTask {
 
     fn tick(&mut self) -> io::Result<()> {
         let now = self.stopwatch.now();
-        self.gossip
-            .tick(clock(), now, &mut ConsensusPeers(&self.peers))
+        let mut wire = ConsensusPeers(&self.peers, self.lane.is_orders());
+        self.gossip.tick(clock(), now, &mut wire)
     }
 
     fn send_seeds(&mut self) {
-        let mut wire = ConsensusPeers(&self.peers);
-        for number in self.seeds.send(self.gossip.peers(), &mut wire) {
+        let Lane::Blocks(lane) = &self.lane else {
+            return;
+        };
+        let mut wire = ConsensusPeers(&self.peers, false);
+        for number in lane.seeds.send(self.gossip.peers(), &mut wire) {
             let peer = self.peers.values().find(|peer| peer.number() == number);
             if let Some(peer) = peer {
                 peer.condemn(&"a seed share or a seed that nobody signed");
@@ -1107,8 +1376,17 @@ impl ConsensusTask {
         }
     }
 
-    fn follow(&mut self, step: StepDone) -> io::Result<()> {
-        self.seeds.follow(&step.view.chain);
+    fn follow(&mut self, progress: Progress) -> io::Result<()> {
+        let step = match progress {
+            Progress::Step(step) => step,
+            Progress::Begin(store) => {
+                self.begin(store);
+                return Ok(());
+            }
+        };
+        if let Lane::Blocks(lane) = &self.lane {
+            lane.seeds.follow(&step.view.chain);
+        }
         self.gossip.follow(step.view.clone(), self.stopwatch.now());
         for output in &step.outputs {
             if let Output::PeerError(blamed) = output {
@@ -1117,21 +1395,42 @@ impl ConsensusTask {
                     peer.blame(&"the state machine finds fault with it");
                 }
             }
-            self.gossip
-                .announce(output, clock(), &mut ConsensusPeers(&self.peers));
+            let mut wire = ConsensusPeers(&self.peers, self.lane.is_orders());
+            self.gossip.announce(output, clock(), &mut wire);
         }
         self.look_for_validators(&step.view);
-        self.view.send_replace(Some(step.view.clone()));
-        if self.height != step.view.state.height {
-            self.height = step.view.state.height;
-            self.stored.send_replace(step.view.chain.last_height);
-            self.decided.notify_one();
+        let is_new = self.height != step.view.state.height;
+        self.height = step.view.state.height;
+        let lane = match &self.lane {
+            Lane::Blocks(lane) => lane,
+            Lane::Orders(transactions) => {
+                if is_new {
+                    transactions.announce();
+                }
+                return Ok(());
+            }
+        };
+        lane.view.send_replace(Some(step.view.clone()));
+        if is_new {
+            lane.stored.send_replace(step.view.chain.last_height);
+            lane.decided.notify_one();
         }
         if !step.outputs.is_empty() {
-            self.news.tell(News::Step(Arc::new(step.outputs)));
+            lane.news.tell(News::Step(Arc::new(step.outputs)));
         }
-        self.news.tell_of_evidence(step.evidence);
+        lane.news.tell_of_evidence(step.evidence);
         Ok(())
+    }
+
+    /// Turns to another chain. All peers are new to it.
+    fn begin(&mut self, store: Store) {
+        let now = self.stopwatch.now();
+        self.gossip = Gossip::new(self.settings, self.own, store, rand::random());
+        for (id, peer) in &self.peers {
+            let pro_tx_hash = peer.info().pro_tx_hash.clone();
+            self.gossip.peer_up(id.clone(), pro_tx_hash, now);
+            self.inbox.push_own(Input::PeerConnected(id.clone()));
+        }
     }
 
     fn look_for_validators(&mut self, view: &View) {
@@ -1146,7 +1445,8 @@ impl ConsensusTask {
             count = neighbours.len(),
             "looking for the validators to connect to"
         );
-        self.router.protect(&neighbours);
+        let lane = usize::from(self.lane.is_orders());
+        self.neighbourhood.look_for(lane, neighbours);
     }
 
     fn handle(&mut self, event: Event) {
@@ -1162,7 +1462,9 @@ impl ConsensusTask {
             Event::Down(peer) => {
                 let id = peer.id().to_string();
                 self.gossip.peer_down(&id);
-                self.seeds.peer_down(peer.number(), &id);
+                if let Lane::Blocks(lane) = &self.lane {
+                    lane.seeds.peer_down(peer.number(), &id);
+                }
                 self.peers.remove(&id);
                 self.inbox.forget(peer.number());
                 self.inbox.push_own(Input::PeerDisconnected(id));
@@ -1185,7 +1487,11 @@ impl ConsensusTask {
                     message,
                     ConsensusSum::SeedShare(_) | ConsensusSum::BlockSeed(_)
                 ) {
-                    match self
+                    let Lane::Blocks(lane) = &self.lane else {
+                        from.condemn(&"a seed among the orders");
+                        return;
+                    };
+                    match lane
                         .seeds
                         .receive((from.number(), peer.id.as_str()), &message)
                     {
@@ -1200,7 +1506,7 @@ impl ConsensusTask {
                     message,
                     clock(),
                     now,
-                    &mut ConsensusPeers(&self.peers),
+                    &mut ConsensusPeers(&self.peers, self.lane.is_orders()),
                 );
                 match heard {
                     Ok(Some(input)) => {

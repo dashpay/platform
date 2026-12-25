@@ -566,6 +566,8 @@ message ResponsePrepareProposal {
 message Announcement {
   tendermint.types.ConsensusParams consensus_param_updates = 1;
   ValidatorSetUpdate validator_set_update = 2;
+  // The application's version from then on, or 0 when it stays.
+  uint64 app_version = 3;
 }
 
 message ResponseProcessProposal {

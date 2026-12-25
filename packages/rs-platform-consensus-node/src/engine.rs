@@ -14,6 +14,8 @@ use crate::evidence::Verdict;
 use crate::gossip::View;
 use crate::inbox::{Closed, Inbox, Item};
 use crate::node::{Node, NodeError};
+use crate::pair::{Aside, Next};
+use crate::store::Store;
 
 /// What a step of the state machine means for the peers.
 pub(crate) struct StepDone {
@@ -21,6 +23,14 @@ pub(crate) struct StepDone {
     pub(crate) outputs: Vec<Output>,
     /// The evidence that proved to be good in the step.
     pub(crate) evidence: Vec<DuplicateVoteEvidence>,
+}
+
+/// What the task that talks to the peers hears.
+pub(crate) enum Progress {
+    /// The state machine did something.
+    Step(StepDone),
+    /// Another chain begins, which this store belongs to.
+    Begin(Store),
 }
 
 /// Something to sign that cannot conflict with anything else.
@@ -51,8 +61,9 @@ pub(crate) fn run_engine(
     mut node: Node,
     first: Vec<Output>,
     inbox: &Inbox,
-    steps: &UnboundedSender<StepDone>,
+    steps: &UnboundedSender<Progress>,
     liveness: Option<&Sender<LivenessTask>>,
+    aside: &mut dyn Aside,
 ) -> Result<(), NodeError> {
     let mut timer: Option<(Instant, Timeout)> = None;
     let mut silence: Option<(Instant, Silence)> = None;
@@ -76,12 +87,23 @@ pub(crate) fn run_engine(
                 let _ = tasks.send(task);
             }
         }
+        let next = aside.follow(&mut node, &outputs)?;
+        let evidence = node.evidence().take_validated();
+        aside.pass_on(&evidence);
         // The other end goes away only when the node stops.
-        let _ = steps.send(StepDone {
+        let _ = steps.send(Progress::Step(StepDone {
             view: Arc::new(View::of(node.machine())),
             outputs,
-            evidence: node.evidence().take_validated(),
-        });
+            evidence,
+        }));
+        match next {
+            Next::Input(input) => {
+                outputs = node.handle(*input)?;
+                continue;
+            }
+            Next::Wait => {}
+            Next::End => return node.close(),
+        }
 
         let now = node.has_own().then(Instant::now);
         let deadline = [
@@ -112,6 +134,15 @@ pub(crate) fn run_engine(
                     // The client can go meanwhile.
                     let _ = answer.send(node.judge_evidence(&evidence, false)?);
                 }
+                outputs = Vec::new();
+                continue;
+            }
+            Ok(Some(Item::OwnEvidence(evidence))) => {
+                node.judge_evidence(&evidence, false)?;
+                outputs = Vec::new();
+                continue;
+            }
+            Ok(Some(Item::Look)) => {
                 outputs = Vec::new();
                 continue;
             }

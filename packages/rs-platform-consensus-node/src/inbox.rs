@@ -21,6 +21,10 @@ pub(crate) enum Item {
     Evidence(Peer, Box<DuplicateVoteEvidence>),
     /// Evidence from a client, who wants to know what it is worth.
     ClientEvidence(Box<DuplicateVoteEvidence>, oneshot::Sender<Verdict>),
+    /// Evidence that another thread of this node found.
+    OwnEvidence(Box<DuplicateVoteEvidence>),
+    /// Something changed that the thread looks at after every step.
+    Look,
 }
 
 #[derive(Default)]
@@ -65,8 +69,25 @@ impl Inbox {
     }
 
     pub(crate) fn push_own(&self, input: Input) {
-        self.queues().own.push_back(Item::Input(Box::new(input)));
+        self.push_item(Item::Input(Box::new(input)));
+    }
+
+    pub(crate) fn push_item(&self, item: Item) {
+        let mut queues = self.queues();
+        // Nobody takes anything any more.
+        if !queues.is_closed {
+            queues.own.push_back(item);
+        }
+        drop(queues);
         self.news.notify_one();
+    }
+
+    /// Forgets everything that waits.
+    pub(crate) fn clear(&self) {
+        let mut queues = self.queues();
+        queues.own.clear();
+        queues.peers.clear();
+        queues.turns.clear();
     }
 
     pub(crate) fn push_client_evidence(

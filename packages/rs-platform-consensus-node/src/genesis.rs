@@ -6,7 +6,9 @@ use std::io;
 use base64::prelude::{Engine as _, BASE64_STANDARD as BASE64};
 use platform_consensus::proto::abci::{ValidatorSetUpdate, ValidatorUpdate};
 use platform_consensus::proto::crypto::{public_key, PublicKey};
-use platform_consensus::{Bls, ConsensusParams, Time, ValidatorSet, MILLISECOND, SECOND};
+use platform_consensus::{
+    is_order_chain, Bls, ConsensusParams, Time, ValidatorSet, MILLISECOND, SECOND,
+};
 use prost_types::Timestamp;
 use serde::de::{Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize;
@@ -261,6 +263,9 @@ impl Genesis {
         if chain_id.is_empty() || chain_id.len() > 50 {
             return Err(odd("a chain ID has 1 to 50 letters"));
         }
+        if is_order_chain(&chain_id) {
+            return Err(odd("this chain ID would name the orders of another chain"));
+        }
         let time = match &file["genesis_time"] {
             Value::Null => now,
             time => {
@@ -406,6 +411,7 @@ mod tests {
             "",
             "{}",
             r#"{"chain_id": "chain", "initial_height": "x"}"#,
+            r#"{"chain_id": "chain/orders"}"#,
             r#"{"chain_id": "chain", "genesis_time": "yesterday"}"#,
             r#"{"chain_id": "chain", "validators": [{}]}"#,
             r#"{"chain_id": "chain", "app_state": {}}"#,

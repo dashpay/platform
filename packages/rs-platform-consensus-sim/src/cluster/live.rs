@@ -11,8 +11,8 @@ use platform_consensus::proto::abci::ResponseCheckTx;
 use platform_consensus::{block_seed_sign_item, is_envelope, Bls, ConsensusParams, Time, SECOND};
 use platform_consensus_cli::{SharedApp, SocketApp};
 use platform_consensus_node::{
-    start, Application, Chain, Checker, Genesis, GossipSettings, MemoryLogs, MempoolSettings,
-    NodeHandle, RuntimeParts, SnapshotSource, StateSyncSettings, Store, Validator,
+    start, Application, Chain, Checker, Deaths, Genesis, GossipSettings, MemoryLogs,
+    MempoolSettings, NodeHandle, RuntimeParts, SnapshotSource, StateSyncSettings, Store, Validator,
 };
 use platform_consensus_p2p::{
     NodeAddress, NodeInfo, NodeKey, PeerSettings, RouterSettings, P2P_VERSION,
@@ -363,6 +363,8 @@ impl LiveNetwork {
             store: Store::new(Arc::new(disks())),
             logs: Box::new(disks()),
             validator,
+            orders: None,
+            deaths: Deaths::default(),
             seed_guard: Some(seed_guard),
             // The blocks do not wait for the seeds before them.
             seed_window: 8,

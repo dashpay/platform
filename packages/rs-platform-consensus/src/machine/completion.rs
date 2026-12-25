@@ -59,6 +59,8 @@ pub struct Run {
     pub number: u64,
     /// How long to wait before the run starts, in nanoseconds.
     pub pause: i64,
+    /// Whether enough validators ran the block before, so that it has to end some time.
+    pub is_needed: bool,
     /// What to run.
     pub task: Task,
 }
@@ -753,10 +755,13 @@ impl Machine {
                 }
             }
         };
+        let is_needed = matches!(job, Job::Check(block_id)
+            if self.is_decided(block_id) || self.has_prevotes(block_id));
         Ok(Some(Run {
             height: self.state.height,
             number: *number,
             pause,
+            is_needed,
             task,
         }))
     }

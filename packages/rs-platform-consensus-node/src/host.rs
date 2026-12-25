@@ -143,6 +143,27 @@ impl Host {
         self.app.run_beside(is_beside);
     }
 
+    /// Lets the transactions wait again that a block left out of its order.
+    fn take_back(&mut self, height: i64, kept: &[Vec<u8>]) {
+        // A node that learned of the block from its commit may not have the order.
+        let Some(Ok(order)) = self.other.as_mut().map(|other| other.order(height)) else {
+            return;
+        };
+        let mut kept = kept.iter().peekable();
+        let mut left_out = Vec::new();
+        for (place, transaction) in order.block.transactions.iter().enumerate() {
+            if kept.next_if_eq(&transaction).is_none() {
+                left_out.push(Witnessed {
+                    transaction: transaction.clone(),
+                    witness: order.witnesses.get(place).cloned().unwrap_or_default(),
+                });
+            }
+        }
+        if !left_out.is_empty() {
+            self.transactions.came_back(left_out);
+        }
+    }
+
     fn runs_beside(&self) -> bool {
         let chain = &self.chain;
         chain.params.orders_ahead() && !is_order_chain(&chain.chain_id)
@@ -669,11 +690,15 @@ impl Env for Host {
             .follow(&decided)
             .map_err(failed("the state store"))?;
         self.chain = Arc::new(decided.state.clone());
-        self.transactions.decided(
-            decided.block.height(),
-            &decided.block.transactions,
-            &decided.response.tx_results,
-        );
+        let (height, transactions) = (decided.block.height(), &decided.block.transactions);
+        match is_order_chain(&self.chain.chain_id) {
+            true => self.transactions.ordered(height, transactions),
+            false => {
+                let results = &decided.response.tx_results;
+                self.transactions.decided(height, transactions, results);
+                self.take_back(height, transactions);
+            }
+        }
         self.transactions.follow_params(&self.chain.params);
         self.tell_app();
         self.evidence

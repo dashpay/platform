@@ -1,0 +1,335 @@
+//! Joins the thread that completes blocks and the one that orders them. Each tells the other how
+//! far it got, and looks at that after every step.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+
+use platform_consensus::machine::{Input, Output};
+use platform_consensus::proto::types::DuplicateVoteEvidence;
+use platform_consensus::ChainState;
+use platform_consensus_safety::QuorumSigner;
+
+use crate::ahead::{ready_input, OrderedChain};
+use crate::app::Genesis;
+use crate::evidence::{is_held, may_be_news, pending_evidence};
+use crate::host::Validator;
+use crate::inbox::{Inbox, Item};
+use crate::log::LogStore;
+use crate::node::{Node, NodeError};
+use crate::runs::Runs;
+use crate::store::Store;
+
+/// Where a node keeps its orders: a place of its own for each stretch of heights that are ordered
+/// ahead, by the first of them. What is there of an open stretch must stay, even when no order is
+/// decided yet: this validator may be locked on a block that nobody else has.
+pub trait OrderPlaces: Send {
+    /// The orders. Those of earlier stretches may go.
+    fn store(&mut self, first: i64) -> io::Result<Store>;
+
+    /// The log.
+    fn logs(&mut self, first: i64) -> io::Result<Box<dyn LogStore>>;
+
+    /// The validator, whose record goes on over all stretches, and a second way to its signer for
+    /// what cannot conflict.
+    fn validator(&mut self, genesis: &Genesis) -> Result<OrderValidator, String>;
+}
+
+/// A validator of orders, and a second way to its signer.
+pub type OrderValidator = (Validator, Box<dyn QuorumSigner + Send>);
+
+struct State {
+    places: Box<dyn OrderPlaces>,
+    /// The stores that were opened, by the first height.
+    stores: BTreeMap<i64, Store>,
+    /// The chain after the last completed block, once the node takes part.
+    completed: Option<Arc<ChainState>>,
+    /// The first order of the stretch whose orders are followed now, and the last one decided.
+    ordered: Option<(i64, i64)>,
+    is_closed: bool,
+}
+
+/// What the two threads know of each other.
+pub(crate) struct Pair {
+    state: Mutex<State>,
+    news: Condvar,
+    /// What waits for the thread that completes blocks, and for the one that orders them.
+    pub(crate) blocks: Arc<Inbox>,
+    pub(crate) orders: Arc<Inbox>,
+}
+
+impl Pair {
+    pub(crate) fn new(
+        places: Box<dyn OrderPlaces>,
+        blocks: Arc<Inbox>,
+        orders: Arc<Inbox>,
+    ) -> Self {
+        Self {
+            state: Mutex::new(State {
+                places,
+                stores: BTreeMap::new(),
+                completed: None,
+                ordered: None,
+                is_closed: false,
+            }),
+            news: Condvar::new(),
+            blocks,
+            orders,
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The orders of a stretch.
+    pub(crate) fn store(&self, first: i64) -> io::Result<Store> {
+        let mut state = self.state();
+        if let Some(store) = state.stores.get(&first) {
+            return Ok(store.clone());
+        }
+        // The last stretch is over, so its orders are of no use any more.
+        state.stores.retain(|other, _| *other >= first);
+        let store = state.places.store(first)?.forgetting_all();
+        state.stores.insert(first, store.clone());
+        Ok(store)
+    }
+
+    pub(crate) fn logs(&self, first: i64) -> io::Result<Box<dyn LogStore>> {
+        self.state().places.logs(first)
+    }
+
+    pub(crate) fn validator(&self, genesis: &Genesis) -> Result<OrderValidator, String> {
+        self.state().places.validator(genesis)
+    }
+
+    /// Tells the thread of the orders how far the completed blocks got.
+    fn complete(&self, chain: Arc<ChainState>) {
+        self.state().completed = Some(chain);
+        self.news.notify_all();
+        self.orders.push_look();
+    }
+
+    /// Tells the thread of the completed blocks how far the orders got.
+    fn order(&self, first: i64, last: i64) {
+        self.state().ordered = Some((first, last));
+        self.blocks.push_look();
+    }
+
+    /// The last order of the stretch that starts at a height, if that one is followed.
+    fn last_order(&self, first: i64) -> Option<i64> {
+        let ordered = self.state().ordered;
+        ordered
+            .filter(|(own, _)| *own == first)
+            .map(|(_, last)| last)
+    }
+
+    /// The chain after the last completed block.
+    pub(crate) fn completed(&self) -> Option<Arc<ChainState>> {
+        self.state().completed.clone()
+    }
+
+    /// Waits until the next block is one that is ordered ahead. Gives nothing when the node stops.
+    pub(crate) fn wait_for_orders(&self) -> Option<Arc<ChainState>> {
+        let mut state = self.state();
+        loop {
+            if state.is_closed {
+                return None;
+            }
+            let chain = state.completed.as_ref();
+            if let Some(chain) = chain.filter(|chain| chain.params.orders_ahead()) {
+                return Some(chain.clone());
+            }
+            state = self
+                .news
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.state().is_closed = true;
+        self.news.notify_all();
+    }
+
+    /// Who proposes the next blocks: the way to its thread, and where it keeps its evidence. Nothing
+    /// means the thread that has the blocks themselves.
+    pub(crate) fn orderer(&self) -> Option<(Arc<Inbox>, Store)> {
+        let state = self.state();
+        let (first, _) = state.ordered?;
+        let store = state.stores.get(&first)?;
+        Some((self.orders.clone(), store.clone()))
+    }
+}
+
+/// What to do after a step of one of the two threads.
+pub(crate) enum Next {
+    /// There is something for the state machine.
+    Input(Box<Input>),
+    /// Wait for the others.
+    Wait,
+    /// This chain has come to its end.
+    End,
+}
+
+/// Follows a state machine after each of its steps.
+pub(crate) trait Aside {
+    fn follow(&mut self, node: &mut Node, outputs: &[Output]) -> Result<Next, NodeError>;
+
+    /// Takes in evidence that proved to be good, which the other thread puts into a block.
+    fn pass_on(&mut self, _: &[DuplicateVoteEvidence]) {}
+}
+
+/// The thread of a node that follows completed blocks, and learns of each from its commit.
+pub(crate) struct Following(pub(crate) Runs);
+
+impl Aside for Following {
+    fn follow(&mut self, _: &mut Node, outputs: &[Output]) -> Result<Next, NodeError> {
+        for output in outputs {
+            self.0.follow(output);
+        }
+        Ok(Next::Wait)
+    }
+}
+
+/// The way to the thread that proposes the next block, with the store that has its evidence.
+#[derive(Clone)]
+pub(crate) struct Route {
+    pub(crate) blocks: (Arc<Inbox>, Store),
+    pub(crate) pair: Option<Arc<Pair>>,
+}
+
+impl Route {
+    pub(crate) fn proposer(&self) -> (Arc<Inbox>, Store) {
+        let orderer = self.pair.as_ref().and_then(|pair| pair.orderer());
+        orderer.unwrap_or_else(|| self.blocks.clone())
+    }
+
+    /// Whether evidence from a peer may be good, and is not known.
+    pub(crate) fn is_news(&self, evidence: &DuplicateVoteEvidence) -> io::Result<bool> {
+        Ok(may_be_news(&self.blocks.1, evidence)? && !is_held(&self.proposer().1, evidence)?)
+    }
+}
+
+/// The thread that completes blocks.
+pub(crate) struct Completing {
+    pub(crate) pair: Arc<Pair>,
+    pub(crate) runs: Runs,
+    /// The height at which this node must be careful, as running its order killed it before.
+    pub(crate) careful: Option<i64>,
+    /// The last block that the other thread knows of.
+    told: Option<i64>,
+    /// The first order of the stretch that the node can look at.
+    linked: i64,
+}
+
+impl Completing {
+    pub(crate) fn new(pair: Arc<Pair>, runs: Runs, careful: Option<i64>, linked: i64) -> Self {
+        Self {
+            pair,
+            runs,
+            careful,
+            told: None,
+            linked,
+        }
+    }
+}
+
+impl Aside for Completing {
+    fn follow(&mut self, node: &mut Node, outputs: &[Output]) -> Result<Next, NodeError> {
+        for output in outputs {
+            self.runs.follow(output);
+        }
+        let chain = node.machine().chain().clone();
+        let last = chain.last_height;
+        if self.told != Some(last) {
+            self.told = Some(last);
+            self.pair.complete(chain.clone());
+        }
+        let first = chain.params.ordered_from;
+        let Some(ordered) = self.pair.last_order(first).filter(|_| first > 0) else {
+            return Ok(Next::Wait);
+        };
+        if self.linked != first {
+            let store = self.pair.store(first).map_err(crate::node::halt)?;
+            node.link(Box::new(OrderedChain(store)));
+            self.linked = first;
+        }
+        let is_careful = self.careful == Some(chain.next_height());
+        Ok(match ready_input(node, ordered, is_careful) {
+            Some(input) => Next::Input(Box::new(input)),
+            None => Next::Wait,
+        })
+    }
+
+    fn pass_on(&mut self, evidence: &[DuplicateVoteEvidence]) {
+        if self.pair.orderer().is_some() {
+            for piece in evidence {
+                self.pair.orders.push_own_evidence(piece.clone());
+            }
+        }
+    }
+}
+
+/// The thread that orders blocks.
+pub(crate) struct Ordering {
+    pub(crate) pair: Arc<Pair>,
+    /// The first order of the stretch.
+    pub(crate) first: i64,
+    pub(crate) told: Option<i64>,
+}
+
+impl Aside for Ordering {
+    fn follow(&mut self, node: &mut Node, _: &[Output]) -> Result<Next, NodeError> {
+        let Some(completed) = self.pair.completed() else {
+            return Ok(Next::Wait);
+        };
+        if completed.params.ordered_from != self.first {
+            return Ok(Next::End);
+        }
+        let orders = node.machine().chain();
+        let last = orders.last_height.max(self.first - 1);
+        if self.told != Some(last) {
+            self.told = Some(last);
+            self.pair.order(self.first, last);
+        }
+        // The last order of a stretch is known here before its block is completed.
+        if !orders.params.orders_ahead() {
+            return Ok(Next::Wait);
+        }
+        Ok(match ready_input(node, completed.last_height, false) {
+            Some(input) => Next::Input(Box::new(input)),
+            None => Next::Wait,
+        })
+    }
+}
+
+impl Ordering {
+    /// Hands the evidence that waits back to the thread that proposes blocks from now on.
+    pub(crate) fn end(&self, orders: &Store) -> io::Result<()> {
+        self.pair.state().ordered = None;
+        for piece in pending_evidence(orders, usize::MAX)? {
+            self.pair.blocks.push_own_evidence(piece);
+        }
+        Ok(())
+    }
+
+    /// Takes over the evidence that waited for a block before.
+    pub(crate) fn take_evidence(&self, blocks: &Store) -> io::Result<()> {
+        for piece in pending_evidence(blocks, usize::MAX)? {
+            self.pair.orders.push_own_evidence(piece);
+        }
+        Ok(())
+    }
+}
+
+impl Inbox {
+    /// Has the thread look at what the other one did.
+    fn push_look(&self) {
+        self.push_item(Item::Look);
+    }
+
+    fn push_own_evidence(&self, evidence: DuplicateVoteEvidence) {
+        self.push_item(Item::OwnEvidence(Box::new(evidence)));
+    }
+}

@@ -10,6 +10,7 @@ mod app;
 mod archive;
 mod block_seed;
 mod database;
+mod deaths;
 mod engine;
 mod evidence;
 mod files;
@@ -23,12 +24,15 @@ mod mempool;
 mod neighbours;
 mod news;
 mod node;
+mod orders;
+mod pair;
 mod past;
 mod pool;
 mod recovery;
 #[cfg(feature = "rocksdb")]
 mod rocks;
 mod runner;
+mod runs;
 mod runtime;
 mod seed;
 mod services;
@@ -38,7 +42,8 @@ mod sync;
 mod workers;
 
 pub use ahead::{
-    completed_mark, order_genesis, ready_input, CompletedChain, OrderedChain, Orderer, OtherChain,
+    adopt_order, completed_mark, order_genesis, order_start, ready_input, CompletedChain,
+    OrderError, OrderStart, OrderedChain, Orderer, OtherChain,
 };
 pub use app::{AppInfo, Application, Built, Chain, Genesis};
 pub use archive::{
@@ -47,6 +52,7 @@ pub use archive::{
 };
 pub use block_seed::{OpenSeedGuard, SeedGuard, SEED_WINDOW};
 pub use database::{Batch, Database, MemoryDatabase, Write};
+pub use deaths::Deaths;
 pub use evidence::{CommittedEvidence, EvidencePool, Verdict};
 pub use files::FileLogs;
 pub use follower::{ApplyError, Follower, TrustAnchor};
@@ -59,6 +65,7 @@ pub use log::{describe_log, read_log, write_log, LogStore, Logged, MemoryLogs};
 pub use mempool::{Admission, Checker, Dropped, Mempool, MempoolSettings, WitnessError};
 pub use news::News;
 pub use node::{Node, NodeError, Parts};
+pub use pair::{OrderPlaces, OrderValidator};
 pub use past::{Digests, Past, PastBlock};
 pub use pool::{MemoryPool, Transactions};
 #[cfg(feature = "rocksdb")]

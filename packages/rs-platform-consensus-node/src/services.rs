@@ -20,11 +20,11 @@ use tokio::task::{spawn_blocking, JoinHandle};
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 use tracing::{debug, warn};
 
-use crate::evidence::{may_be_news, pending_evidence};
+use crate::evidence::pending_evidence;
 use crate::gossip::Budget;
-use crate::inbox::{Inbox, Item};
+use crate::inbox::Item;
 use crate::mempool::{Admission, Checker, Dropped, Mempool, WitnessError};
-use crate::store::Store;
+use crate::pair::Route;
 
 /// The channel of addresses.
 pub const ADDRESS_CHANNEL: u8 = 0x00;
@@ -127,7 +127,7 @@ pub struct TransactionGate {
     checker: Arc<dyn Checker>,
     /// There are new transactions to pass on.
     news: Arc<Notify>,
-    inbox: Arc<Inbox>,
+    route: Route,
     /// How many are checked at a time.
     room: Arc<Semaphore>,
     /// How many of clients are checked or wait for that.
@@ -136,13 +136,13 @@ pub struct TransactionGate {
 }
 
 impl TransactionGate {
-    pub(crate) fn new(mempool: Mempool, checker: Arc<dyn Checker>, inbox: Arc<Inbox>) -> Self {
+    pub(crate) fn new(mempool: Mempool, checker: Arc<dyn Checker>, route: Route) -> Self {
         let threads = std::thread::available_parallelism().map_or(4, usize::from);
         Self {
             mempool,
             checker,
             news: Arc::new(Notify::new()),
-            inbox,
+            route,
             room: Arc::new(Semaphore::new(2 * threads)),
             queue: Arc::new(Semaphore::new(MAX_QUEUED)),
             start: Instant::now(),
@@ -158,10 +158,11 @@ impl TransactionGate {
         &self.mempool
     }
 
-    fn announce(&self) {
+    /// Tells the peers, and whoever proposes the next block, that transactions wait.
+    pub(crate) fn announce(&self) {
         self.news.notify_waiters();
         if self.mempool.announce() {
-            self.inbox.push_transactions_available();
+            self.route.proposer().0.push_transactions_available();
         }
     }
 
@@ -231,6 +232,16 @@ impl TransactionGate {
     /// Checks what waits again after a decision.
     async fn check_again(&self) {
         self.mempool.expire(self.now());
+        for offered in self.mempool.take_left_out() {
+            if !matches!(self.mempool.admit(&offered, None), Admission::Check) {
+                continue;
+            }
+            let Ok(place) = self.room.clone().acquire_owned().await else {
+                return;
+            };
+            let gate = self.clone();
+            tokio::spawn(async move { gate.check(offered, None, place).await });
+        }
         for offered in self.mempool.all() {
             let Ok(place) = self.room.clone().acquire_owned().await else {
                 return;
@@ -354,8 +365,7 @@ type EvidencePeer = (Peer, BTreeSet<[u8; 32]>);
 
 /// Passes evidence on.
 pub(crate) async fn run_evidence(
-    store: Store,
-    inbox: Arc<Inbox>,
+    route: Route,
     mut events: mpsc::Receiver<Event>,
 ) -> io::Result<()> {
     let start = Instant::now();
@@ -376,7 +386,7 @@ pub(crate) async fn run_evidence(
                     peers.values_mut().for_each(|(_, has)| has.clear());
                     budgets.retain(|_, budget| !budget.has(PEER_EVIDENCE.1, now()));
                 }
-                let pending = pending_evidence(&store, MAX_EVIDENCE)?;
+                let pending = pending_evidence(&route.proposer().1, MAX_EVIDENCE)?;
                 for piece in &pending {
                     let hash: [u8; 32] = Sha256::digest(piece.encode_to_vec()).into();
                     for (peer, has) in peers.values_mut() {
@@ -411,7 +421,7 @@ pub(crate) async fn run_evidence(
                         continue;
                     };
                     let hash: [u8; 32] = Sha256::digest(piece.encode_to_vec()).into();
-                    if has.contains(&hash) || !may_be_news(&store, &piece)? {
+                    if has.contains(&hash) || !route.is_news(&piece)? {
                         has.insert(hash);
                         continue;
                     }
@@ -426,7 +436,8 @@ pub(crate) async fn run_evidence(
                             id: from.id().to_string(),
                             connection: from.number(),
                         };
-                        inbox.push(from.number(), Item::Evidence(peer, Box::new(piece)), Some(place));
+                        let item = Item::Evidence(peer, Box::new(piece));
+                        route.proposer().0.push(from.number(), item, Some(place));
                     }
                 }
                 None => return Ok(()),

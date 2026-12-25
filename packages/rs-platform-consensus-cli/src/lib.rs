@@ -8,6 +8,7 @@ mod abci;
 mod home;
 mod keys;
 mod moving;
+mod orders;
 mod program;
 
 pub use abci::{read_frame, SharedApp, SocketApp};

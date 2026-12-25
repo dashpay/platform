@@ -1,0 +1,103 @@
+//! Runs small networks that order blocks ahead, over real connections and in real time.
+
+use std::time::Duration;
+
+use platform_consensus_sim::cluster::ahead_live::{AheadNetwork, Settings};
+
+const PATIENCE: Duration = Duration::from_secs(120);
+
+async fn network(quorums: &[u64]) -> AheadNetwork {
+    let settings = Settings {
+        seed: 7,
+        validators: 4,
+        threshold: 3,
+        quorums: quorums.to_vec(),
+        pace: Duration::from_millis(5),
+    };
+    AheadNetwork::new(settings).await.expect("a network")
+}
+
+async fn start_all(network: &mut AheadNetwork) {
+    for index in 0..network.size() {
+        network.start(index, 1).await.expect("the node starts");
+    }
+    network.reach(1, PATIENCE).await.expect("a block");
+    network.submit(0, b"ahead").await.expect("it is good");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_order_blocks_ahead_and_go_back_and_forward() {
+    let mut network = network(&[0]).await;
+    start_all(&mut network).await;
+    network.reach(12, PATIENCE).await.expect("blocks");
+    assert!(network.is_ahead(0));
+    for number in 0..100 {
+        let transaction = format!("plain {number}");
+        let sent = network.submit(number % 4, transaction.as_bytes()).await;
+        sent.expect("it is good");
+    }
+    let height = network.height(0) + 8;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.submit(1, b"serial").await.expect("it is good");
+    let height = network.height(0) + 10;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    assert!(!network.is_ahead(0));
+    network.check().expect("one chain");
+    let transactions = network.transactions(2);
+    let plain = transactions.iter().filter(|one| one.starts_with(b"plain"));
+    assert_eq!(plain.count(), 100);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_go_on_while_nodes_that_order_ahead_crash() {
+    let mut network = network(&[0]).await;
+    start_all(&mut network).await;
+    network.reach(8, PATIENCE).await.expect("blocks");
+    for index in 0..4 {
+        network.stop(index, true).await.expect("it stops");
+        let height = (0..4).map(|index| network.height(index)).max();
+        let height = height.expect("some nodes") + 3;
+        network.reach(height, PATIENCE).await.expect("blocks");
+        network.start(index, 1).await.expect("the node starts");
+        network.reach(height + 3, PATIENCE).await.expect("blocks");
+    }
+    // All at once.
+    for index in 0..4 {
+        network.stop(index, true).await.expect("it stops");
+    }
+    let height = network.height(0) + 5;
+    for index in 0..4 {
+        network.start(index, 1).await.expect("the node starts");
+    }
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.check().expect("one chain");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_let_a_node_without_blocks_vote_on_orders_again() {
+    let mut network = network(&[0]).await;
+    start_all(&mut network).await;
+    network.reach(10, PATIENCE).await.expect("blocks");
+    network.stop(3, false).await.expect("it stops");
+    network.forget(3);
+    let height = network.height(0) + 80;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.start(3, 1).await.expect("the node starts");
+    network.reach(height + 5, PATIENCE).await.expect("blocks");
+    // Now it is needed.
+    network.stop(0, false).await.expect("it stops");
+    let height = network.height(1) + 5;
+    network.reach(height, PATIENCE).await.expect("blocks");
+    network.start(0, 1).await.expect("the node starts");
+    network.reach(height + 5, PATIENCE).await.expect("blocks");
+    network.check().expect("one chain");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_hand_over_to_another_quorum_while_blocks_are_ordered_ahead() {
+    let mut network = network(&[0, 4]).await;
+    start_all(&mut network).await;
+    network.reach(60, PATIENCE).await.expect("blocks");
+    assert!(network.handovers() >= 2, "{}", network.handovers());
+    network.check().expect("one chain");
+}

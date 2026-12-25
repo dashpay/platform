@@ -104,6 +104,9 @@ impl Node {
             parts.clock,
             chain.clone(),
         );
+        if let Some(blocks) = parts.other.as_ref().and_then(|one| one.completed_blocks()) {
+            host.evidence.look_at(blocks);
+        }
         host.other = parts.other;
         host.tell_app();
         host.tell_guard()?;

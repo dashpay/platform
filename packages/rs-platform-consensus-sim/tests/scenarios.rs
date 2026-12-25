@@ -3293,3 +3293,55 @@ fn should_send_the_witnesses_of_its_own_block() {
     assert_eq!(node.witness_verdict(), Some(true));
     assert_eq!(node.own_prevote(0), block.id());
 }
+
+/// From version 5 on, validators vote whose turn to propose never comes. When one of them has the
+/// lock, the others have to bring its block back.
+#[test]
+fn should_propose_a_block_whose_prevotes_came_after_their_round() {
+    for (version, is_taken_up) in [(4, false), (5, true)] {
+        let mut setup = network(4);
+        setup.params = genesis_params(version);
+        let mut node = setup.start(1);
+        node.time_out(Step::Propose);
+        let block = node.make_block(1, "locked");
+        node.prevote(&OTHERS, 1, &nil());
+        node.precommit(&OTHERS, 1, &nil());
+        node.time_out(Step::PrecommitWait);
+        assert_eq!(node.round(), 2);
+
+        // Two rounds later the node hears that enough others had prevoted a block in round 0.
+        node.time_out(Step::Propose);
+        node.prevote(&OTHERS, 0, block.id());
+        assert_eq!(node.valid(), (-1, None));
+        assert_eq!(node.state().proposal_parts.is_some(), is_taken_up);
+        if !is_taken_up {
+            continue;
+        }
+        assert_announced(&node, 2, block.id());
+        node.deliver_parts(&block);
+        assert_eq!(node.valid(), (0, Some(block.id().clone())));
+        assert_eq!(node.lock(), UNLOCKED);
+
+        // It proposes that block when its turn comes.
+        node.precommit(&OTHERS, 3, &nil());
+        node.time_out(Step::PrecommitWait);
+        assert_eq!(node.round(), 4);
+        assert_eq!(node.proposal().block_id, *block.id());
+        assert_eq!(node.proposal().pol_round, 0);
+    }
+}
+
+/// The votes of a round can be lost with the logs of those who cast them.
+#[test]
+fn should_follow_enough_others_to_a_later_round_from_version_5_on() {
+    for (version, last) in [(4, 0), (5, 3)] {
+        let mut setup = network(4);
+        setup.params = genesis_params(version);
+        let mut node = setup.start(0);
+        node.prevote(&[1], 3, &nil());
+        assert_eq!(node.round(), 0);
+        // Of two validators one is honest, and it got there with enough others.
+        node.precommit(&[2], 3, &nil());
+        assert_eq!(node.round(), last);
+    }
+}

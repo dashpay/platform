@@ -10,6 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
 use platform_consensus::proto::abci::response_verify_vote_extension::VerifyStatus;
@@ -23,7 +25,7 @@ use platform_consensus::proto::abci::{
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::VoteExtensionType;
 use platform_consensus::{ConsensusParams, Time, MILLISECOND, SECOND};
-use platform_consensus_node::{AppInfo, Application, Built, Control};
+use platform_consensus_node::{AppInfo, Application, Built, Control, RunOrder};
 
 use super::parts::{lock, Fate};
 use crate::world::{genesis_params, hash, World};
@@ -219,6 +221,8 @@ pub struct Platform {
     pub is_repaired: Arc<Mutex<bool>>,
     /// How many transactions the next build gets done, when it is cut short.
     pub cut: Arc<Mutex<Option<usize>>>,
+    /// How long a transaction takes in real time.
+    pub pace: Duration,
     pub ran: Option<(RequestProcessProposal, Vec<u8>, State)>,
 }
 
@@ -274,6 +278,7 @@ impl Platform {
                 announcement = Some(Announcement {
                     consensus_param_updates: (next.ordered_from != last.ordered_from)
                         .then(|| params(self.core.threshold, next.ordered_from, 5).to_proto()),
+                    app_version: 0,
                     validator_set_update: match next.list != last.list {
                         true => Some(next.list.to_update(&mut world)?),
                         false => None,
@@ -463,6 +468,16 @@ impl Platform {
             .collect()
     }
 
+    fn work(&self, transaction: &[u8]) {
+        if self.pace.is_zero() {
+            return;
+        }
+        thread::sleep(match transaction.starts_with(b"slow") {
+            true => 100 * self.pace,
+            false => self.pace,
+        });
+    }
+
     fn knows(&self, height: i64, round: i32, hash: &[u8]) -> bool {
         self.ran.as_ref().is_some_and(|(ran, known, _)| {
             (ran.height, ran.round, known.as_slice()) == (height, round, hash)
@@ -516,10 +531,24 @@ impl Application for Platform {
         &mut self,
         order: &RequestProcessProposal,
         without: &BTreeSet<usize>,
-        _: &Control,
+        control: &Control,
     ) -> Result<Built, String> {
         self.fate.run(|| ())?;
-        let cut = lock(&self.cut).take();
+        let mut cut = lock(&self.cut).take();
+        for (index, transaction) in order.txs.iter().enumerate() {
+            if self.pace.is_zero() || without.contains(&index) {
+                continue;
+            }
+            match control.order() {
+                RunOrder::GoOn => {}
+                RunOrder::Finish => {
+                    cut = Some(index);
+                    break;
+                }
+                RunOrder::Stop => return Ok(Built::Stopped),
+            }
+            self.work(transaction);
+        }
         let done = cut.unwrap_or(order.txs.len());
         if !*lock(&self.is_repaired) {
             let runs = order.txs.iter().enumerate().take(done);
@@ -553,6 +582,9 @@ impl Application for Platform {
         request: RequestProcessProposal,
     ) -> Result<ResponseProcessProposal, String> {
         self.fate.run(|| ())?;
+        for transaction in &request.txs {
+            self.work(transaction);
+        }
         let executed = self.execute(&request)?;
         let status = match request.txs.iter().any(|tx| tx.starts_with(b"unpaid")) {
             true => ProposalStatus::Reject,

@@ -18,7 +18,10 @@ use platform_consensus::proto::abci::{
     ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
     ResponseVerifyVoteExtension, TxRecord,
 };
-use platform_consensus::{order_chain_id, BlockId, ChainState, Commit, SignatureScheme, Witnesses};
+use platform_consensus::{
+    order_chain_id, Block, BlockId, ChainState, Commit, ConsensusError, PartSet, PreviousBlock,
+    SignatureScheme, Witnesses,
+};
 use prost::Message;
 use sha2::{Digest, Sha256};
 
@@ -28,6 +31,9 @@ use crate::store::Store;
 
 /// How many heights the orders are ahead of the completed block whose commit they hold.
 const LAG: i64 = 2;
+/// How many completed heights to keep the orders of. A node that catches up needs that of the last
+/// completed block, which grows older while it asks for it.
+const KEPT_ORDERS: i64 = 64;
 /// How many of the last completed blocks a proposer looks at to see how much the validators can run.
 const BLOCKS_LOOKED_AT: i64 = 16;
 /// What the application hash of an order starts with, before it is hashed.
@@ -41,6 +47,10 @@ pub trait OtherChain: Send {
     fn completed_commit(&mut self, height: i64) -> io::Result<Option<Commit>>;
     /// Whether the order of a height may hold this commit of a completed block.
     fn check_completed_commit(&mut self, height: i64, commit: Option<&Commit>) -> io::Result<bool>;
+    /// The completed blocks, for a chain of orders. They tell of the heights before its first one.
+    fn completed_blocks(&self) -> Option<Store> {
+        None
+    }
 }
 
 fn missing(what: &str, height: i64) -> io::Error {
@@ -188,6 +198,10 @@ impl OtherChain for CompletedChain {
         };
         Ok(extensions(&own) == extensions(commit))
     }
+
+    fn completed_blocks(&self) -> Option<Store> {
+        Some(self.store.clone())
+    }
 }
 
 /// The application of the chain of orders. It runs no transactions: it knows the completed blocks,
@@ -195,17 +209,33 @@ impl OtherChain for CompletedChain {
 pub struct Orderer {
     completed: CompletedChain,
     orders: Store,
-    app_version: u64,
 }
 
 impl Orderer {
     /// The application of a chain of orders that `orders` keeps.
-    pub fn new(completed: CompletedChain, orders: Store, app_version: u64) -> Self {
-        Self {
-            completed,
-            orders,
-            app_version,
+    pub fn new(completed: CompletedChain, orders: Store) -> Self {
+        Self { completed, orders }
+    }
+
+    /// The application's version at a height: that of the last block, unless the completed block
+    /// that settles the height announced another one.
+    fn app_version(&self, height: i64) -> io::Result<u64> {
+        let settled_by = height - LAG - 1;
+        if settled_by >= self.completed.first_order {
+            let response = self.completed.store.response(settled_by)?;
+            let response = response.ok_or_else(|| missing("the result", settled_by))?;
+            let version = response.announcement.unwrap_or_default().app_version;
+            if version != 0 {
+                return Ok(version);
+            }
         }
+        let last = match height > self.completed.first_order {
+            true => self.orders.meta(height - 1)?,
+            false => self.completed.store.meta(height - 1)?,
+        };
+        let version = last.and_then(|meta| meta.header?.version);
+        let version = version.ok_or_else(|| missing("the last block", height - 1))?;
+        Ok(version.app)
     }
 
     /// How many transactions an order should hold at most, by how the last blocks went. When a block
@@ -309,7 +339,7 @@ impl Application for Orderer {
             tx_records,
             consensus_param_updates: answer.consensus_param_updates,
             validator_set_update: answer.validator_set_update,
-            app_version: self.app_version,
+            app_version: self.app_version(request.height).map_err(text)?,
             ..Default::default()
         })
     }
@@ -321,7 +351,9 @@ impl Application for Orderer {
         let mut answer = self.completed.answer(request.height).map_err(text)?;
         let known = self.previous(request.height).map_err(text)?;
         let mut seen: std::collections::BTreeSet<&[u8]> = known.iter().map(Vec::as_slice).collect();
-        let is_good = request.txs.iter().all(|tx| seen.insert(tx));
+        let version = self.app_version(request.height).map_err(text)?;
+        let is_good = request.txs.iter().all(|tx| seen.insert(tx))
+            && request.version.is_some_and(|asked| asked.app == version);
         if !is_good {
             answer.status = ProposalStatus::Reject.into();
         }
@@ -346,9 +378,121 @@ impl Application for Orderer {
         })
     }
 
-    fn finalize_block(&mut self, _: RequestFinalizeBlock) -> Result<ResponseFinalizeBlock, String> {
-        Ok(ResponseFinalizeBlock::default())
+    fn finalize_block(
+        &mut self,
+        request: RequestFinalizeBlock,
+    ) -> Result<ResponseFinalizeBlock, String> {
+        Ok(ResponseFinalizeBlock {
+            retain_height: (request.height - LAG - KEPT_ORDERS).max(0),
+            ..Default::default()
+        })
     }
+}
+
+/// How a chain of orders goes on.
+pub enum OrderStart {
+    /// From what is stored, or from its beginning.
+    Go(Box<Genesis>),
+    /// With the order of this height, which others have.
+    Fetch(i64),
+}
+
+/// How the orders of a node go on after the last completed block. Those that end below it are of no
+/// use: nobody has to keep the ones in between.
+pub fn order_start(
+    completed: &ChainState,
+    orders: &Store,
+    bls: &dyn SignatureScheme,
+) -> io::Result<OrderStart> {
+    let first = completed.params.ordered_from;
+    let mut genesis = order_genesis(completed);
+    genesis.chain.initial_height = first;
+    if completed.next_height() <= first {
+        return Ok(OrderStart::Go(Box::new(genesis)));
+    }
+    let state = orders.state(bls)?;
+    let blocks = orders.range()?;
+    let reached = state
+        .zip(blocks)
+        .map(|(state, (_, last))| state.last_height.min(last));
+    Ok(
+        match reached.is_some_and(|reached| reached >= completed.last_height) {
+            true => OrderStart::Go(Box::new(genesis)),
+            false => OrderStart::Fetch(completed.last_height),
+        },
+    )
+}
+
+/// Lets a chain of orders go on after the order of the last completed block, which a peer gave. Its
+/// commit is all that is to check: the quorum that completed the block had decided on it.
+pub fn adopt_order(
+    completed: &ChainState,
+    blocks: &Store,
+    orders: &Store,
+    bls: &dyn SignatureScheme,
+    (block, commit, witnesses): (&[u8], &[u8], Option<&[u8]>),
+) -> Result<(), OrderError> {
+    let height = completed.last_height;
+    let params = blocks.params(height)?;
+    let params = params.ok_or_else(|| missing("the parameters", height))?;
+    let parts = PartSet::from_bytes(block);
+    let block = Block::from_parts(&parts, &params)?;
+    let commit = Commit::decode(commit)?;
+    let chain_id = order_chain_id(&completed.chain_id);
+    let validators = &completed.last_validators;
+    validators.verify_commit(bls, &chain_id, &block.id, height, &commit)?;
+    let header = &block.header;
+    if (header.height, header.time) != (height, Some(completed.last_block_time)) {
+        return Err(ConsensusError::Refused("order", "it is not that of the last block").into());
+    }
+    let witness_parts = match (&block.witnesses, witnesses) {
+        (None, _) => None,
+        (Some(header), Some(bytes)) => Some(PartSet::from_bytes(bytes))
+            .filter(|parts| parts.header() == header)
+            .filter(|parts| block.read_witnesses(parts, &params).is_ok()),
+        (Some(_), None) => return Err(OrderError::NeedsWitnesses(false)),
+    };
+    if block.witnesses.is_some() && witness_parts.is_none() {
+        return Err(OrderError::NeedsWitnesses(true));
+    }
+    let proposer = header.proposer_pro_tx_hash.as_slice();
+    let state = ChainState {
+        chain_id,
+        initial_height: completed.params.ordered_from,
+        last_height: height,
+        last_block_id: block.id.clone(),
+        last_block_time: completed.last_block_time,
+        last_core_chain_locked_height: header.core_chain_locked_height,
+        last_validators: validators.clone(),
+        validators: completed.validators.clone(),
+        params: completed.params.clone(),
+        last_app_version: header.version.unwrap_or_default().app,
+        last_app_hash: header.app_hash.clone(),
+        last_results_hash: header.results_hash.clone(),
+        previous: Some(PreviousBlock {
+            proposer: proposer
+                .try_into()
+                .map_err(|_| ConsensusError::UnknownProposer)?,
+            round: commit.round,
+            validators_hash: validators.hash(),
+        }),
+    };
+    orders.begin_with(&state, (&block, &parts, &commit), witness_parts.as_ref())?;
+    Ok(())
+}
+
+/// Why an order of a peer is of no use.
+#[derive(Debug, thiserror::Error)]
+pub enum OrderError {
+    /// It is not good.
+    #[error(transparent)]
+    Refused(#[from] ConsensusError),
+    /// The witnesses of its transactions are missing, or those that came are others.
+    #[error("the witnesses of the order are missing")]
+    NeedsWitnesses(bool),
+    /// The stores of this node fail.
+    #[error(transparent)]
+    Failed(#[from] io::Error),
 }
 
 /// How the chain of orders starts, after the last block that was not ordered ahead.
