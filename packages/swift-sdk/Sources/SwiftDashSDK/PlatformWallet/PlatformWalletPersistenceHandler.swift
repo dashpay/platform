@@ -4964,8 +4964,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 // Repair a row stamped before the network was resolved
                 // this way; the periodic sync re-upserts every watched
                 // balance, so wrongly stamped rows correct themselves.
+                // Its token may be another network's, whose contract would
+                // take this row with it when deleted: link it again below.
                 if let knownNetwork, row.network != knownNetwork {
                     row.network = knownNetwork
+                    row.token = nil
                 }
             } else {
                 row = PersistentTokenBalance(

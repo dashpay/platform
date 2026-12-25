@@ -128,6 +128,31 @@ final class TokenBalanceTokenLinkTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(rows(container).first).token)
     }
 
+    /// A row whose network a sync corrects must not stay with the token of the
+    /// network it leaves: deleting that contract would delete the balance.
+    func testShouldDropTheTokenOfTheNetworkARowLeaves() throws {
+        let container = try DashModelContainer.createInMemory()
+        try saveContract(contractId, positions: [0], network: .devnet, in: container)
+        let tokenId = try canonicalId(contractId, 0)
+        let devnet = PlatformWalletPersistenceHandler(modelContainer: container, network: .devnet)
+        persist([(identityId, tokenId, 7)], with: devnet)
+        XCTAssertNotNil(try XCTUnwrap(rows(container).first).token)
+
+        let testnet = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+        persist([(identityId, tokenId, 9)], with: testnet)
+
+        let row = try XCTUnwrap(rows(container).first)
+        XCTAssertEqual(row.network, .testnet)
+        XCTAssertNil(row.token)
+
+        let context = ModelContext(container)
+        for contract in try context.fetch(FetchDescriptor<PersistentDataContract>()) {
+            context.delete(contract)
+        }
+        try context.save()
+        XCTAssertEqual(try rows(container).map(\.unsignedBalance), [9])
+    }
+
     func testShouldDeleteOnlyTheDeletedContractsBalances() throws {
         let container = try DashModelContainer.createInMemory()
         try saveContract(contractId, positions: [0, 1], in: container)
