@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.P2pqkhWithdrawalPreflight
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
@@ -47,9 +48,11 @@ import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.PaymentHoldSection
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.util.DashAddress
 import org.dashfoundation.example.util.DashAddressType
+import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 
@@ -91,6 +94,9 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     var isSubmitting by remember { mutableStateOf(false) }
     var submitGeneration by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
+    // The last failed withdrawal as Rust classed it. While it may have gone
+    // through, the form offers no second one.
+    var failure by remember { mutableStateOf<PaymentFailure?>(null) }
     var done by remember { mutableStateOf(false) }
 
     // Recompute the preflight on appear and on any source/fee change — the
@@ -112,7 +118,7 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     val addressLooksValid = remember(trimmedAddr, network) {
         DashAddress.parse(trimmedAddr, network) is DashAddressType.Core
     }
-    val canSubmit = wallet != null && manager != null && sourceAccountIndex != null &&
+    val canSubmit = PaymentFailure.permitsFreshPayment(failure) && wallet != null && manager != null && sourceAccountIndex != null &&
         addressLooksValid && preflight?.canWithdraw == true
 
     Scaffold(
@@ -239,12 +245,18 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 )
             }
 
+            failure?.takeIf { it.holdsSlot }?.let {
+                PaymentHoldSection("Withdrawal on hold", it, testTagPrefix = "withdrawPlatform") { failure = null }
+            }
+
             SubmitButton(
                 text = "Withdraw Credits",
                 isLoading = isSubmitting,
                 enabled = canSubmit,
                 modifier = Modifier.fillMaxWidth().testTag("withdrawPlatform.submit"),
             ) {
+                if (!PaymentFailure.permitsFreshPayment(failure)) return@SubmitButton
+                val shown = preflight ?: return@SubmitButton
                 val mgr = manager ?: return@SubmitButton
                 val w = wallet ?: return@SubmitButton
                 val acct = sourceAccountIndex ?: return@SubmitButton
@@ -253,13 +265,21 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 val generation = ++submitGeneration
                 scope.launch {
                     try {
-                        // Re-run the preflight as a consent guard (net/fee may
-                        // have drifted while the screen was open) — ← Swift submit().
-                        val recheck = w.preflightWithdrawalWithP2pqkh(acct, fee, mgr.signerHandle)
-                        if (!recheck.canWithdraw) {
-                            if (generation == submitGeneration) {
-                                error = "Withdrawal no longer available for this account."
-                            }
+                        // Re-run the preflight as a consent guard: the amount
+                        // and the fee may have drifted while the screen was
+                        // open (← Swift submit()). It sends nothing, so its own
+                        // failure holds no payment.
+                        val recheck = try {
+                            w.preflightWithdrawalWithP2pqkh(acct, fee, mgr.signerHandle)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            error = "The withdrawal could not be checked, so nothing was sent: ${e.message}"
+                            return@launch
+                        }
+                        withdrawalChangeNotice(shown, recheck)?.let {
+                            preflight = recheck
+                            error = it
                             return@launch
                         }
                         w.withdrawWithP2pqkh(
@@ -271,7 +291,10 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                         )
                         if (generation == submitGeneration) done = true
                     } catch (e: Exception) {
-                        if (generation == submitGeneration) error = e.message ?: "Withdrawal failed"
+                        if (generation == submitGeneration) {
+                            failure = PaymentFailure.keptAfter(failure, e)
+                            error = PaymentFailure.ofPayment(e)?.message ?: e.message ?: "Withdrawal failed"
+                        }
                     } finally {
                         if (generation == submitGeneration) isSubmitting = false
                     }
@@ -281,6 +304,19 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     }
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
+}
+
+/**
+ * Why a withdrawal the user saw as [shown] must not go as [recheck] now says
+ * it would, or null when nothing changed: the amount and the fee are the ones
+ * the user approved.
+ */
+internal fun withdrawalChangeNotice(shown: P2pqkhWithdrawalPreflight, recheck: P2pqkhWithdrawalPreflight): String? = when {
+    !recheck.canWithdraw ->
+        "Withdrawal no longer available for this account. ${recheck.reason.orEmpty()}".trim()
+    recheck != shown ->
+        "The amount or the fee changed since it was shown. Review the new figures and confirm again. Nothing was sent."
+    else -> null
 }
 
 /**

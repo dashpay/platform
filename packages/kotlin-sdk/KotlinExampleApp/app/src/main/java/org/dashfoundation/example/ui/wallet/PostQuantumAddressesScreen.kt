@@ -245,8 +245,11 @@ fun PostQuantumAddressesScreen(walletIdHex: String, navController: NavHostContro
                 Caption("Deriving reads this wallet's recovery phrase from the Keystore.")
             }
 
-            FormSection(title = "Addresses (${records.size})") {
-                if (records.isEmpty()) {
+            val listTitle = if (read.records.isSuccess) "Addresses (${records.size})" else "Addresses"
+            FormSection(title = listTitle) {
+                if (read.records.isFailure) {
+                    Caption("The addresses could not be read. See the error under Balance.")
+                } else if (records.isEmpty()) {
                     Caption(
                         "This wallet holds no post-quantum addresses yet.",
                         Modifier.testTag("pqAddresses.empty"),
