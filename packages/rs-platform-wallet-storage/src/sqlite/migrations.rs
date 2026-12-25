@@ -630,6 +630,63 @@ mod tests {
         assert!(set("NULL").is_err(), "a stored record must not be cleared");
     }
 
+    /// V034 over a populated V033 database: every row of a wallet survives
+    /// unchanged, a second identity can then hold the same document, and
+    /// deleting the wallet still deletes its rows.
+    #[test]
+    fn should_keep_every_dpns_name_row_when_keying_them_by_identity() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        runner()
+            .set_target(refinery::Target::Version(33))
+            .run(&mut conn)
+            .unwrap();
+        let wallet = [1u8; 32];
+        insert_test_wallet(&conn, &wallet, 0);
+        let insert = |conn: &Connection, document: u8, identity: u8, sold_to: Option<u8>| {
+            conn.execute(
+                "INSERT INTO dpns_name_states
+                     (wallet_id, document_id, identity_id, label, normalized_label,
+                      normalized_parent_domain, price, status, counterparty_id, created_at_ms,
+                      updated_at_ms, transferred_at_ms, last_synced_at_ms)
+                 VALUES (?1, ?2, ?3, 'Alice', 'a11ce', 'dash', 5, ?4, ?5, 11, 12, 13, 14)",
+                params![
+                    wallet.as_slice(),
+                    [document; 32].as_slice(),
+                    [identity; 32].as_slice(),
+                    if sold_to.is_some() { "sold" } else { "owned" },
+                    sold_to.map(|buyer| [buyer; 32].to_vec()),
+                ],
+            )
+        };
+        insert(&conn, 2, 7, None).unwrap();
+        insert(&conn, 3, 7, Some(9)).unwrap();
+        assert!(insert(&conn, 3, 9, None).is_err(), "the old key");
+        let rows = |conn: &Connection| -> Vec<Vec<rusqlite::types::Value>> {
+            conn.prepare(
+                "SELECT wallet_id, document_id, identity_id, label, normalized_label,
+                        normalized_parent_domain, price, status, counterparty_id, created_at_ms,
+                        updated_at_ms, transferred_at_ms, last_synced_at_ms
+                 FROM dpns_name_states ORDER BY document_id, identity_id",
+            )
+            .unwrap()
+            .query_map([], |row| (0..13).map(|column| row.get(column)).collect())
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let before = rows(&conn);
+
+        run(&mut conn).unwrap();
+
+        assert_eq!(rows(&conn), before);
+        insert(&conn, 3, 9, None).unwrap();
+        assert_eq!(rows(&conn).len(), 3);
+        assert!(insert(&conn, 3, 9, None).is_err(), "one row per identity");
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        conn.execute("DELETE FROM wallets", []).unwrap();
+        assert!(rows(&conn).is_empty());
+    }
+
     #[test]
     fn schema_history_guard_rejects_timestamps_refinery_rejects() {
         for applied_on in ["2024-01-01T00:00:00−00:00", "2024-01-01T00:00:60Z"] {

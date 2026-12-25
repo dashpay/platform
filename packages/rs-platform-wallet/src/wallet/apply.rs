@@ -91,8 +91,8 @@ impl PlatformWalletInfo {
         if let Some(dpns_cs) = dpns_name_states {
             let crate::changeset::DpnsNameStateChangeSet { names, removed } = dpns_cs;
             self.dpns_name_states.extend(names);
-            for document_id in &removed {
-                self.dpns_name_states.remove(document_id);
+            for key in &removed {
+                self.dpns_name_states.remove(key);
             }
         }
 

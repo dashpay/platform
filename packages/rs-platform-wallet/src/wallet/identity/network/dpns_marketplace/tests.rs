@@ -60,7 +60,7 @@ fn purchase_credit_requirement_rejects_overflow() {
 }
 
 #[test]
-fn owned_sync_row_wins_regardless_of_identity_iteration_order() {
+fn should_keep_a_sync_row_for_the_seller_and_for_the_buyer() {
     let document_id = identifier(1);
     let seller_id = identifier(2);
     let buyer_id = identifier(3);
@@ -76,9 +76,29 @@ fn owned_sync_row_wins_regardless_of_identity_iteration_order() {
         for entry in entries {
             insert_sync_row(&mut rows, entry);
         }
-        let row = rows.get(&document_id).unwrap();
-        assert_eq!(row.wallet_identity_id, buyer_id);
-        assert_eq!(row.status, DpnsNameSaleStatus::Owned);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[&(seller_id, document_id)], sold);
+        assert_eq!(rows[&(buyer_id, document_id)], owned);
+    }
+}
+
+#[test]
+fn should_let_an_owned_sync_row_win_over_a_departed_one_of_the_same_identity() {
+    let document_id = identifier(1);
+    let identity_id = identifier(2);
+    let sold = name_state_entry(
+        document_id,
+        identity_id,
+        DpnsNameSaleStatus::Sold { to: identifier(3) },
+    );
+    let owned = name_state_entry(document_id, identity_id, DpnsNameSaleStatus::Owned);
+
+    for entries in [[sold.clone(), owned.clone()], [owned.clone(), sold]] {
+        let mut rows = BTreeMap::new();
+        for entry in entries {
+            insert_sync_row(&mut rows, entry);
+        }
+        assert_eq!(rows.into_values().collect::<Vec<_>>(), vec![owned.clone()]);
     }
 }
 
@@ -186,7 +206,7 @@ impl MirrorPersister {
         self.lookups.lock().unwrap().clone()
     }
 
-    fn stored_dpns_removals(&self) -> Vec<Identifier> {
+    fn stored_dpns_removals(&self) -> Vec<DpnsNameStateKey> {
         self.stored_dpns
             .lock()
             .unwrap()
@@ -311,7 +331,7 @@ fn departed_document_id_uses_the_in_memory_row_without_reading_the_persister() {
     let persister = mirror_wallet_persister(Arc::clone(&mirror));
 
     let mut previous_rows = BTreeMap::new();
-    previous_rows.insert(document_id, row);
+    previous_rows.insert(row.key(), row);
 
     assert_eq!(
         previous_document_id_for(&persister, &identity_id, DEPARTED_LABEL, &previous_rows)
@@ -340,7 +360,7 @@ fn departed_document_id_prefers_the_current_owned_row_in_the_snapshot() {
 
         let mut previous_rows = BTreeMap::new();
         for entry in [historical, owned, decoy] {
-            previous_rows.insert(entry.document_id, entry);
+            previous_rows.insert(entry.key(), entry);
         }
 
         let persister = mirror_wallet_persister(Arc::new(MirrorPersister::failing_with(
@@ -371,7 +391,7 @@ fn departed_document_id_breaks_snapshot_ties_like_the_persistence_contract() {
     let fresh_doc = fresh.document_id;
     let mut rows = BTreeMap::new();
     for entry in [stale.clone(), fresh] {
-        rows.insert(entry.document_id, entry);
+        rows.insert(entry.key(), entry);
     }
     assert_eq!(
         previous_document_id_for(&persister, &identity_id, DEPARTED_LABEL, &rows)
@@ -385,7 +405,7 @@ fn departed_document_id_breaks_snapshot_ties_like_the_persistence_contract() {
     let twin_doc = twin.document_id;
     let mut rows = BTreeMap::new();
     for entry in [stale, twin] {
-        rows.insert(entry.document_id, entry);
+        rows.insert(entry.key(), entry);
     }
     assert_eq!(
         previous_document_id_for(&persister, &identity_id, DEPARTED_LABEL, &rows)
@@ -970,7 +990,10 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
         vec![DEPARTED_LABEL.to_string()]
     );
 
-    assert_eq!(mirror.stored_dpns_removals(), Vec::<Identifier>::new());
+    assert_eq!(
+        mirror.stored_dpns_removals(),
+        Vec::<DpnsNameStateKey>::new()
+    );
 
     assert!(wallet
         .operations
@@ -1000,7 +1023,10 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
         dpns_labels(&wallet, &identity_id).await,
         Vec::<String>::new()
     );
-    assert_eq!(mirror.stored_dpns_removals(), vec![document_id]);
+    assert_eq!(
+        mirror.stored_dpns_removals(),
+        vec![(identity_id, document_id)]
+    );
 }
 
 #[tokio::test]
@@ -1025,7 +1051,7 @@ async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
                 &wallet.persister,
             )
             .unwrap();
-        info.dpns_name_states.insert(document_id, row);
+        info.dpns_name_states.insert(row.key(), row);
     }
     assert!(dpns_labels(&wallet, &identity_id).await.is_empty());
 
@@ -1040,7 +1066,10 @@ async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
             status: None,
         }]
     );
-    assert_eq!(mirror.stored_dpns_removals(), vec![document_id]);
+    assert_eq!(
+        mirror.stored_dpns_removals(),
+        vec![(identity_id, document_id)]
+    );
 }
 
 fn mirror_backed_identity_wallet(mirror: Arc<MirrorPersister>) -> IdentityWallet {
@@ -1367,6 +1396,88 @@ async fn a_handle_of_a_replaced_generation_writes_nothing() {
         .map(|name| name.label.clone())
         .collect();
     assert_eq!(labels, vec![DEPARTED_LABEL.to_string()]);
+}
+
+/// The rows the wallet holds for `identity_id`, as `(status, price)`.
+async fn row_states(
+    wallet: &IdentityWallet,
+    identity_id: &Identifier,
+) -> Vec<(DpnsNameSaleStatus, Option<Credits>)> {
+    wallet
+        .local_dpns_name_states(Some(identity_id))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.status, row.price))
+        .collect()
+}
+
+#[tokio::test]
+async fn should_track_a_name_traded_between_two_identities_of_one_wallet_on_both() {
+    let document_id = identifier(0xF1);
+    let alice = identifier(0xF2);
+    let bob = identifier(0xF3);
+    let mirror = Arc::new(MirrorPersister::hydrated(Vec::new()));
+    let wallet = mirror_backed_identity_wallet(Arc::clone(&mirror));
+    {
+        let mut wm = wallet.core.wallet_manager.write().await;
+        let info = wm.info_mut(&wallet.core.wallet_id);
+        for (index, id) in [alice, bob].into_iter().enumerate() {
+            info.identity_manager
+                .add_identity(
+                    fixtures::identity(id, BTreeMap::new()),
+                    index as u32,
+                    wallet.core.wallet_id,
+                    &wallet.persister,
+                )
+                .unwrap();
+        }
+    }
+    let held_by = |owner, price| {
+        DpnsDomainState::from_document(&listed_domain_document(document_id, owner, price)).unwrap()
+    };
+    let owned = |price| vec![(DpnsNameSaleStatus::Owned, price)];
+    let sold = |to| vec![(DpnsNameSaleStatus::Sold { to }, None)];
+    let sell = |from: Identifier, to: Identifier| {
+        let (wallet, state) = (&wallet, held_by(to, None));
+        async move {
+            wallet
+                .record_dpns_handover(&state, &from, &to, DpnsNameSaleStatus::Sold { to })
+                .await
+        }
+    };
+
+    sell(alice, bob).await;
+    assert_eq!(row_states(&wallet, &alice).await, sold(bob));
+    assert_eq!(row_states(&wallet, &bob).await, owned(None));
+    assert!(dpns_labels(&wallet, &alice).await.is_empty());
+    assert_eq!(dpns_labels(&wallet, &bob).await, vec![DEPARTED_LABEL]);
+    let stored = mirror.stored_dpns.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        stored.names.keys().copied().collect::<Vec<_>>(),
+        vec![(alice, document_id), (bob, document_id)]
+    );
+
+    sell(bob, alice).await;
+    assert_eq!(row_states(&wallet, &alice).await, owned(None));
+    assert_eq!(row_states(&wallet, &bob).await, sold(alice));
+
+    let outsider = identifier(0xF4);
+    wallet
+        .record_dpns_handover(
+            &held_by(outsider, Some(7_000)),
+            &alice,
+            &outsider,
+            DpnsNameSaleStatus::Transferred { to: outsider },
+        )
+        .await;
+    assert_eq!(
+        row_states(&wallet, &alice).await,
+        vec![(DpnsNameSaleStatus::Transferred { to: outsider }, None)],
+        "the new owner's listing is not the departed row's price"
+    );
+    assert_eq!(row_states(&wallet, &bob).await, sold(alice));
+    assert!(row_states(&wallet, &outsider).await.is_empty());
 }
 
 fn listed_domain_document(

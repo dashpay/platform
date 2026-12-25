@@ -1194,7 +1194,7 @@ class DashDatabaseMigrationTest {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            26,
+            27,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -1218,16 +1218,17 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_23_24,
             DashDatabase.MIGRATION_24_25,
             DashDatabase.MIGRATION_25_26,
+            DashDatabase.MIGRATION_26_27,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v26 schema. */
+    /** The full chain from v1 must also land on a valid v27 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            26,
+            27,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1254,6 +1255,7 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_23_24,
             DashDatabase.MIGRATION_24_25,
             DashDatabase.MIGRATION_25_26,
+            DashDatabase.MIGRATION_26_27,
         ).close()
     }
 }

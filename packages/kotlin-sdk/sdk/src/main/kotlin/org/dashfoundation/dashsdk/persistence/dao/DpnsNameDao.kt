@@ -10,7 +10,7 @@ import org.dashfoundation.dashsdk.persistence.entities.DpnsNameEntity
 /**
  * Queries over [DpnsNameEntity], mirroring
  * `PersistentDPNSName.predicate(identityId:network:)` and the persister's
- * upsert by `(networkRaw, normalizedParentDomainName, normalizedLabel)`.
+ * upsert by `(networkRaw, normalizedParentDomainName, normalizedLabel, identityId)`.
  */
 @Dao
 interface DpnsNameDao {
@@ -48,32 +48,44 @@ interface DpnsNameDao {
     @Query("SELECT * FROM dpns_names WHERE identityId = :identityId AND networkRaw = :networkRaw")
     suspend fun getAllByIdentityOnNetwork(identityId: ByteArray, networkRaw: Int): List<DpnsNameEntity>
 
-    @Query("SELECT * FROM dpns_names WHERE documentId = :documentId LIMIT 1")
+    /**
+     * The current row of a domain document: the owner's when an identity on this device owns
+     * the name, else the departed row written last.
+     */
+    @Query(
+        "SELECT * FROM dpns_names WHERE documentId = :documentId " +
+            "ORDER BY isOwned DESC, marketplaceUpdatedAt DESC LIMIT 1"
+    )
     suspend fun getByDocumentId(documentId: ByteArray): DpnsNameEntity?
 
     /**
-     * Clear fields owned by marketplace reconciliation without deleting the
-     * identity snapshot's label-cache row.
+     * Clear the fields owned by marketplace reconciliation on one identity's row for the
+     * document, without deleting the identity snapshot's label-cache row.
      */
     @Query(
         "UPDATE dpns_names SET documentId = NULL, priceCredits = NULL, " +
             "saleStatusRaw = 0, counterpartyIdentityId = NULL, " +
             "documentCreatedAtMs = 0, documentUpdatedAtMs = 0, " +
             "documentTransferredAtMs = 0, marketplaceUpdatedAt = 0, " +
-            "lastUpdated = :lastUpdated WHERE documentId = :documentId"
+            "lastUpdated = :lastUpdated WHERE documentId = :documentId AND identityId = :identityId"
     )
-    suspend fun clearMarketplaceByDocumentId(documentId: ByteArray, lastUpdated: java.util.Date)
+    suspend fun clearMarketplace(
+        documentId: ByteArray,
+        identityId: ByteArray,
+        lastUpdated: java.util.Date,
+    )
 
-    /** Persister upsert key (the Swift `#Unique` triple). */
+    /** Persister upsert key (the Swift `#Unique` columns). */
     @Query(
         "SELECT * FROM dpns_names WHERE networkRaw = :networkRaw " +
             "AND normalizedParentDomainName = :normalizedParentDomainName " +
-            "AND normalizedLabel = :normalizedLabel"
+            "AND normalizedLabel = :normalizedLabel AND identityId = :identityId"
     )
     suspend fun getByUniqueKey(
         networkRaw: Int,
         normalizedParentDomainName: String,
         normalizedLabel: String,
+        identityId: ByteArray,
     ): DpnsNameEntity?
 
     @Query("SELECT * FROM dpns_names WHERE networkRaw = :networkRaw")
