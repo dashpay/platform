@@ -19,7 +19,7 @@ fn should_read_a_wait_stage_consensus_verdict_as_unconfirmed() {
     let cause = ConsensusError::BasicError(BasicError::ProtocolVersionParsingError(
         ProtocolVersionParsingError::new("bad version".to_string()),
     ));
-    let err = classify_spend_wait_failure("unshield", &broadcast_err(Some(cause)));
+    let err = classify_spend_wait_failure("unshield", &broadcast_err(Some(cause)), None);
     assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
 }
 
@@ -29,7 +29,7 @@ fn causeless_broadcast_error_is_ambiguous() {
     // `StateTransitionBroadcastError` with EMPTY consensus data, which the
     // SDK decodes as `cause: None`. The spend may still execute after the
     // wait gave up, so this must NOT release the note reservations.
-    let err = classify_spend_wait_failure("unshield", &broadcast_err(None));
+    let err = classify_spend_wait_failure("unshield", &broadcast_err(None), None);
     assert_matches!(
         err,
         PlatformWalletError::ShieldedSpendUnconfirmed {
@@ -47,6 +47,7 @@ fn transport_errors_are_ambiguous() {
             std::time::Duration::from_secs(80),
             "waiting for response".to_string(),
         ),
+        None,
     );
     assert_matches!(
         err,
@@ -67,7 +68,7 @@ fn consensus_metadata_rejection() -> dash_sdk::Error {
 #[test]
 fn should_read_a_consensus_rejection_as_a_refusal_and_never_as_a_failed_spend() {
     assert!(broadcast_was_refused(&consensus_metadata_rejection()));
-    let err = classify_spend_wait_failure("transfer", &consensus_metadata_rejection());
+    let err = classify_spend_wait_failure("transfer", &consensus_metadata_rejection(), None);
     assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
 }
 
@@ -136,6 +137,6 @@ fn should_read_a_wrapped_nonce_rejection_on_the_wait_as_unconfirmed() {
     let inner = dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause)));
     let wrapped = dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(inner));
 
-    let err = classify_spend_wait_failure("withdraw", &wrapped);
+    let err = classify_spend_wait_failure("withdraw", &wrapped, None);
     assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
 }
