@@ -214,21 +214,38 @@ impl IdentityManager {
             }
             None => self.add_identity_unstored(identity.clone(), identity_index, wallet_id),
             Some(IdentityLocation::OutOfWallet) => {
-                self.refuse_a_held_index(&wallet_id, identity_index)?;
-                let mut managed = self
-                    .out_of_wallet_identities
-                    .remove(&identity_id)
-                    .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
-                managed.identity_index = Some(identity_index);
-                managed.wallet_id = Some(wallet_id);
-                self.wallet_identities
-                    .entry(wallet_id)
-                    .or_default()
-                    .insert(identity_index, managed);
-                self.location_index_insert(identity_id, slot);
-                Ok(())
+                self.take_observed_into_wallet(&identity_id, identity_index, wallet_id)
             }
         }
+    }
+
+    /// Move the observed identity `identity_id` to `wallet_id`'s slot `identity_index`, with all it
+    /// holds. A slot that holds another identity is refused with nothing changed.
+    pub(super) fn take_observed_into_wallet(
+        &mut self,
+        identity_id: &Identifier,
+        identity_index: u32,
+        wallet_id: WalletId,
+    ) -> WalletResult<()> {
+        self.refuse_a_held_index(&wallet_id, identity_index)?;
+        let mut managed = self
+            .out_of_wallet_identities
+            .remove(identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+        managed.identity_index = Some(identity_index);
+        managed.wallet_id = Some(wallet_id);
+        self.wallet_identities
+            .entry(wallet_id)
+            .or_default()
+            .insert(identity_index, managed);
+        self.location_index_insert(
+            *identity_id,
+            IdentityLocation::InWallet {
+                wallet_id,
+                registration_index: identity_index,
+            },
+        );
+        Ok(())
     }
 
     fn refuse_a_held_index(&self, wallet_id: &WalletId, identity_index: u32) -> WalletResult<()> {

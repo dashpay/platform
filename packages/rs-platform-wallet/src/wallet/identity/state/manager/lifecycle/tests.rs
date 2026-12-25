@@ -1,5 +1,8 @@
 use super::*;
-use crate::{changeset::IdentityKeyDerivationIndices, test_support::prelude::*};
+use crate::{
+    changeset::{IdentityKeyDerivationIndices, Merge},
+    test_support::prelude::*,
+};
 use dpp::identity::KeyID;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -447,4 +450,43 @@ fn should_move_an_observed_identity_into_a_free_slot_with_what_it_holds() {
     // Held at one slot, it is not taken into another.
     assert!(manager.take_into_wallet(&observed, 5, WALLET_ID).is_err());
     assert_eq!(manager.identity_index(&observed.id()), Some(IDENTITY_INDEX));
+}
+
+#[test]
+fn should_restore_an_identity_taken_into_the_wallet_after_it_was_observed() {
+    let (_, store) = persister(false);
+    let observed = fixtures::identity(identifier(1), BTreeMap::new());
+    let mut manager = IdentityManager::new();
+    manager
+        .add_out_of_wallet_identity(observed.clone(), &store)
+        .unwrap();
+    let snapshot = |manager: &IdentityManager| {
+        manager
+            .identity(&observed.id())
+            .unwrap()
+            .snapshot_changeset()
+    };
+    let as_observed = snapshot(&manager);
+    manager
+        .take_into_wallet(&observed, IDENTITY_INDEX, WALLET_ID)
+        .unwrap();
+    let as_owned = snapshot(&manager);
+
+    // A store that buffers merges the two rows; one that does not replays both.
+    let mut merged = as_observed.clone();
+    merged.merge(as_owned.clone());
+    for replayed in [vec![merged], vec![as_observed, as_owned]] {
+        let mut restored = IdentityManager::new();
+        for changes in replayed {
+            for entry in changes.identities.into_values() {
+                restored.apply_identity_entry(entry);
+            }
+        }
+        let managed = restored
+            .wallet_identity(&WALLET_ID, &observed.id())
+            .unwrap();
+        assert_eq!(managed.identity_index, Some(IDENTITY_INDEX));
+        assert_eq!(managed.wallet_id, Some(WALLET_ID));
+        assert_eq!(restored.identity_count(), 1);
+    }
 }

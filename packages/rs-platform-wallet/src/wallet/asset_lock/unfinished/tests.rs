@@ -427,8 +427,12 @@ async fn should_return_an_identity_the_wallet_holds_at_another_slot_than_the_loc
     assert_eq!(tracking.reconcile().await, adopted());
 
     assert_eq!(
-        tracking.held_at_the_slot().await,
-        Some(registered_identity().id())
+        tracking
+            .wallet
+            .identity()
+            .held_identity_index(&registered_identity().id())
+            .await,
+        Some(SLOT)
     );
     assert_eq!(tracking.row().await.status, Consumed);
     assert!(tracking
@@ -892,6 +896,41 @@ async fn should_tell_a_used_top_up_lock_before_asking_for_its_recipient() {
                 assert_eq!(tracking.row().await.status, ChainLocked);
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn should_hold_a_recovered_top_up_lock_for_its_identity_once_it_is_proved_unused() {
+    for (platform, held, status) in [
+        (
+            Platform::proving(StoredAssetLockInfo::NotPresent),
+            Some(out_point()),
+            ChainLocked,
+        ),
+        // Nothing proved: Platform may have used it.
+        (Platform::default(), None, RecoveredFromChain),
+    ] {
+        let tracking = Tracking::lock(platform, IdentityTopUp, RecoveredFromChain).await;
+        let core_signer = crate::test_support::fund_test_platform_wallet(
+            tracking.wallet.wallet_manager(),
+            &tracking.wallet.wallet_id(),
+            50_000_000,
+        )
+        .await;
+
+        let error = tracking
+            .wallet
+            .identity()
+            .resume_identity_top_up_to_recorded_recipient(out_point(), &core_signer, None)
+            .await
+            .unwrap_err();
+
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::AssetLockIdentityNotLoaded { .. }
+        );
+        assert_eq!(error.held_asset_lock(), held);
+        assert_eq!(tracking.row().await.status, status);
     }
 }
 

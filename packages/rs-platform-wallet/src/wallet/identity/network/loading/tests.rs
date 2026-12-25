@@ -8,6 +8,7 @@ use super::super::{
     },
 };
 use crate::test_support::signing::CapturingStore;
+use crate::wallet::identity::network::IdentityDiscoveryOptions;
 use crate::{
     changeset::IdentityKeyDerivationIndices, events::EventHandler, test_support::prelude::*,
 };
@@ -379,4 +380,56 @@ async fn should_refuse_a_load_through_a_handle_whose_wallet_was_recreated() {
     let result = stale.load_identity_by_index_from_seed(0, &SEED).await;
 
     assert_matches!(result, Err(PlatformWalletError::WalletNotFound(_)));
+}
+
+/// The wallet watched the identity before it was shown to be its own.
+#[tokio::test]
+async fn should_take_an_observed_identity_into_the_slot_a_load_or_a_scan_finds_it_at() {
+    for scan in [false, true] {
+        let on_chain = bip32_identity(0, 0x01);
+        let mut sdk = dash_sdk::Sdk::new_mock();
+        expect_index_lookups(
+            &mut sdk,
+            &SEED,
+            NETWORK,
+            0,
+            &[(KeyType::ECDSA_SECP256K1, on_chain.clone())],
+        )
+        .await;
+        expect_index_lookups(&mut sdk, &SEED, NETWORK, 1, &[]).await;
+        let (wallet, _) = restored_wallet(sdk).await;
+        let wallet_id = wallet.wallet_id();
+        let identity = wallet.identity();
+        {
+            let mut wm = identity.core.wallet_manager.write().await;
+            wm.info_mut(&wallet_id)
+                .identity_manager
+                .add_out_of_wallet_identity(on_chain.clone(), &identity.persister)
+                .unwrap();
+        }
+
+        if scan {
+            let discovered = identity
+                .discover_from_seed(
+                    IdentityDiscoveryOptions {
+                        start_index: Some(0),
+                        gap_limit: 1,
+                    },
+                    &SEED,
+                )
+                .await
+                .unwrap();
+            assert_eq!(discovered.len(), 1);
+        } else {
+            identity
+                .load_identity_by_index_from_seed(0, &SEED)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        assert_eq!(identity.held_identity_index(&on_chain.id()).await, Some(0));
+        let wm = identity.core.wallet_manager.read().await;
+        assert_eq!(wm.info(&wallet_id).identity_manager.identity_count(), 1);
+    }
 }

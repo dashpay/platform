@@ -333,7 +333,11 @@ impl IdentityWallet {
                         tokio::task::yield_now().await;
 
                         let mut info_guard = self.core.ledger().write().await?;
-                        let is_new = info_guard.identity_manager.identity(&identity_id).is_none();
+                        // One the wallet only observed is new to it as its own.
+                        let is_new = info_guard
+                            .identity_manager
+                            .wallet_identity(&wallet_id, &identity_id)
+                            .is_none();
                         let index_taken = info_guard
                             .identity_manager
                             .identity_id_at_index(&wallet_id, identity_index)
@@ -346,8 +350,8 @@ impl IdentityWallet {
                             );
                         } else {
                             if is_new {
-                                info_guard.identity_manager.add_identity_unstored(
-                                    identity.clone(),
+                                info_guard.identity_manager.take_into_wallet(
+                                    &identity,
                                     identity_index,
                                     wallet_id,
                                 )?;
@@ -358,7 +362,6 @@ impl IdentityWallet {
                                 .managed_identity_mut(&identity_id)
                             {
                                 managed.status = IdentityStatus::Active;
-                                managed.wallet_id = Some(wallet_id);
                                 // Breadcrumbs for every re-derivable key (not just the
                                 // MASTER key) so the client (iOS Keychain) can
                                 // re-derive each signing key's private key — without

@@ -802,7 +802,9 @@ impl Merge for IdentityChangeSet {
                     }
                     existing.last_synced_keys_block_time = entry.last_synced_keys_block_time;
                     existing.status = entry.status;
+                    // One fact in two fields: an observed identity taken into the wallet gets both.
                     existing.wallet_id = entry.wallet_id;
+                    existing.identity_index = entry.identity_index;
                     existing.dashpay_profile = entry.dashpay_profile.clone();
                     existing.dpns_names = entry.dpns_names.clone();
                     existing.contested_dpns_names = entry.contested_dpns_names.clone();

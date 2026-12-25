@@ -268,7 +268,9 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
 /// When Platform proves that an earlier attempt already registered the lock's
 /// identity, this call returns that identity and relays and signs nothing. The
 /// identity then has the keys of that attempt: the keys given here are not
-/// checked or used.
+/// checked or used. Its handle reports the slot the wallet holds it at, which is
+/// not `identity_index` when the lock was rebuilt from the chain (slot 0 is
+/// recorded then) and the wallet had already found the identity elsewhere.
 ///
 /// Before this call relays a lock that has no finality proof (`Built`, or
 /// `Broadcast` after an attempt whose outcome was unknown), Rust checks the
@@ -393,7 +395,7 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
             // SAFETY: the same resolver, pinned alive for this call.
             let key_seed =
                 move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
-            identity_wallet
+            let identity = identity_wallet
                 .register_identity_with_funding(
                     existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
                     identity_index,
@@ -403,14 +405,20 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
                     Some(&key_seed),
                     None,
                 )
+                .await?;
+            // An identity an earlier attempt registered keeps the slot the wallet holds it at.
+            let held_at = identity_wallet
+                .held_identity_index(&identity.id())
                 .await
+                .unwrap_or(identity_index);
+            Ok::<_, PlatformWalletError>((identity, held_at))
         })
     });
     let result = unwrap_option_or_return!(option);
-    let identity = unwrap_result_or_return!(result);
+    let (identity, held_at) = unwrap_result_or_return!(result);
     let id_bytes: [u8; 32] = identity.id().to_buffer();
     *out_identity_id = id_bytes;
-    let managed = platform_wallet::ManagedIdentity::new(identity, identity_index);
+    let managed = platform_wallet::ManagedIdentity::new(identity, held_at);
     let handle = MANAGED_IDENTITY_STORAGE.insert(managed);
     *out_identity_handle = handle;
     PlatformWalletFFIResult::ok()

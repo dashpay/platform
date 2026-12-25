@@ -876,6 +876,17 @@ impl IdentityWallet {
         }
     }
 
+    /// The registration slot this wallet holds `identity_id` at, if it holds it as its own. A
+    /// registration resumed from a lock can return an identity held at another slot than the one
+    /// asked for (see [`Self::register_identity_with_funding`]).
+    pub async fn held_identity_index(&self, identity_id: &Identifier) -> Option<u32> {
+        let state = self.core.ledger().read().await.ok()?;
+        state
+            .identity_manager
+            .wallet_identity(&self.core.wallet_id, identity_id)?
+            .identity_index
+    }
+
     /// Fetch an identity this wallet may not manage, before anything pays it.
     async fn fetch_identity_to_pay(&self, identity_id: &Identifier) -> WalletResult<Identity> {
         Identity::fetch(&self.core.sdk, *identity_id)
@@ -935,27 +946,15 @@ impl IdentityWallet {
             let state = self.core.ledger().read().await.ok();
             let identities = state.as_ref().map(|info| &info.identity_manager);
             match lock.funding_type {
-                AssetLockFundingType::IdentityTopUp => {
-                    identities
-                        .and_then(|manager| manager.wallet_identities.get(&self.core.wallet_id))
-                        .and_then(|by_index| by_index.get(&lock.identity_index))
-                        .map(|managed| managed.identity.id())
-                        .ok_or_else(|| {
-                            let error = PlatformWalletError::AssetLockIdentityNotLoaded {
-                                out_point,
-                                identity_index: lock.identity_index,
-                            };
-                            // Held only while a resume can take the lock on:
-                            // one recovered from the chain may already have
-                            // paid, so it names no lock to resume.
-                            if lock.status.is_resumable() {
-                                error
-                            } else {
-                                error.without_held_lock()
-                            }
-                        })
-                        .map(|identity_id| (identity_id, true))
-                }
+                AssetLockFundingType::IdentityTopUp => identities
+                    .and_then(|manager| manager.wallet_identities.get(&self.core.wallet_id))
+                    .and_then(|by_index| by_index.get(&lock.identity_index))
+                    .map(|managed| managed.identity.id())
+                    .ok_or(PlatformWalletError::AssetLockIdentityNotLoaded {
+                        out_point,
+                        identity_index: lock.identity_index,
+                    })
+                    .map(|identity_id| (identity_id, true)),
                 AssetLockFundingType::IdentityTopUpNotBound => lock
                     .identity_recipient
                     .ok_or(PlatformWalletError::AssetLockRecipientUnknown(out_point))
@@ -988,9 +987,10 @@ impl IdentityWallet {
                         Ok(LockReconciliation::Consumed { .. }) => {
                             PlatformWalletError::AssetLockAlreadyConsumed(out_point)
                         }
-                        _ => error,
+                        // Classed by the row as the read left it.
+                        _ => self.asset_locks.resume_error(error, &out_point).await,
                     },
-                )
+                );
             }
         };
         let funding = AssetLockFunding::FromExistingAssetLock {
