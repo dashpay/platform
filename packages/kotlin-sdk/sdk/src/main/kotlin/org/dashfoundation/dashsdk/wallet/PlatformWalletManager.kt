@@ -5466,32 +5466,37 @@ internal suspend fun isGenuineWatchOnly(
 }
 
 /**
- * Decode the tagged shielded-create payload the JNI returns:
+ * Decode the tagged shielded-create payload the JNI returns
+ * (`shielded_create_payload` in `rs-unified-sdk-jni/src/funding.rs`):
  * `[0 || identity_id[32] || delivery || retryable]`, or
- * `[3 || identity_id[32] || delivery || retryable || consensus_code_le[4] ||
- * consensus_kind || diagnostic_utf8...]`.
+ * `[4 || identity_id[32] || delivery || retryable || consensus_code_le[4] ||
+ * consensus_kind || platform_refusal || diagnostic_utf8...]`.
  *
  * - tag 0 → returns the 32-byte identity id (success). An earlier native
  *   library's 33-byte success (no delivery and retry bytes) is a success too.
+ * - tag 3 is an earlier native library's unconfirmed result without the
+ *   Platform refusal byte: read like tag 4, its diagnostic from byte 40 and
+ *   [DashSdkError.isPlatformRefusal] `false`.
  * - tag 2 is an earlier native library's unconfirmed result without the
- *   consensus bytes: read like tag 3, its diagnostic from byte 35.
- * - any other tag than 0, 2 and 3 is an older library's unconfirmed
+ *   consensus bytes either: read like tag 3, its diagnostic from byte 35.
+ * - any other tag than 0, 2, 3 and 4 is an older library's unconfirmed
  *   result, `[1 || identity_id[32] || diagnostic_utf8...]`: it throws
  *   [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed] with the id, the
  *   diagnostic from byte 33, no delivery class and no retry, so a stale
  *   `.so` never turns diagnostic bytes into retry permission.
- * - tag 3 → throws [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]
- *   carrying the id AND the native diagnostic from bytes 40.. (the
+ * - tag 4 → throws [DashSdkError.PlatformWallet.ShieldedCreateUnconfirmed]
+ *   carrying the id AND the native diagnostic from bytes 41.. (the
  *   underlying DAPI / result-proof confirmation failure); an empty
  *   diagnostic falls back to a generic message. The C ABI writes the id
- *   on the unconfirmed outcome too — the identity may already be live,
+ *   on the unconfirmed outcome too: the identity may already be live,
  *   so the caller must hold the derivation slot instead of retrying.
  *   `delivery` is the native result's `PlatformWalletFFIPaymentDelivery`
- *   discriminant and `retryable` its retry (`0|1`); both reach
- *   [DashSdkError.delivery] and [DashSdkError.isRetryable], and a node's
- *   refusal (code 0 without one) [DashSdkError.consensusError], through a
- *   [DashSDKException] cause built from the native values, as on every
- *   other platform-wallet error.
+ *   discriminant, `retryable` its retry (`0|1`) and `platform_refusal` its
+ *   Platform refusal marker (`0|1`); they reach [DashSdkError.delivery],
+ *   [DashSdkError.isRetryable] and [DashSdkError.isPlatformRefusal], and a
+ *   node's refusal (code 0 without one) [DashSdkError.consensusError],
+ *   through a [DashSDKException] cause built from the native values, as on
+ *   every other platform-wallet error.
  *
  * Extracted from [PlatformWalletManager.shieldedIdentityCreateFromPool]
  * so the codec boundary is unit-testable without the native library
@@ -5503,9 +5508,15 @@ internal fun decodeShieldedCreatePayload(packed: ByteArray): ByteArray {
     val identityId = packed.copyOfRange(1, 33)
     val tag = packed[0].toInt()
     if (tag == 0) return identityId
-    val withConsensus = tag == SHIELDED_CREATE_UNCONFIRMED_TAG
+    val withRefusal = tag == SHIELDED_CREATE_UNCONFIRMED_TAG
+    val withConsensus = withRefusal || tag == SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_REFUSAL
     val withClass = withConsensus || tag == SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_CONSENSUS
-    val diagnosticStart = if (withConsensus) 40 else if (withClass) 35 else 33
+    val diagnosticStart = when {
+        withRefusal -> 41
+        withConsensus -> 40
+        withClass -> 35
+        else -> 33
+    }
     check(packed.size >= diagnosticStart) {
         "expected >=$diagnosticStart-byte unconfirmed payload, got ${packed.size}"
     }
@@ -5528,12 +5539,19 @@ internal fun decodeShieldedCreatePayload(packed: ByteArray): ByteArray {
             consensusKind = if (withConsensus) packed[39].toInt() else 0,
             paymentDelivery = if (withClass) packed[33].toInt() and 0xFF else 0,
             retryable = withClass && packed[34].toInt() != 0,
+            platformRefusal = withRefusal && packed[40].toInt() != 0,
         ),
     )
 }
 
-/** The unconfirmed tag of the payload that carries the delivery, retry and consensus bytes. */
-private const val SHIELDED_CREATE_UNCONFIRMED_TAG = 3
+/**
+ * The unconfirmed tag of the payload that carries the delivery, retry,
+ * consensus and Platform refusal bytes.
+ */
+private const val SHIELDED_CREATE_UNCONFIRMED_TAG = 4
+
+/** The earlier unconfirmed tag, whose diagnostic follows the consensus bytes. */
+private const val SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_REFUSAL = 3
 
 /** The earlier unconfirmed tag, whose diagnostic follows the delivery and retry bytes. */
 private const val SHIELDED_CREATE_UNCONFIRMED_TAG_WITHOUT_CONSENSUS = 2
