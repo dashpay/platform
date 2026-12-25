@@ -23,7 +23,9 @@ function masked(timer) {
       return stat.isSymbolicLink() ? fs.readlinkSync(file) === '/dev/null' : stat.size === 0;
     }
   }
-  return false;
+  // systemd searches every instance path before falling back to the template.
+  const template = timer.replace(/@.+(?=\.timer$)/, '@');
+  return template !== timer && masked(template);
 }
 
 export function hostTimerEnabled() {

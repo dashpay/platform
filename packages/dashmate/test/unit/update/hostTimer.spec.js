@@ -20,6 +20,25 @@ describe('host timer', () => {
     expect([...enabledTimerUsers()]).to.deep.equal(['bob']);
   });
 
+  it('should consult the template mask only when neither tree has an instance unit', function it() {
+    this.sinon.stub(fs, 'readdirSync').returns([
+      link('dashmate-auto-update@alice.timer'), link('dashmate-auto-update@bob.timer'),
+    ]);
+    const stat = this.sinon.stub(fs, 'lstatSync');
+    const unit = { isSymbolicLink: () => false, size: 100 };
+    stat.withArgs('/run/systemd/system/dashmate-auto-update@bob.timer').returns(unit);
+    const template = stat.withArgs('/etc/systemd/system/dashmate-auto-update@.timer');
+    template.returns({ isSymbolicLink: () => true });
+    this.sinon.stub(fs, 'readlinkSync').returns('/dev/null');
+    expect([...enabledTimerUsers()]).to.deep.equal(['bob']);
+
+    template.returns(unit);
+    stat.withArgs('/run/systemd/system/dashmate-auto-update@.timer').returns({ isSymbolicLink: () => false, size: 0 });
+    expect([...enabledTimerUsers()]).to.deep.equal(['alice', 'bob']);
+    template.returns(undefined);
+    expect([...enabledTimerUsers()]).to.deep.equal(['bob']);
+  });
+
   it('should omit the activation command only when the host timer is enabled', async function it() {
     this.sinon.stub(process, 'platform').value('linux');
     this.sinon.stub(os, 'userInfo').returns({ uid: 1001, username: 'alice' });
