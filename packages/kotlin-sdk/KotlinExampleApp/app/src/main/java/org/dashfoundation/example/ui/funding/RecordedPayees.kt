@@ -2,20 +2,28 @@ package org.dashfoundation.example.ui.funding
 
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationFunding
 import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController
+import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController.Phase
+import org.dashfoundation.example.services.assetlock.FundingPurpose
+import org.dashfoundation.example.services.assetlock.RefundNotStartedException
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.formatCredits
@@ -65,6 +73,128 @@ internal suspend fun readRecordedPayees(
         return RecordedPayeesLoad.Failed(e.message ?: e.javaClass.simpleName)
     }
     return if (payees.isNullOrEmpty()) RecordedPayeesLoad.NotFound else RecordedPayeesLoad.Loaded(payees)
+}
+
+/** Whether the payment a lock recorded can still be made, as far as the wallet was asked. */
+internal sealed interface PaymentCheck {
+    data object Checking : PaymentCheck
+
+    data object Payable : PaymentCheck
+
+    /** The network no longer credits an address of the payment. */
+    data object Unpayable : PaymentCheck
+
+    /** The question was not answered; the form offers a retry. */
+    data class Failed(val message: String) : PaymentCheck
+}
+
+/**
+ * Ask with [isUnpayable] (the wallet's `externalFundingIsUnpayable`) whether
+ * the payment of the lock at [outPointHex] can still be made. A question that
+ * fails is [PaymentCheck.Failed], never an answer. Cancellation propagates.
+ */
+internal suspend fun checkRecordedPayment(
+    outPointHex: String,
+    isUnpayable: suspend (txid: ByteArray, vout: Int) -> Boolean,
+): PaymentCheck {
+    val (txid, vout) = parseOutPoint(outPointHex)
+        ?: return PaymentCheck.Failed("could not parse the asset lock outpoint $outPointHex")
+    return try {
+        if (isUnpayable(txid, vout)) PaymentCheck.Unpayable else PaymentCheck.Payable
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        PaymentCheck.Failed(e.message ?: e.javaClass.simpleName)
+    }
+}
+
+/**
+ * Whether the form offers to take the payment back instead of completing it:
+ * once its payees are on screen, the lock is not used up and the wallet said
+ * the payment can no longer be made. Without an answer the payment stays: an
+ * impossible one will be refused.
+ *
+ * A failed refund of this session ([purpose], [phase]) stays offered without
+ * an answer too: when it went through but could not be stored, the check only
+ * reports a used lock, and running the refund again is what stores it.
+ */
+internal fun offersRefund(
+    lock: AssetLockEntity?,
+    payees: RecordedPayeesLoad,
+    check: PaymentCheck,
+    purpose: FundingPurpose? = null,
+    phase: Phase? = null,
+): Boolean {
+    if (lock?.paysRecordedRecipients != true || !lock.isVisibleAsResumable) return false
+    if (payees !is RecordedPayeesLoad.Loaded) return false
+    return when (check) {
+        PaymentCheck.Unpayable -> true
+        PaymentCheck.Payable -> false
+        PaymentCheck.Checking, is PaymentCheck.Failed ->
+            purpose == FundingPurpose.Refund && phase is Phase.Failed
+    }
+}
+
+/**
+ * The user's confirmation that [payees] will not be paid from the lock at
+ * [outPointHex]. It holds the payees they saw, and the refund sends these.
+ */
+internal data class RefundConfirmation(
+    val outPointHex: String,
+    val payees: List<PlatformAddressDestinationFunding>,
+) {
+    /** Whether it was given for this lock and for the payees on screen now. */
+    fun covers(outPointHex: String?, payees: RecordedPayeesLoad): Boolean =
+        this.outPointHex == outPointHex && RecordedPayeesLoad.Loaded(this.payees) == payees
+}
+
+/**
+ * Whether the refund the form offers ([offersRefund]) may start: confirmed for
+ * this lock and these payees, and no attempt of this session, [phase], is
+ * running or done.
+ */
+internal fun canSubmitRefund(
+    lock: AssetLockEntity?,
+    payees: RecordedPayeesLoad,
+    confirmation: RefundConfirmation?,
+    phase: Phase?,
+): Boolean = confirmation?.covers(lock?.outPointHex, payees) == true &&
+    phase?.permitsSubmit(resuming = null, FundingPurpose.Refund) != false
+
+/**
+ * Take the payment back with [refund], given exactly the payees the user
+ * confirmed. The refund goes to an unused post-quantum address, so the ones
+ * the wallet is missing ([missingAddresses]) are derived first.
+ *
+ * A failure there does not stop the refund: the wallet may still hold an
+ * unused address, and a refund that went through but was not stored needs
+ * none to be stored now. Only when the refund then sent nothing is that
+ * failure the reason, as a [RefundNotStartedException].
+ */
+internal suspend fun refundConfirmedPayment(
+    confirmation: RefundConfirmation,
+    missingAddresses: suspend () -> Long,
+    deriveAddresses: suspend () -> Unit,
+    refund: suspend (List<PlatformAddressDestinationFunding>) -> Unit,
+) {
+    val unprepared = try {
+        if (missingAddresses() > 0) deriveAddresses()
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        e
+    }
+    try {
+        refund(confirmation.payees)
+    } catch (e: DashSdkError) {
+        val sentNothing = e.delivery == PaymentDelivery.NOT_SENT || e.delivery == PaymentDelivery.LOCK_HELD
+        if (unprepared == null || !sentNothing) throw e
+        throw RefundNotStartedException(
+            "Could not get a post-quantum address of this wallet ready: ${PaymentFailure.of(unprepared).detail}",
+            unprepared,
+        )
+    }
 }
 
 /**
@@ -127,18 +257,28 @@ internal fun permitsCompletion(
 internal fun payeeAmount(payee: PlatformAddressDestinationFunding): String =
     payee.credits?.let { "$it credits (≈ ${formatCredits(it)})" } ?: "Remainder (this wallet)"
 
-/** The payees a lock recorded, which completing it pays exactly. */
+/** What the form says above the payees of [lock]. */
+internal fun payeesIntro(lock: AssetLockEntity?, offersRefund: Boolean): String = when {
+    lock?.isRefunded == true -> "This lock was built to pay someone else. None of these payees was paid."
+    offersRefund ->
+        "This lock was built to pay someone else. None of these payees will be paid if you take the money back."
+    else -> "This lock was built to pay someone else. Completing it pays exactly these recipients."
+}
+
+/** The payees a lock recorded, under [intro] ([payeesIntro]). */
 @Composable
-internal fun RecordedPayeesSection(load: RecordedPayeesLoad, network: Network, onRetry: () -> Unit) {
+internal fun RecordedPayeesSection(
+    load: RecordedPayeesLoad,
+    intro: String,
+    network: Network,
+    onRetry: () -> Unit,
+) {
     FormSection(title = "Recorded Payees") {
         when (load) {
             RecordedPayeesLoad.WaitingForWallet -> Note("Waiting for the wallet to load…", "waiting")
             RecordedPayeesLoad.Loading -> Note("Loading the recipients this asset lock recorded…", "loading")
             is RecordedPayeesLoad.Loaded -> {
-                Note(
-                    "This lock was built to pay someone else. Completing it pays exactly these recipients.",
-                    "loaded",
-                )
+                Note(intro, "loaded")
                 load.payees.forEachIndexed { index, payee ->
                     SelectionContainer {
                         Column(Modifier.testTag("fundFromAssetLock.payee.$index")) {
@@ -171,13 +311,83 @@ internal fun RecordedPayeesSection(load: RecordedPayeesLoad, network: Network, o
     }
 }
 
-/** Why the button is off while an earlier attempt holds the payment, and where that attempt is. */
+/**
+ * Why the button is off while an earlier attempt, [purpose] at [phase], holds
+ * the lock, and where that attempt is.
+ */
+internal fun heldText(purpose: FundingPurpose?, phase: Phase?): String = when {
+    purpose != FundingPurpose.Refund ->
+        "This payment was already started here. It may have gone through, so it is not sent again. " +
+            "Open it under Pending Platform Top Ups to see where it stands."
+    phase is Phase.Completed -> "The money of this payment was returned to this wallet."
+    phase is Phase.InFlight ->
+        "The money of this payment is being returned to this wallet. Open it under Pending Platform " +
+            "Top Ups to see where it stands."
+    else ->
+        "Taking this payment back was tried here and did not finish, so the payment is not sent. Open it " +
+            "under Pending Platform Top Ups to try again."
+}
+
 @Composable
-internal fun CompletionHeldNote() = Note(
-    "This payment was already started here. It may have gone through, so it is not sent again. " +
-        "Open it under Pending Platform Top Ups to see where it stands.",
-    "held",
-)
+internal fun CompletionHeldNote(purpose: FundingPurpose?, phase: Phase?) =
+    Note(heldText(purpose, phase), "held")
+
+/** The form could not learn whether the payment can still be made. */
+@Composable
+internal fun PaymentCheckFailedSection(message: String, onRetry: () -> Unit) {
+    FormSection(title = "Payment Check") {
+        Text(
+            "Could not check whether this payment can still be made: $message",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("fundFromAssetLock.check.failed"),
+        )
+        TextButton(
+            onClick = onRetry,
+            modifier = Modifier.testTag("fundFromAssetLock.check.retry"),
+        ) { Text("Retry") }
+    }
+}
+
+/**
+ * The payment can no longer be made: why, what taking it back does, how an
+ * earlier attempt to do so ended ([lastFailure]), and the confirmation the
+ * refund needs.
+ */
+@Composable
+internal fun RefundSection(
+    lastFailure: String?,
+    confirmed: Boolean,
+    enabled: Boolean,
+    onConfirmedChange: (Boolean) -> Unit,
+) {
+    FormSection(title = "Payment No Longer Possible") {
+        Text(
+            "The network no longer credits an address of this payment, so it can no longer be made. You can " +
+                "take the money back: the whole lock, less the network fee, is credited to this wallet and " +
+                "the payees above get nothing. If they were already paid, nothing is returned.",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.testTag("fundFromAssetLock.refund.explanation"),
+        )
+        lastFailure?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("fundFromAssetLock.refund.failed"),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(
+                checked = confirmed,
+                onCheckedChange = onConfirmedChange,
+                enabled = enabled,
+                modifier = Modifier.testTag("fundFromAssetLock.refund.confirm"),
+            )
+            Text("I understand that these payees will not be paid", style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
 
 @Composable
 private fun Note(text: String, tag: String, isError: Boolean = false) = Text(

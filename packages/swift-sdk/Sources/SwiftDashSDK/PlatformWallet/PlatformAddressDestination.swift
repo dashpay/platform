@@ -41,7 +41,7 @@ public struct PlatformAddressDestinationCredit: Sendable {
 /// left after the explicit amounts and the fee. The recipient rules (exactly
 /// one remainder, ownership, the address types accepted) are
 /// `platform-wallet`'s.
-public struct PlatformAddressDestinationFunding: Sendable {
+public struct PlatformAddressDestinationFunding: Sendable, Hashable {
     public let destination: PlatformAddressDestination
     public let credits: UInt64?
 
