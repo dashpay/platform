@@ -388,9 +388,14 @@ describe('host auto-update', () => {
     this.sinon.stub(command, 'readConfigs').resolves({
       configs: [{}], docker: { info: async () => ({ ID: 'other' }) }, listContainers,
     });
-    await command.apply();
+    const packageResult = {
+      outcome: 'off', message: 'A running Dashmate home vetoed the shared package upgrade.', blocker: 'dashmate_other',
+    };
+    await command.apply({ packageResult });
     expect(listContainers.called).to.equal(false);
-    expect(JSON.parse(command.log.firstCall.firstArg).outcome).to.equal('deferred');
+    const report = JSON.parse(command.log.firstCall.firstArg);
+    expect(report.outcome).to.equal('deferred');
+    expect(report.package).to.deep.equal(packageResult);
     const saved = readState(command.stateFile);
     expect(saved.outcome).to.equal('deferred');
     expect(saved.message).to.include('Docker daemon');

@@ -457,7 +457,7 @@ export default class AutoUpdateCommand extends BaseCommand {
       if (services.configs.length && !await sameDaemon(services.docker, this.environment, budget.signal)) {
         await this.deferTick({
           message: 'Could not verify the system Docker daemon.',
-          packageResult: packageResult.outcome === 'off' ? undefined : packageResult,
+          packageResult,
         });
         return;
       }
@@ -465,10 +465,7 @@ export default class AutoUpdateCommand extends BaseCommand {
       if (error.code !== AUTO_UPDATE_DEADLINE_EXCEEDED) {
         throw error;
       }
-      await this.deferTick({
-        message: error.message,
-        packageResult: packageResult.outcome === 'off' ? undefined : packageResult,
-      });
+      await this.deferTick({ message: error.message, packageResult });
       return;
     } finally {
       budget.dispose();
@@ -560,9 +557,11 @@ export default class AutoUpdateCommand extends BaseCommand {
 
   async deferTick({ message, packageResult }) {
     this.assertLock();
-    const deferred = { outcome: 'deferred', message, packageResult };
     if (!this.dryRun && !this.homeAbsent && fs.existsSync(this.homeDir.getPath())) {
-      recordDeferredTick(this.stateFile, deferred);
+      recordDeferredTick(this.stateFile, {
+        message,
+        packageResult: packageResult?.outcome === 'off' ? undefined : packageResult,
+      });
     }
     this.assertLock();
     this.report({
