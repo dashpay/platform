@@ -1744,5 +1744,4 @@ async fn should_run_an_address_pass_on_a_credit_to_a_post_quantum_address() {
         () = steps => {}
         () = watch.follow(&cancel) => panic!("the watch stopped following"),
     }
-    let _ = manager.shutdown().await;
 }
