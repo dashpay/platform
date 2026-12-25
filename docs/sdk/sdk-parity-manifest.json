@@ -10324,7 +10324,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "tested",
-          "reason": "Sdk.subscribeToEvents (subscriptions/EventSubscription.kt) bridges dash_sdk_subscription_open, _next, _cancel, _resume_height and _destroy through rs-unified-sdk-jni's SubscriptionNative, one JNI export per C function. The filter JSON, the config flags, event decoding above 2^53 and the flow's cancel, error and destroy behaviour are JVM-tested through a fake of the native calls. EventSubscriptionFfiTest checks the symbols and argument refusals on a device but has not run yet, and no subscription has been opened against a network at protocol version 16. KotlinExampleApp's Live Events screen (LiveEventsScreen.kt, the port of LiveEventsView.swift) has a JVM-tested view model, including resuming after a restart against a fake store, but the screen has not run on a device."
+          "reason": "Sdk.subscribeToEvents (subscriptions/EventSubscription.kt) bridges dash_sdk_subscription_open, _next, _cancel, _resume_height and _destroy through rs-unified-sdk-jni's SubscriptionNative, one JNI export per C function. The filter JSON, the config flags, event decoding above 2^53 and the flow's cancel, error and destroy behaviour are JVM-tested through a fake of the native calls. EventSubscriptionFfiTest checks the symbols and argument refusals on a device but has not run yet, and no subscription has been opened against a network at protocol version 16. KotlinExampleApp's Live Events screen (LiveEventsScreen.kt, the port of LiveEventsView.swift) has a JVM-tested view model, including resuming after a restart against a fake store, but the screen has not run on a device. For the active wallet it watches the post-quantum addresses as well as the P2PKH ones, split into filters of the size a node takes, and keeps the resume height per address list."
         }
       },
       "verification": [
@@ -10491,6 +10491,22 @@
           "id": "shouldResumeFromTheHeightSavedBeforeARestart",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*LiveEventsViewModelTest'",
           "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/diagnostics/LiveEventsViewModelTest.kt",
+          "id": "shouldWatchThePostQuantumAddressesFirstAndSayWhatIsLeftOut",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*LiveEventsViewModelTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/diagnostics/LiveEventsViewModelTest.kt",
+          "id": "shouldNotResumeAChangedAddressListFromTheOldHeight",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*LiveEventsViewModelTest'",
+          "covers_restart": false
         }
       ]
     },
