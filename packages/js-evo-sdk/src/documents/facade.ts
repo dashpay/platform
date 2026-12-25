@@ -101,7 +101,9 @@ export class DocumentsFacade {
    * (`generatedFrom: sys.random`), as soon as they can be known. That is
    * before the next block writes them: the values are computed here from the
    * seed the quorum signed, and both are verified. Call it once the document
-   * was created. Rejects when they cannot be read within `timeoutMs`.
+   * was created. Rejects when they cannot be read within `timeoutMs`, and when
+   * they are not written yet and the network runs a protocol version newer than
+   * this SDK knows.
    */
   async waitForRandomValues(
     contractId: wasm.IdentifierLike,

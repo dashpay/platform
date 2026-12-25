@@ -14,10 +14,11 @@ const QUORUM_SIZES = {
 };
 
 describe('Validator set quorum', () => {
+  let homeDir;
   let configs;
 
   beforeEach(() => {
-    const homeDir = HomeDir.createTemp();
+    homeDir = HomeDir.createTemp();
     const getBaseConfig = getBaseConfigFactory(homeDir);
 
     configs = {
@@ -26,6 +27,10 @@ describe('Validator set quorum', () => {
       mainnet: getMainnetConfigFactory(homeDir, getBaseConfig)(),
       testnet: getTestnetConfigFactory(homeDir, getBaseConfig)(),
     };
+  });
+
+  afterEach(() => {
+    homeDir.remove();
   });
 
   // Drive takes documents with random values only in blocks that do not hand the
