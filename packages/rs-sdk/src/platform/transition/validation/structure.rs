@@ -8,6 +8,8 @@ use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransitionRef, TokenTransition,
 };
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::token_burn_from_pool_transition::validate_structure::TokenBurnFromPoolTransitionStructureValidation;
+use dpp::state_transition::batch_transition::token_mint_to_pool_transition::validate_structure::TokenMintToPoolTransitionStructureValidation;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::errors::StateTransitionError;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
@@ -71,7 +73,13 @@ pub(super) fn active_version_refusal(
 
 /// Group action ids in split form commit to the bundle in the content.
 /// Indices include documents and non-group members as well.
-fn split_group_digests(batch: &BatchTransition) -> Option<BTreeMap<usize, [u8; 32]>> {
+///
+/// A member whose digest cannot be computed is refused as the node refuses it, by its own
+/// structure; `Err(None)` when that structure gives no verdict.
+fn split_group_digests(
+    batch: &BatchTransition,
+    platform_version: &PlatformVersion,
+) -> Result<BTreeMap<usize, [u8; 32]>, Option<Error>> {
     let mut digests = BTreeMap::new();
     for (index, member) in batch.transitions_iter().enumerate() {
         let BatchedTransitionRef::Token(token) = member else {
@@ -81,13 +89,17 @@ fn split_group_digests(batch: &BatchTransition) -> Option<BTreeMap<usize, [u8; 3
             continue;
         }
         let digest = match token {
-            TokenTransition::MintToPool(mint) => mint.split_bundle_digest().ok()?,
-            TokenTransition::BurnFromPool(burn) => burn.split_bundle_digest().ok()?,
+            TokenTransition::MintToPool(mint) => mint
+                .split_bundle_digest()
+                .map_err(|_| consensus_refusal(mint.validate_structure(platform_version)))?,
+            TokenTransition::BurnFromPool(burn) => burn
+                .split_bundle_digest()
+                .map_err(|_| consensus_refusal(burn.validate_structure(platform_version)))?,
             _ => continue,
         };
         digests.insert(index, digest);
     }
-    Some(digests)
+    Ok(digests)
 }
 
 fn base_refusal(
@@ -97,7 +109,10 @@ fn base_refusal(
     platform_version: &PlatformVersion,
 ) -> Option<Error> {
     if let (StateTransition::Batch(batch), StateTransitionForm::Split) = (transition, form) {
-        let digests = split_group_digests(batch)?;
+        let digests = match split_group_digests(batch, platform_version) {
+            Ok(digests) => digests,
+            Err(refusal) => return refusal,
+        };
         return consensus_refusal(
             batch.validate_base_structure_with_group_digests(Some(&digests), platform_version),
         );
@@ -141,6 +156,9 @@ pub(super) fn structure_refusal(
 /// Check base structure offline at the supplied version, without checking
 /// activation or new identity keys. Prefer [`crate::Sdk::ensure_valid_state_transition`]
 /// when the network can confirm a refusal.
+///
+/// `Ok` means nothing was found to refuse, not that the node accepts the transition: a rule
+/// this build cannot run is left to the node.
 pub fn ensure_valid_state_transition_structure(
     transition: &StateTransition,
     platform_version: &PlatformVersion,

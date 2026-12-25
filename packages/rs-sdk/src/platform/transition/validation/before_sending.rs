@@ -25,7 +25,10 @@ fn candidates(
 }
 
 impl Sdk {
-    pub(crate) async fn ensure_sendable(
+    /// The check every send runs before it dispatches anything. An error means this SDK would
+    /// not send `transition`; a caller that tracks delivery runs it first, because the error of
+    /// a refused send reads like a node's refusal.
+    pub async fn ensure_sendable(
         &self,
         transition: &StateTransition,
         form: StateTransitionForm,

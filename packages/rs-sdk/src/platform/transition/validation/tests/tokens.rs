@@ -24,6 +24,7 @@ use dpp::{
     group::GroupStateTransitionInfo,
     prelude::Identifier,
     tokens::calculate_token_id,
+    version::PlatformVersion,
 };
 const OWNER: Identifier = Identifier::new([8; 32]);
 fn base() -> TokenBaseTransition {
@@ -103,4 +104,36 @@ async fn should_accept_a_split_group_mint_proposal() {
     sdk.ensure_sendable(&transition, StateTransitionForm::Split, None, None)
         .await
         .unwrap();
+}
+
+/// A pool amount out of range leaves the split bundle with no digest. The node answers that
+/// with the mint's own structure refusal, so the split form is not left unjudged.
+#[test]
+fn should_refuse_a_split_group_mint_whose_bundle_has_no_digest() {
+    let mut mint = TokenMintToPoolTransition::V0(TokenMintToPoolTransitionV0 {
+        base: base(),
+        amount: u64::MAX,
+        actions: actions(),
+        anchor: [7; 32],
+        proof: vec![7; 4992],
+        ..Default::default()
+    });
+    mint.base_mut()
+        .set_using_group_info(Some(GroupStateTransitionInfo {
+            group_contract_position: 0,
+            action_id: Identifier::new([1; 32]),
+            action_is_proposer: true,
+        }));
+    assert!(mint.split_bundle_digest().is_err());
+    let refusal = structure_refusal(
+        &batch(TokenTransition::MintToPool(mint)),
+        StateTransitionForm::Split,
+        None,
+        PlatformVersion::latest(),
+    )
+    .and_then(|error| error.consensus_error().cloned());
+    assert!(
+        matches!(refusal, Some(ConsensusError::BasicError(_))),
+        "{refusal:?}"
+    );
 }

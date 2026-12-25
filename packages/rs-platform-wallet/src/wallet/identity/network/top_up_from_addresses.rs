@@ -500,7 +500,10 @@ impl IdentityWallet {
             .await
             .map_err(|e| top_up_error(e.into()))?
         };
-        ensure_valid_state_transition_structure(&state_transition, version)
+        self.core
+            .sdk
+            .ensure_valid_state_transition(&state_transition, settings)
+            .await
             .map_err(top_up_error)?;
         let raw = if split {
             split_pair(&state_transition, version)?

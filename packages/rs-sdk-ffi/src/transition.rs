@@ -181,20 +181,16 @@ pub unsafe extern "C" fn dash_sdk_identity_intent_sign(
             StateTransition::deserialize_from_bytes_untrusted_exact(bytes(unsigned, unsigned_len)?)
                 .map_err(|e| FFIError::InvalidParameter(e.to_string()))?;
         let verified_max_witness_bytes = verified_max_witness_bytes.as_ref().copied();
-        let intent = wrapper.runtime.try_block_on(async {
-            wrapper
-                .sdk
-                .ensure_valid_state_transition(&transition, None)
-                .await?;
-            IdentityTransitionIntent::sign(
+        let intent = wrapper
+            .runtime
+            .try_block_on(IdentityTransitionIntent::check_and_sign(
+                &wrapper.sdk,
                 transition,
                 key,
                 signer,
                 verified_max_witness_bytes,
-                wrapper.sdk.version(),
-            )
-            .await
-        })??;
+                None,
+            ))??;
         let first = intent.first_attempt();
         let value = attempt_json(first);
         *out = Box::into_raw(Box::new(IdentityIntentHandle(intent)));
