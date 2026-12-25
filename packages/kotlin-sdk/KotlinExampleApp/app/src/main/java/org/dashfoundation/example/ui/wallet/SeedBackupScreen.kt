@@ -242,7 +242,8 @@ internal fun PhraseStep(
  * The chips of 24 words can be taller than the screen, so the count stays
  * above what scrolls. A wrong tap is told in that same line: a small screen
  * with a large font has no room for a second one next to the chips. The words
- * tapped so far come after the chips and do not move them as they grow.
+ * tapped so far come last, so they move neither the chips nor the button as
+ * they grow.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -313,6 +314,14 @@ internal fun QuizStep(
                 }
             }
 
+            Button(
+                onClick = onFinish,
+                enabled = done,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("seedBackup.createWalletButton"),
+            ) { Text(if (done) "Done" else "Tap the words in order") }
+
             // The words tapped so far, in order.
             if (progress > 0) {
                 Card(Modifier.fillMaxWidth()) {
@@ -324,14 +333,6 @@ internal fun QuizStep(
                     )
                 }
             }
-
-            Button(
-                onClick = onFinish,
-                enabled = done,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("seedBackup.createWalletButton"),
-            ) { Text(if (done) "Done" else "Tap the words in order") }
         }
     }
 }

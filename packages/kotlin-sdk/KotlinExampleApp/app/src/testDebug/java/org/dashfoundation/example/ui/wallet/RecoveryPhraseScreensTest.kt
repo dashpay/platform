@@ -12,11 +12,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -25,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -78,6 +81,31 @@ class RecoveryPhraseScreensTest {
         return layouts.single().lineCount
     }
 
+    /** Scrolls to the end and finds the last line of the phrase whole, in what scrolls and above the button. */
+    private fun assertLastWordCanBeReached(
+        phrase: SemanticsMatcher,
+        scrolls: SemanticsMatcher,
+        button: SemanticsMatcher,
+    ) {
+        compose.onNode(scrolls).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 100_000f) }
+        compose.waitForIdle()
+        val view = compose.onNode(scrolls).fetchSemanticsNode()
+        val text = compose.onNode(phrase).fetchSemanticsNode()
+        val layouts = mutableListOf<TextLayoutResult>()
+        text.config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+        val layout = layouts.single()
+        // A text that scrolls by itself keeps its place: what moved is inside it.
+        val moved = text.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.value?.invoke() ?: 0f
+        val start = text.positionInRoot.y - moved
+        val lastLine = layout.lineCount - 1
+        val top = start + layout.getLineTop(lastLine)
+        val bottom = start + layout.getLineBottom(lastLine)
+        val seen = view.boundsInRoot
+        val buttonTop = compose.onNode(button).assertIsDisplayed().fetchSemanticsNode().positionInRoot.y
+        assertTrue("last line $top..$bottom, seen $seen", top >= seen.top - 1 && bottom <= seen.bottom + 1)
+        assertTrue("last line ends at $bottom, button at $buttonTop", bottom <= buttonTop)
+    }
+
     private fun left(word: String) = compose.onNodeWithText(word).fetchSemanticsNode().positionInRoot.x
 
     @Test
@@ -104,7 +132,11 @@ class RecoveryPhraseScreensTest {
             compose.onNodeWithTag("seedBackup.quizWord.$word").performScrollTo().performClick()
             compose.onNodeWithText("${index + 1} of 24 words").assertIsDisplayed()
         }
-        compose.onNodeWithTag("seedBackup.createWalletButton").performScrollTo().performClick()
+        // Right below the words, not below all 24 written out again.
+        val done = compose.onNodeWithTag("seedBackup.createWalletButton").performScrollTo()
+        val written = compose.onNodeWithText(words.joinToString(" "))
+        assertTrue(done.fetchSemanticsNode().positionInRoot.y < written.fetchSemanticsNode().positionInRoot.y)
+        done.performClick()
         assertTrue(finished)
     }
 
@@ -139,15 +171,18 @@ class RecoveryPhraseScreensTest {
     @Test
     fun `should let 24 words that could not be stored be scrolled, with the button in view`() {
         show(fontScale = 2f) { UnrecoverablePhraseDialog(words.joinToString(" "), onAcknowledge = {}) }
-        compose.onNode(hasTestTag("createWallet.unrecoverablePhrase") and hasAnyAncestor(hasScrollAction())).assertExists()
-        compose.onNodeWithTag("createWallet.unrecoverablePhrase.ack").assertIsDisplayed()
+        assertLastWordCanBeReached(
+            phrase = hasTestTag("createWallet.unrecoverablePhrase"),
+            scrolls = hasScrollAction() and hasAnyDescendant(hasTestTag("createWallet.unrecoverablePhrase")),
+            button = hasTestTag("createWallet.unrecoverablePhrase.ack"),
+        )
     }
 
     @Test
     fun `should let 24 stored words be scrolled in the keystore explorer`() {
         show(fontScale = 2f) { StoredPhraseDialog("ab".repeat(32), words.joinToString(" "), onDismiss = {}) }
-        compose.onNode(hasTestTag("keystoreExplorer.revealedPhrase") and hasScrollAction()).assertExists()
-        compose.onNodeWithText("Done").assertIsDisplayed()
+        val phrase = hasTestTag("keystoreExplorer.revealedPhrase")
+        assertLastWordCanBeReached(phrase, scrolls = phrase, button = hasText("Done"))
     }
 
     @Test
