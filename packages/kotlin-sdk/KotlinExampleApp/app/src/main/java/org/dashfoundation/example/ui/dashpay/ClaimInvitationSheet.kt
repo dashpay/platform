@@ -244,19 +244,16 @@ fun ClaimInvitationSheet(
         val mgr = manager ?: return
         container.applicationScope.launch {
             try {
-                // Resolve the inviter's identity id from the link's username
-                // via wallet-scoped DPNS search (exact-label match — the id
-                // is not on the wire).
-                val inviter = parseDpnsSearchResults(
-                    wallet.dashpay.searchDpnsNames(username, 10),
-                ).firstOrNull { it.label.equals(username, ignoreCase = true) }
-                if (inviter == null) {
+                // The link carries the inviter's username, not their identity
+                // id. ← Swift `ClaimInvitationSheet.sendContact`.
+                val inviterId = wallet.dashpay.resolveDpnsName(username)
+                if (inviterId == null) {
                     errorMessage = "Identity claimed, but $username couldn't be found to add."
                     return@launch
                 }
                 wallet.dashpay.sendContactRequest(
                     senderIdentityId = newIdentityId,
-                    recipientIdentityId = inviter.identityId,
+                    recipientIdentityId = inviterId,
                     signerHandle = mgr.signerHandle,
                     coreSignerHandle = mgr.mnemonicResolverHandle,
                 ).close()

@@ -1,11 +1,14 @@
 package org.dashfoundation.example.ui.dashpay
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.dashfoundation.dashsdk.wallet.DashPaySyncSummary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -91,6 +94,85 @@ class OwnProfileCheckGateTest {
         assertTrue(answers.last().checked)
         assertEquals(null, answers.last().raw)
         assertTrue("polling stops once checked", job.isCompleted)
+    }
+
+    /** A miss asks for a pass, and is an answer as soon as that pass ended. */
+    @Test
+    fun shouldAnswerAfterItsOwnPassWithoutWaitingForTheApps() = runTest {
+        var passes = 0
+        val checker = OwnProfileChecker(
+            readProfile = { null },
+            readLastSync = { 1_000L },
+            runPass = {
+                delay(5_000)
+                passes++
+                DashPaySyncSummary(success = 1, errors = 0, syncUnixSeconds = 1_007)
+            },
+        )
+        val answers = mutableListOf<OwnProfileChecker.Answer>()
+        checker.pollUntilChecked { if (checker.take(it)) answers += it }
+        assertEquals(listOf(false, true), answers.map { it.checked })
+        assertEquals(5_000L, testScheduler.currentTime)
+        assertEquals(1, passes)
+    }
+
+    /** The wallet answers with no time stamp while another pass holds its only slot. */
+    @Test
+    fun shouldAskAgainWhileAnotherPassRuns() = runTest {
+        var asked = 0
+        val checker = OwnProfileChecker(
+            readProfile = { null },
+            readLastSync = { 1_000L },
+            runPass = {
+                asked++
+                DashPaySyncSummary(if (asked < 3) 0 else 1, 0, if (asked < 3) 0 else 1_007)
+            },
+        )
+        checker.pollUntilChecked(intervalMs = 2_000) { checker.take(it) }
+        assertEquals(3, asked)
+        assertEquals(4_000L, testScheduler.currentTime)
+    }
+
+    /** A pass with an error says nothing about the profile, and is not repeated every two seconds. */
+    @Test
+    fun shouldNotCountItsOwnPassWhenItFailed() = runTest {
+        var asked = 0
+        val checker = OwnProfileChecker(
+            readProfile = { null },
+            readLastSync = { 1_000L },
+            runPass = {
+                asked++
+                DashPaySyncSummary(success = 0, errors = 1, syncUnixSeconds = 1_007)
+            },
+        )
+        val job = launch { checker.pollUntilChecked(intervalMs = 2_000) { checker.take(it) } }
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertFalse(checker.shownAnswerChecked())
+        assertEquals(1, asked)
+        job.cancel()
+    }
+
+    /** A miss read while the pass still ran may be older than the profile the pass stored. */
+    @Test
+    fun shouldNotCountAMissReadBeforeItsPassEnded() = runTest {
+        val slowRead = CompletableDeferred<String?>()
+        var reads = 0
+        val checker = OwnProfileChecker(
+            readProfile = { if (++reads == 2) slowRead.await() else null },
+            readLastSync = { 1_000L },
+            runPass = {
+                delay(1_000)
+                DashPaySyncSummary(success = 1, errors = 0, syncUnixSeconds = 1_007)
+            },
+        )
+        val poll = launch { checker.pollUntilChecked { checker.take(it) } }
+        runCurrent()
+        val during = async { checker.read() }
+        runCurrent()
+        poll.join()
+        slowRead.complete(null)
+        assertFalse(during.await().checked)
     }
 
     /**
