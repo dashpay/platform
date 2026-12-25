@@ -1,5 +1,7 @@
 /// The public keys platform addresses have stored, or that they have none
 pub mod address_public_keys;
+/// The stored state of one asset lock outpoint
+pub mod asset_lock_outpoint_info;
 /// Blocks and the transactions in them, verified against Tenderdash block proofs
 pub mod blocks;
 /// Verified chained-document (provable semi-join) result: two grovedb
@@ -57,8 +59,10 @@ pub mod token_perpetual_distribution_last_claim;
 pub mod token_pre_programmed_distributions;
 pub mod token_status;
 pub mod token_total_supply;
+pub mod wait_receipt;
 pub mod yes_no_vote_polls;
 
+use self::wait_receipt::verify_wait_transaction_receipt;
 use crate::from_request::TryFromRequest;
 use crate::proof::identity_with_keys::{
     identity_response_matches_request, keys_response_matches_request, non_unique_v2_proof,
@@ -68,7 +72,7 @@ use crate::proof::identity_with_keys::{
 use crate::verify::{
     document_query_proof_bytes, require_supported_grovedb_proof_bytes,
     supported_grovedb_proof_bytes, verify_page_drive_proves, verify_tenderdash_proof,
-    verify_tenderdash_signature, MapProvedBudgetError,
+    verify_tenderdash_signature, MapClientRefusalError,
 };
 use crate::{types::*, ContextProvider, ContextProviderError, Error};
 use dapi_grpc::platform::v0::get_evonodes_proposed_epoch_blocks_by_range_request::get_evonodes_proposed_epoch_blocks_by_range_request_v0::Start;
@@ -83,6 +87,7 @@ use dapi_grpc::platform::v0::get_protocol_version_upgrade_vote_status_request::{
     self, GetProtocolVersionUpgradeVoteStatusRequestV0,
 };
 use dapi_grpc::platform::v0::security_level_map::KeyKindRequestType as GrpcKeyKind;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version as WaitResponseVersion;
 use dapi_grpc::platform::v0::{
     get_address_info_request, get_addresses_infos_request,
     get_contested_resource_identity_votes_request, get_data_contract_history_request, get_data_contract_request, get_data_contracts_request, get_document_history_request, get_epochs_info_request, get_evonodes_proposed_epoch_blocks_by_ids_request, get_evonodes_proposed_epoch_blocks_by_range_request, get_finalized_epoch_infos_request, get_identities_balances_request, get_identities_contract_keys_request, get_identity_balance_and_revision_request, get_identity_balance_request, get_identity_by_non_unique_public_key_hash_request,
@@ -92,6 +97,7 @@ use dapi_grpc::platform::{
     v0::{self as platform, key_request_type, KeyRequestType as GrpcKeyType},
     VersionedGrpcResponse,
 };
+use dpp::ProtocolError;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::EpochIndex;
@@ -105,7 +111,6 @@ use dpp::identity::identities_contract_keys::IdentitiesContractKeys;
 use dpp::identity::Purpose;
 use dpp::platform_value::{self};
 use dpp::prelude::{AddressNonce, DataContract, Identifier, Identity};
-use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::{PlatformVersion, LATEST_VERSION};
@@ -506,18 +511,39 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
 // still verify at a location a newer protocol no longer uses, so relocating such an
 // index needs an SDK update. Reserved mock versions also sit above the newest one, so
 // their tables are never looked up.
+fn lookup_known_proof_query_platform_version(
+    protocol_version: u32,
+) -> Result<&'static PlatformVersion, Error> {
+    PlatformVersion::get(protocol_version).map_err(|_| Error::ResponseDecodeError {
+        error: format!("unsupported proof query protocol version {protocol_version}"),
+    })
+}
+
 fn proof_query_platform_version(
     metadata: &ResponseMetadata,
 ) -> Result<&'static PlatformVersion, Error> {
     if metadata.protocol_version > LATEST_VERSION {
         return Ok(PlatformVersion::latest());
     }
-    PlatformVersion::get(metadata.protocol_version).map_err(|_| Error::ResponseDecodeError {
-        error: format!(
-            "unsupported proof query protocol version {}",
-            metadata.protocol_version
-        ),
-    })
+    lookup_known_proof_query_platform_version(metadata.protocol_version)
+}
+
+// Multi-item batch proofs report explicit absence, which cannot safely fall back to
+// the newest known tables when the producer runs a newer protocol version that may
+// have relocated keys. Refuse unknown versions (including reserved mock versions
+// above `LATEST_VERSION`) before any fallback or root read.
+fn strict_proof_query_platform_version(
+    metadata: &ResponseMetadata,
+) -> Result<&'static PlatformVersion, Error> {
+    if metadata.protocol_version > LATEST_VERSION {
+        return Err(Error::ResponseDecodeError {
+            error: format!(
+                "unsupported multi-item batch proof producer protocol version {}",
+                metadata.protocol_version
+            ),
+        });
+    }
+    lookup_known_proof_query_platform_version(metadata.protocol_version)
 }
 
 /// A context provider's configuration error, kept aside while Drive, whose errors cannot
@@ -752,41 +778,9 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
             return Ok((keys, mtd.clone(), proof.clone()));
         }
 
-        let (request_type, identity_id, limit, offset) =
-            match request.version.ok_or(Error::EmptyVersion)? {
-                get_identity_keys_request::Version::V0(v0) => {
-                    let request_type = v0.request_type;
-                    let identity_id = Identifier::from_bytes(&v0.identity_id)
-                        .map_err(|e| Error::ProtocolError {
-                            error: e.to_string(),
-                        })?
-                        .into_buffer();
-                    let limit = v0.limit.map(try_u32_to_u16).transpose()?;
-                    let offset = v0.offset.map(try_u32_to_u16).transpose()?;
-                    (request_type, identity_id, limit, offset)
-                }
-                // Any V1 request but one for all keys is answered as V0 answers it.
-                get_identity_keys_request::Version::V1(v1) => {
-                    let request_type = v1.request_type;
-                    let identity_id = Identifier::from_bytes(&v1.identity_id)
-                        .map_err(|e| Error::ProtocolError {
-                            error: e.to_string(),
-                        })?
-                        .into_buffer();
-                    let limit = v1.limit.map(try_u32_to_u16).transpose()?;
-                    let offset = v1.offset.map(try_u32_to_u16).transpose()?;
-                    (request_type, identity_id, limit, offset)
-                }
-            };
-
-        let request_type = parse_key_request_type(&request_type)?;
-
-        let key_request = IdentityKeysRequest {
-            identity_id,
-            request_type,
-            limit,
-            offset,
-        };
+        let is_v0_search = is_v0_search_for_keys(&request);
+        let key_request = identity_keys_request(request, platform_version)?;
+        let identity_id = key_request.identity_id;
 
         tracing::debug!(?identity_id, "checking proof of identity keys");
 
@@ -826,9 +820,106 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
         };
 
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+        if is_v0_search {
+            refuse_v0_search_for_keys_where_v1_is_served(mtd)?;
+        }
 
         Ok((maybe_keys, mtd.clone(), proof.clone()))
     }
+}
+
+/// Whether a request is a search for keys of request V0.
+fn is_v0_search_for_keys(request: &platform::GetIdentityKeysRequest) -> bool {
+    matches!(
+        &request.version,
+        Some(get_identity_keys_request::Version::V0(v0)) if matches!(
+            &v0.request_type,
+            Some(platform::KeyRequestType {
+                request: Some(key_request_type::Request::SearchKey(_)),
+            })
+        )
+    )
+}
+
+/// Refuses the answer to a V0 search for keys of a network that serves request V1. The query of
+/// a V0 search selects no key, so its answer reads as an identity without the key, and a node
+/// refuses it there. A node that answered it runs an earlier build.
+///
+/// Call it only on an answer whose signature verified, which is what binds the protocol version
+/// in the metadata. The refusal says that the request has to change, not that a node is at fault.
+fn refuse_v0_search_for_keys_where_v1_is_served(metadata: &ResponseMetadata) -> Result<(), Error> {
+    let producer = proof_query_platform_version(metadata)?;
+    if producer
+        .drive_abci
+        .query
+        .identity_based_queries
+        .keys
+        .check_version(1)
+    {
+        return Err(Error::UnusableVerifiedResult {
+            reason: "a search for keys by purpose and security level finds none in version 0 of the request: send version 1".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// The keys a request asks for, other than one for a page of all keys, as the node that answers
+/// it reads them.
+fn identity_keys_request(
+    request: platform::GetIdentityKeysRequest,
+    platform_version: &PlatformVersion,
+) -> Result<IdentityKeysRequest, Error> {
+    let (request_type, identity_id, limit, offset) =
+        match request.version.ok_or(Error::EmptyVersion)? {
+            get_identity_keys_request::Version::V0(v0) => {
+                (v0.request_type, v0.identity_id, v0.limit, v0.offset)
+            }
+            get_identity_keys_request::Version::V1(v1) => {
+                if let Some(platform::KeyRequestType {
+                    request: Some(key_request_type::Request::SearchKey(search)),
+                }) = v1.request_type
+                {
+                    let entries = search
+                        .purpose_map
+                        .into_iter()
+                        .flat_map(|(purpose, levels)| {
+                            levels
+                                .security_level_map
+                                .into_iter()
+                                .map(move |(level, kind)| (purpose, level, kind))
+                        });
+                    return IdentityKeysRequest::keys_of_kinds_from_request_entries(
+                        identity_id_of_keys_request(&v1.identity_id)?,
+                        entries,
+                        v1.limit,
+                        v1.offset,
+                        platform_version,
+                    )
+                    .map_err(|e| Error::RequestError {
+                        error: e.to_string(),
+                    });
+                }
+                // A V1 request for specific keys is answered as V0 answers it.
+                (v1.request_type, v1.identity_id, v1.limit, v1.offset)
+            }
+        };
+    let identity_id = identity_id_of_keys_request(&identity_id)?;
+    let limit = limit.map(try_u32_to_u16).transpose()?;
+    let offset = offset.map(try_u32_to_u16).transpose()?;
+    Ok(IdentityKeysRequest {
+        identity_id,
+        request_type: parse_key_request_type(&request_type)?,
+        limit,
+        offset,
+    })
+}
+
+fn identity_id_of_keys_request(identity_id: &[u8]) -> Result<[u8; 32], Error> {
+    Identifier::from_bytes(identity_id)
+        .map(|identity_id| identity_id.into_buffer())
+        .map_err(|e| Error::ProtocolError {
+            error: e.to_string(),
+        })
 }
 
 fn parse_key_request_type(request: &Option<GrpcKeyType>) -> Result<KeyRequestType, Error> {
@@ -1727,7 +1818,7 @@ fn verify_document_history_response_v0(
         offset,
         query_version,
     )
-    .map_proved_budget_error(proof, metadata, provider)?;
+    .map_client_refusal_error(proof, metadata, provider)?;
     verify_tenderdash_proof(proof, metadata, &root, provider)?;
     Ok((
         history.map(|history| DocumentHistory {
@@ -1744,6 +1835,13 @@ fn verify_document_history_response_v0(
         metadata.clone(),
         proof.clone(),
     ))
+}
+
+/// A revision of a verified history page that this client cannot decode, as no node can help.
+fn undecodable_history_revision(error: &dyn std::fmt::Display) -> Error {
+    Error::UnusableVerifiedResult {
+        reason: format!("verified document history revision could not be decoded: {error}"),
+    }
 }
 
 fn verify_document_history_response_v1(
@@ -1810,8 +1908,14 @@ fn verify_document_history_response_v1(
     verify_tenderdash_proof(proof, metadata, &root, provider)?;
     let history = serialized_history
         .into_documents(&query.document_id, document_type, query_version)
-        .map_err(|error| Error::UnusableVerifiedResult {
-            reason: format!("verified document history revision could not be decoded: {error}"),
+        .map_err(|error| match error {
+            drive::error::Error::Protocol(error) => match *error {
+                ProtocolError::DocumentHoldsUnknownProperties { contract_id } => {
+                    Error::StaleDataContract { contract_id }
+                }
+                error => undecodable_history_revision(&error),
+            },
+            error => undecodable_history_revision(&error),
         })?;
     Ok((
         Some(DocumentHistory {
@@ -1972,13 +2076,15 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
         // A response without a proof is refused before the transition is decoded
         response.proof().or(Err(Error::NoProofInResult))?;
 
-        let state_transition = StateTransition::deserialize_from_bytes_untrusted(
+        let state_transition = StateTransition::deserialize_committed_for_proof(
             &request.state_transition,
+            platform_version,
         )
         .map_err(|e| Error::ProtocolError {
             error: e.to_string(),
         })?;
 
+        verify_wait_transaction_receipt(&request.state_transition, &response, provider)?;
         let (outcome, metadata, proof) = verify_state_transition_proof_outcome(
             &state_transition,
             &response,
@@ -1987,6 +2093,15 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
         )?;
         Ok((Some(outcome), metadata.clone(), proof.clone()))
     }
+}
+
+/// Extract the proof and response metadata from a V0 or V1 wait response.
+fn extract_wait_response_proof(
+    response: &platform::WaitForStateTransitionResultResponse,
+) -> Result<(&Proof, &ResponseMetadata), Error> {
+    let proof = response.proof().or(Err(Error::NoProofInResult))?;
+    let metadata = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+    Ok((proof, metadata))
 }
 
 /// Verifies the proof of a wait's response for a state transition the caller has decoded, as
@@ -1998,24 +2113,70 @@ fn verify_state_transition_proof_outcome<'r>(
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
-    let proof = response.proof().or(Err(Error::NoProofInResult))?;
-    let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+    let (_proof, mtd) = extract_wait_response_proof(response)?;
 
-    let block_info = BlockInfo {
-        time_ms: mtd.time_ms,
-        height: mtd.height,
-        core_height: mtd.core_chain_locked_height,
+    let query_platform_version = if Drive::state_transition_may_have_merged_proof(state_transition)
+    {
+        strict_proof_query_platform_version(mtd)?
+    } else {
+        proof_query_platform_version(mtd)?
+    };
+
+    verify_state_transition_proof_outcome_for_query_version(
+        state_transition,
+        response,
+        provider,
+        query_platform_version,
+        platform_version,
+    )
+}
+
+/// The block a wait's proof is of, as the readers of a state transition's proof are given it:
+/// the reader of the response's own proof, and the reader of the state before the block,
+/// which is given the block that executed the transition.
+fn proof_block_info(metadata: &ResponseMetadata) -> BlockInfo {
+    BlockInfo {
+        time_ms: metadata.time_ms,
+        height: metadata.height,
+        core_height: metadata.core_chain_locked_height,
         // Response metadata is not part of the authenticated state ID.
         // Current proof consumers do not require an epoch, so do not
         // propagate an unsigned selector into the verification context.
         epoch: Default::default(),
-    };
+    }
+}
 
-    let query_platform_version = proof_query_platform_version(mtd)?;
+/// Verifies a wait response proof against an already-resolved producer version.
+fn verify_state_transition_proof_outcome_for_query_version<'r>(
+    state_transition: &StateTransition,
+    response: &'r platform::WaitForStateTransitionResultResponse,
+    provider: &dyn ContextProvider,
+    query_platform_version: &PlatformVersion,
+    platform_version: &PlatformVersion,
+) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
+    let (proof, mtd) = extract_wait_response_proof(response)?;
 
-    // The proof of a contract create or update carries the contract, which the verification
-    // below builds. Its root is read first, with nothing built, and checked against the
-    // signature, so that the contract is built from a proof the network signed
+    // A `state_before_block` beside the proof is not read here, for a batch of several items
+    // as for any other kind: `verify_state_transition_result_around_block` reads the pair.
+    let is_v0_response = matches!(response.version, Some(WaitResponseVersion::V0(_)));
+    let expected_merged = Drive::state_transition_expects_merged_proof(
+        state_transition,
+        query_platform_version,
+        platform_version,
+    )
+    .map_drive_error(proof, mtd)?;
+    if expected_merged && is_v0_response {
+        return Err(Error::ResponseDecodeError {
+            error: "multi-item batch proof requires waitForStateTransitionResult v1".to_owned(),
+        });
+    }
+
+    let block_info = proof_block_info(mtd);
+
+    // The proof of a contract create, update, or merged multi-item batch carries
+    // state that full verification parses before returning. Its preliminary root
+    // is read first and checked against the quorum signature before contract
+    // construction or full batch verification.
     let signed_root_hash = match Drive::verify_state_transition_proof_root_before_contract_build(
         state_transition,
         supported_grovedb_proof_bytes(proof)?,
@@ -2033,12 +2194,12 @@ fn verify_state_transition_proof_outcome<'r>(
 
     // Transition families whose proof cannot be bound to execution
     // (balance top-ups, credit transfers/withdrawals, address funds
-    // movements, shields, no-history token operations) yield a verified
-    // snapshot of the affected keys at the proof's block, tagged
-    // `AffectedState` on the `StateTransitionProofOutcome`. The tag is
-    // preserved here so SDK callers can enforce their required
-    // guarantee: strict waits reject snapshots, snapshot waits treat
-    // them as height-pinned state, never as execution evidence.
+    // movements, shields, no-history token operations, multi-item batches)
+    // yield a verified snapshot of the affected keys at the proof's block,
+    // tagged `AffectedState` on the `StateTransitionProofOutcome`. The tag is
+    // preserved here so SDK callers can enforce their required guarantee:
+    // strict waits reject snapshots, snapshot waits treat them as
+    // height-pinned state, never as execution evidence.
     let (root_hash, outcome) =
         with_contract_lookup(provider, platform_version, |contracts_provider_fn| {
             Drive::verify_state_transition_was_executed_with_proof_for_query_version(
@@ -2049,10 +2210,10 @@ fn verify_state_transition_proof_outcome<'r>(
                 query_platform_version,
                 platform_version,
             )
-            .map_proved_budget_error(proof, mtd, provider)
+            .map_client_refusal_error(proof, mtd, provider)
         })?;
 
-    // A root checked above is not checked again; any other is checked here
+    // A root checked above is not checked again; any other is checked here.
     if signed_root_hash != Some(root_hash) {
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
     }
@@ -2168,6 +2329,20 @@ impl FromProof<platform::GetEpochsInfoRequest> for ExtendedEpochInfos {
 impl FromProof<platform::GetFinalizedEpochInfosRequest> for FinalizedEpochInfos {
     type Request = platform::GetFinalizedEpochInfosRequest;
     type Response = platform::GetFinalizedEpochInfosResponse;
+
+    fn check_request(
+        request: &Self::Request,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let get_finalized_epoch_infos_request::Version::V0(request) =
+            request.version.as_ref().ok_or(Error::EmptyVersion)?;
+        if !request.prove {
+            return Err(Error::RequestError {
+                error: "a finalized epoch proof requires prove=true".to_string(),
+            });
+        }
+        Ok(())
+    }
 
     fn maybe_from_proof_with_metadata<'a, I: Into<Self::Request>, O: Into<Self::Response>>(
         request: I,
@@ -2453,7 +2628,7 @@ where
                 document_query_proof_bytes(proof, mtd, platform_version)?,
                 platform_version,
             )
-            .map_proved_budget_error(proof, mtd, provider)?;
+            .map_client_refusal_error(proof, mtd, provider)?;
 
         let documents = documents
             .into_iter()
@@ -3621,6 +3796,9 @@ impl<L: Length> IntoOption for L {
 }
 
 #[cfg(test)]
+mod multi_item_batch_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use platform_serialization::PLATFORM_BINCODE_CONFIG;
@@ -3842,6 +4020,106 @@ mod tests {
                 );
             }
             other => panic!("expected RequestError, got: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn should_read_a_v1_search_as_one_of_the_key_index_and_a_v0_search_as_before() {
+        use dapi_grpc::platform::v0::get_identity_keys_request::{
+            GetIdentityKeysRequestV0, GetIdentityKeysRequestV1,
+        };
+        use dapi_grpc::platform::v0::{SearchKey, SecurityLevelMap};
+        let platform_version = PlatformVersion::latest();
+        let search = |purpose| GrpcKeyType {
+            request: Some(key_request_type::Request::SearchKey(SearchKey {
+                purpose_map: [(
+                    purpose,
+                    SecurityLevelMap {
+                        security_level_map: [(0, 0), (2, 1)].into(),
+                    },
+                )]
+                .into(),
+            })),
+        };
+        let v1 = |purpose, limit| GetIdentityKeysRequestV1 {
+            identity_id: vec![7; 32],
+            request_type: Some(search(purpose)),
+            limit,
+            offset: None,
+            prove: true,
+            start_after_key_id: None,
+        };
+
+        let read = identity_keys_request(v1(0, None).into(), platform_version).expect("a search");
+        assert_eq!(read.identity_id, [7; 32]);
+        assert_eq!(
+            read.limit,
+            Some(platform_version.drive_abci.query.max_returned_elements)
+        );
+        assert!(
+            matches!(read.request_type, KeyRequestType::KeysOfKinds(kinds) if kinds.len() == 2)
+        );
+        // What the node refuses is refused here too.
+        for refused in [v1(1, None), v1(0, Some(0)), v1(0, Some(101))] {
+            assert!(matches!(
+                identity_keys_request(refused.into(), platform_version),
+                Err(Error::RequestError { .. })
+            ));
+        }
+
+        let v0 = GetIdentityKeysRequestV0 {
+            identity_id: vec![7; 32],
+            request_type: Some(search(0)),
+            limit: Some(5),
+            offset: None,
+            prove: true,
+        };
+        let read = identity_keys_request(v0.into(), platform_version).expect("a search");
+        assert!(matches!(read.request_type, KeyRequestType::SearchKey(_)));
+        assert_eq!(read.limit, Some(5));
+    }
+
+    #[test]
+    fn should_refuse_the_answer_to_a_v0_search_from_protocol_version_16_only() {
+        use dapi_grpc::platform::v0::get_identity_keys_request::{
+            GetIdentityKeysRequestV0, GetIdentityKeysRequestV1,
+        };
+        use dapi_grpc::platform::v0::{AllKeys, SearchKey, SpecificKeys};
+        let answered_at = |protocol_version| ResponseMetadata {
+            protocol_version,
+            ..Default::default()
+        };
+        assert!(refuse_v0_search_for_keys_where_v1_is_served(&answered_at(15)).is_ok());
+        assert!(matches!(
+            refuse_v0_search_for_keys_where_v1_is_served(&answered_at(16)),
+            Err(Error::UnusableVerifiedResult { .. })
+        ));
+
+        // No other request is refused: V0 requests for all and for specific keys are answered.
+        let v0 = |request| -> platform::GetIdentityKeysRequest {
+            GetIdentityKeysRequestV0 {
+                request_type: Some(GrpcKeyType {
+                    request: Some(request),
+                }),
+                ..Default::default()
+            }
+            .into()
+        };
+        let search = key_request_type::Request::SearchKey(SearchKey::default());
+        let v1_search: platform::GetIdentityKeysRequest = GetIdentityKeysRequestV1 {
+            request_type: Some(GrpcKeyType {
+                request: Some(search.clone()),
+            }),
+            ..Default::default()
+        }
+        .into();
+        assert!(is_v0_search_for_keys(&v0(search)));
+        assert!(!is_v0_search_for_keys(&v1_search));
+        for other in [
+            key_request_type::Request::AllKeys(AllKeys {}),
+            key_request_type::Request::SpecificKeys(SpecificKeys::default()),
+        ] {
+            assert!(!is_v0_search_for_keys(&v0(other)));
         }
     }
 
@@ -4921,6 +5199,7 @@ mod tests {
         // Cannot deserialize random bytes into a StateTransition, so we hit
         // the ProtocolError branch before any proof work happens.
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![0xFFu8; 16], // nonsense bytes
         };
         // Response structure only needs to have a valid proof field since
@@ -4934,6 +5213,7 @@ mod tests {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: Some(ResponseMetadata::default()),
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let provider = unreachable_provider();
@@ -7201,6 +7481,7 @@ mod tests {
     #[test]
     fn broadcast_state_transition_no_proof_when_response_empty() {
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![],
         };
         let response = platform::WaitForStateTransitionResultResponse::default();
@@ -7237,6 +7518,7 @@ mod tests {
             WaitForStateTransitionResultResponseV0,
         };
         let request = platform::BroadcastStateTransitionRequest {
+            witness: Vec::new(),
             state_transition: vec![0xFFu8; 4],
         };
         let response = platform::WaitForStateTransitionResultResponse {
@@ -7244,6 +7526,7 @@ mod tests {
                 result: Some(V0Result::Proof(Proof::default())),
                 metadata: None, // missing — would trigger EmptyResponseMetadata if reached,
                 state_before_block: None,
+                transaction_receipt: None,
             })),
         };
         let provider = unreachable_provider();

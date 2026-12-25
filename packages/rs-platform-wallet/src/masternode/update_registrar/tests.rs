@@ -1,0 +1,719 @@
+use super::super::list::test_support::masternode;
+use super::*;
+use crate::test_support::prelude::*;
+use crate::{
+    broadcaster::BroadcastError,
+    test_support::{
+        funded_wallet_manager_with_outputs, wallet_manager_with_registered_collateral, WalletSigner,
+    },
+};
+use dashcore::{
+    hash_types::InputsHash, sml::masternode_list_entry::MasternodeNetInfo, Address as DashAddress,
+};
+use secp256k1::{
+    ecdsa::{RecoverableSignature, RecoveryId},
+    Message, SecretKey,
+};
+use std::{str::FromStr, sync::Mutex};
+
+const OWNER_SECRET: [u8; 32] = [7u8; 32];
+
+fn owner() -> OwnerSecret {
+    OwnerSecret {
+        secret: Zeroizing::new(OWNER_SECRET),
+        compressed: true,
+    }
+}
+
+fn owner_key_hash() -> PubkeyHash {
+    let secret = SecretKey::from_secret_bytes(OWNER_SECRET).unwrap();
+    let public = secret.public_key();
+    PubkeyHash::from_byte_array(hash160::Hash::hash(&public.serialize()).to_byte_array())
+}
+
+#[derive(Default)]
+struct RecordingBroadcaster {
+    sent: Mutex<Vec<Transaction>>,
+}
+
+#[async_trait::async_trait]
+impl TransactionBroadcaster for RecordingBroadcaster {
+    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+        self.sent.lock().unwrap().push(transaction.clone());
+        Ok(transaction.txid())
+    }
+}
+
+#[test]
+fn base_payload_hash_matches_the_known_testnet_vector() {
+    let operator = <[u8; 48]>::try_from(
+        hex::decode(
+            "139b654f0b1c031e1cf2b934c2d895178875cfe7c6a4f6758f02bc66eea7fc292d0040701acbe31f5e14a911cb061a2f",
+        )
+        .unwrap()
+        .as_slice(),
+    )
+    .unwrap();
+    let voting = <[u8; 20]>::try_from(
+        hex::decode("6cc4a7bb877a80c11ae06b988d98305773f93b98")
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    let payout_hash = <[u8; 20]>::try_from(
+        hex::decode("56bcf3cac49235537d6ce0fb3214d8850a6db777")
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+
+    let payload = ProviderUpdateRegistrarPayload {
+        version: 1,
+        pro_tx_hash: Txid::from_str(
+            "3dbb7de94e219e8f7eaea4f3c01cf97d77372e10152734c1959f17302369aa49",
+        )
+        .unwrap(),
+        provider_mode: 0,
+        operator_public_key: BLSPublicKey::from(operator),
+        voting_key_hash: PubkeyHash::from_byte_array(voting),
+        script_payout: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(payout_hash)),
+        inputs_hash: InputsHash::from_str(
+            "cf2b940faa8c46c7981f5bd082e5409bf08cffe3bccfa04093eb152f7a857f2d",
+        )
+        .unwrap(),
+        payload_sig: Vec::new(),
+        payouts: None,
+    };
+    assert_eq!(
+        format!("{:x}", payload.base_payload_hash()),
+        "85deffc85d2304f0305356e1dc8d02eecdb3220576abb370bc67be446c854296"
+    );
+}
+
+#[test]
+fn owner_signature_is_compact_recoverable_over_the_payload_hash() {
+    let payload = unsigned_payload();
+    let signature = owner_compact_signature(&payload, &owner()).unwrap();
+    assert_eq!(signature.len(), 65);
+    assert!(
+        (31..=34).contains(&signature[0]),
+        "compressed-key header byte, got {}",
+        signature[0]
+    );
+
+    let recovery_id = RecoveryId::try_from(i32::from(signature[0] - 27 - 4)).unwrap();
+    let recoverable = RecoverableSignature::from_compact(&signature[1..], recovery_id).unwrap();
+    let digest = Message::from_digest(payload.base_payload_hash().to_byte_array());
+    let recovered = recoverable.recover_ecdsa(digest).unwrap();
+    assert_eq!(
+        hash160::Hash::hash(&recovered.serialize()).to_byte_array(),
+        owner_key_hash().to_byte_array()
+    );
+}
+
+fn unsigned_payload() -> ProviderUpdateRegistrarPayload {
+    ProviderUpdateRegistrarPayload {
+        version: 2,
+        pro_tx_hash: Txid::all_zeros(),
+        provider_mode: 0,
+        operator_public_key: BLSPublicKey::from([4u8; 48]),
+        voting_key_hash: PubkeyHash::from_byte_array([3u8; 20]),
+        script_payout: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([5u8; 20])),
+        inputs_hash: InputsHash::all_zeros(),
+        payload_sig: Vec::new(),
+        payouts: None,
+    }
+}
+
+#[test]
+fn should_verify_and_sign_with_an_uncompressed_owner_key() {
+    let public = SecretKey::from_secret_bytes(OWNER_SECRET)
+        .unwrap()
+        .public_key();
+    let uncompressed_key_hash = PubkeyHash::from_byte_array(
+        hash160::Hash::hash(&public.serialize_uncompressed()).to_byte_array(),
+    );
+    let uncompressed = OwnerSecret {
+        secret: Zeroizing::new(OWNER_SECRET),
+        compressed: false,
+    };
+
+    verify_owner_secret(&uncompressed_key_hash, &uncompressed).unwrap();
+    verify_owner_secret(&owner_key_hash(), &uncompressed).unwrap_err();
+
+    let payload = unsigned_payload();
+    let signature = owner_compact_signature(&payload, &uncompressed).unwrap();
+    let compressed = owner_compact_signature(&payload, &owner()).unwrap();
+    assert_eq!(signature.len(), 65);
+    assert!(
+        (27..=30).contains(&signature[0]),
+        "uncompressed-key header byte, got {}",
+        signature[0]
+    );
+    assert_eq!(signature[0] + 4, compressed[0]);
+    assert_eq!(signature[1..], compressed[1..]);
+
+    let recovery_id = RecoveryId::try_from(i32::from(signature[0] - 27)).unwrap();
+    let recovered = RecoverableSignature::from_compact(&signature[1..], recovery_id)
+        .unwrap()
+        .recover_ecdsa(Message::from_digest(
+            payload.base_payload_hash().to_byte_array(),
+        ))
+        .unwrap();
+    assert_eq!(
+        hash160::Hash::hash(&recovered.serialize_uncompressed()).to_byte_array(),
+        uncompressed_key_hash.to_byte_array()
+    );
+}
+
+#[test]
+fn owner_secret_is_verified_against_the_registered_key_id() {
+    verify_owner_secret(&owner_key_hash(), &owner()).unwrap();
+
+    let err = verify_owner_secret(&PubkeyHash::from_byte_array([9u8; 20]), &owner()).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    let invalid = OwnerSecret {
+        secret: Zeroizing::new([0u8; 32]),
+        compressed: true,
+    };
+    let err = verify_owner_secret(&owner_key_hash(), &invalid).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+}
+
+#[test]
+fn payout_address_is_required_and_network_checked() {
+    let err = resolve_owner_payout_script("", Network::Testnet).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    let testnet = DashAddress::dummy(Network::Testnet, 3);
+    let script = resolve_owner_payout_script(&testnet.to_string(), Network::Testnet).unwrap();
+    assert_eq!(script, testnet.script_pubkey());
+
+    let mainnet = DashAddress::dummy(Network::Mainnet, 3).to_string();
+    let err = resolve_owner_payout_script(&mainnet, Network::Testnet).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+}
+
+#[test]
+fn used_operator_keys_are_refused() {
+    let mut entry = masternode(0x11);
+    entry.operator_public_key = [0xAA; 48];
+    let summaries = vec![entry];
+    let other_target = [0x99; 32];
+
+    let err = ensure_operator_key_unused(&summaries, &other_target, &[0xAA; 48], None).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    let err = ensure_operator_key_unused(&summaries, &other_target, &[0xBB; 48], Some(&[0xAA; 48]))
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    ensure_operator_key_unused(&summaries, &other_target, &[0xBB; 48], Some(&[0xCC; 48])).unwrap();
+
+    ensure_operator_key_unused(&summaries, &[0x11; 32], &[0xAA; 48], None).unwrap();
+}
+
+fn test_registration() -> ProviderRegistrationPayload {
+    use dashcore::blockdata::transaction::special_transaction::provider_registration::ProviderMasternodeType;
+    use dashcore::OutPoint;
+
+    ProviderRegistrationPayload {
+        version: ProviderRegistrationPayload::CURRENT_VERSION,
+        masternode_type: ProviderMasternodeType::Regular,
+        masternode_mode: 0,
+        collateral_outpoint: OutPoint {
+            txid: Txid::all_zeros(),
+            vout: 0,
+        },
+        service_address: MasternodeNetInfo::Legacy("10.0.0.17:9999".parse().unwrap()),
+        owner_key_hash: owner_key_hash(),
+        operator_public_key: BLSPublicKey::from([0x11; 48]),
+        voting_key_hash: PubkeyHash::from_byte_array([0x11; 20]),
+        operator_reward: 0,
+        script_payout: ScriptBuf::new(),
+        inputs_hash: InputsHash::all_zeros(),
+        signature: vec![],
+        platform_node_id: None,
+        platform_p2p_port: None,
+        platform_http_port: None,
+        payouts: None,
+        shared_collateral: None,
+    }
+}
+
+#[test]
+fn assembles_and_signs_through_the_prepare_wiring() {
+    let wallet = crate::test_support::sync_test_platform_wallet();
+
+    let derived_operator: [u8; 48] = wallet
+        .derive_provider_key_at_index(ProviderKeyKind::Operator, 0, None, false)
+        .unwrap()
+        .public_key_bytes
+        .as_slice()
+        .try_into()
+        .unwrap();
+    let derived_voting = wallet
+        .derive_provider_key_at_index(ProviderKeyKind::Voting, 0, None, false)
+        .unwrap();
+    let expected_voting_hash =
+        hash160::Hash::hash(&derived_voting.public_key_bytes).to_byte_array();
+
+    let summaries = vec![masternode(0x11), masternode(0x22)];
+    let payout_address = DashAddress::dummy(wallet.network(), 3);
+    let params = MasternodeUpdateRegistrarParams {
+        pro_tx_hash: [0x11; 32],
+        new_operator_key_index: Some(0),
+        new_voting_key_index: Some(0),
+        payout_address: payout_address.to_string(),
+    };
+    let registration = test_registration();
+    let collateral = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0xAB; 20]));
+
+    let placeholder = assemble_update_registrar_placeholder(
+        &wallet,
+        &summaries,
+        &registration,
+        &collateral,
+        &params,
+        &owner(),
+    )
+    .unwrap();
+
+    assert_eq!(placeholder.pro_tx_hash, Txid::from_byte_array([0x11; 32]));
+    assert_eq!(placeholder.provider_mode, 0);
+    assert_eq!(
+        placeholder.operator_public_key,
+        BLSPublicKey::from(derived_operator)
+    );
+    assert_eq!(
+        placeholder.voting_key_hash,
+        PubkeyHash::from_byte_array(expected_voting_hash)
+    );
+    assert_eq!(placeholder.script_payout, payout_address.script_pubkey());
+    assert_eq!(placeholder.inputs_hash, InputsHash::all_zeros());
+    assert!(placeholder.payload_sig.is_empty());
+
+    let voting_collateral =
+        ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(expected_voting_hash));
+    let err = assemble_update_registrar_placeholder(
+        &wallet,
+        &summaries,
+        &registration,
+        &voting_collateral,
+        &params,
+        &owner(),
+    )
+    .unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async move {
+        let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+        let sdk = fixtures::mock_sdk();
+        let broadcaster = Arc::new(RecordingBroadcaster::default());
+        let core = CoreWallet::new(
+            sdk,
+            wallet_manager,
+            wallet_id,
+            broadcaster.clone(),
+            generation,
+        );
+
+        let prepared = build_sign_update_registrar(&core, placeholder, owner(), &signer)
+            .await
+            .unwrap();
+        let txid = core
+            .broadcast_finalized_transaction(&prepared)
+            .await
+            .unwrap();
+
+        let sent = broadcaster.sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        let tx = &sent[0];
+        assert_eq!(tx.txid(), txid);
+        let Some(TransactionPayload::ProviderUpdateRegistrarPayloadType(payload)) =
+            &tx.special_transaction_payload
+        else {
+            panic!("the broadcast transaction must carry the ProUpRegTx payload");
+        };
+        assert_eq!(payload.pro_tx_hash, Txid::from_byte_array([0x11; 32]));
+        assert_eq!(
+            payload.operator_public_key,
+            BLSPublicKey::from(derived_operator)
+        );
+        assert_eq!(
+            payload.voting_key_hash,
+            PubkeyHash::from_byte_array(expected_voting_hash)
+        );
+        assert_eq!(payload.inputs_hash, tx.hash_inputs());
+
+        let recovery_id = RecoveryId::try_from(i32::from(payload.payload_sig[0] - 27 - 4)).unwrap();
+        let recoverable =
+            RecoverableSignature::from_compact(&payload.payload_sig[1..], recovery_id).unwrap();
+        let digest = Message::from_digest(payload.base_payload_hash().to_byte_array());
+        let recovered = recoverable.recover_ecdsa(digest).unwrap();
+        assert_eq!(
+            hash160::Hash::hash(&recovered.serialize()).to_byte_array(),
+            owner_key_hash().to_byte_array()
+        );
+    });
+}
+
+fn voting_only_params(wallet: &PlatformWallet) -> MasternodeUpdateRegistrarParams {
+    MasternodeUpdateRegistrarParams {
+        pro_tx_hash: [0x11; 32],
+        new_operator_key_index: None,
+        new_voting_key_index: Some(0),
+        payout_address: DashAddress::dummy(wallet.network(), 3).to_string(),
+    }
+}
+
+#[test]
+fn should_refuse_every_registrar_update_of_a_version_3_entry() {
+    let wallet = crate::test_support::sync_test_platform_wallet();
+    let mut target = masternode(0x11);
+    target.has_extended_net_info = true;
+    let summaries = vec![target, masternode(0x22)];
+    let collateral = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0xAB; 20]));
+
+    let voting_only = voting_only_params(&wallet);
+    let with_operator = MasternodeUpdateRegistrarParams {
+        new_operator_key_index: Some(0),
+        ..voting_only.clone()
+    };
+    for params in [voting_only, with_operator] {
+        let err = assemble_update_registrar_placeholder(
+            &wallet,
+            &summaries,
+            &test_registration(),
+            &collateral,
+            &params,
+            &owner(),
+        )
+        .unwrap_err();
+        assert_matches!(
+                &err,
+                PlatformWalletError::InvalidParameter(message)
+                    if message.contains("payout list"));
+    }
+}
+
+#[test]
+fn should_refuse_a_kept_legacy_operator_key_another_masternode_holds() {
+    use super::super::locator::bls_public_keys;
+
+    let wallet = crate::test_support::sync_test_platform_wallet();
+    let (basic, legacy) = bls_public_keys(&[7u8; 32]).unwrap();
+    let mut target = masternode(0x11);
+    target.operator_public_key = legacy;
+    target.operator_key_is_legacy = true;
+    let params = voting_only_params(&wallet);
+    let collateral = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0xAB; 20]));
+
+    let placeholder = assemble_update_registrar_placeholder(
+        &wallet,
+        &[target.clone(), masternode(0x22)],
+        &test_registration(),
+        &collateral,
+        &params,
+        &owner(),
+    )
+    .unwrap();
+    assert_eq!(placeholder.operator_public_key, BLSPublicKey::from(basic));
+
+    let mut holder = masternode(0x22);
+    holder.operator_public_key = basic;
+    let err = assemble_update_registrar_placeholder(
+        &wallet,
+        &[target, holder],
+        &test_registration(),
+        &collateral,
+        &params,
+        &owner(),
+    )
+    .unwrap_err();
+    assert_matches!(
+            &err,
+            PlatformWalletError::InvalidParameter(message)
+                if message.contains("current operator key"));
+}
+
+#[test]
+fn beyond_window_operator_indices_are_refused() {
+    let wallet = crate::test_support::sync_test_platform_wallet();
+    let window = wallet.provider_operator_tracked_window().unwrap();
+    let summaries = vec![masternode(0x11)];
+    let params = MasternodeUpdateRegistrarParams {
+        pro_tx_hash: [0x11; 32],
+        new_operator_key_index: Some(window),
+        new_voting_key_index: None,
+        payout_address: DashAddress::dummy(wallet.network(), 3).to_string(),
+    };
+    let collateral = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0xAB; 20]));
+
+    let err = assemble_update_registrar_placeholder(
+        &wallet,
+        &summaries,
+        &test_registration(),
+        &collateral,
+        &params,
+        &owner(),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("tracked provider pool"),
+        "unexpected error: {err}"
+    );
+
+    let voting_window = wallet.provider_voting_tracked_window().unwrap();
+    assert!(voting_window > 0);
+    let params = MasternodeUpdateRegistrarParams {
+        pro_tx_hash: [0x11; 32],
+        new_operator_key_index: Some(0),
+        new_voting_key_index: Some(voting_window),
+        payout_address: DashAddress::dummy(wallet.network(), 3).to_string(),
+    };
+    let err = assemble_update_registrar_placeholder(
+        &wallet,
+        &summaries,
+        &test_registration(),
+        &collateral,
+        &params,
+        &owner(),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("registered provider-voting pool"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn assembly_derives_keys_from_an_async_context_without_panicking() {
+    let wallet = PlatformWallet::clone(&crate::test_support::sync_test_platform_wallet());
+    let summaries = vec![masternode(0x11)];
+    let params = MasternodeUpdateRegistrarParams {
+        pro_tx_hash: [0x11; 32],
+        new_operator_key_index: Some(0),
+        new_voting_key_index: Some(0),
+        payout_address: DashAddress::dummy(wallet.network(), 3).to_string(),
+    };
+    let collateral = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0xAB; 20]));
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (placeholder, _owner) = runtime
+        .block_on(async move {
+            tokio::spawn(assemble_update_registrar_placeholder_from_async(
+                wallet,
+                summaries,
+                test_registration(),
+                collateral,
+                params,
+                owner(),
+            ))
+            .await
+            .unwrap()
+        })
+        .unwrap();
+    assert_eq!(placeholder.pro_tx_hash, Txid::from_byte_array([0x11; 32]));
+}
+
+async fn core_with_outputs(
+    outputs: &[u64],
+) -> (
+    CoreWallet<RecordingBroadcaster>,
+    Arc<RecordingBroadcaster>,
+    WalletSigner,
+) {
+    let (wallet_manager, wallet_id, generation, signer) =
+        funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
+    let sdk = fixtures::mock_sdk();
+    let broadcaster = Arc::new(RecordingBroadcaster::default());
+    let core = CoreWallet::new(
+        sdk,
+        wallet_manager,
+        wallet_id,
+        broadcaster.clone(),
+        generation,
+    );
+    (core, broadcaster, signer)
+}
+
+fn registrar_placeholder() -> ProviderUpdateRegistrarPayload {
+    ProviderUpdateRegistrarPayload::new(
+        Txid::from_byte_array([0x22; 32]),
+        0,
+        BLSPublicKey::from([4u8; 48]),
+        PubkeyHash::from_byte_array([3u8; 20]),
+        ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([5u8; 20])),
+        InputsHash::all_zeros(),
+        Vec::new(),
+    )
+}
+
+#[tokio::test]
+async fn should_carry_an_output_when_the_only_utxo_leaves_no_change() {
+    let (core, broadcaster, signer) = core_with_outputs(&[41_000]).await;
+
+    let prepared = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
+        .await
+        .unwrap();
+
+    let tx = prepared.transaction();
+    assert_eq!(tx.input.len(), 1);
+    assert_eq!(tx.output.len(), 1);
+    assert!(tx.output[0].script_pubkey.is_op_return());
+    assert_eq!(tx.output[0].value, 0);
+    assert!(broadcaster.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn should_carry_an_output_when_a_small_utxo_sits_next_to_a_large_one() {
+    let (core, _broadcaster, signer) = core_with_outputs(&[1_000_000_000, 41_000]).await;
+
+    let prepared = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
+        .await
+        .unwrap();
+
+    let tx = prepared.transaction();
+    assert!(!tx.output.is_empty());
+    let Some(TransactionPayload::ProviderUpdateRegistrarPayloadType(payload)) =
+        &tx.special_transaction_payload
+    else {
+        panic!("the transaction must carry the ProUpRegTx payload");
+    };
+    assert_eq!(payload.inputs_hash, tx.hash_inputs());
+}
+
+#[tokio::test]
+async fn should_fund_an_update_registrar_fee_without_the_masternode_collateral() {
+    const DASH: u64 = 100_000_000;
+    let (wallet_manager, wallet_id, generation, signer, _collateral, spare) =
+        wallet_manager_with_registered_collateral(StandardAccountType::BIP44Account, 5 * DASH)
+            .await;
+    let sdk = fixtures::mock_sdk();
+    let core = CoreWallet::new(
+        sdk,
+        wallet_manager,
+        wallet_id,
+        Arc::new(RecordingBroadcaster::default()),
+        generation,
+    );
+
+    let prepared = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
+        .await
+        .unwrap();
+    let inputs: Vec<_> = prepared
+        .transaction()
+        .input
+        .iter()
+        .map(|input| input.previous_output)
+        .collect();
+    assert_eq!(inputs, vec![spare]);
+    core.abandon_transaction(&prepared).await;
+
+    {
+        let mut wm = core.wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&core.wallet_id()).unwrap();
+        assert!(info.core_wallet.lock_outpoint(spare));
+    }
+    let err = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::CorePooledInsufficientFunds { .. });
+}
+
+#[tokio::test]
+async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
+    let (core, broadcaster, signer) = core_with_outputs(&[41_000]).await;
+
+    let secret = owner();
+    let without_output = core_transaction_builder()
+        .set_special_payload(TransactionPayload::ProviderUpdateRegistrarPayloadType(
+            registrar_placeholder(),
+        ))
+        .set_payload_finalizer(move |unsigned| {
+            finalize_update_registrar_payload(unsigned, &secret)
+        });
+    let err = core
+        .finalize_transaction(without_output, &SEND_FUNDING_SOURCES, 0, &signer)
+        .await
+        .unwrap_err();
+    assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"));
+    assert!(broadcaster.sent.lock().unwrap().is_empty());
+
+    let rebuilt = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
+        .await
+        .unwrap();
+    assert_eq!(rebuilt.transaction().input.len(), 1);
+}
+
+#[tokio::test]
+async fn builds_signs_and_broadcasts_a_pro_up_reg_tx() {
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+    let sdk = fixtures::mock_sdk();
+    let broadcaster = Arc::new(RecordingBroadcaster::default());
+    let core = CoreWallet::new(
+        sdk,
+        wallet_manager,
+        wallet_id,
+        broadcaster.clone(),
+        generation,
+    );
+
+    let placeholder = ProviderUpdateRegistrarPayload::new(
+        Txid::from_byte_array([0x22; 32]),
+        0,
+        BLSPublicKey::from([4u8; 48]),
+        PubkeyHash::from_byte_array([3u8; 20]),
+        ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([5u8; 20])),
+        InputsHash::all_zeros(),
+        Vec::new(),
+    );
+
+    let prepared = build_sign_update_registrar(&core, placeholder, owner(), &signer)
+        .await
+        .unwrap();
+    assert!(broadcaster.sent.lock().unwrap().is_empty());
+
+    let txid = core
+        .broadcast_finalized_transaction(&prepared)
+        .await
+        .unwrap();
+
+    let sent = broadcaster.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    let tx = &sent[0];
+    assert_eq!(tx.txid(), txid);
+    assert_eq!(tx.version, 3);
+    assert!(tx.input.iter().all(|input| !input.script_sig.is_empty()));
+
+    let Some(TransactionPayload::ProviderUpdateRegistrarPayloadType(payload)) =
+        &tx.special_transaction_payload
+    else {
+        panic!("the broadcast transaction must carry the ProUpRegTx payload");
+    };
+    assert_eq!(payload.inputs_hash, tx.hash_inputs());
+    assert_eq!(
+        payload.version,
+        ProviderUpdateRegistrarPayload::CURRENT_VERSION
+    );
+    assert_eq!(payload.payload_sig.len(), 65);
+
+    let recovery_id = RecoveryId::try_from(i32::from(payload.payload_sig[0] - 27 - 4)).unwrap();
+    let recoverable =
+        RecoverableSignature::from_compact(&payload.payload_sig[1..], recovery_id).unwrap();
+    let digest = Message::from_digest(payload.base_payload_hash().to_byte_array());
+    let recovered = recoverable.recover_ecdsa(digest).unwrap();
+    assert_eq!(
+        hash160::Hash::hash(&recovered.serialize()).to_byte_array(),
+        owner_key_hash().to_byte_array()
+    );
+}

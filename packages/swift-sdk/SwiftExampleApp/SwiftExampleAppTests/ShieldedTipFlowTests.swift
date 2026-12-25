@@ -186,7 +186,7 @@ final class ShieldedTipFlowTests: XCTestCase {
     }
 
     func testShouldShowARecipientThatChangedSinceTheReviewAsNotSent() async {
-        let error = PlatformWalletError.walletOperation("the recipient changed since the review")
+        let error = PlatformWalletError.shieldedTipRecipientChanged("the recipient changed since the review")
         let flow = makeFlow(sendError: error)
         await reviewAndSend(flow)
 
@@ -195,6 +195,24 @@ final class ShieldedTipFlowTests: XCTestCase {
         XCTAssertFalse(flow.offersShieldedSync)
         XCTAssertFalse(flow.inputsLocked)
         XCTAssertTrue(flow.canReview)
+    }
+
+    func testShouldShowAMissingNameOrAddressWithTheWalletsReasonAtReviewAndSend() async {
+        for error in [
+            PlatformWalletError.shieldedTipNameNotFound("nobody holds the name"),
+            PlatformWalletError.shieldedTipNoShieldedAddress("no address is published"),
+        ] {
+            let reviewing = makeFlow(reviewError: error)
+            reviewing.amountText = "1"
+            await reviewing.review()
+            XCTAssertEqual(reviewing.phase, .reviewFailed(error.localizedDescription))
+
+            let sending = makeFlow(sendError: error)
+            await reviewAndSend(sending)
+            XCTAssertEqual(sending.phase, .finished(.notSent(error.localizedDescription)))
+            XCTAssertFalse(sending.offersShieldedSync)
+            XCTAssertTrue(sending.canReview)
+        }
     }
 
     func testShouldShowAnyOtherErrorAsNotSentWithItsMessage() {
@@ -318,6 +336,17 @@ final class ShieldedTipFlowTests: XCTestCase {
             "Same recipient as the one last confirmed for this name from this wallet.")
     }
 
+    func testShouldWarnOfATipThatMayHaveBeenPaidAndShowItsRecipient() {
+        let change = ShieldedTipRecipientChange.maybePaid(recipient: previous)
+        XCTAssertTrue(ShieldedTipPresentation.changeIsWarning(change))
+        XCTAssertEqual(ShieldedTipPresentation.previousRecipient(change), previous)
+        XCTAssertEqual(
+            ShieldedTipPresentation.changeText(change),
+            "An earlier tip to this name from this identity may already have been paid, and the "
+                + "wallet can no longer tell whether it was. Check shielded activity before "
+                + "sending again.")
+    }
+
     func testShouldWarnOfAChangedRecipientAndShowThePreviousOne() async {
         let change = ShieldedTipRecipientChange.changed(previous: previous)
         XCTAssertTrue(ShieldedTipPresentation.changeIsWarning(change))
@@ -325,7 +354,8 @@ final class ShieldedTipFlowTests: XCTestCase {
         XCTAssertEqual(
             ShieldedTipPresentation.changeText(change),
             "This name now pays a different identity or shielded address than the one last "
-                + "confirmed for it from this wallet. Check with the recipient before sending.")
+                + "confirmed, or possibly paid, for it from this wallet. Check with the recipient "
+                + "before sending.")
 
         // A changed recipient is a warning, not a refusal: the wallet sends
         // to the recipient the user reviewed.

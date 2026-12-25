@@ -138,10 +138,7 @@ impl BlockStateInfoV0Methods for BlockStateInfoV0 {
             ))
         })?;
         // the order is important here, don't verify commit hash before height and round
-        Ok(self.height == height
-            && self.round == round
-            && self.block_hash.is_some()
-            && self.block_hash.unwrap() == received_hash)
+        Ok(self.height == height && self.round == round && self.block_hash == Some(received_hash))
     }
 
     /// Does this match a height and round?
@@ -180,10 +177,8 @@ impl BlockStateInfoV0Methods for BlockStateInfoV0 {
             && self.round == round
             && self.core_chain_locked_height == core_block_height
             && self.proposer_pro_tx_hash == proposer_pro_tx_hash
-            && self.block_hash.is_some()
-            && self.block_hash.unwrap() == received_hash
-            && self.app_hash.is_some()
-            && self.app_hash.unwrap_or_default() == received_app_hash)
+            && self.block_hash == Some(received_hash)
+            && self.app_hash == Some(received_app_hash))
     }
 }
 
@@ -520,7 +515,7 @@ mod tests {
             proposer_pro_tx_hash: [5u8; 32],
             validator_set_quorum_hash: [0u8; 32],
             last_block_seed: None,
-            raw_state_transitions: &empty_txs,
+            raw_state_transitions: (&empty_txs).into(),
         };
         let info = BlockStateInfoV0::from_block_proposal(&proposal, Some(1_699_999_000_000));
         assert_eq!(info.height(), 42);
@@ -548,7 +543,7 @@ mod tests {
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
             last_block_seed: None,
-            raw_state_transitions: &empty_txs,
+            raw_state_transitions: (&empty_txs).into(),
         };
         let info = BlockStateInfoV0::from_block_proposal(&proposal, None);
         assert_eq!(info.previous_block_time_ms(), None);

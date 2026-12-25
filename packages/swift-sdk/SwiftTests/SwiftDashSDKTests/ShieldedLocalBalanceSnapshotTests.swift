@@ -548,7 +548,7 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
     }
 
     func testShouldPreferDestructiveCancellationOverBindingChanged() async throws {
-        for operation in ["clear", "stop", "failed bind"] {
+        for operation in ["stop", "failed bind"] {
             let gate = DispatchSemaphore(value: 0)
             let fixture = NativeFixture(rows: [row(0, credits: 900)], gate: gate)
             let manager = makeManager(fixture)
@@ -557,8 +557,6 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
             try await waitForRead(fixture)
             manager.withShieldedLocalBalanceBind {}
             switch operation {
-            case "clear":
-                manager.withShieldedLocalBalanceMutation {}
             case "stop":
                 manager.shieldedSyncGeneration.bump()
             default:
@@ -726,40 +724,7 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
         XCTAssertEqual(Array(fixture.events.prefix(3)), ["read:\(Handle.max)", "free", "teardown"])
     }
 
-    func testShouldDiscardQueuedSnapshotWhenNativeBindOrClearFails() async throws {
-        for operation in ["bind", "clear"] {
-            let gate = DispatchSemaphore(value: 0)
-            let fixture = NativeFixture(rows: [row(0, credits: 900)], gate: gate)
-            let manager = makeManager(fixture)
-            let syncGeneration = manager.shieldedSyncGeneration.current()
-            let localGeneration = manager.shieldedLocalBalanceGeneration.current()
-            let read = Task { try await manager.localShieldedBalanceSnapshot(walletId: Self.walletId) }
-            defer { gate.signal() }
-            try await waitForRead(fixture)
-
-            // Exercise the same synchronous boundaries as the public
-            // methods without passing a fake handle into Rust.
-            let failedMutation = {
-                throw PlatformWalletError.walletOperation("\(operation) could not certify the local ledger")
-            }
-            if operation == "bind" {
-                XCTAssertThrowsError(try manager.withShieldedLocalBalanceBind(failedMutation))
-            } else {
-                XCTAssertThrowsError(try manager.withShieldedLocalBalanceMutation(failedMutation))
-            }
-            XCTAssertNotEqual(manager.shieldedLocalBalanceGeneration.current(), localGeneration)
-            gate.signal()
-            do {
-                _ = try await read.value
-                XCTFail("Old ready snapshot was returned after failed \(operation)")
-            } catch is CancellationError {}
-            XCTAssertEqual(manager.shieldedSyncGeneration.current(), syncGeneration)
-            XCTAssertEqual(fixture.events.filter { $0 == "free" }.count, 1)
-            await manager.shutdown()
-        }
-    }
-
-    func testShouldDeliverTheSnapshotWhenAClearIsRefusedDuringAShieldedOperation() async throws {
+    func testShouldDiscardQueuedSnapshotWhenNativeBindFails() async throws {
         let gate = DispatchSemaphore(value: 0)
         let fixture = NativeFixture(rows: [row(0, credits: 900)], gate: gate)
         let manager = makeManager(fixture)
@@ -769,14 +734,17 @@ final class ShieldedLocalBalanceSnapshotTests: XCTestCase {
         defer { gate.signal() }
         try await waitForRead(fixture)
 
-        // Rust refused the Clear before touching anything, so the read in
-        // flight still describes the wallet's notes.
-        XCTAssertThrowsError(try manager.withShieldedLocalBalanceMutation {
-            throw PlatformWalletError.shieldedOperationInProgress("A shielded operation is in progress")
+        // Exercise the same synchronous boundary as the public method
+        // without passing a fake handle into Rust.
+        XCTAssertThrowsError(try manager.withShieldedLocalBalanceBind {
+            throw PlatformWalletError.walletOperation("bind could not certify the local ledger")
         })
-        XCTAssertEqual(manager.shieldedLocalBalanceGeneration.current(), localGeneration)
+        XCTAssertNotEqual(manager.shieldedLocalBalanceGeneration.current(), localGeneration)
         gate.signal()
-        _ = try await read.value
+        do {
+            _ = try await read.value
+            XCTFail("Old ready snapshot was returned after a failed bind")
+        } catch is CancellationError {}
         XCTAssertEqual(manager.shieldedSyncGeneration.current(), syncGeneration)
         XCTAssertEqual(fixture.events.filter { $0 == "free" }.count, 1)
         await manager.shutdown()

@@ -1,13 +1,11 @@
-use crate::version::fee::random_draw::v1::FEE_RANDOM_DRAW_VERSION1;
-use crate::version::fee::v4::FEE_VERSION4;
-use crate::version::fee::FeeVersion;
+use super::archive::v2::FEE_ARCHIVE_VERSION2;
+use super::v4::FEE_VERSION4;
+use super::FeeVersion;
 
-/// Introduced in protocol version 17 (5.3).
+/// Archive fees do not change storage rates, so the stored fee version number stays the same.
 pub const FEE_VERSION5: FeeVersion = FeeVersion {
-    // A create of a document whose type draws a value at random (new in protocol version 17)
-    // pays for the draw and for the seed. Storage rates are unchanged, so the
-    // fee_version_number inherited from FEE_VERSION4 stays. The earlier schedules carry the same
-    // group, unread before 17, so the table is spelled out here where it takes effect.
-    random_draw: FEE_RANDOM_DRAW_VERSION1,
+    archive: FEE_ARCHIVE_VERSION2,
+    // A paid rewind has no flat surcharge. Witness bytes are priced only by the archive schedule.
+    batch_rewind_fee: 0,
     ..FEE_VERSION4
 };

@@ -119,7 +119,11 @@ impl<C> Platform<C> {
                         )),
                     })),
                 })),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             },
             DocumentAverageResponse::Entries(entries) => {
                 if avg_mode == AverageMode::Aggregate {
@@ -174,9 +178,11 @@ impl<C> Platform<C> {
                                 )),
                             })),
                         })),
-                        metadata: Some(
-                            self.response_metadata_v0(platform_state, CheckpointUsed::Current),
-                        ),
+                        metadata: Some(self.response_metadata(
+                            platform_state,
+                            CheckpointUsed::Current,
+                            platform_version,
+                        )?),
                     }
                 } else {
                     let entries = match entries
@@ -197,18 +203,28 @@ impl<C> Platform<C> {
                                 })),
                             })),
                         })),
-                        metadata: Some(
-                            self.response_metadata_v0(platform_state, CheckpointUsed::Current),
-                        ),
+                        metadata: Some(self.response_metadata(
+                            platform_state,
+                            CheckpointUsed::Current,
+                            platform_version,
+                        )?),
                     }
                 }
             }
             DocumentAverageResponse::Proof(proof_bytes) => {
-                let (grovedb_used, proof) =
-                    self.response_proof_v0(platform_state, proof_bytes, GroveDBToUse::Current)?;
+                let (grovedb_used, proof) = self.response_proof(
+                    platform_state,
+                    proof_bytes,
+                    GroveDBToUse::Current,
+                    platform_version,
+                )?;
                 GetDocumentsResponseV1 {
                     result: Some(get_documents_response_v1::Result::Proof(proof)),
-                    metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                    metadata: Some(self.response_metadata(
+                        platform_state,
+                        grovedb_used,
+                        platform_version,
+                    )?),
                 }
             }
         };

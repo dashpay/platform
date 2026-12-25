@@ -20,7 +20,7 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::advanced_structure::v0::AddressFundingFromAssetLockStateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::transform_into_action::v0::AddressFundingFromAssetLockStateTransitionTransformIntoActionValidationV0;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::transform_into_action::v1::AddressFundingFromAssetLockStateTransitionTransformIntoActionValidationV1;
-use crate::execution::validation::state_transition::authorization::AssetLockSignatureAuthorization;
+use crate::execution::validation::state_transition::authorization::{AssetLockSignatureAuthorization, AssetLockSigningMessage};
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
@@ -36,7 +36,7 @@ pub trait StateTransitionAddressFundingFromAssetLockTransitionActionTransformer 
     fn transform_into_action_for_address_funding_from_asset_lock_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        message: impl Into<AssetLockSigningMessage>,
         inputs_with_remaining_balance: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
         authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
@@ -51,7 +51,7 @@ impl StateTransitionAddressFundingFromAssetLockTransitionActionTransformer
     fn transform_into_action_for_address_funding_from_asset_lock_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        message: impl Into<AssetLockSigningMessage>,
         inputs_with_remaining_balance: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
         authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
@@ -69,7 +69,7 @@ impl StateTransitionAddressFundingFromAssetLockTransitionActionTransformer
         {
             0 => self.transform_into_action_v0(
                 platform,
-                signable_bytes,
+                message.into().legacy_bytes()?,
                 inputs_with_remaining_balance,
                 validation_mode,
                 execution_context,
@@ -78,7 +78,7 @@ impl StateTransitionAddressFundingFromAssetLockTransitionActionTransformer
             ),
             1 => self.transform_into_action_v1(
                 platform,
-                signable_bytes,
+                message.into(),
                 inputs_with_remaining_balance,
                 authorization,
                 validation_mode,

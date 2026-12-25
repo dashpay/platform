@@ -1,12 +1,9 @@
-use crate::version::consensus_versions::{
-    ConsensusVersions, TENDERDASH_CONSENSUS_VERSION_WITH_BLOCK_SEEDS,
-};
 use crate::version::dpp_versions::dpp_contract_versions::v9::CONTRACT_VERSIONS_V9;
 use crate::version::dpp_versions::DPPVersion;
 use crate::version::drive_abci_versions::drive_abci_method_versions::v13::DRIVE_ABCI_METHOD_VERSIONS_V13;
 use crate::version::drive_abci_versions::DriveAbciVersion;
 use crate::version::drive_versions::v12::DRIVE_VERSION_V12;
-use crate::version::fee::v5::FEE_VERSION5;
+use crate::version::fee::v6::FEE_VERSION6;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::system_limits::v7::SYSTEM_LIMITS_V7;
 use crate::version::v16::PLATFORM_V16;
@@ -41,7 +38,7 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    update may not change the range of a declared property, nor add one to an existing type.
 ///    A create prepays the draw (`prepay_random_document_draw` 0): the bytes the values add and
 ///    the entries the indexes holding them take, at Drive's estimate without reading state, and
-///    the draw's work and the seed at the fees of `random_draw` (`FEE_VERSION5`). The compiled
+///    the draw's work and the seed at the fees of `random_draw` (`FEE_VERSION6`). The compiled
 ///    form of a contract (format version 2) stores the range with the declaration, and reading
 ///    one back refuses a range upside down or of more than 2^64 values.
 ///
@@ -72,13 +69,18 @@ pub const PROTOCOL_VERSION_17: ProtocolVersion = 17;
 ///    refused. A block may ask for `max_random_draw_work_per_block` units of draw work (128,
 ///    `SYSTEM_LIMITS_V7`, `None` before), counted before a transition is executed: a proposer
 ///    keeps a create that does not fit for a later block, and a validator refuses a block holding
-///    one. It may ask for none when the next block could not carry its seed: under a Tenderdash
-///    consensus version below 4, as the block that switches to this version runs, and when it
-///    hands the chain over to another quorum. For the latter the next quorum is decided before
+///    one. It may ask for none when the next block could not carry its seed: under the Tenderdash
+///    consensus parameters of an earlier version, as the block that switches to this one runs,
+///    and when it hands the chain over to another quorum. For the latter the next quorum is
+///    decided before
 ///    the state transitions (`block_start.decide_validator_set_rotation` 0) and announced as
 ///    decided at the end of the block (`block_end.validator_set_update` 3), the decision being
-///    that of `validator_set_update` 2. `tenderdash_consensus_version` is 4, the first under
-///    which blocks carry seeds.
+///    that of `validator_set_update` 2.
+///
+///    Blocks carry seeds from Tenderdash consensus version 4. This version must select it
+///    together with the ABCI fields that pass them on, which `tenderdash-abci` does not have
+///    yet: until then no build takes a create with a random value (`abci/block_seed.rs`), and
+///    the consensus parameters stay protocol version 16's.
 pub const PLATFORM_V17: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_17,
     dpp: DPPVersion {
@@ -90,11 +92,7 @@ pub const PLATFORM_V17: PlatformVersion = PlatformVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V13, // changed: a block draws what the last one asked for, stores its own requests and decides the next quorum before its state transitions (note 2)
         ..PLATFORM_V16.drive_abci
     },
-    consensus: ConsensusVersions {
-        tenderdash_consensus_version: TENDERDASH_CONSENSUS_VERSION_WITH_BLOCK_SEEDS, // changed: a block carries the seed of the last one when that one asked for random values (note 2)
-        ..PLATFORM_V16.consensus
-    },
-    fee_version: FEE_VERSION5, // changed: a create of a document drawing a value at random prepays the draw and the seed (note 1)
+    fee_version: FEE_VERSION6, // changed: a create of a document drawing a value at random prepays the draw and the seed (note 1)
     system_limits: SYSTEM_LIMITS_V7, // changed: max_random_draw_work_per_block and max_random_draw_work_per_document bound the random draws a document and a block ask for (notes 1 and 2)
     ..PLATFORM_V16
 };

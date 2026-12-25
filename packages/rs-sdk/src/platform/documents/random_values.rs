@@ -15,7 +15,6 @@ use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::prelude::{DataContract, Identifier};
-use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_seed::{
     block_seed_platform_version, verify_block_seed, BLOCK_SEED_LENGTH,
@@ -191,6 +190,7 @@ mod tests {
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
     use dpp::document::DocumentV0;
     use dpp::platform_value::{platform_value, Value};
+    use dpp::version::PlatformVersion;
     use rs_dapi_client::CanRetry;
     use std::cell::RefCell;
     use std::collections::{BTreeMap, VecDeque};

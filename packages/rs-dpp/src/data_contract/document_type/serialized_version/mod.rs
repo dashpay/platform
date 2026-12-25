@@ -10,6 +10,7 @@
 pub mod v0;
 pub mod v1;
 
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::{
     ContractSchemaDefinitions, DocumentType, DocumentTypeRef,
@@ -66,6 +67,21 @@ impl DocumentTypeInSerializationFormat {
         contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        Self::try_from_document_type_with_shared_validation(
+            document_type,
+            contract_definitions,
+            None,
+            platform_version,
+        )
+    }
+
+    /// Compile a type as part of one contract-wide size measurement.
+    pub(in crate::data_contract) fn try_from_document_type_with_shared_validation(
+        document_type: DocumentTypeRef,
+        contract_definitions: ContractSchemaDefinitions,
+        shared: Option<&mut SharedValidation<'_>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
         match platform_version
             .dpp
             .contract_versions
@@ -85,6 +101,7 @@ impl DocumentTypeInSerializationFormat {
                 Ok(DocumentTypeInSerializationFormatV0::try_from_document_type(
                     document_type,
                     contract_definitions,
+                    None,
                     platform_version,
                 )?
                 .into())
@@ -92,6 +109,7 @@ impl DocumentTypeInSerializationFormat {
             1 => Ok(DocumentTypeInSerializationFormatV1::try_from_document_type(
                 document_type,
                 contract_definitions,
+                shared,
                 platform_version,
             )?
             .into()),

@@ -116,15 +116,16 @@ class WalletDrainCoordinatorTest {
         var status: suspend (WalletDrainOperationRecord) -> WalletDrainOutcome =
             { WalletDrainOutcome(State.NotSent, null) }
 
-        val drainMinimums = mutableListOf<Long?>()
+        val drainMinimums = mutableListOf<Pair<Long?, Long?>>()
 
         override suspend fun drain(
             record: WalletDrainOperationRecord,
             minimumLockDuffs: Long?,
+            minimumRecipientCredits: Long?,
         ): WalletDrainOutcome {
             storedAtDrain = store?.rows?.map { it.operationId }
             drained += record
-            drainMinimums += minimumLockDuffs
+            drainMinimums += minimumLockDuffs to minimumRecipientCredits
             return drain.invoke(record)
         }
 
@@ -213,10 +214,14 @@ class WalletDrainCoordinatorTest {
         val f = fixture()
         f.wallet.status = { WalletDrainOutcome(State.Completed, outpoint) }
 
-        f.coordinator.start(walletA, Network.TESTNET, 0, recipient, f.wallet, minimumLockDuffs = 31_199_015)
+        f.coordinator.start(
+            walletA, Network.TESTNET, 0, recipient, f.wallet,
+            minimumLockDuffs = 31_199_015,
+            minimumRecipientCredits = 31_099_015_000,
+        )
         advanceUntilIdle()
 
-        assertEquals(listOf<Long?>(31_199_015), f.wallet.drainMinimums)
+        assertEquals(listOf(31_199_015L to 31_099_015_000L), f.wallet.drainMinimums)
     }
 
     @Test

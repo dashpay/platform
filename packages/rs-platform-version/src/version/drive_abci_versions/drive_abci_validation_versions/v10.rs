@@ -54,6 +54,8 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
                 asset_locks: DriveAbciAssetLockValidationVersions {
                     fetch_asset_lock_transaction_output_sync: 0,
                     verify_asset_lock_is_not_spent_and_has_enough_balance: 0,
+                    validate_instant_asset_lock_proof: 0,
+                    validate_chain_asset_lock_proof: 0,
                 },
                 validate_identity_public_key_contract_bounds: 2,
                 validate_identity_public_keys_limits: Some(0),
@@ -274,6 +276,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V10: DriveAbciValidationVersions =
                 document_reference_validation: 0,
                 choose_first_reservation: 0,
                 reference_lookup_reservation: 0,
+                permission_reservation: None,
                 token_mint_transition_structure_validation: 0,
                 token_burn_transition_structure_validation: 0,
                 token_transfer_transition_structure_validation: 0,

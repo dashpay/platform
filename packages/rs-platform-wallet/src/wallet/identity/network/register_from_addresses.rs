@@ -1,5 +1,6 @@
 //! Register a new identity funded by platform addresses.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -22,14 +23,17 @@ use dpp::state_transition::identity_create_from_addresses_transition::v0::Identi
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionType};
 use dpp::util::{ecdsa_p384, ml_dsa_44, ml_dsa_65, ml_dsa_65_ecdsa_p384, slh_dsa_sha2_128s};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 
 use crate::error::PlatformWalletError;
+use crate::outbox::record::Gate;
+use crate::wallet::asset_lock::orchestration::refuse_uncreditable_addresses;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
+use crate::wallet::platform_addresses::{archive_fee_of_size, ArchiveReserve};
 
 use super::*;
 
@@ -43,7 +47,8 @@ pub enum IdentityFundingInputs {
     /// The wallet picks the inputs among the platform addresses of `account_index`: they give
     /// the new identity `amount` credits (and the output, when there is one, its credits), and
     /// the first of them keeps enough to pay the fee Drive takes from it, by the estimate for
-    /// the identity's keys at the network's protocol version.
+    /// the identity's keys at the network's protocol version, and the archive fee of the
+    /// registration's bytes where that version charges one.
     Auto {
         /// The platform-payment account whose addresses fund the identity.
         account_index: u32,
@@ -62,14 +67,8 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
     has_output: bool,
     user_fee_increase: UserFeeIncrease,
     network_version: u32,
-) -> Result<impl Fn(usize) -> Credits, PlatformWalletError> {
-    let platform_version = PlatformVersion::get(network_version).map_err(|_| {
-        PlatformWalletError::NetworkProtocolVersionUnsupported {
-            network: network_version,
-            latest_supported: PlatformVersion::latest().protocol_version,
-        }
-        .before_dispatch()
-    })?;
+) -> WalletResult<impl Fn(usize) -> Credits> {
+    let platform_version = known_network_version(network_version)?;
     let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
     let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
     let fees = (0..=max_inputs)
@@ -89,22 +88,90 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
             ))
             .before_dispatch()
         })?;
-    // A selection of more inputs than a transition takes is refused by the selector's cap.
     Ok(move |input_count: usize| fees.get(input_count).copied().unwrap_or(Credits::MAX))
 }
 
-/// The size of the recoverable ECDSA signature a secp256k1 key's proof of possession is: the
-/// one a `P2pkh` witness carries.
+/// The archive fee the estimate of [`identity_funding_fee_for_inputs`] already counts for each
+/// number of inputs, at the network's protocol version `network_version`: that of the
+/// transaction bytes `IdentityCreateFromAddressesTransition::estimated_transaction_bytes_for_keys`
+/// gives for `keys`, which take each input as a P2PKH one.
+pub(crate) fn identity_funding_counted_archive_for_inputs<'a>(
+    keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+    network_version: u32,
+) -> WalletResult<impl Fn(usize) -> Credits> {
+    let platform_version = known_network_version(network_version)?;
+    let keys: Vec<&IdentityPublicKey> = keys.into_iter().collect();
+    let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
+    let counted = (0..=max_inputs)
+        .map(|input_count| {
+            IdentityCreateFromAddressesTransition::estimated_transaction_bytes_for_keys(
+                keys.iter().copied(),
+                input_count,
+            )
+            .map(|bytes| archive_fee_of_size(bytes, platform_version))
+        })
+        .collect::<Result<Vec<Credits>, _>>()
+        .map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "could not estimate the fee of the identity's registration: {e}"
+            ))
+            .before_dispatch()
+        })?;
+    Ok(move |input_count: usize| counted.get(input_count).copied().unwrap_or(0))
+}
+
+/// The size of an address-funded identity create spending the inputs it is given, with the key
+/// type of each `P2pqkh` one ([`identity_create_size_for_inputs`]).
+type IdentityCreateSize<'a> = dyn Fn(
+        &BTreeMap<PlatformAddress, Credits>,
+        &BTreeMap<PlatformAddress, KeyType>,
+    ) -> WalletResult<usize>
+    + 'a;
+
+/// What the first input of an address-funded identity create keeps for a selection of
+/// `candidates`: `fee_for_inputs` for its number of inputs, and the archive fee at
+/// `network_version` of its bytes as `create_size` measures them, beyond the part of it
+/// `counted_archive` says the estimate already counts. Only inputs with witnesses larger than a
+/// P2PKH one (`P2pqkh`) leave anything beyond it.
+pub(crate) fn identity_funding_fee_for_selection<F, A>(
+    fee_for_inputs: F,
+    counted_archive: A,
+    create_size: &IdentityCreateSize<'_>,
+    candidates: &[(PlatformAddress, Credits)],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    network_version: u32,
+) -> WalletResult<impl Fn(&Vec<(PlatformAddress, Credits)>) -> Credits + use<F, A>>
+where
+    F: Fn(usize) -> Credits,
+    A: Fn(usize) -> Credits,
+{
+    let archive = ArchiveReserve::new(
+        candidates,
+        |inputs| create_size(inputs, p2pqkh_key_types),
+        known_network_version(network_version)?,
+    )?;
+    Ok(move |inputs: &Vec<(PlatformAddress, Credits)>| {
+        let uncounted = archive
+            .for_inputs(inputs)
+            .saturating_sub(counted_archive(inputs.len()));
+        fee_for_inputs(inputs.len()).saturating_add(uncounted)
+    })
+}
+
+fn known_network_version(network_version: u32) -> WalletResult<&'static PlatformVersion> {
+    PlatformVersion::get(network_version).map_err(|_| {
+        PlatformWalletError::NetworkProtocolVersionUnsupported {
+            network: network_version,
+            latest_supported: PlatformVersion::latest().protocol_version,
+        }
+        .before_dispatch()
+    })
+}
+
 const SECP256K1_SIGNATURE_SIZE: usize = AddressWitness::P2PKH_SIGNATURE_SIZE;
 
-/// The size of a BLS12-381 signature, a compressed G2 point.
 const BLS12_381_SIGNATURE_SIZE: usize = 96;
 
-/// The size of the proof of possession an identity create carries for a key of `key_type`, as
-/// the identity signer makes it: a signature by the key for a key of a unique type
-/// (`KeyType::is_unique_key_type`, which `try_from_inputs_with_signer` signs), nothing for any
-/// other. The match is exhaustive, so a key type added later does not compile until it is
-/// placed.
 fn proof_of_possession_size(key_type: KeyType) -> usize {
     match key_type {
         KeyType::ECDSA_SECP256K1 => SECP256K1_SIGNATURE_SIZE,
@@ -124,19 +191,6 @@ fn proof_of_possession_size(key_type: KeyType) -> usize {
     }
 }
 
-/// The size, in bytes, of the signed address-funded identity create registering `keys`, with
-/// `output`, submitted with `user_fee_increase`, for a selection of inputs: a function of the
-/// inputs and the key type of each `P2pqkh` one among them, for automatic selection to hold a
-/// selection to the size a state transition may have.
-///
-/// The size is that of the transition serialized in the form the SDK signs and checks
-/// (`IdentityCreateFromAddressesTransitionV0` under `[DeductFromInput(0)]`), with each key's
-/// proof of possession at its size ([`proof_of_possession_size`]) and each input's full witness
-/// in place of its signature (`AddressWitness::unsigned_placeholder`: the witness that carries
-/// the public key, the largest a `P2pqkh` input has). The nonce of every input is taken at its
-/// largest, so it is never below the signed create's size. An input with no witness whose size
-/// the address shows (a `P2pqkh` one missing from the key types, a `P2sh` or `P2pqsh` one) is an
-/// internal error: automatic selection offers none.
 pub(crate) fn identity_create_size_for_inputs<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     output: Option<(PlatformAddress, Credits)>,
@@ -144,7 +198,7 @@ pub(crate) fn identity_create_size_for_inputs<'a>(
 ) -> impl Fn(
     &BTreeMap<PlatformAddress, Credits>,
     &BTreeMap<PlatformAddress, KeyType>,
-) -> Result<usize, PlatformWalletError> {
+) -> WalletResult<usize> {
     let public_keys: Vec<IdentityPublicKeyInCreation> = keys
         .into_iter()
         .map(|key| {
@@ -201,12 +255,6 @@ pub(crate) fn identity_create_size_for_inputs<'a>(
 /// The address signer of an identity create whose inputs the wallet selected
 /// ([`IdentityFundingInputs::Auto`]): the caller's, refusing a witness that asks Platform to
 /// store the input's public key (a `P2pqkh` witness with `store_public_key` set).
-///
-/// The selection left the first input the fee by the estimate
-/// (`IdentityCreateFromAddressesTransition::estimated_fee_for_keys`), which counts no stored
-/// input key; storing an ML-DSA-65 key costs some fifty million credits more, which could leave
-/// that input short. The wallet's own `P2pqkh` signer stores none. A refusal ends the signing,
-/// so nothing is sent ([`Self::refused_a_stored_key`] tells the caller).
 #[derive(Debug)]
 pub(crate) struct NoStoredKeyAddressSigner<'a, S> {
     signer: &'a S,
@@ -221,7 +269,6 @@ impl<'a, S> NoStoredKeyAddressSigner<'a, S> {
         }
     }
 
-    /// Whether a witness was refused for asking to store its input's public key.
     pub(crate) fn refused_a_stored_key(&self) -> bool {
         self.refused.load(Ordering::Relaxed)
     }
@@ -254,8 +301,6 @@ impl<S: Signer<PlatformAddress>> Signer<PlatformAddress> for NoStoredKeyAddressS
     }
 }
 
-/// The refusal of an automatically funded identity create whose address signer asked to store
-/// an input's public key ([`NoStoredKeyAddressSigner`]), made before anything was sent.
 pub(crate) fn stored_input_key_refusal() -> PlatformWalletError {
     PlatformWalletError::AddressOperation(
         "The address signer asked Platform to store an input's public key, which costs more \
@@ -267,33 +312,48 @@ pub(crate) fn stored_input_key_refusal() -> PlatformWalletError {
     .before_dispatch()
 }
 
-// ---------------------------------------------------------------------------
-// Register identity from platform addresses
-// ---------------------------------------------------------------------------
+/// Refuses the output of an address-funded identity registration when its address is of a type
+/// that is no longer credited, with the consensus error a node gives the registration and marked
+/// as made before anything was dispatched. It is judged at `sdk_version` and at
+/// `network_version`, the version the network was just proved to run: an SDK pinned below the
+/// network's version would otherwise sign and send what the network refuses, and one at that
+/// version would refuse it itself only after both signers signed, as possibly sent. The inputs
+/// are not checked: an address of any type stays spendable.
+pub(crate) async fn refuse_uncreditable_output(
+    output: Option<&(PlatformAddress, Credits)>,
+    sdk_version: &PlatformVersion,
+    network_version: u32,
+) -> WalletResult<()> {
+    let credited: Vec<&PlatformAddress> = output.iter().map(|(address, _)| address).collect();
+    refuse_uncreditable_addresses(
+        &credited,
+        StateTransitionType::IdentityCreateFromAddresses,
+        sdk_version,
+        true,
+        || std::future::ready(Ok(network_version)),
+    )
+    .await
+    .map_err(PlatformWalletError::before_dispatch)
+}
 
 impl IdentityWallet {
     /// Register a new identity funded by Platform-address balances.
     ///
-    /// Address-funded identity creation uses the
-    /// `IdentityCreateFromAddressesTransition` on the SDK side
-    /// (`put_with_address_funding`). Unlike the asset-lock path, no
-    /// Core-chain transaction is built — the inputs are existing
-    /// credits already committed to Platform under the caller's
+    /// Address-funded identity creation uses the `IdentityCreateFromAddressesTransition` on the SDK
+    /// side (`put_with_address_funding`). Unlike the asset-lock path, no Core-chain transaction is
+    /// built — the inputs are existing credits already committed to Platform under the caller's
     /// `PlatformPayment` (DIP-17) addresses.
     ///
-    /// This method is a thin wrapper over `put_with_address_funding`
-    /// plus `IdentityManager::add_identity`. The caller is
-    /// responsible for constructing the placeholder `Identity` (its
-    /// DIP-9 auth pubkeys) and both signers; the wallet struct
-    /// carries no key material.
+    /// This method is a thin wrapper over `put_with_address_funding` plus
+    /// `IdentityManager::add_identity`. The caller is responsible for constructing the placeholder
+    /// `Identity` (its DIP-9 auth pubkeys) and both signers; the wallet struct carries no key
+    /// material.
     ///
-    /// Returns the registered identity alongside the proof-attested
-    /// post-spend `AddressInfos` for the funding addresses. Prefer the
-    /// composite [`PlatformWallet::register_from_addresses`], which feeds
-    /// the returned `AddressInfos` through
-    /// [`PlatformAddressWallet::reconcile_address_infos`] so the spent
-    /// balances and advanced nonces are reflected locally without waiting
-    /// for the next BLAST sync round.
+    /// Returns the registered identity alongside the proof-attested post-spend `AddressInfos` for
+    /// the funding addresses. Prefer the composite [`PlatformWallet::register_from_addresses`],
+    /// which feeds the returned `AddressInfos` through
+    /// [`PlatformAddressWallet::reconcile_address_infos`] so the spent balances and advanced nonces
+    /// are reflected locally without waiting for the next BLAST sync round.
     ///
     /// [`PlatformWallet::register_from_addresses`]:
     /// crate::wallet::PlatformWallet::register_from_addresses
@@ -324,6 +384,9 @@ impl IdentityWallet {
     ///   whatever — the wallet struct carries no key material.
     /// * `input_address_signer` — produces ECDSA signatures for the
     ///   input [`PlatformAddress`]es. Same rationale as above.
+    ///
+    /// A failure with nothing sent ends the hold a provisioning keeps on `identity_index`
+    /// ([`Self::provision_new_identity_keys`]), so the slot can be provisioned again.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_from_addresses<
         IS: Signer<IdentityPublicKey>,
@@ -337,24 +400,64 @@ impl IdentityWallet {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<(Identity, dash_sdk::query_types::AddressInfos, u64), PlatformWalletError> {
+    ) -> WalletResult<(Identity, dash_sdk::query_types::AddressInfos, u64)> {
+        let registered = self
+            .register_from_addresses_at_slot(
+                identity,
+                inputs,
+                output,
+                identity_index,
+                identity_signer,
+                input_address_signer,
+                settings,
+            )
+            .await;
+        self.settle_identity_slot(identity_index, &registered);
+        registered
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn register_from_addresses_at_slot<
+        IS: Signer<IdentityPublicKey>,
+        AS: Signer<PlatformAddress> + Send + Sync,
+    >(
+        &self,
+        identity: &Identity,
+        inputs: BTreeMap<PlatformAddress, Credits>,
+        output: Option<(PlatformAddress, Credits)>,
+        identity_index: u32,
+        identity_signer: &IS,
+        input_address_signer: &AS,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<(Identity, dash_sdk::query_types::AddressInfos, u64)> {
         if inputs.is_empty() {
+            // Refused before anything is fetched or sent, so a provisioning's hold on the slot
+            // ends too.
             return Err(PlatformWalletError::InvalidIdentityData(
                 "At least one input address is required".to_string(),
-            ));
+            )
+            .before_dispatch());
         }
 
-        // Platform's admission rules for the keys at the protocol version the network proves
-        // now, before the inputs are spent: a registration whose keys it refuses is charged to
-        // them. From protocol version 16 it refuses a lasting classical master key.
-        refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values()).await?;
+        let network_version =
+            refuse_keys_the_network_refuses_now(&self.core.sdk, identity.public_keys().values())
+                .await?;
+        refuse_uncreditable_output(output.as_ref(), self.core.sdk.version(), network_version)
+            .await?;
 
-        // Route through the auto-fetching SDK variant so the caller
-        // doesn't need to maintain its own nonce cache — Platform is
-        // always the source of truth at submit time.
+        // An operation sent with an unknown outcome may still spend from these addresses, with
+        // the nonce this registration would sign.
+        let gates: Vec<Gate> = inputs
+            .keys()
+            .map(|address| Gate::PlatformAddress(*address))
+            .collect();
+        self.core
+            .outbox
+            .ensure_gates_free(self.core.wallet_id, &gates)?;
+
         let (mut registered_identity, address_infos, proof_height) = identity
             .put_with_address_funding_fetching_nonces(
-                &self.sdk,
+                &self.core.sdk,
                 inputs,
                 output,
                 identity_signer,
@@ -363,10 +466,6 @@ impl IdentityWallet {
             )
             .await
             .map_err(|e| {
-                // Preserve a structured key-unavailable signer failure (from the
-                // identity signer) so the FFI boundary can still restore code 31;
-                // otherwise fall through to the existing nonce-promotion /
-                // stringifying wrapper unchanged.
                 crate::error::preserve_signer_key_unavailable_or(e, |e| {
                     crate::error::promote_address_nonce_error(&e).unwrap_or_else(|| {
                         PlatformWalletError::InvalidIdentityData(format!(
@@ -377,54 +476,24 @@ impl IdentityWallet {
                 })
             })?;
 
-        // The SDK return path for `put_with_address_funding_fetching_nonces`
-        // can hand back an `Identity` whose `public_keys` map is empty
-        // (the pre-broadcast stub doesn't echo the registered keys
-        // back). The caller-built placeholder we just submitted IS the
-        // canonical record of what the registration transition put on
-        // chain — its `public_keys` was serialized into the state
-        // transition that Platform just accepted. Copy it onto the
-        // returned identity so the in-memory `ManagedIdentity` (and
-        // every downstream auth-key check, e.g. the DPNS
-        // HIGH/CRITICAL gate) sees the same set of keys without
-        // waiting for the next identity-fetch round to repopulate
-        // them. The state transition itself signed those exact keys,
-        // so id (`Identifier`) reproducibility is preserved.
         if registered_identity.public_keys().is_empty() {
             registered_identity.set_public_keys(identity.public_keys().clone());
         }
         let identity = registered_identity;
 
-        // Step 3 (best-effort): add the identity to the local manager
-        // (with its HD index) so subsequent operations route through it.
-        //
-        // Platform has ALREADY accepted the registration, so a local
-        // persistence failure must NOT propagate as `Err` — that would
-        // suppress the `(identity, address_infos)` return the caller
-        // needs to reconcile the spent funding-address balances, leaving
-        // them stale even though the identity exists on chain. A missed
-        // local add is not restored by a routine re-sync; see
-        // `IdentityManager::record_new_identity`. This mirrors
-        // the sibling `transfer_credits_to_addresses` / top-up flows,
-        // which likewise treat post-acceptance local bookkeeping as
-        // best-effort. This flow has no seed to check the keys against, so
-        // a key of a type not stamped by type alone (`ML_DSA_65` among them)
-        // takes no derivation breadcrumb here: it signs from the copy the host
-        // stored until a load by index or a discovery scan finds the identity
-        // by its post-quantum master key and checks its keys against the
-        // seed, which gives them their breadcrumbs.
+        // Platform already accepted the identity. Log local registration failures but return the
+        // identity and address proofs so the caller can reconcile spent balances.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
-                Some(info) => info.identity_manager.record_new_identity(
+            match self.core.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
-                    self.wallet_id,
+                    self.core.wallet_id,
                     NewIdentityKeyOrigin::unrecorded(),
                     "register_from_addresses",
                     &self.persister,
                 ),
-                None => {
+                Err(_) => {
                     tracing::warn!(
                         identity_id = %identity.id(),
                         "register_from_addresses: identity registered on Platform but wallet \
@@ -434,10 +503,6 @@ impl IdentityWallet {
             }
         }
 
-        // The spent platform-address balances are reconciled by the
-        // composite `PlatformWallet::register_from_addresses`, which routes
-        // the returned `AddressInfos` (pinned at `proof_height`) through
-        // the platform-address wallet's shared reconciliation seam.
         Ok((identity, address_infos, proof_height))
     }
 }
@@ -446,6 +511,9 @@ impl IdentityWallet {
 mod tests {
     use super::*;
     use crate::PaymentDelivery;
+    use dpp::consensus::basic::BasicError;
+    use dpp::consensus::ConsensusError;
+    use std::assert_matches;
 
     /// An address signer that makes every witness a `P2pqkh` one, storing its public key or
     /// not.
@@ -482,9 +550,6 @@ mod tests {
         }
     }
 
-    /// For inputs the wallet selected, a witness that asks Platform to store its input's public
-    /// key is refused, and the refusal is recorded, so the registration reports it as made
-    /// before anything was sent; a witness that stores none passes unchanged.
     #[tokio::test]
     async fn should_refuse_a_witness_that_stores_its_inputs_public_key() {
         let address = PlatformAddress::P2pqkh([7; 32]);
@@ -507,7 +572,7 @@ mod tests {
         let witness = guarded
             .sign_create_witness(&address, b"signable")
             .await
-            .expect("a witness that stores nothing");
+            .unwrap();
         assert_eq!(witness.public_key_to_store(), None);
         assert!(!guarded.refused_a_stored_key());
         assert!(guarded.can_sign_with(&address));
@@ -517,9 +582,81 @@ mod tests {
         assert!(!refusal.is_retryable());
     }
 
-    /// A key's proof of possession is as large as the signature the identity signer makes with
-    /// it, for every key type a private key signs for alone, and empty for a key type the create
-    /// carries no proof for (one not unique).
+    #[tokio::test]
+    async fn should_refuse_an_output_of_a_type_no_longer_credited_as_not_sent() {
+        let latest = PlatformVersion::latest();
+        let before =
+            PlatformVersion::get(PlatformAddress::P2pqkh([0; 32]).initial_protocol_version() - 1)
+                .unwrap();
+        for address in [
+            PlatformAddress::P2pkh([1; 20]),
+            PlatformAddress::P2sh([2; 20]),
+        ] {
+            // Whichever of the two is ahead, the SDK or the network it is pinned below.
+            for sdk_version in [latest, before] {
+                let refusal = refuse_uncreditable_output(
+                    Some(&(address, 1_000_000)),
+                    sdk_version,
+                    latest.protocol_version,
+                )
+                .await
+                .unwrap_err();
+
+                assert_matches!(
+                    refusal.consensus_error(),
+                    Some(ConsensusError::BasicError(
+                        BasicError::DeprecatedPlatformAddressTypeError(refused)
+                    )) if refused.address() == &address,
+                    "{address}: {refusal:?}"
+                );
+                assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+                assert!(!refusal.is_retryable());
+            }
+
+            refuse_uncreditable_output(
+                Some(&(address, 1_000_000)),
+                before,
+                before.protocol_version,
+            )
+            .await
+            .unwrap_or_else(|refusal| panic!("{address} is credited there: {refusal:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_let_a_registration_with_a_credited_output_or_none_through() {
+        let latest = PlatformVersion::latest();
+        for output in [
+            None,
+            Some((PlatformAddress::P2pqkh([3; 32]), 1_000_000)),
+            Some((PlatformAddress::P2pqsh([4; 32]), 1_000_000)),
+        ] {
+            refuse_uncreditable_output(output.as_ref(), latest, latest.protocol_version)
+                .await
+                .unwrap_or_else(|refusal| panic!("{output:?}: {refusal:?}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_post_quantum_output_the_network_does_not_have_yet_as_not_sent() {
+        let output = (PlatformAddress::P2pqkh([3; 32]), 1_000_000);
+        let from = output.0.initial_protocol_version();
+
+        let refusal =
+            refuse_uncreditable_output(Some(&output), PlatformVersion::latest(), from - 1)
+                .await
+                .unwrap_err();
+
+        assert_matches!(
+            refusal.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::StateTransitionNotActiveError(_)
+            )),
+            "{refusal:?}"
+        );
+        assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+    }
+
     #[test]
     fn should_size_each_proof_of_possession_as_the_signer_makes_it() {
         for key_type in KeyType::all_key_types() {
@@ -527,8 +664,8 @@ mod tests {
             assert_eq!(size == 0, !key_type.is_unique_key_type(), "{key_type}");
             if key_type.is_unique_key_type() && key_type.signs_with_private_key() {
                 let signature = key_type
-                    .sign_with_private_key(&[5; 32], b"signable bytes")
-                    .expect("a signature");
+                    .sign_with_private_key(&vec![5; key_type.private_key_size()], b"signable bytes")
+                    .unwrap();
                 assert_eq!(size, signature.len(), "{key_type}");
             }
         }

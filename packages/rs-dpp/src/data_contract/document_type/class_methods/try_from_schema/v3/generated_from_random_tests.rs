@@ -100,7 +100,7 @@ fn parse_moderated(schema: Value) -> Result<DocumentType, ProtocolError> {
     let config = DataContractConfig::default_for_version(platform_version)
         .expect("default config available")
         .with_moderation(Some(ContractModerationConfig {
-            banlist: false,
+            banlist: true,
             suspensions: false,
             moderators: ContractModerators::ContractOwner,
             warnings: false,
@@ -1045,6 +1045,14 @@ fn should_refuse_a_rule_reading_a_property_drawn_at_random() {
             "immutable",
             platform_value!([{ "property": "name", "when": { "greaterThan": ["rarity", 50] } }]),
         ),
+        drawn,
+    );
+    // The condition of the replace a banned owner may still make
+    expect_structure_error(
+        parse_moderated(card_schema_with(
+            "retractedWhen",
+            platform_value!({ "greaterThan": ["rarity", 50] }),
+        )),
         drawn,
     );
 }

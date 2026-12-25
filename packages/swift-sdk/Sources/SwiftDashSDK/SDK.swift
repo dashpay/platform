@@ -733,6 +733,13 @@ public enum SDKError: Error {
   /// The transition may have executed. Reconcile the original operation
   /// before submitting again; the associated diagnostic is not a safe retry verdict.
   case stateTransitionResultUnconfirmed(String)
+  /// The new identity was refused before anything was built, signed or sent:
+  /// Platform at the network's protocol version would refuse its keys (and
+  /// charge the asset lock or the input addresses for the refusal), or this
+  /// SDK cannot check them at that version. Nothing was paid: the asset lock
+  /// and the input addresses are untouched. Change the keys (or update the
+  /// SDK) and register again.
+  case identityCreateKeysRefused(String)
   /// Platform refused the state transition. Carries the rs-dpp consensus
   /// code and family, so a host can branch on the exact rule that refused it
   /// (`error.consensusError?.code == 10422` is a violated propertyConstraints
@@ -748,11 +755,50 @@ public enum SDKError: Error {
     return consensus
   }
 
+  /// The `DashSDKErrorCode` of this case, as Rust numbers it, so a host that
+  /// passes errors on (a bridge to another language, a log) can carry a
+  /// number instead of the case: 1 to 9 and 99 for the coarse cases, 11 for
+  /// `.stateTransitionResultUnconfirmed`, 12 for `.identityCreateKeysRefused`.
+  ///
+  /// It is the code of the case, not a record of what Rust sent. The two
+  /// differ for:
+  /// - `.consensusRejection` and `.unknown`, which read `nil` although Rust
+  ///   sent a code: the verdict replaced it, or this enum has no case for it
+  ///   (for example `DriveInternalError`, 10);
+  /// - a case a call site chose after a Rust failure (the fallback of
+  ///   `stateTransitionFailure(_:ffiError:otherwise:)`, or the
+  ///   `.internalError` `init(network:platformVersion:contextProvider:)`
+  ///   throws when the SDK cannot be created), which reads that case's
+  ///   code whatever Rust returned;
+  /// - a case Swift raised itself before Rust was asked
+  ///   (`.invalidState("SDK not initialized")`), which reads the code of its
+  ///   case: the enum does not record whether Rust or Swift built it.
+  public var resultCode: UInt32? {
+    switch self {
+    case .invalidParameter: return 1
+    case .invalidState: return 2
+    case .networkError: return 3
+    case .serializationError: return 4
+    case .protocolError: return 5
+    case .cryptoError: return 6
+    case .notFound: return 7
+    case .timeout: return 8
+    case .notImplemented: return 9
+    case .internalError: return 99
+    case .stateTransitionResultUnconfirmed: return StateTransitionResultUnconfirmed.rawValue
+    case .identityCreateKeysRefused: return IdentityCreateKeysRefused.rawValue
+    case .consensusRejection, .unknown: return nil
+    }
+  }
+
   public static func fromDashSDKError(_ error: DashSDKError) -> SDKError {
     let message = error.message != nil ? String(cString: error.message!) : "Unknown error"
 
     if error.code == StateTransitionResultUnconfirmed {
       return .stateTransitionResultUnconfirmed(message)
+    }
+    if error.code == IdentityCreateKeysRefused {
+      return .identityCreateKeysRefused(message)
     }
 
     // Platform's verdict wins over the coarse code, which rs-sdk-ffi picks
@@ -790,7 +836,8 @@ public enum SDKError: Error {
 
   /// The error to throw under `message` when an FFI call that signs,
   /// broadcasts or waits for a state transition fails: an unconfirmed result
-  /// retains its submission status; `.consensusRejection` when `ffiError`
+  /// retains its submission status; a new identity's keys refused before
+  /// sending stay `.identityCreateKeysRefused`; `.consensusRejection` when `ffiError`
   /// carries Platform's definitive verdict, otherwise
   /// `fallback(message)`, the case the call site threw before the verdict
   /// crossed the FFI. Read `ffiError` before freeing it.
@@ -801,6 +848,9 @@ public enum SDKError: Error {
   ) -> SDKError {
     if let ffiError, ffiError.code == StateTransitionResultUnconfirmed {
       return .stateTransitionResultUnconfirmed(message)
+    }
+    if let ffiError, ffiError.code == IdentityCreateKeysRefused {
+      return .identityCreateKeysRefused(message)
     }
     if let ffiError, let consensus = PlatformConsensusError(ffi: ffiError) {
       return .consensusRejection(consensus, message)
@@ -834,6 +884,8 @@ extension SDKError: LocalizedError {
       return "Internal Error: \(message)"
     case .stateTransitionResultUnconfirmed(let message):
       return "Submission result is unconfirmed. Check history and reconcile the original operation before submitting again. \(message)"
+    case .identityCreateKeysRefused(let message):
+      return "Identity keys refused before sending (nothing was paid): \(message)"
     case .consensusRejection(_, let message):
       return "Rejected by Platform: \(message)"
     case .unknown(let message):

@@ -383,6 +383,26 @@
              responseClass:[GetDataContractsLatestVersionsResponse class]];
 }
 
+#pragma mark getAssetLockOutpointInfo(GetAssetLockOutpointInfoRequest) returns (GetAssetLockOutpointInfoResponse)
+
+- (void)getAssetLockOutpointInfoWithRequest:(GetAssetLockOutpointInfoRequest *)request handler:(void(^)(GetAssetLockOutpointInfoResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetAssetLockOutpointInfoWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+- (GRPCProtoCall *)RPCTogetAssetLockOutpointInfoWithRequest:(GetAssetLockOutpointInfoRequest *)request handler:(void(^)(GetAssetLockOutpointInfoResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getAssetLockOutpointInfo"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetAssetLockOutpointInfoResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+- (GRPCUnaryProtoCall *)getAssetLockOutpointInfoWithMessage:(GetAssetLockOutpointInfoRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getAssetLockOutpointInfo"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetAssetLockOutpointInfoResponse class]];
+}
+
 #pragma mark getDataContracts(GetDataContractsRequest) returns (GetDataContractsResponse)
 
 - (void)getDataContractsWithRequest:(GetDataContractsRequest *)request handler:(void(^)(GetDataContractsResponse *_Nullable response, NSError *_Nullable error))handler{
@@ -1980,46 +2000,46 @@
              responseClass:[GetBlockSeedResponse class]];
 }
 
-#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+#pragma mark subscribeToEvents(SubscribeToEventsRequest) returns (stream SubscribeToEventsResponse)
 
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  *
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
-- (void)subscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
-  [[self RPCTosubscribeToStateTransitionsWithRequest:request eventHandler:eventHandler] start];
+- (void)subscribeToEventsWithRequest:(SubscribeToEventsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToEventsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
+  [[self RPCTosubscribeToEventsWithRequest:request eventHandler:eventHandler] start];
 }
 // Returns a not-yet-started RPC object.
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  *
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
-- (GRPCProtoCall *)RPCTosubscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
-  return [self RPCToMethod:@"subscribeToStateTransitions"
+- (GRPCProtoCall *)RPCTosubscribeToEventsWithRequest:(SubscribeToEventsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToEventsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
+  return [self RPCToMethod:@"subscribeToEvents"
             requestsWriter:[GRXWriter writerWithValue:request]
-             responseClass:[SubscribeToStateTransitionsResponse class]
+             responseClass:[SubscribeToEventsResponse class]
         responsesWriteable:[GRXWriteable writeableWithEventHandler:eventHandler]];
 }
 /**
  * Streams every committed, successfully executed state transition that matches
  * one of the request's filters, block by block, from a chosen height onward.
  * Served by DAPI from the Tenderdash block store; see
- * `SubscribeToStateTransitionsResponse` for the stream contract.
+ * `SubscribeToEventsResponse` for the stream contract.
  */
-- (GRPCUnaryProtoCall *)subscribeToStateTransitionsWithMessage:(SubscribeToStateTransitionsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
-  return [self RPCToMethod:@"subscribeToStateTransitions"
+- (GRPCUnaryProtoCall *)subscribeToEventsWithMessage:(SubscribeToEventsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"subscribeToEvents"
                    message:message
            responseHandler:handler
                callOptions:callOptions
-             responseClass:[SubscribeToStateTransitionsResponse class]];
+             responseClass:[SubscribeToEventsResponse class]];
 }
 
 @end

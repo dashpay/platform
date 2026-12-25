@@ -197,9 +197,9 @@ pub struct AccountSpecFFI {
 /// DashPay keys (registered with `SingleContractDocumentType`) come
 /// back as unbounded on cold restart.
 ///
-/// Disabled-at and other non-essential fields remain omitted —
-/// they're either always `None` for newly derived identity-auth
-/// keys or get re-populated by the next identity sync round.
+/// `disabled_at` rides along too: without it a key disabled on
+/// Platform comes back as active on every cold restart, until the
+/// next identity key refresh.
 #[repr(C)]
 pub struct IdentityKeyRestoreFFI {
     pub key_id: u32,
@@ -234,6 +234,12 @@ pub struct IdentityKeyRestoreFFI {
     pub total_budget: u64,
     pub expires_at_is_some: bool,
     pub expires_at: u64,
+    /// When the key was disabled (block time in milliseconds), mirroring
+    /// [`crate::identity_persistence::IdentityKeyEntryFFI`]. Read only when
+    /// `disabled_at_is_some`; an explicit flag, because `0` is not a
+    /// reserved "never disabled" value.
+    pub disabled_at_is_some: bool,
+    pub disabled_at: u64,
 }
 
 /// Per-identity entry attached to a [`WalletRestoreEntryFFI`].
@@ -347,13 +353,10 @@ pub struct IdentityRestoreEntryFFI {
     /// DashPay cached **contact** profiles owned by this identity,
     /// assembled from the per-identity `PersistentDashpayContactProfile`
     /// SwiftData rows. Restores the managed identity's contact-profile cache
-    /// (present entries only) at load — without this the contact-profile
-    /// cache starts empty on every relaunch and the requests/contacts UI
-    /// shows raw identity ids until the next profile sweep re-fetches
-    /// every contact (write amplification + a visible cold-start flicker).
-    /// Only **present** profiles are persisted/restored; the
-    /// confirmed-absent negative cache rebuilds harmlessly on the next
-    /// sweep. Swift-owned for the callback window; the strings ride the
+    /// (present entries only) at load, so the requests/contacts UI shows
+    /// names and avatars before the first profile sweep instead of raw
+    /// identity ids. When a contact is refetched is decided by
+    /// `sync_contact_profiles`. Swift-owned for the callback window; the strings ride the
     /// load allocation, NOT the Rust destructors. `null` / `0` when the
     /// identity has no cached contact profiles.
     pub contact_profiles: *const ContactProfileRestoreEntryFFI,
@@ -390,7 +393,7 @@ pub struct PaymentRestoreEntryFFI {
 /// [`crate::identity_persistence::ContactProfileRowFFI`] field-for-field
 /// (the leading `contact_id` key, the public profile fields with
 /// their `_present` byte-array flags, and the trailing `checked_at_ms`
-/// self-heal timestamp).
+/// check time).
 ///
 /// Only **present** profiles ride this struct — the confirmed-absent
 /// negative cache is never persisted, so every restored entry rebuilds
@@ -441,8 +444,8 @@ pub struct ContactProfileRestoreEntryFFI {
     pub shielded_address_present: bool,
     /// NUL-terminated `publicMessage`, or null when `None`.
     pub public_message: *const std::os::raw::c_char,
-    /// Wall-clock ms of the last fetch attempt — the
-    /// `ContactProfileEntry::checked_at_ms` self-heal timestamp.
+    /// Wall-clock ms of the last check —
+    /// `ContactProfileEntry::checked_at_ms`, which gates the next refetch.
     pub checked_at_ms: u64,
 }
 
@@ -651,8 +654,9 @@ pub struct WalletRestoreEntryFFI {
     /// Swift-owned and valid only for the duration of the callback.
     pub platform_address_balances: *const AddressBalanceEntryFFI,
     pub platform_address_balances_count: usize,
-    /// Network-scoped incremental BLAST sync watermark, repeated on
-    /// each wallet entry for that network during restore.
+    /// The wallet's own platform-address sync position, exactly as its
+    /// sync state callback last delivered it, zeros included. Zero in all
+    /// three makes the next pass a full scan.
     pub platform_sync_height: u64,
     pub platform_sync_timestamp: u64,
     pub platform_last_known_recent_block: u64,

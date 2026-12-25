@@ -37,14 +37,16 @@ mod tests {
     use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
     use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
     use dpp::state_transition::StateTransition;
+    use dpp::version::mocks::v10_test::TEST_PROTOCOL_VERSION_10;
     use dpp::version::mocks::v8_test::TEST_PROTOCOL_VERSION_8;
-    use dpp::version::mocks::v9_test::TEST_PROTOCOL_VERSION_9;
     use dpp::version::PlatformVersion;
     use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
     use drive::query::DriveDocumentQuery;
-    use drive_abci::abci::block_seed::stand_in::{set_last_block_seed, take_seed_required};
+    use drive_abci::abci::block_seed::stand_in::{
+        set_last_block_seed, set_seeds_reach_blocks, take_seed_required,
+    };
     use drive_abci::config::{ExecutionConfig, PlatformConfig, PlatformTestConfig};
-    use drive_abci::mimic::{stand_in_seed, MimicExecuteBlockOptions};
+    use drive_abci::mimic::{stand_in_seed, MimicExecuteBlockOptions, MimicExecuteBlockOutcome};
     use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
     use drive_abci::rpc::core::MockCoreRPCLike;
     use drive_abci::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
@@ -55,7 +57,8 @@ mod tests {
     use strategy_tests::{IdentityInsertInfo, StartAddresses, StartIdentities, Strategy};
     use tenderdash_abci::proto::abci::response_process_proposal::ProposalStatus;
     use tenderdash_abci::proto::abci::{
-        RequestInfo, RequestPrepareProposal, RequestProcessProposal, ResponseProcessProposal,
+        RequestCheckTx, RequestInfo, RequestPrepareProposal, RequestProcessProposal,
+        ResponseProcessProposal,
     };
     use tenderdash_abci::proto::google::protobuf::Timestamp;
     use tenderdash_abci::proto::version::Consensus;
@@ -403,6 +406,9 @@ mod tests {
                 .quorum_hash
                 .to_byte_array()
                 .to_vec(),
+            witnesses: vec![],
+            witnesses_omitted: false,
+            witness_part_set_header: None,
         }
     }
 
@@ -421,6 +427,8 @@ mod tests {
             proposed_app_version: block.proposed_app_version,
             version: Some(Consensus { block: 0, app: 0 }),
             quorum_hash: block.quorum_hash.clone(),
+            witnesses: vec![],
+            max_witness_bytes: 0,
         }
     }
 
@@ -695,8 +703,8 @@ mod tests {
             TEST_PROTOCOL_VERSION_8
         );
         assert_eq!(
-            outcome.consensus_param_updates.keys().last(),
-            Some(&upgrade),
+            upgrade,
+            BLOCKS_BEFORE_EPOCH_2 + 1,
             "the last block is the first of its version"
         );
         assert!(
@@ -714,14 +722,17 @@ mod tests {
         let mut platform = platform(&config_of_quorums_of_three());
         let outcome = chain_changing_to(
             &mut platform,
-            TEST_PROTOCOL_VERSION_9,
+            TEST_PROTOCOL_VERSION_10,
             BLOCKS_BEFORE_EPOCH_2,
         )
         .await;
         let app = &outcome.abci_app;
         let height = {
             let state = app.platform.state.load();
-            assert_eq!(state.next_epoch_protocol_version(), TEST_PROTOCOL_VERSION_9);
+            assert_eq!(
+                state.next_epoch_protocol_version(),
+                TEST_PROTOCOL_VERSION_10
+            );
             state.last_committed_block_height()
         };
         assert_eq!(
@@ -757,22 +768,15 @@ mod tests {
     /// of a minute.
     const BLOCKS_BEFORE_EPOCH_2: u64 = 40;
 
-    /// Protocol version 17 activates at block u, which still runs under the Tenderdash consensus
-    /// version of 16: it registers a contract with a random property, and leaves a create of
-    /// one of its documents for later. Block u + 1 takes it, and u + 2 carries the first seed.
-    #[tokio::test]
-    async fn should_take_the_first_random_request_in_the_block_after_the_activation() {
-        let platform_version = PlatformVersion::latest();
-        let mut config = config();
-        config.abci.proposer_tx_processing_time_limit = None;
-        let mut platform = TestPlatformBuilder::new()
-            .with_config(config.clone())
-            .with_initial_protocol_version(16)
-            .build_with_mock_rpc();
+    /// A quiet chain at protocol version 16, whose next block switches to 17. One quorum, so no
+    /// block hands the chain over.
+    async fn chain_before_activation(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+    ) -> ChainExecutionOutcome<'_> {
+        let config = platform.config.clone();
         let mut quiet = strategy(false);
         quiet.strategy.operations.clear();
         quiet.strategy.start_contracts.clear();
-        // One quorum, so no block hands the chain over
         quiet.validator_quorum_count = 1;
         // Every evonode proposes, and so votes, in every epoch
         quiet.total_hpmns = 4;
@@ -782,7 +786,7 @@ mod tests {
             upgrade_three_quarters_life: 0.0,
         });
         let outcome = run_chain_for_strategy(
-            &mut platform,
+            platform,
             BLOCKS_BEFORE_EPOCH_2,
             quiet,
             config,
@@ -796,7 +800,24 @@ mod tests {
             assert_eq!(state.current_protocol_version_in_consensus(), 16);
             assert_eq!(state.next_epoch_protocol_version(), 17);
         }
+        outcome
+    }
 
+    fn platform_at_16() -> TempPlatform<MockCoreRPCLike> {
+        let mut config = config();
+        config.abci.proposer_tx_processing_time_limit = None;
+        TestPlatformBuilder::new()
+            .with_config(config)
+            .with_initial_protocol_version(16)
+            .build_with_mock_rpc()
+    }
+
+    /// The card contract of the first identity of `outcome`, with the transitions that register
+    /// it and create a card.
+    async fn card_transitions(
+        outcome: &ChainExecutionOutcome<'_>,
+    ) -> (DataContract, StateTransition, StateTransition) {
+        let platform_version = PlatformVersion::latest();
         let identity = outcome.identities.first().expect("expected an identity");
         let key = identity
             .get_first_public_key_matching(
@@ -862,35 +883,55 @@ mod tests {
         )
         .await
         .expect("expected the create transition");
+        (contract, register, create)
+    }
 
+    /// Has the chain of `outcome` propose and validate its next block, `offset` blocks after its
+    /// end, in epoch `epoch`.
+    fn run_block(
+        outcome: &ChainExecutionOutcome,
+        offset: u64,
+        epoch: u16,
+        transitions: Vec<StateTransition>,
+    ) -> MimicExecuteBlockOutcome {
         let app = &outcome.abci_app;
-        let run_block = |offset: u64, transitions: Vec<StateTransition>| {
-            let state = app.platform.state.load();
-            let block_info = BlockInfo {
-                time_ms: outcome.end_time_ms + offset * BLOCK_SPACING_MS,
-                height: state.last_committed_block_height() + 1,
-                core_height: state.last_committed_core_height(),
-                epoch: Epoch::new(2).expect("expected an epoch"),
-            };
-            drop(state);
-            app.mimic_execute_block(
-                outcome.proposers[0].pro_tx_hash().to_byte_array(),
-                outcome.current_quorum(),
-                17,
-                block_info,
-                0,
-                &[],
-                false,
-                transitions,
-                MimicExecuteBlockOptions {
-                    dont_finalize_block: false,
-                    rounds_before_finalization: None,
-                    max_tx_bytes_per_block: 100_000,
-                    independent_process_proposal_verification: true,
-                },
-            )
-            .expect("expected the block to execute")
+        let state = app.platform.state.load();
+        let block_info = BlockInfo {
+            time_ms: outcome.end_time_ms + offset * BLOCK_SPACING_MS,
+            height: state.last_committed_block_height() + 1,
+            core_height: state.last_committed_core_height(),
+            epoch: Epoch::new(epoch).expect("expected an epoch"),
         };
+        drop(state);
+        app.mimic_execute_block(
+            outcome.proposers[0].pro_tx_hash().to_byte_array(),
+            outcome.current_quorum(),
+            17,
+            block_info,
+            0,
+            &[],
+            false,
+            transitions,
+            MimicExecuteBlockOptions {
+                dont_finalize_block: false,
+                rounds_before_finalization: None,
+                max_tx_bytes_per_block: 100_000,
+                independent_process_proposal_verification: true,
+            },
+        )
+        .expect("expected the block to execute")
+    }
+
+    /// Protocol version 17 activates at block u, which still runs under the Tenderdash consensus
+    /// parameters of 16: it registers a contract with a random property, and leaves a create of
+    /// one of its documents for later. Block u + 1 takes it, and u + 2 carries the first seed.
+    #[tokio::test]
+    async fn should_take_the_first_random_request_in_the_block_after_the_activation() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = platform_at_16();
+        let outcome = chain_before_activation(&mut platform).await;
+        let (contract, register, create) = card_transitions(&outcome).await;
+        let app = &outcome.abci_app;
         let rarity = || {
             let query = DriveDocumentQuery::from_sql_expr(
                 "select * from card",
@@ -911,13 +952,11 @@ mod tests {
             })
         };
 
-        let activation = run_block(1, vec![register, create.clone()]);
+        let activation = run_block(&outcome, 1, 2, vec![register, create.clone()]);
         assert_eq!(activation.app_version, 17);
-        let consensus_version = activation
-            .consensus_param_updates
-            .and_then(|params| params.version)
-            .map(|version| version.consensus_version);
-        assert_eq!(consensus_version, Some(4));
+        // Selecting the consensus version whose blocks carry seeds is left to the change that
+        // connects their fields (`abci::block_seed`)
+        assert_eq!(activation.consensus_param_updates, None);
         assert_eq!(
             activation.state_transaction_results.len(),
             1,
@@ -926,14 +965,104 @@ mod tests {
         assert!(!activation.seed_required);
         assert_eq!(rarity(), None);
 
-        let first_request = run_block(2, vec![create]);
+        let first_request = run_block(&outcome, 2, 2, vec![create]);
         assert_eq!(first_request.state_transaction_results.len(), 1);
         assert!(first_request.seed_required);
         assert_eq!(rarity(), Some(None), "the card waits for its draw");
 
-        let first_draw = run_block(3, vec![]);
+        let first_draw = run_block(&outcome, 3, 2, vec![]);
         assert!(!first_draw.seed_required);
         let drawn = rarity().flatten().expect("the card is drawn");
         assert!((1..=100).contains(&drawn));
+    }
+
+    /// Has this thread behave as a build without the seed fields until it is dropped.
+    struct WithoutSeeds;
+
+    impl WithoutSeeds {
+        fn new() -> Self {
+            set_seeds_reach_blocks(false);
+            WithoutSeeds
+        }
+    }
+
+    impl Drop for WithoutSeeds {
+        fn drop(&mut self) {
+            set_seeds_reach_blocks(true);
+        }
+    }
+
+    /// A build whose blocks get no seeds takes the contract with a random property and none of
+    /// its documents: check tx refuses the create, a proposer leaves it out, a validator refuses
+    /// a block with it, and the chain goes on.
+    async fn assert_takes_no_random_create(outcome: &ChainExecutionOutcome<'_>, epoch: u16) {
+        let (_, register, create) = card_transitions(outcome).await;
+        let app = &outcome.abci_app;
+        let mut time_of_block = 0;
+        let mut block = |transitions| {
+            time_of_block += 1;
+            run_block(outcome, time_of_block, epoch, transitions)
+        };
+        let registration = block(vec![register, create.clone()]);
+        assert_eq!(registration.app_version, 17);
+        assert_eq!(registration.state_transaction_results.len(), 1);
+        for _ in 0..2 {
+            let proposal = block(vec![create.clone()]);
+            assert_eq!(proposal.state_transaction_results.len(), 0);
+            assert!(!proposal.seed_required);
+        }
+
+        let transaction = create.serialize_to_bytes().expect("expected bytes");
+        let checked = app
+            .check_tx(RequestCheckTx {
+                tx: transaction.clone(),
+                r#type: 0,
+                ..Default::default()
+            })
+            .expect("check tx answers");
+        assert_ne!(checked.code, 0, "check tx refuses the create");
+
+        // The same block passes without the create
+        let time_ms = outcome.end_time_ms + 4 * BLOCK_SPACING_MS;
+        for (round, txs, status) in [
+            (0, vec![transaction], ProposalStatus::Reject),
+            (1, vec![], ProposalStatus::Accept),
+        ] {
+            let proposal = RequestProcessProposal {
+                txs,
+                time: Some(Timestamp {
+                    seconds: (time_ms / 1000) as i64,
+                    nanos: ((time_ms % 1000) * 1_000_000) as i32,
+                }),
+                ..next_block(outcome, round)
+            };
+            let response = app
+                .process_proposal(proposal)
+                .expect("a proposal is judged");
+            assert_eq!(response.status, status as i32, "round {round}");
+        }
+        block(vec![]);
+    }
+
+    #[tokio::test]
+    async fn should_take_no_random_create_after_the_activation_without_seeds() {
+        let _without_seeds = WithoutSeeds::new();
+        let mut platform = platform_at_16();
+        let outcome = chain_before_activation(&mut platform).await;
+        assert_takes_no_random_create(&outcome, 2).await;
+    }
+
+    #[tokio::test]
+    async fn should_take_no_random_create_on_a_chain_born_at_17_without_seeds() {
+        let _without_seeds = WithoutSeeds::new();
+        let mut platform = platform(&config());
+        let mut quiet = strategy(false);
+        quiet.strategy.operations.clear();
+        quiet.strategy.start_contracts.clear();
+        quiet.validator_quorum_count = 1;
+        let config = platform.config.clone();
+        let outcome =
+            run_chain_for_strategy(&mut platform, 5, quiet, config, 21, &mut None, &mut None).await;
+        assert_takes_no_random_create(&outcome, 0).await;
     }
 }

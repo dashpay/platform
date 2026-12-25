@@ -1,6 +1,7 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::platform_types::masternode::payout_address::payout_hash;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore_rpc::dashcore_rpc_json::MasternodeListItem;
@@ -29,7 +30,9 @@ where
         let owner_identifier = Self::get_owner_identifier(masternode)?;
         let mut identity = Identity::create_basic_identity(owner_identifier, platform_version)?;
         identity.add_public_keys([Self::get_owner_identity_withdrawal_key(
-            payout_address,
+            // Inert for every protocol version selecting this generation: generation 0 of the key
+            // builder takes the 20 bytes back out.
+            MasternodePayout::P2pkh(payout_address),
             0,
             platform_version,
         )?]);
@@ -105,7 +108,7 @@ mod tests {
     /// and its id must match `get_owner_identifier`.
     #[test]
     fn v0_create_owner_identity_has_single_key_and_matches_identifier() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(3).expect("PV3");
         let pro_tx = [0xabu8; 32];
         let mn = make_masternode(pro_tx, [0x12u8; 20]);
 
@@ -123,7 +126,7 @@ mod tests {
     /// Different pro_tx_hash must produce different owner identity ids.
     #[test]
     fn v0_distinct_pro_tx_hashes_yield_distinct_owner_identities() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(3).expect("PV3");
         let a = make_masternode([0x01u8; 32], [0u8; 20]);
         let b = make_masternode([0x02u8; 32], [0u8; 20]);
 

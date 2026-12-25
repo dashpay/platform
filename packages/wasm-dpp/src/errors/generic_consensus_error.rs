@@ -1,6 +1,6 @@
 #[macro_export]
 macro_rules! generic_consensus_error {
-    ($error_type:ident, $error_instance:expr) => {{
+    ($error_type:ident, $error_instance:expr $(, $getter:ident -> $return_type:ty)?) => {{
         use {
             dpp::{
                 consensus::{codes::ErrorWithCode, ConsensusError},
@@ -38,6 +38,13 @@ macro_rules! generic_consensus_error {
                 pub fn message(&self) -> String {
                     self.inner.to_string()
                 }
+
+                $(
+                    #[wasm_bindgen(js_name = [<get $getter:camel>])]
+                    pub fn $getter(&self) -> $return_type {
+                        self.inner.$getter()
+                    }
+                )?
 
                 pub fn serialize(&self) -> Result<Buffer, JsError> {
                     let bytes = ConsensusError::from(self.inner.clone())

@@ -12,6 +12,10 @@ use crate::state_transition::StateTransitionEstimatedFeeValidation;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
+// The lock signature plus the transition header, counts and length prefixes.
+const IDENTITY_CREATE_NON_PROOF_FRAMING_BYTES: u64 = 65 + 128;
+const DEFAULT_ASSET_LOCK_PROOF_ALLOWANCE_BYTES: u64 = 512 - IDENTITY_CREATE_NON_PROOF_FRAMING_BYTES;
+
 impl StateTransitionEstimatedFeeValidation for IdentityCreateTransition {
     fn calculate_min_required_fee(
         &self,
@@ -63,11 +67,16 @@ impl IdentityCreateTransition {
         )
     }
 
-    /// An estimate, for funding, of the most credits Drive takes from the asset lock of an
+    /// An estimate, for funding, of the credits Drive takes from the asset lock of an
     /// identity create registering `public_keys`, submitted with `user_fee_increase`, at
     /// `platform_version`: its storage and processing fee, by the model of the identity create
     /// fee estimate (the bytes the create stores, priced by the version's storage schedule, the
     /// processing raised by `user_fee_increase` percent as Drive raises it, with a margin).
+    ///
+    /// The 512-byte allowance for the proof, lock signature and framing, together with the
+    /// margin, covers a ChainLock proof (about 40 bytes) or a typical one- or two-input
+    /// InstantSend proof. With a concrete proof, especially a multi-input InstantSend proof,
+    /// use [`Self::estimated_fee_for_keys_with_proof_bytes`].
     ///
     /// Not consensus: Drive meters the fee from the operations it runs, and nothing validates
     /// against this number. A client sizes a lock by it ([`Self::estimated_funding_for_keys`]
@@ -81,9 +90,26 @@ impl IdentityCreateTransition {
         user_fee_increase: UserFeeIncrease,
         platform_version: &PlatformVersion,
     ) -> Result<Credits, ProtocolError> {
+        Self::estimated_fee_for_keys_with_proof_bytes(
+            public_keys,
+            DEFAULT_ASSET_LOCK_PROOF_ALLOWANCE_BYTES,
+            user_fee_increase,
+            platform_version,
+        )
+    }
+
+    /// Like [`Self::estimated_fee_for_keys`], with the proof's actual size from
+    /// [`AssetLockProof::serialized_len_in_state_transition`](crate::prelude::AssetLockProof::serialized_len_in_state_transition).
+    pub fn estimated_fee_for_keys_with_proof_bytes<'a>(
+        public_keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+        proof_bytes: u64,
+        user_fee_increase: UserFeeIncrease,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
         estimated_identity_create_fee(
             public_keys,
             ASSET_LOCK_OUTPOINT_STORAGE_BYTES,
+            proof_bytes.saturating_add(IDENTITY_CREATE_NON_PROOF_FRAMING_BYTES),
             0,
             user_fee_increase,
             platform_version,
@@ -98,9 +124,29 @@ impl IdentityCreateTransition {
     /// ([`Self::estimated_fee_for_keys`]). The new identity holds what the lock has above the
     /// fee.
     ///
+    /// The allowance covers a ChainLock proof (about 40 bytes) or a typical one- or
+    /// two-input InstantSend proof. For a concrete proof, especially a multi-input
+    /// InstantSend proof, use [`Self::estimated_funding_for_keys_with_proof_bytes`].
+    ///
     /// Not consensus, as [`Self::estimated_fee_for_keys`] is not.
     pub fn estimated_funding_for_keys<'a>(
         public_keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+        user_fee_increase: UserFeeIncrease,
+        platform_version: &PlatformVersion,
+    ) -> Result<Credits, ProtocolError> {
+        Self::estimated_funding_for_keys_with_proof_bytes(
+            public_keys,
+            DEFAULT_ASSET_LOCK_PROOF_ALLOWANCE_BYTES,
+            user_fee_increase,
+            platform_version,
+        )
+    }
+
+    /// Like [`Self::estimated_funding_for_keys`], with the serialized proof size used by
+    /// [`Self::estimated_fee_for_keys_with_proof_bytes`]. The processing floor is unchanged.
+    pub fn estimated_funding_for_keys_with_proof_bytes<'a>(
+        public_keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
+        proof_bytes: u64,
         user_fee_increase: UserFeeIncrease,
         platform_version: &PlatformVersion,
     ) -> Result<Credits, ProtocolError> {
@@ -110,7 +156,12 @@ impl IdentityCreateTransition {
             ..Default::default()
         })
         .calculate_min_required_fee(platform_version)?;
-        let fee = Self::estimated_fee_for_keys(public_keys, user_fee_increase, platform_version)?;
+        let fee = Self::estimated_fee_for_keys_with_proof_bytes(
+            public_keys,
+            proof_bytes,
+            user_fee_increase,
+            platform_version,
+        )?;
         Ok(floor.max(fee))
     }
 }
@@ -140,6 +191,68 @@ mod tests {
             disabled_at: None,
         }
         .into()
+    }
+
+    #[test]
+    fn should_charge_no_signature_bytes_for_script_and_eddsa_hash_keys() {
+        for version in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
+            for kind in [KeyType::BIP13_SCRIPT_HASH, KeyType::EDDSA_25519_HASH160] {
+                let public_key = key(0, kind, None);
+                let bytes = public_key.serialize_to_bytes().unwrap().len() as u64;
+                let stored = IDENTITY_STORAGE_BYTES
+                    + ASSET_LOCK_OUTPOINT_STORAGE_BYTES
+                    + KEY_STORAGE_OVERHEAD_BYTES
+                    + bytes;
+                let storage = &version.fee_version.storage;
+                let base = stored
+                    * (storage.storage_disk_usage_credit_per_byte
+                        + storage.storage_processing_credit_per_byte
+                            * PROCESSING_CHARGES_PER_STORED_BYTE)
+                    + kind.proof_of_possession_verify_cost(version).unwrap();
+                let archive = if version.dpp.methods.archive_fee.is_some() {
+                    (512 + bytes) * version.fee_version.archive.transaction_credit_per_byte
+                } else {
+                    0
+                };
+                assert_eq!(
+                    IdentityCreateTransition::estimated_fee_for_keys([&public_key], 0, version)
+                        .unwrap(),
+                    base + base * ESTIMATE_MARGIN_PERCENT / 100 + archive
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_price_the_serialized_asset_lock_proof_only_when_archive_fees_apply() {
+        let keys: Vec<_> = (0..4).map(|id| key(id, KeyType::ML_DSA_65, None)).collect();
+        for (version, rate) in [
+            (PlatformVersion::get(15).unwrap(), 0),
+            (PlatformVersion::latest(), 6_750),
+        ] {
+            let fee = |bytes| {
+                IdentityCreateTransition::estimated_fee_for_keys_with_proof_bytes(
+                    &keys, bytes, 0, version,
+                )
+                .unwrap()
+            };
+            let funding = |bytes| {
+                IdentityCreateTransition::estimated_funding_for_keys_with_proof_bytes(
+                    &keys, bytes, 0, version,
+                )
+                .unwrap()
+            };
+            assert_eq!(fee(8_000) - fee(40), (8_000 - 40) * rate);
+            assert_eq!(funding(8_000) - funding(40), (8_000 - 40) * rate);
+            assert_eq!(
+                fee(512 - 65 - 128),
+                IdentityCreateTransition::estimated_fee_for_keys(&keys, 0, version).unwrap()
+            );
+            assert_eq!(
+                funding(512 - 65 - 128),
+                IdentityCreateTransition::estimated_funding_for_keys(&keys, 0, version).unwrap()
+            );
+        }
     }
 
     /// Each key adds to the estimate by its size, and a contract bound adds to it too.
@@ -226,6 +339,8 @@ mod tests {
             IdentityCreateTransition::estimated_fee_for_keys([&hash_key], 0, latest)
                 .expect("an estimate"),
             fee + fee * ESTIMATE_MARGIN_PERCENT / 100
+                + (512 + hash_key.serialize_to_bytes().unwrap().len() as u64)
+                    * latest.fee_version.archive.transaction_credit_per_byte
         );
     }
 

@@ -60,10 +60,9 @@ pub(super) fn consensus_params_update_v2(
         block: None,
         evidence,
         validator: None,
-        version: Some(VersionParams {
-            app_version: new_platform_version.protocol_version as u64,
-            consensus_version,
-        }),
+        // For PV15–16, Tenderdash reads app_version from PrepareProposal
+        // and excludes it from the consensus parameter hash.
+        version: Some(VersionParams { consensus_version }),
         synchrony: None,
         timeout: None,
         abci: None,

@@ -32,8 +32,10 @@ class Groups internal constructor(private val walletHandle: Long) {
     /**
      * List group-action proposals on `(tokenContractId, groupContractPosition)`
      * filtered by [status]. [startAtActionId] paginates from a 32-byte action
-     * id; [limit] == 0 uses the native default. Returns the JSON array string
-     * described in `platform_wallet_token_pending_group_actions`, or null.
+     * id; [limit] == 0 uses the native default. A position or [limit] outside
+     * `0..65535` throws, never narrowed into another value. Returns the JSON
+     * array string described in `platform_wallet_token_pending_group_actions`,
+     * or null.
      */
     suspend fun pendingActions(
         tokenContractId: ByteArray,

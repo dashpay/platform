@@ -963,7 +963,10 @@ fn should_hold_a_config_in_the_generation_the_protocol_version_writes() {
         None,
         version_13,
     );
-    let mut generation_2 = config_sizing_integers(true);
+    let mut generation_2 =
+        DataContractConfig::default_for_version(PlatformVersion::get(15).expect("version 15"))
+            .expect("expected the default config");
+    generation_2.set_sized_integer_types_enabled(true);
     generation_2.set_keeps_history(true);
     assert_eq!(generation_2.version(), 2);
 

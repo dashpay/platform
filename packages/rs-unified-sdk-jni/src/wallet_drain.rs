@@ -13,7 +13,7 @@
 //!
 //! ## The execution's two results
 //!
-//! `platform_wallet_manager_shielded_fund_from_wallet_drain` returns an error
+//! `platform_wallet_manager_shielded_fund_from_wallet_drain_v2` returns an error
 //! AND writes an outcome, and the two are complementary: an error does not
 //! erase the asset lock's outpoint or allow a second drain. A thrown
 //! exception could carry only one of them, so the execution and the status
@@ -37,7 +37,7 @@ use platform_wallet_ffi::error::{
 };
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::shielded_wallet_drain::{
-    platform_wallet_manager_shielded_fund_from_wallet_drain,
+    platform_wallet_manager_shielded_fund_from_wallet_drain_v2,
     platform_wallet_manager_shielded_wallet_drain_preview,
     platform_wallet_manager_shielded_wallet_drain_status,
     platform_wallet_wallet_drain_attempt_finished, platform_wallet_wallet_drain_lock_listing,
@@ -241,7 +241,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_pre
 /// Drain the permitted transparent accounts at `accountIndex` into one
 /// Orchard recipient under `operationId` (16 bytes, persisted by the caller
 /// before this call): bridges
-/// `platform_wallet_manager_shielded_fund_from_wallet_drain`.
+/// `platform_wallet_manager_shielded_fund_from_wallet_drain_v2`.
 ///
 /// Returns the outcome and the error beside it in one packed array (see
 /// [`pack_outcome`]); the two are complementary, so a failed drain is NOT
@@ -249,12 +249,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_pre
 /// Rust wallet code runs. Blocks for the asset-lock proof wait and the
 /// Halo 2 proof.
 ///
-/// `V3` names the 92-byte outcome header (as [`Java_..._statusV2`] does) and
-/// the `minimumLockDuffs` argument: a Kotlin SDK finds no entry point in a
-/// library that still packs the 50-byte header or takes no minimum, so the
-/// mismatch fails at link time, before any funds move.
+/// V4 takes both the minimum Core lock and the minimum recipient payout.
+/// A mismatched library fails at link time before any funds move.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fundFromWalletDrainV3(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fundFromWalletDrainV4(
     mut env: JNIEnv,
     _class: JClass,
     manager_handle: jlong,
@@ -263,6 +261,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
     account_index: jint,
     recipient_raw43: JByteArray,
     minimum_lock_duffs: jlong,
+    minimum_recipient_credits: jlong,
     core_signer_handle: jlong,
 ) -> jbyteArray {
     guard(&mut env, ptr::null_mut(), |env| {
@@ -272,6 +271,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
         }
         let Ok(minimum_lock_duffs) = u64::try_from(minimum_lock_duffs) else {
             throw_sdk_exception(env, 1, "minimumLockDuffs must be non-negative");
+            return ptr::null_mut();
+        };
+        let Ok(minimum_recipient_credits) = u64::try_from(minimum_recipient_credits) else {
+            throw_sdk_exception(env, 1, "minimumRecipientCredits must be non-negative");
             return ptr::null_mut();
         };
         let Some(wid) = read_fixed::<32>(env, &wallet_id, "walletId") else {
@@ -285,13 +288,14 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
         };
         let mut outcome = WalletDrainOutcomeFFI::default();
         let result = unsafe {
-            platform_wallet_manager_shielded_fund_from_wallet_drain(
+            platform_wallet_manager_shielded_fund_from_wallet_drain_v2(
                 manager_handle as Handle,
                 wid.as_ptr(),
                 operation.as_ptr(),
                 account_index as u32,
                 recipient.as_ptr(),
                 minimum_lock_duffs,
+                minimum_recipient_credits,
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut outcome,
             )
@@ -307,7 +311,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_fun
 /// `platform_wallet_manager_shielded_wallet_drain_status`. Never touches the
 /// network. Throws when the read fails, which is never evidence that nothing
 /// was sent; otherwise returns the outcome packed as
-/// [`Java_..._fundFromWalletDrainV3`] does, with no error.
+/// [`Java_..._fundFromWalletDrainV4`] does, with no error.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletDrainNative_statusV2(
     mut env: JNIEnv,

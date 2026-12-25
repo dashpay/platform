@@ -18,7 +18,9 @@ use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, FFIError};
 /// - `identity_id`: Base58-encoded identity ID
 ///
 /// # Returns
-/// JSON string containing the balance and revision information
+/// JSON string containing the balance and revision information, or no data
+/// and no error (a null string) when Platform proves the identity absent, as
+/// `dash_sdk_identity_fetch` answers for it.
 ///
 /// # Safety
 /// - `sdk_handle` and `identity_id` must be valid, non-null pointers.
@@ -53,25 +55,18 @@ pub unsafe extern "C" fn dash_sdk_identity_fetch_balance_and_revision(
         }
     };
 
-    let result: Result<String, FFIError> = wrapper.runtime.block_on(async {
-        // Fetch identity balance and revision
+    let result: Result<Option<String>, FFIError> = wrapper.runtime.block_on(async {
         let balance_and_revision = IdentityBalanceAndRevision::fetch(&wrapper.sdk, id)
             .await
-            .map_err(FFIError::from)?
-            .ok_or_else(|| {
-                FFIError::InternalError("Identity balance and revision not found".to_string())
-            })?;
+            .map_err(FFIError::from)?;
 
-        // Return as JSON string
-        Ok(format!(
-            "{{\"balance\":{},\"revision\":{}}}",
-            balance_and_revision.0, // balance
-            balance_and_revision.1
-        )) // revision
+        Ok(balance_and_revision.map(|(balance, revision)| {
+            format!("{{\"balance\":{},\"revision\":{}}}", balance, revision)
+        }))
     });
 
     match result {
-        Ok(json_str) => {
+        Ok(Some(json_str)) => {
             let c_str = match CString::new(json_str) {
                 Ok(s) => s,
                 Err(e) => {
@@ -82,6 +77,8 @@ pub unsafe extern "C" fn dash_sdk_identity_fetch_balance_and_revision(
             };
             DashSDKResult::success_string(c_str.into_raw())
         }
+        // A proved absence is an answer, not an error.
+        Ok(None) => DashSDKResult::success_string(std::ptr::null_mut()),
         Err(e) => DashSDKResult::error(e.into()),
     }
 }

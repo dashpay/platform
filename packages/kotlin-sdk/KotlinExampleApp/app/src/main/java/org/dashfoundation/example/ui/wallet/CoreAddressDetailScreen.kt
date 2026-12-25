@@ -82,8 +82,8 @@ fun CoreAddressDetailScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
 
-    val record by remember(address) {
-        container.database.coreAddressDao().observeByAddress(address)
+    val record by remember(walletIdHex, address) {
+        container.database.coreAddressDao().observeByAddress(walletIdHex.hexToByteArray(), address)
     }.collectAsStateWithLifecycle(initialValue = null)
 
     // The revealed key, the reveal in flight, and the transient states.

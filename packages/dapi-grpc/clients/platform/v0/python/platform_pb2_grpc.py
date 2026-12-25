@@ -89,6 +89,11 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetDataContractsLatestVersionsRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetDataContractsLatestVersionsResponse.FromString,
                 )
+        self.getAssetLockOutpointInfo = channel.unary_unary(
+                '/org.dash.platform.dapi.v0.Platform/getAssetLockOutpointInfo',
+                request_serializer=platform__pb2.GetAssetLockOutpointInfoRequest.SerializeToString,
+                response_deserializer=platform__pb2.GetAssetLockOutpointInfoResponse.FromString,
+                )
         self.getDataContracts = channel.unary_unary(
                 '/org.dash.platform.dapi.v0.Platform/getDataContracts',
                 request_serializer=platform__pb2.GetDataContractsRequest.SerializeToString,
@@ -429,10 +434,10 @@ class PlatformStub(object):
                 request_serializer=platform__pb2.GetBlockSeedRequest.SerializeToString,
                 response_deserializer=platform__pb2.GetBlockSeedResponse.FromString,
                 )
-        self.subscribeToStateTransitions = channel.unary_stream(
-                '/org.dash.platform.dapi.v0.Platform/subscribeToStateTransitions',
-                request_serializer=platform__pb2.SubscribeToStateTransitionsRequest.SerializeToString,
-                response_deserializer=platform__pb2.SubscribeToStateTransitionsResponse.FromString,
+        self.subscribeToEvents = channel.unary_stream(
+                '/org.dash.platform.dapi.v0.Platform/subscribeToEvents',
+                request_serializer=platform__pb2.SubscribeToEventsRequest.SerializeToString,
+                response_deserializer=platform__pb2.SubscribeToEventsResponse.FromString,
                 )
 
 
@@ -525,6 +530,12 @@ class PlatformServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def getDataContractsLatestVersions(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def getAssetLockOutpointInfo(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -967,11 +978,11 @@ class PlatformServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def subscribeToStateTransitions(self, request, context):
+    def subscribeToEvents(self, request, context):
         """Streams every committed, successfully executed state transition that matches
         one of the request's filters, block by block, from a chosen height onward.
         Served by DAPI from the Tenderdash block store; see
-        `SubscribeToStateTransitionsResponse` for the stream contract.
+        `SubscribeToEventsResponse` for the stream contract.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -1054,6 +1065,11 @@ def add_PlatformServicer_to_server(servicer, server):
                     servicer.getDataContractsLatestVersions,
                     request_deserializer=platform__pb2.GetDataContractsLatestVersionsRequest.FromString,
                     response_serializer=platform__pb2.GetDataContractsLatestVersionsResponse.SerializeToString,
+            ),
+            'getAssetLockOutpointInfo': grpc.unary_unary_rpc_method_handler(
+                    servicer.getAssetLockOutpointInfo,
+                    request_deserializer=platform__pb2.GetAssetLockOutpointInfoRequest.FromString,
+                    response_serializer=platform__pb2.GetAssetLockOutpointInfoResponse.SerializeToString,
             ),
             'getDataContracts': grpc.unary_unary_rpc_method_handler(
                     servicer.getDataContracts,
@@ -1395,10 +1411,10 @@ def add_PlatformServicer_to_server(servicer, server):
                     request_deserializer=platform__pb2.GetBlockSeedRequest.FromString,
                     response_serializer=platform__pb2.GetBlockSeedResponse.SerializeToString,
             ),
-            'subscribeToStateTransitions': grpc.unary_stream_rpc_method_handler(
-                    servicer.subscribeToStateTransitions,
-                    request_deserializer=platform__pb2.SubscribeToStateTransitionsRequest.FromString,
-                    response_serializer=platform__pb2.SubscribeToStateTransitionsResponse.SerializeToString,
+            'subscribeToEvents': grpc.unary_stream_rpc_method_handler(
+                    servicer.subscribeToEvents,
+                    request_deserializer=platform__pb2.SubscribeToEventsRequest.FromString,
+                    response_serializer=platform__pb2.SubscribeToEventsResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -1662,6 +1678,23 @@ class Platform(object):
         return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getDataContractsLatestVersions',
             platform__pb2.GetDataContractsLatestVersionsRequest.SerializeToString,
             platform__pb2.GetDataContractsLatestVersionsResponse.FromString,
+            options, channel_credentials,
+            insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
+
+    @staticmethod
+    def getAssetLockOutpointInfo(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(request, target, '/org.dash.platform.dapi.v0.Platform/getAssetLockOutpointInfo',
+            platform__pb2.GetAssetLockOutpointInfoRequest.SerializeToString,
+            platform__pb2.GetAssetLockOutpointInfoResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
@@ -2822,7 +2855,7 @@ class Platform(object):
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)
 
     @staticmethod
-    def subscribeToStateTransitions(request,
+    def subscribeToEvents(request,
             target,
             options=(),
             channel_credentials=None,
@@ -2832,8 +2865,8 @@ class Platform(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_stream(request, target, '/org.dash.platform.dapi.v0.Platform/subscribeToStateTransitions',
-            platform__pb2.SubscribeToStateTransitionsRequest.SerializeToString,
-            platform__pb2.SubscribeToStateTransitionsResponse.FromString,
+        return grpc.experimental.unary_stream(request, target, '/org.dash.platform.dapi.v0.Platform/subscribeToEvents',
+            platform__pb2.SubscribeToEventsRequest.SerializeToString,
+            platform__pb2.SubscribeToEventsResponse.FromString,
             options, channel_credentials,
             insecure, call_credentials, compression, wait_for_ready, timeout, metadata)

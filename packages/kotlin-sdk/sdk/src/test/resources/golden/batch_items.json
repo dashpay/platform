@@ -1,0 +1,20 @@
+[
+  {"kind":"document_create","contract_id":"11111111111111111111111111111111","document_type":"note","properties":{"title":"first note"},"entropy":"0101010101010101010101010101010101010101010101010101010101010101","contest_fund":3,"payment":{"payment_token_contract_id":"11111111111111111111111111111111","token_contract_position":3,"minimum_token_cost":4,"maximum_token_cost":5,"gas_fees_paid_by":"prefer_contract_owner"}},
+  {"kind":"document_replace","contract_id":"11111111111111111111111111111111","document_type":"note","document_id":"11111111111111111111111111111111","properties":{}},
+  {"kind":"document_delete","contract_id":"11111111111111111111111111111111","document_type":"note","document_id":"11111111111111111111111111111111"},
+  {"kind":"document_transfer","contract_id":"11111111111111111111111111111111","document_type":"note","document_id":"11111111111111111111111111111111","recipient_id":"11111111111111111111111111111111"},
+  {"kind":"document_update_price","contract_id":"11111111111111111111111111111111","document_type":"note","document_id":"11111111111111111111111111111111","price":4},
+  {"kind":"document_purchase","contract_id":"11111111111111111111111111111111","document_type":"note","document_id":"11111111111111111111111111111111","price":4},
+  {"kind":"token_mint","contract_id":"11111111111111111111111111111111","token_position":2,"amount":1,"recipient_id":"11111111111111111111111111111111","group":{"position":1,"proposer":true}},
+  {"kind":"token_burn","contract_id":"11111111111111111111111111111111","token_position":2,"amount":1,"group":{"position":1,"proposer":false,"action_id":"11111111111111111111111111111111"}},
+  {"kind":"token_transfer","contract_id":"11111111111111111111111111111111","token_position":2,"amount":18446744073709551615,"recipient_id":"11111111111111111111111111111111","public_note":"note \"A\""},
+  {"kind":"token_freeze","contract_id":"11111111111111111111111111111111","token_position":2,"identity_id":"11111111111111111111111111111111"},
+  {"kind":"token_unfreeze","contract_id":"11111111111111111111111111111111","token_position":2,"identity_id":"11111111111111111111111111111111"},
+  {"kind":"token_destroy_frozen_funds","contract_id":"11111111111111111111111111111111","token_position":2,"identity_id":"11111111111111111111111111111111"},
+  {"kind":"token_claim","contract_id":"11111111111111111111111111111111","token_position":2,"distribution":"pre_programmed"},
+  {"kind":"token_emergency_action","contract_id":"11111111111111111111111111111111","token_position":2,"action":"pause"},
+  {"kind":"token_set_price","contract_id":"11111111111111111111111111111111","token_position":2,"pricing":{"type":"set_prices","prices":[{"amount":10,"price":12}]}},
+  {"kind":"token_set_price","contract_id":"11111111111111111111111111111111","token_position":2,"pricing":{"type":"single_price","price":9}},
+  {"kind":"token_set_price","contract_id":"11111111111111111111111111111111","token_position":2,"pricing":null},
+  {"kind":"token_direct_purchase","contract_id":"11111111111111111111111111111111","token_position":2,"amount":8,"total_agreed_price":10}
+]

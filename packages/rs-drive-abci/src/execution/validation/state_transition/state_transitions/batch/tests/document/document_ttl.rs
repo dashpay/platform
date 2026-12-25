@@ -613,7 +613,7 @@ mod document_ttl_tests {
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
             last_block_seed: None,
-            raw_state_transitions: &raw_state_transitions,
+            raw_state_transitions: (&raw_state_transitions).into(),
         };
         // What the proposal does after the block-end cleanups is not under test.
         let _ = fixture.platform.run_block_proposal(
@@ -691,7 +691,7 @@ mod document_ttl_tests {
             proposer_pro_tx_hash: [0u8; 32],
             validator_set_quorum_hash: [0u8; 32],
             last_block_seed: None,
-            raw_state_transitions: &raw_state_transitions,
+            raw_state_transitions: (&raw_state_transitions).into(),
         };
         // What the proposal does after its fees are processed is not under test.
         let _ = fixture.platform.run_block_proposal(

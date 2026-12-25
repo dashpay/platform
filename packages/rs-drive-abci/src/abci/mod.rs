@@ -12,3 +12,6 @@ mod handler;
 pub mod block_seed;
 
 pub use error::AbciError;
+
+#[cfg(test)]
+pub(crate) use handler::check_tx;

@@ -14,6 +14,12 @@ use drive::drive::document::draw_random_document_properties::RandomDocumentReque
 pub enum NotExecutedReason {
     /// The proposer ran out of time
     ProposerRanOutOfTime,
+    /// The encoded sidecar would exceed the proposal budget.
+    WitnessBudgetExceeded,
+    /// The next paid rewind would exceed the block's consensus limit.
+    PaidRewindLimitReached,
+    /// The proposer has exhausted its local or per-identity rewind allowance.
+    ProposerRewindCapReached,
     /// The state transition creates documents with values to draw at random, whose draw takes
     /// more work than the block has left for the next one. A proposer keeps it for a later
     /// block; a validator meets it only in a block it refuses.
@@ -29,6 +35,8 @@ pub enum StateTransitionExecutionResult {
     PaidConsensusError {
         /// The consensus error that occurred
         error: ConsensusError,
+        /// Original wire position for an item refusal, absent for transition-wide errors.
+        item_index: Option<u32>,
         /// Actual fees charged
         actual_fees: FeeResult,
         /// Address balance changes applied by this paid-INVALID transition. Non-empty only for an
@@ -57,7 +65,7 @@ pub enum StateTransitionExecutionResult {
         /// Address balance changes from this state transition
         address_balance_changes: BTreeMap<PlatformAddress, CreditOperation>,
     },
-    /// State Transition was not executed at all, for the reason given
+    /// State Transition was not executed at all.
     NotExecuted(NotExecutedReason),
 }
 
@@ -253,6 +261,7 @@ mod tests {
 
         result
             .add(StateTransitionExecutionResult::PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::DefaultError,
                 actual_fees: FeeResult::default(),
                 address_balance_changes: BTreeMap::from([(
@@ -278,6 +287,7 @@ mod tests {
 
         result
             .add(StateTransitionExecutionResult::PaidConsensusError {
+                item_index: None,
                 error: ConsensusError::DefaultError,
                 actual_fees: FeeResult::default(),
                 address_balance_changes: BTreeMap::new(),

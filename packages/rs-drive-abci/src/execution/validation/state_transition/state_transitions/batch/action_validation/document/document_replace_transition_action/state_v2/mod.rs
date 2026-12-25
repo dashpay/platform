@@ -15,9 +15,14 @@ use crate::platform_types::platform::PlatformStateRef;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch::action_validation) trait DocumentReplaceTransitionActionStateValidationV2
 {
+
+    /// The state validation of a replace signed by `signer_id` of a document owned by
+    /// `owner_id`: generation 1, then the type's summed property.
+    #[allow(clippy::too_many_arguments)]
     fn validate_state_v2(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -33,6 +38,7 @@ impl DocumentReplaceTransitionActionStateValidationV2 for DocumentReplaceTransit
     fn validate_state_v2(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -41,6 +47,7 @@ impl DocumentReplaceTransitionActionStateValidationV2 for DocumentReplaceTransit
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let validation_result = self.validate_state_v1(
             platform,
+            signer_id,
             owner_id,
             block_info,
             execution_context,

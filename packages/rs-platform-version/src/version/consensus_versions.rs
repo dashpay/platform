@@ -1,15 +1,27 @@
 use versioned_feature_core::FeatureVersion;
 
-/// The first Tenderdash consensus version whose blocks carry the seed of the block before them,
-/// from which the platform draws the random values that block asked for. A block running under
-/// an earlier one asks for none.
-pub const TENDERDASH_CONSENSUS_VERSION_WITH_BLOCK_SEEDS: FeatureVersion = 4;
-
 #[derive(Clone, Debug, Default)]
 pub struct ConsensusVersions {
     pub tenderdash_consensus_version: FeatureVersion,
+    /// Block policy override. Witness limits are taken from the effective chain parameters.
+    pub block: Option<ConsensusBlockParams>,
     /// Full evidence override; `None` leaves the chain's evidence parameters unchanged.
     pub evidence: Option<ConsensusEvidenceParams>,
+    /// Activates segregated witnesses and the full consensus parameter commitment together.
+    pub segregated_witness_active: bool,
+    /// Default block witness limit in bytes. The effective limit comes from the chain.
+    pub max_witness_bytes: i64,
+    /// Default number of recent blocks whose witnesses a node retains.
+    pub witness_retention: i64,
+}
+
+/// Block size and gas limits installed together with the chain's witness limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConsensusBlockParams {
+    /// Maximum serialized block size in bytes.
+    pub max_bytes: i64,
+    /// Maximum gas per block, with -1 meaning unlimited.
+    pub max_gas: i64,
 }
 
 /// Evidence limits installed together because Tenderdash replaces the full evidence message.

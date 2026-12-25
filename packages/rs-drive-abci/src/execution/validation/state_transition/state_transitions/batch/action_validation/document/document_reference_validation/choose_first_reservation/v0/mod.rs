@@ -49,7 +49,15 @@ pub(super) fn choose_first_reservation_v0(
                 .as_ref()
                 .map(|choose_first| &choose_first.valid_when),
         ) {
-            if let Ok(preimage) = key.preimage(document_type, None, writer_id, create.data()) {
+            if let Ok(preimage) = key.preimage(
+                document_type,
+                None,
+                writer_id,
+                // No actor: protocol version 14, which selects this generation, parses no key
+                // reading it
+                None,
+                create.data(),
+            ) {
                 reservation.billed.push(ValidationOperation::DoubleSha256(
                     key.function.block_count(preimage.len()),
                 ));

@@ -71,7 +71,7 @@ mod tests {
             validator_set_quorum_hash: [0u8; 32],
             block_time_ms,
             last_block_seed: None,
-            raw_state_transitions: raw,
+            raw_state_transitions: raw.into(),
         }
     }
 

@@ -1,5 +1,7 @@
 import * as glob from 'glob';
-import { TEMPLATES_DIR } from '../constants.js';
+import {
+  DEFAULT_INITIAL_PROTOCOL_VERSION, NETWORK_DEVNET, NETWORK_LOCAL, TEMPLATES_DIR,
+} from '../constants.js';
 import ensureTenderdashNodeKey from '../tenderdash/ensureTenderdashNodeKey.js';
 import filterTenderdashSeeds, { getTenderdashSeedNodeIds } from '../tenderdash/filterTenderdashSeeds.js';
 
@@ -27,7 +29,21 @@ export default function renderServiceTemplatesFactory(renderTemplate) {
     const tenderdash = options.platform?.drive?.tenderdash;
     const [nodeId = null] = getTenderdashSeedNodeIds(tenderdash?.node);
     const tenderdashBootstrapSeeds = filterTenderdashSeeds(tenderdash?.p2p?.seeds, nodeId);
-    const variables = { ...options, tenderdashBootstrapSeeds };
+    let tenderdashGenesis = tenderdash?.genesis;
+    if ((options.network === NETWORK_LOCAL || options.network === NETWORK_DEVNET)
+      && tenderdashGenesis?.app_state === undefined) {
+      // Local and devnet configs without an explicit version may pin it in legacy genesis.
+      const legacy = Number(tenderdashGenesis?.consensus_params?.version?.app_version);
+      const legacyVersion = Number.isSafeInteger(legacy) && legacy > 0 ? legacy : undefined;
+      const initialProtocolVersion = tenderdash?.initialProtocolVersion
+        ?? legacyVersion ?? DEFAULT_INITIAL_PROTOCOL_VERSION;
+      const appState = { version: 1, initial_protocol_version: initialProtocolVersion };
+      tenderdashGenesis = {
+        ...tenderdashGenesis,
+        app_state: Buffer.from(JSON.stringify(appState)).toString('base64'),
+      };
+    }
+    const variables = { ...options, tenderdashBootstrapSeeds, tenderdashGenesis };
 
     const templatePaths = glob.sync(`${TEMPLATES_DIR}/**/*.dot`, {
       ignore: {

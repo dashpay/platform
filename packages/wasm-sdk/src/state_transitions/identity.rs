@@ -19,9 +19,8 @@ use dash_sdk::dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dash_sdk::dpp::voting::votes::resource_vote::ResourceVote;
 use dash_sdk::dpp::voting::votes::Vote;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
-use dash_sdk::platform::identity_keys::check_identity_create_keys_now;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
-use dash_sdk::platform::transition::put_identity::PutIdentity;
+use dash_sdk::platform::transition::checked_identity_create::CheckedIdentityCreate;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_identity::TopUpIdentity;
 use dash_sdk::platform::transition::update_identity::{update_signing_key, UpdateSigningKey};
@@ -132,12 +131,11 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
 
         // Platform charges a refused key set to the asset lock, so refuse it unsent.
-        check_identity_create_keys_now(self.inner_sdk(), identity.public_keys().values()).await?;
+        let checked = CheckedIdentityCreate::check_now(self.inner_sdk(), &identity).await?;
 
         // Put identity to platform and wait
-        identity
+        checked
             .put_to_platform_and_wait_for_response_with_private_key(
-                self.inner_sdk(),
                 asset_lock_proof,
                 &asset_lock_private_key,
                 &signer,
@@ -398,9 +396,11 @@ export interface IdentityCreditWithdrawalOptions {
   toAddress?: string;
 
   /**
-   * Core (L1) fee per byte for the withdrawal transaction.
-   * This determines the mining fee for the Core blockchain transaction.
-   * @default 1
+   * Core (L1) fee per byte for the withdrawal transaction, a non-zero
+   * Fibonacci number. This determines the mining fee for the Core blockchain
+   * transaction; from protocol version 14 it is taken out of the amount.
+   * When omitted, the Rust SDK's `DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE` (144).
+   * @default 144
    */
   coreFeePerByte?: number;
 

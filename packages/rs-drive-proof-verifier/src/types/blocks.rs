@@ -10,9 +10,11 @@ pub const MAX_BLOCKS_PER_REQUEST: u32 = 10;
 /// A state transition a block holds, with the result of its execution.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockTransaction {
-    /// The state transition.
+    /// The decoded transition. Split transactions omit the witness, so signature
+    /// and proof fields can be empty or contain placeholders.
     pub state_transition: StateTransition,
-    /// The SHA-256 of the serialized state transition, the hash Tenderdash knows it by.
+    /// The SHA-256 of the original transaction bytes. Use this to identify the
+    /// transaction since serializing the decoded transition loses the split envelope.
     pub hash: [u8; 32],
     /// 0 if it executed, otherwise the code of the error it paid for.
     pub code: u32,

@@ -43,6 +43,10 @@ dashcore = { workspace = true }
 # Anchors the cross-language golden-fixture test to the canonical DashPay
 # contract id, so the mirrored Kotlin constant can't drift undetected.
 dashpay-contract = { path = "../dashpay-contract" }
+# The protocol version 16 golden fixtures (`golden_v16.rs`) are made from the
+# wallet's own new identity key set.
+key-wallet = { workspace = true }
+platform-wallet = { path = "../rs-platform-wallet" }
 
 [features]
 default = ["shielded"]

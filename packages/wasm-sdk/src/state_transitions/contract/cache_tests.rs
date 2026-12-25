@@ -2,6 +2,7 @@ use super::*;
 use crate::context_provider::WasmTrustedContext;
 use crate::contract_store::Slot;
 use crate::error::WasmSdkErrorKind;
+use crate::state_transitions::wait_test_support::sdk_wait;
 use dapi_grpc::platform::v0::{
     get_data_contract_response, get_identity_contract_nonce_response,
     wait_for_state_transition_result_response, BroadcastStateTransitionRequest,
@@ -429,13 +430,12 @@ async fn fixture_with_document(
         &update_request,
         BroadcastStateTransitionResponse {},
     );
-    dump(
-        directory.path(),
-        &update
-            .wait_for_state_transition_result_request()
-            .expect("update wait"),
+    let (update_wait, response) = sdk_wait(
+        update.transaction_id().expect("update transaction id"),
         response,
+        PlatformVersion::latest(),
     );
+    dump(directory.path(), &update_wait, response);
 
     let document_transition = BatchTransition::new_document_creation_transition_from_document(
         note,
@@ -468,13 +468,14 @@ async fn fixture_with_document(
         &write_request,
         BroadcastStateTransitionResponse {},
     );
-    dump(
-        directory.path(),
-        &document_transition
-            .wait_for_state_transition_result_request()
-            .expect("write wait"),
+    let (write_wait, write_response) = sdk_wait(
+        document_transition
+            .transaction_id()
+            .expect("write transaction id"),
         write_response,
+        PlatformVersion::latest(),
     );
+    dump(directory.path(), &write_wait, write_response);
 
     let mut nonces = vec![(Identifier::from(OWNER_ID), owner_nonce)];
     if let Some(response) = writer_nonce {

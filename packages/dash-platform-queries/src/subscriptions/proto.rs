@@ -14,11 +14,10 @@ use crate::error::Error;
 use dapi_grpc::platform::v0::get_documents_request::{
     WhereClause as ProtoWhereClause, WhereOperator as ProtoWhereOperator,
 };
-use dapi_grpc::platform::v0::subscribe_to_state_transitions_request::{
-    self as proto, document_filter, state_transition_filter, SubscribeToStateTransitionsRequestV0,
-    Version,
+use dapi_grpc::platform::v0::subscribe_to_events_request::{
+    self as proto, document_filter, state_transition_filter, SubscribeToEventsRequestV0, Version,
 };
-use dapi_grpc::platform::v0::SubscribeToStateTransitionsRequest;
+use dapi_grpc::platform::v0::SubscribeToEventsRequest;
 use dpp::address_funds::PlatformAddress;
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
@@ -29,10 +28,10 @@ use drive::query::{ValueClause, WhereClause};
 pub fn subscribe_request(
     filters: &[StateTransitionFilter],
     from_block_height: Option<u64>,
-) -> Result<SubscribeToStateTransitionsRequest, Error> {
+) -> Result<SubscribeToEventsRequest, Error> {
     check_filter_count(filters.len()).map_err(|e| Error::Config(e.to_string()))?;
-    Ok(SubscribeToStateTransitionsRequest {
-        version: Some(Version::V0(SubscribeToStateTransitionsRequestV0 {
+    Ok(SubscribeToEventsRequest {
+        version: Some(Version::V0(SubscribeToEventsRequestV0 {
             filters: filters
                 .iter()
                 .map(StateTransitionFilter::to_proto)
@@ -52,6 +51,12 @@ impl StateTransitionFilter {
             StateTransitionFilter::Addresses { addresses, role } => {
                 state_transition_filter::Filter::Addresses(proto::AddressFilter {
                     addresses: addresses.iter().map(PlatformAddress::to_bytes).collect(),
+                    role: role_to_proto(*role) as i32,
+                })
+            }
+            StateTransitionFilter::Identities { identity_ids, role } => {
+                state_transition_filter::Filter::Identities(proto::IdentityFilter {
+                    identity_ids: identity_ids.iter().map(Identifier::to_vec).collect(),
                     role: role_to_proto(*role) as i32,
                 })
             }
@@ -83,6 +88,16 @@ impl StateTransitionFilter {
                             PlatformAddress::from_bytes(bytes)
                                 .map_err(|e| invalid(format!("invalid platform address: {e}")))
                         })
+                        .collect::<Result<_, _>>()?,
+                    role: role_from_proto(filter.role).map_err(invalid)?,
+                }
+            }
+            state_transition_filter::Filter::Identities(filter) => {
+                StateTransitionFilter::Identities {
+                    identity_ids: filter
+                        .identity_ids
+                        .iter()
+                        .map(|bytes| identifier(bytes).map_err(invalid))
                         .collect::<Result<_, _>>()?,
                     role: role_from_proto(filter.role).map_err(invalid)?,
                 }

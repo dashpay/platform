@@ -3,8 +3,11 @@
 //! The pinned `tenderdash-abci` does not have the fields yet. Until it does, every function here
 //! reads "no seed" and drops what it is given. A block that asks for a seed could then never be
 //! followed by another, so such a build takes no create with a random value
-//! ([`SEEDS_REACH_BLOCKS`]). Under test, the mimic of Tenderdash passes the values through
+//! ([`seeds_reach_blocks`]). Under test, the mimic of Tenderdash passes the values through
 //! [`stand_in`] instead.
+//!
+//! Once it does, the fields replace this module, and protocol version 17 has to select Tenderdash
+//! consensus version 4, the first whose blocks carry a seed.
 
 use tenderdash_abci::proto::abci::{
     RequestFinalizeBlock, RequestPrepareProposal, RequestProcessProposal, ResponseInfo,
@@ -66,14 +69,16 @@ use stand_in::{last_block_seed_at, record_seed_required};
 /// Whether a seed that a block asks for gets to the block that has to carry it. Where it does
 /// not, no block may ask for one.
 #[cfg(not(any(feature = "mocks", test)))]
-pub(crate) use missing::SEEDS_REACH_BLOCKS;
+pub(crate) use missing::seeds_reach_blocks;
 #[cfg(any(feature = "mocks", test))]
-pub(crate) use stand_in::SEEDS_REACH_BLOCKS;
+pub(crate) use stand_in::seeds_reach_blocks;
 
 /// The fields as the pinned `tenderdash-abci` has them: not at all.
 #[cfg(not(any(feature = "mocks", test)))]
 mod missing {
-    pub(crate) const SEEDS_REACH_BLOCKS: bool = false;
+    pub(crate) fn seeds_reach_blocks() -> bool {
+        false
+    }
 
     pub(super) fn last_block_seed_at(_height: i64) -> Option<[u8; 96]> {
         None
@@ -89,12 +94,20 @@ pub mod stand_in {
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
 
-    pub(crate) const SEEDS_REACH_BLOCKS: bool = true;
-
     thread_local! {
         static SEEDS_BY_CARRYING_HEIGHT: RefCell<BTreeMap<i64, [u8; 96]>> =
             const { RefCell::new(BTreeMap::new()) };
         static SEED_REQUIRED: Cell<Option<bool>> = const { Cell::new(None) };
+        static SEEDS_REACH_BLOCKS: Cell<bool> = const { Cell::new(true) };
+    }
+
+    pub(crate) fn seeds_reach_blocks() -> bool {
+        SEEDS_REACH_BLOCKS.get()
+    }
+
+    /// Has this thread behave as a build whose `tenderdash-abci` lacks the fields, or not.
+    pub fn set_seeds_reach_blocks(reach: bool) {
+        SEEDS_REACH_BLOCKS.set(reach);
     }
 
     /// Has every request about the block at `height` carry `seed`, or none.

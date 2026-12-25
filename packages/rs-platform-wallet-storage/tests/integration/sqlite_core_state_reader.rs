@@ -815,3 +815,36 @@ fn rehydration_routes_used_addresses_to_owning_account() {
         );
     }
 }
+
+/// Sync heights only move forward, except for a rewind stored on purpose.
+#[test]
+fn should_lower_the_synced_height_only_for_a_rewind() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xB6);
+    ensure_wallet_meta(&persister, &w);
+    let store = |height, is_rewind| {
+        let changeset = PlatformWalletChangeSet {
+            core: Some(CoreChangeSet {
+                synced_height: Some(height),
+                synced_height_is_rewind: is_rewind,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        persister.store(w, changeset).expect("store");
+        PlatformWalletPersistence::flush(&persister, w).expect("flush");
+        rusqlite::Connection::open(&path)
+            .expect("open")
+            .query_row(
+                "SELECT synced_height FROM core_sync_state WHERE wallet_id = ?1",
+                [w.as_slice()],
+                |row| row.get::<_, u32>(0),
+            )
+            .expect("synced_height")
+    };
+
+    assert_eq!(store(500, false), 500);
+    assert_eq!(store(400, false), 500);
+    assert_eq!(store(99, true), 99);
+    assert_eq!(store(120, false), 120);
+}

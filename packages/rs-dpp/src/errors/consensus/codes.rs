@@ -185,6 +185,12 @@ impl ErrorWithCode for BasicError {
             Self::InvalidPrivateDocumentEntryCountError(_) => 10426,
             Self::InvalidPrivateDocumentEntrySizeError(_) => 10427,
             Self::DuplicatePrivateDocumentEntryError(_) => 10428,
+            Self::NonIncreasingBatchNonceError(_) => 10429,
+            Self::MultipleBatchShieldedBundlesError(_) => 10430,
+            Self::BatchDocumentEraseError(_) => 10431,
+            Self::BatchMintMissingRecipientError(_) => 10432,
+            Self::InvalidPrivateDocumentTargetCountError(_) => 10433,
+            Self::DuplicatePrivateDocumentTargetError(_) => 10434,
 
             // Token Errors: 10450-10499
             Self::InvalidTokenIdError(_) => 10450,
@@ -243,6 +249,7 @@ impl ErrorWithCode for BasicError {
             Self::IdentityKeyLimitsUpdateEmptyError(_) => 10539,
             Self::IdentityPublicKeyTypeNotAllowedForPurposeError(_) => 10540,
             Self::ClassicalIdentityPublicKeyNotAllowedError(_) => 10541,
+            Self::TemporaryIdentityPublicKeyBudgetError(_) => 10542,
 
             // State Transition Errors: 10600-10699
             Self::InvalidStateTransitionTypeError { .. } => 10600,
@@ -416,6 +423,7 @@ impl ErrorWithCode for StateError {
             Self::ReferencedDocumentTypeRequirementNotMetError(_) => 40153,
             Self::DocumentSumOverflowError(_) => 40154,
             Self::PrivateDocumentBucketNotFoundError(_) => 40155,
+            Self::DocumentActionNotPermittedError(_) => 40156,
 
             // Identity Errors: 40200-40299
             Self::IdentityAlreadyExistsError(_) => 40200,
@@ -440,6 +448,7 @@ impl ErrorWithCode for StateError {
             Self::IdentityPublicKeyLimitNotSetError(_) => 40220,
             Self::IdentityPublicKeyLimitNotRaisedError(_) => 40221,
             Self::GasSponsorInsufficientBalanceError(_) => 40222,
+            Self::TemporaryIdentityPublicKeyLimitExceededError(_) => 40223,
 
             // Voting Errors: 40300-40399
             Self::MasternodeNotFoundError(_) => 40300,
@@ -493,6 +502,7 @@ impl ErrorWithCode for StateError {
             Self::TokenShieldedPaymentAmountMismatchError(_) => 40724,
             Self::TokenShieldedPaymentNotRequiredError(_) => 40725,
             Self::TokenNotTransferableError(_) => 40726,
+            Self::TokenClaimToPoolAmountMismatchError(_) => 40727,
 
             // Group errors: 40800-40899
             Self::IdentityNotMemberOfGroupError(_) => 40800,

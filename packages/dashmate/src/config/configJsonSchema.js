@@ -1,3 +1,4 @@
+import { AUTO_UPDATE_MODES } from '../update/autoUpdatePolicy.js';
 import { NETWORKS } from '../constants.js';
 
 export default {
@@ -7,6 +8,7 @@ export default {
     docker: {
       type: 'object',
       properties: {
+        allowUnverified: { type: 'boolean' },
         image: {
           type: 'string',
           minLength: 1,
@@ -53,6 +55,7 @@ export default {
     dockerWithBuild: {
       type: 'object',
       properties: {
+        allowUnverified: { type: 'boolean' },
         image: {
           // null means "use the image line this dashmate build ships"; an
           // explicit string is an operator override. See config/derivedDefaults.js
@@ -228,6 +231,7 @@ export default {
         docker: {
           type: 'object',
           properties: {
+            allowUnverified: { type: 'boolean' },
             image: {
               type: 'string',
               minLength: 1,
@@ -942,6 +946,7 @@ export default {
                 docker: {
                   type: 'object',
                   properties: {
+                    allowUnverified: { type: 'boolean' },
                     image: {
                       type: ['string', 'null'],
                       minLength: 1,
@@ -1138,6 +1143,53 @@ export default {
                 docker: {
                   $ref: '#/definitions/docker',
                 },
+                storage: {
+                  type: 'object',
+                  properties: {
+                    sidecarPruning: {
+                      type: 'boolean',
+                      description: 'Allow Tenderdash to prune old witness sidecars',
+                    },
+                    sidecarRetention: {
+                      type: 'integer',
+                      minimum: 0,
+                      maximum: Number.MAX_SAFE_INTEGER,
+                      description: 'Number of latest blocks to keep witness sidecars for when pruning is enabled. '
+                        + 'The effective window is the larger of this count and the consensus retention window.',
+                    },
+                  },
+                  additionalProperties: false,
+                },
+                witnessTrustAnchor: {
+                  type: ['object', 'null'],
+                  description: 'Operator-supplied trusted block ID for witness sync',
+                  properties: {
+                    height: {
+                      type: 'integer',
+                      minimum: 1,
+                      maximum: Number.MAX_SAFE_INTEGER,
+                    },
+                    hash: {
+                      type: 'string',
+                      pattern: '^[a-fA-F0-9]{64}$',
+                    },
+                    partsTotal: {
+                      type: 'integer',
+                      minimum: 1,
+                      maximum: 4294967295,
+                    },
+                    partsHash: {
+                      type: 'string',
+                      pattern: '^[a-fA-F0-9]{64}$',
+                    },
+                    stateId: {
+                      type: 'string',
+                      pattern: '^[a-fA-F0-9]{64}$',
+                    },
+                  },
+                  required: ['height', 'hash', 'partsTotal', 'partsHash', 'stateId'],
+                  additionalProperties: false,
+                },
                 p2p: {
                   type: 'object',
                   properties: {
@@ -1150,6 +1202,12 @@ export default {
                       $ref: '#/definitions/port',
                     },
                     persistentPeers: {
+                      type: 'array',
+                      items: {
+                        $ref: '#/definitions/tenderdashNodeAddress',
+                      },
+                    },
+                    witnessArchivePeers: {
                       type: 'array',
                       items: {
                         $ref: '#/definitions/tenderdashNodeAddress',
@@ -1371,6 +1429,11 @@ export default {
                 moniker: {
                   type: ['string', 'null'],
                 },
+                initialProtocolVersion: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: 4294967295,
+                },
                 genesis: {
                   type: 'object',
                 },
@@ -1396,6 +1459,14 @@ export default {
     dashmate: {
       type: 'object',
       properties: {
+        autoUpdate: {
+          type: 'object',
+          properties: {
+            mode: { type: 'string', enum: AUTO_UPDATE_MODES, default: 'off' },
+          },
+          required: ['mode'],
+          additionalProperties: false,
+        },
         helper: {
           type: 'object',
           properties: {
@@ -1427,7 +1498,7 @@ export default {
           additionalProperties: false,
         },
       },
-      required: ['helper'],
+      required: ['helper', 'autoUpdate'],
       additionalProperties: false,
     },
     externalIp: {

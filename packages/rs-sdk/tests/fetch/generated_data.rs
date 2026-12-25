@@ -60,3 +60,13 @@ pub const PLATFORM_ADDRESS_1_BALANCE: Credits = 1_000_000;
 pub const PLATFORM_ADDRESS_2_NONCE: AddressNonce = 7;
 /// Balance configured for [`PLATFORM_ADDRESS_2`]
 pub const PLATFORM_ADDRESS_2_BALANCE: Credits = 2_000_000;
+
+/// Synthetic outpoint proved fully consumed by the asset-lock proof corpus.
+/// Unlike the genesis data above, this is offline-only state signed by TestQuorum,
+/// not a record or trust anchor from a live network.
+pub const ASSET_LOCK_OUTPOINT: [u8; 36] = [1; 36];
+/// Protobuf response signed with the proof-verifier's deterministic test quorum.
+/// Uses its `asset-lock-outpoint/proof.hex` and `root.hex`, metadata height 100,
+/// Core height 42, round 1, time 1_000_000, protocol 16, chain `asset-lock-test`.
+pub const ASSET_LOCK_RESPONSE_HEX: &str =
+    include_str!("../vectors/asset_lock_outpoint_info/response.hex");

@@ -1,4 +1,4 @@
-//! Filters for the `subscribeToStateTransitions` stream: the SDK builds them, DAPI evaluates
+//! Filters for the `subscribeToEvents` stream: the SDK builds them, DAPI evaluates
 //! them against committed state transitions.
 //!
 //! [`StateTransitionFilter`] converts to and from its wire message;
@@ -30,6 +30,8 @@ pub use resolved::{FilterMatch, ResolvedFilters};
 pub const MAX_FILTERS: usize = 16;
 /// Most addresses one address filter may watch.
 pub const MAX_ADDRESSES_PER_FILTER: usize = 256;
+/// Most identities one identity filter may watch.
+pub const MAX_IDENTITIES_PER_FILTER: usize = 64;
 /// Most owner ids (transfer recipients or buyers) one action match may list.
 pub const MAX_OWNER_IDS_PER_ACTION: usize = 64;
 /// Most action matches one document filter may carry.
@@ -41,12 +43,10 @@ pub const MAX_CLAUSES_PER_ACTION: usize = 16;
 /// was asked to start at, and a client refuses one that opens lower.
 pub const MAX_START_ABOVE_TIP: u64 = 1_000;
 
-/// Decode a state transition a block committed, as the block's protocol version
-/// (`platform_version`) decoded it for execution: from the version whose
-/// `decode_raw_state_transitions` takes a raw transition to be exactly one encoded
-/// transition, bytes left over after it are refused; before, they were ignored, and a
-/// transition with something appended executed. A generation of that method this build does
-/// not know is refused, as execution refuses it: its rules are not known here.
+/// Decode a committed transaction without its witness under the block's rules.
+/// Generation 0 of `decode_raw_state_transitions` ignores trailing legacy bytes.
+/// Later generations require an exact encoding. Split envelopes always require
+/// an exact encoding, and an unknown decoder generation is refused.
 pub fn decode_committed_state_transition(
     bytes: &[u8],
     platform_version: &PlatformVersion,
@@ -57,30 +57,31 @@ pub fn decode_committed_state_transition(
         .state_transition_processing
         .decode_raw_state_transitions
     {
-        0 => StateTransition::deserialize_from_bytes_untrusted_in_version(bytes, platform_version),
-        1 => StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
-            bytes,
-            platform_version,
-        ),
+        0 => StateTransition::deserialize_committed_in_version(bytes, platform_version),
+        // Generation 2 changes the pre-decode size check. The encoding of a
+        // transition that made it into a block is still exact.
+        1 | 2 => StateTransition::deserialize_committed_exact_in_version(bytes, platform_version),
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "decode_committed_state_transition".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }
 }
 
-/// Which side of a transition a watched address must be on.
+/// Which side of a transition a watched address or identity must be on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum Role {
     /// Either side.
     #[default]
     Any,
-    /// An address input the transition spends from.
+    /// An address input the transition spends from, or the identity that signed the transition.
     Sender,
     /// An address the transition names as an output or change output. It is credited what
     /// execution leaves for it, which can be nothing: a shield from an asset lock names
     /// where its surplus goes and may leave none.
+    ///
+    /// Or the identity a credit transfer or a top-up credits.
     Recipient,
 }
 
@@ -222,6 +223,34 @@ pub enum StateTransitionFilter {
         /// The side they must be on.
         role: Role,
     },
+    /// Transitions one of these identities is on the `role` side of: exactly the two closed
+    /// lists below.
+    ///
+    /// [`Role::Sender`] matches the identity that signed the transition: Batch,
+    /// DataContractCreate, DataContractUpdate, ContractUserModeration, ContractFeeClaim,
+    /// IdentityCreditWithdrawal, IdentityUpdate, IdentityKeyLimitsUpdate,
+    /// IdentityCreditTransfer, IdentityCreditTransferToAddresses, ShieldFromIdentity,
+    /// MasternodeVote (the voter identity).
+    ///
+    /// [`Role::Recipient`] matches the identity the transition credits: IdentityCreditTransfer
+    /// (its recipient_id), IdentityTopUp, IdentityTopUpFromAddresses,
+    /// IdentityTopUpFromShieldedPool (their identity_id).
+    ///
+    /// Nothing else is reported:
+    /// - the creation of an identity, by its transition or as a credit of its starting balance;
+    /// - who paid for a top-up;
+    /// - a change of an identity's balance the transition does not name as a credit, for example
+    ///   moderator-pot payouts, storage refunds, sale proceeds paid to a seller or contract
+    ///   owner, and what a gas sponsor pays;
+    /// - an identity that a transition signed by another names without crediting it, for example
+    ///   the recipient of a document or of tokens;
+    /// - a transition that failed, though it can cost its signer a fee.
+    Identities {
+        /// The watched identities.
+        identity_ids: Vec<Identifier>,
+        /// The side they must be on.
+        role: Role,
+    },
 }
 
 impl StateTransitionFilter {
@@ -229,7 +258,9 @@ impl StateTransitionFilter {
     pub fn document_data_contract_id(&self) -> Option<Identifier> {
         match self {
             StateTransitionFilter::Documents(filter) => Some(filter.data_contract_id),
-            StateTransitionFilter::Addresses { .. } => None,
+            StateTransitionFilter::Addresses { .. } | StateTransitionFilter::Identities { .. } => {
+                None
+            }
         }
     }
 }

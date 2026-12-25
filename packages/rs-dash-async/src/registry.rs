@@ -257,8 +257,8 @@ pub struct ThreadRegistry<K: RegistryKey> {
     /// an un-joined worker behind.
     closing: AtomicBool,
     /// Per-key clearing latch — refcounted live-holder count per key
-    /// whose owner is mid clear-then-wipe (e.g. shielded
-    /// `clear_shielded`). `start_thread`/`start_task` refuse a (re)start
+    /// whose owner is mid clear-then-wipe (e.g. a platform address
+    /// sync-state reset). `start_thread`/`start_task` refuse a (re)start
     /// for any key with `count > 0`, so a fresh worker cannot slip past
     /// the "no new pass" barrier and re-persist into the store the
     /// clear is about to wipe. Resettable (mirror of
@@ -490,8 +490,7 @@ impl<K: RegistryKey> ThreadRegistry<K> {
     /// increments a per-key counter; `Drop` decrements it and removes the
     /// entry only when the count reaches zero. This composes safely with
     /// re-entrant or concurrent clears on the same key (e.g. a host
-    /// driving two FFI `shielded_clear` invocations through a read-locked
-    /// handle).
+    /// driving two FFI resets through a read-locked handle).
     ///
     /// Returns a guard, not a `begin/end` pair, so the latch is released
     /// on every drop path — including panic unwinding — and a caller

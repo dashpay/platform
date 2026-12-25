@@ -165,6 +165,7 @@ impl Drive {
             &request.order_clauses,
             request.limit,
             Some(request.drive_config.max_query_limit),
+            platform_version,
         )?;
         let proof = self.execute_document_sum_proof(
             contract_id,
@@ -304,6 +305,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -411,6 +413,7 @@ mod tests {
             std::slice::from_ref(&color_gt_blue),
             "amount",
             &[],
+            platform_version,
         )
         .expect("byColor rangeAverageable index covers `color > blue`");
         let sum_query = DriveDocumentSumQuery {
@@ -1991,6 +1994,7 @@ mod tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into();
             let storage_flags = Some(std::borrow::Cow::Owned(StorageFlags::SingleEpoch(0)));

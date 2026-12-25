@@ -11,7 +11,8 @@ use super::*;
 
 mod generated_from_random_tests {
     use super::*;
-    use crate::execution::check_tx::CheckTxLevel;
+    use crate::execution::check_tx::{CheckTxInput, CheckTxLevel};
+    use crate::platform_types::block_proposal::BlockTransactions;
     use crate::platform_types::platform::PlatformRef;
     use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
     use crate::platform_types::state_transitions_processing_result::{
@@ -38,6 +39,7 @@ mod generated_from_random_tests {
     use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
     use dpp::state_transition::proof_result::StateTransitionProofResult;
+    use dpp::state_transition::split_form::RawStateTransition;
     use dpp::state_transition::StateTransition;
     use dpp::tests::fixtures::get_data_contract_fixture;
     use drive::drive::document::draw_random_document_properties::RandomDocumentRequest;
@@ -90,6 +92,8 @@ mod generated_from_random_tests {
         identity: Identity,
         contract: DataContract,
         next_nonce: IdentityNonce,
+        /// Whether its blocks carry the transitions in the split form.
+        split: bool,
     }
 
     impl CardFixture {
@@ -132,6 +136,7 @@ mod generated_from_random_tests {
                 identity,
                 contract,
                 next_nonce: 1,
+                split: false,
             }
         }
 
@@ -291,19 +296,27 @@ mod generated_from_random_tests {
             transaction: &Transaction,
             proposing: bool,
         ) -> StateTransitionsProcessingResult {
-            let serialized: Vec<Vec<u8>> = transitions
+            let (txs, witnesses): (Vec<_>, Vec<_>) = transitions
                 .iter()
-                .map(|transition| {
-                    transition
-                        .serialize_to_bytes()
-                        .expect("expected the transition to serialize")
+                .map(|transition| match self.split {
+                    true => {
+                        let split = self.split_form_of(transition);
+                        (split.transaction, split.witness.expect("a witness"))
+                    }
+                    false => {
+                        let legacy = transition.serialize_to_bytes();
+                        (legacy.expect("expected bytes"), vec![])
+                    }
                 })
-                .collect();
+                .unzip();
+            let mut block = BlockTransactions::from(&txs);
+            block.witnesses = Some(&witnesses);
+            block.budget = 1 << 20;
             self.platform.drive.cache.data_contracts.clear_block_cache();
             self.platform
                 .platform
                 .process_raw_state_transitions(
-                    &serialized,
+                    block,
                     platform_state,
                     block_info,
                     transaction,
@@ -312,6 +325,15 @@ mod generated_from_random_tests {
                     None,
                 )
                 .expect("expected to process the state transitions")
+        }
+
+        fn split_form_of(&self, transition: &StateTransition) -> RawStateTransition {
+            RawStateTransition::split(
+                transition,
+                Some(self.key.key_type()),
+                PlatformVersion::latest(),
+            )
+            .expect("expected the split form")
         }
 
         fn root_hash(&self, transaction: &Transaction) -> [u8; 32] {
@@ -655,24 +677,29 @@ mod generated_from_random_tests {
                 config: &fixture.platform.config,
                 core_rpc: &fixture.platform.core_rpc,
             };
+            let legacy = transition.serialize_to_bytes().expect("expected bytes");
+            let split = fixture.split_form_of(&transition);
+            let mut of_this_one = vec![];
             for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
-                let result = fixture
-                    .platform
-                    .check_tx(
-                        &transition.serialize_to_bytes().expect("expected bytes"),
-                        level,
-                        &platform_ref,
-                        platform_version,
-                    )
-                    .expect("expected to check the transition");
-                assert!(result.is_valid(), "{:?}", result.errors);
-                priorities.push(result.data.expect("expected a result").priority);
+                for input in [
+                    CheckTxInput::Transaction(&legacy),
+                    CheckTxInput::Pair(&split),
+                ] {
+                    let result = fixture
+                        .platform
+                        .check_tx(input, level, &platform_ref, platform_version)
+                        .expect("expected to check the transition");
+                    assert!(result.is_valid(), "{:?}", result.errors);
+                    of_this_one.push(result.data.expect("expected a result").priority);
+                }
             }
+            priorities.push(of_this_one);
         }
-        assert_eq!(
-            priorities,
-            vec![100, 100, 0, 0, -100, -100, -6_553_500, -6_553_500, -6_553_600, -6_553_600]
-        );
+        assert_eq!(priorities[1], [0; 4]);
+        // Whatever form it is in, each comes before all the ones after it
+        for (before, after) in priorities.iter().zip(&priorities[1..]) {
+            assert!(before.iter().min() > after.iter().max(), "{priorities:?}");
+        }
     }
 
     #[tokio::test]
@@ -941,6 +968,7 @@ mod generated_from_random_tests {
         schema
     }
 
+    /// Whatever form the creates are in.
     #[tokio::test]
     async fn should_fill_a_block_up_to_exactly_the_limit_of_draw_work() {
         let mut fixture = CardFixture::with_card(heavy_card_schema());
@@ -969,14 +997,17 @@ mod generated_from_random_tests {
         }
         let creates: Vec<&StateTransition> = creates.iter().collect();
         let state = fixture.platform.state.load().as_ref().clone();
-        for block_info in blocks() {
-            let drawn = fixture.assert_block_leaves_out(
-                &creates,
-                &[fitting, fitting + 1],
-                &state,
-                &block_info,
-            );
-            assert_eq!(drawn.len(), fitting);
+        for split in [false, true] {
+            fixture.split = split;
+            for block_info in blocks() {
+                let drawn = fixture.assert_block_leaves_out(
+                    &creates,
+                    &[fitting, fitting + 1],
+                    &state,
+                    &block_info,
+                );
+                assert_eq!(drawn.len(), fitting);
+            }
         }
     }
 

@@ -496,7 +496,15 @@ impl Checker<'_> {
         self.required(map, &["function", "params"])?;
         // `sys.random.uniform` takes no parameters. Where `random_generated_from` does not
         // admit it the check does not know the name, as every version before it
-        let draws_at_random = self.admits_random_generated_from
+        let admits_random_generated_from = self
+            .platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .random_generated_from
+            .is_some();
+        let draws_at_random = admits_random_generated_from
             && map.get("function").and_then(JsonValue::as_str) == Some("sys.random.uniform");
         self.member(map, "function", |c, value| {
             c.string(value)?;

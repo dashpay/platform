@@ -39,8 +39,9 @@ use dpp::platform_value::{BinaryData, Identifier};
 use dpp::identity::signer::Signer;
 use dpp::voting::votes::Vote;
 
+use crate::platform::transition::broadcast::TypedWaitResult;
 use crate::platform::transition::put_settings::PutSettings;
-use crate::platform::transition::vote::PutVote;
+use crate::platform::transition::vote::PutVoteWithWaitResult;
 use crate::platform::Fetch;
 use crate::{Error, Sdk};
 
@@ -862,9 +863,24 @@ pub async fn put_masternode_vote<S: Signer<IdentityPublicKey>>(
     signer: &S,
     settings: Option<PutSettings>,
 ) -> Result<Vote, MasternodeVoteFailure> {
+    put_masternode_vote_with_wait_result(sdk, vote, pro_tx_hash, voting_address, signer, settings)
+        .await
+        .map(|waited| waited.value)
+}
+
+/// [`put_masternode_vote`] that returns the recorded vote with what its wait established
+/// ([`PutVoteWithWaitResult::put_to_platform_and_wait_for_response_with_wait_result`]).
+pub async fn put_masternode_vote_with_wait_result<S: Signer<IdentityPublicKey>>(
+    sdk: &Sdk,
+    vote: &Vote,
+    pro_tx_hash: ProTxHash,
+    voting_address: &[u8; 20],
+    signer: &S,
+    settings: Option<PutSettings>,
+) -> Result<TypedWaitResult<Vote>, MasternodeVoteFailure> {
     let voting_key = voter_identity_voting_key(voting_address);
     let broadcast_error = match vote
-        .put_to_platform_and_wait_for_response(
+        .put_to_platform_and_wait_for_response_with_wait_result(
             Identifier::new(pro_tx_hash.to_byte_array()),
             &voting_key,
             sdk,

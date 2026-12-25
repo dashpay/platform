@@ -509,11 +509,9 @@ impl WasmSdk {
             .try_into()
             .map_err(|err| WasmSdkError::invalid_argument(format!("Invalid token ID: {}", err)))?;
 
-        // Prefetch token configuration and add to context provider cache
-        // This is required for proof verification to work
-        self.prefetch_token_configuration(token_identifier).await?;
-
-        // Create query and fetch via SDK with proof verification
+        // Create query and fetch via SDK with proof verification. The SDK gives the context
+        // provider the token's contract when it does not hold it: the proof is read with the
+        // token's configuration.
         let query = TokenLastClaimQuery {
             token_id: token_identifier,
             identity_id: identity_identifier,
@@ -878,11 +876,8 @@ impl WasmSdk {
             .try_into()
             .map_err(|err| WasmSdkError::invalid_argument(format!("Invalid token ID: {}", err)))?;
 
-        // Prefetch token configuration and add to context provider cache
-        // This is required for proof verification to work
-        self.prefetch_token_configuration(token_identifier).await?;
-
-        // Create query
+        // Create query. The SDK gives the context provider the token's contract when it does
+        // not hold it: the proof is read with the token's configuration.
         let query = TokenLastClaimQuery {
             token_id: token_identifier,
             identity_id: identity_identifier,
@@ -901,58 +896,5 @@ impl WasmSdk {
         Ok(ProofMetadataResponseWasm::from_sdk_parts(
             data, metadata, proof,
         ))
-    }
-}
-
-// Internal helper methods for token queries
-impl WasmSdk {
-    /// Prefetch token configuration and add it to the context provider cache.
-    /// This is required for proof verification of token-related queries.
-    pub(crate) async fn prefetch_token_configuration(
-        &self,
-        token_id: Identifier,
-    ) -> Result<(), WasmSdkError> {
-        use dash_sdk::dpp::data_contract::accessors::v1::DataContractV1Getters;
-        use dash_sdk::dpp::tokens::contract_info::v0::TokenContractInfoV0Accessors;
-        use dash_sdk::dpp::tokens::contract_info::TokenContractInfo;
-
-        // Step 1: Verify a quorum context is available to cache into
-        let quorum_context = self.quorum_context().ok_or_else(|| {
-            WasmSdkError::generic(
-                "No quorum context attached. Build the SDK with withTrustedContext() or withVerifiedContext().",
-            )
-        })?;
-
-        // Step 2: Fetch TokenContractInfo to get contract_id and position
-        let token_contract_info = TokenContractInfo::fetch(self.as_ref(), token_id)
-            .await?
-            .ok_or_else(|| {
-                WasmSdkError::generic(format!(
-                    "Token contract info not found for token ID: {}",
-                    token_id
-                ))
-            })?;
-
-        let contract_id = token_contract_info.contract_id();
-        let token_position = token_contract_info.token_contract_position();
-
-        // Step 3: Fetch the DataContract (using cache)
-        let data_contract = self.get_or_fetch_contract(contract_id).await?;
-
-        // Step 4: Extract the TokenConfiguration from the contract
-        let token_configuration = data_contract
-            .expected_token_configuration(token_position)
-            .map_err(|e| {
-                WasmSdkError::generic(format!(
-                    "Failed to get token configuration at position {}: {}",
-                    token_position, e
-                ))
-            })?
-            .clone();
-
-        // Step 5: Add the token configuration to the quorum context cache
-        quorum_context.add_known_token_configuration(token_id, token_configuration);
-
-        Ok(())
     }
 }

@@ -1,13 +1,8 @@
 //! Post-quantum `P2pqkh` platform addresses a wallet owns.
-//!
-//! - [`derivation`]: how a key and its address are derived from the wallet's seed.
-//! - [`book`]: the addresses a wallet holds and what Platform is proven to hold for each.
-//! - `scan`: the addresses in the wallet's balance sync pass.
-//! - [`signer`]: signing a spend from one with a key derived from the seed.
-//! - `wallet`: what [`PlatformAddressWallet`](super::PlatformAddressWallet) offers of them.
 
 pub mod book;
 pub mod derivation;
+mod registered_signer;
 pub(crate) mod scan;
 pub mod signer;
 mod wallet;
@@ -23,3 +18,4 @@ pub use derivation::{
     P2pqkhAddressHash, P2pqkhAddressSlot, DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_KEY_CLASS,
 };
 pub use signer::{P2pqkhSeedSigner, WithP2pqkhSigner};
+pub(crate) use wallet::p2pqkh_addresses_since;

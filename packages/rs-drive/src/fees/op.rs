@@ -365,6 +365,7 @@ impl LowLevelDriveOperation {
                         fee_refunds: FeeRefunds::default(),
                         removed_bytes_from_system,
                         lifetime_storage_fees,
+                        archive_fee: 0,
                     })
                 }
                 CalculatedEphemeralCostOperation(cost, EphemeralPricing::TimeRangeTtl) => {
@@ -402,6 +403,7 @@ impl LowLevelDriveOperation {
                         fee_refunds: FeeRefunds::default(),
                         removed_bytes_from_system,
                         lifetime_storage_fees: Default::default(),
+                        archive_fee: 0,
                     })
                 }
                 _ => {
@@ -446,6 +448,7 @@ impl LowLevelDriveOperation {
                         fee_refunds,
                         removed_bytes_from_system,
                         lifetime_storage_fees: Default::default(),
+                        archive_fee: 0,
                     })
                 }
             })

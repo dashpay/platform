@@ -27,16 +27,33 @@ closed. Check internal devices still carrying that label before the next
 shape change and migrate or deliberately reset them then, rather than
 discovering them afterwards as failed opens.
 
+V7 adds the `PersistentTransactionAccounting` entity and the
+`PersistentWallet.transactionAccountingBackfilled` attribute (default `false`)
+through its lightweight V6 → V7 migration. Each accounting row, one per
+`(walletId, txid)`, holds the net amount, direction and fee `rs-platform-wallet`
+emitted for that wallet. Migrated stores start with no rows; at the first load
+of each wallet Rust reads back the wallet's transactions that lack a row
+(`on_load_core_history_for_accounting_fn`), fetches any funding transaction it
+needs through `on_get_core_tx_record_fn`, and writes the rows
+(`on_persist_transaction_accounting_fn`) and the marker
+(`on_persist_core_history_accounted_fn`) in one round. A transaction whose
+wallet-signed input Rust cannot resolve yet gets no row, and the round then
+writes no marker, so the next load reads the transactions still without a
+row again. A missing row means "not yet accounted", never zero. Once the
+marker is set, later loads skip the read. Deleting a wallet deletes its rows;
+deleting a transaction cascades to them.
+
 The route decision is logged as `store_migration_route` with the validated
 `source_version`, `source_checksum` and one of `new-store`,
 `accepted-v1-to-v3`, `historical-v2-to-v3`, `previous-live-v2-current-shape`,
 `unsupported-v2`, `published-v3-to-v4`, `published-v4-to-v5`,
-`published-v5-to-v6`, `labelled-current-v6`, `ordinary-current-plan` or, from
-the bridge, `legacy-v1-bridge-to-v3`. Resolving a frozen schema's identity builds
-a temporary store, so it is memoized per process and consulted only where a
-label is undecidable without it (`1.0.0`, `2.0.0`); a `3.0.0` label takes the
-default plan without any probe, and a probe failure on the undecidable labels
-refuses the open with the probe's own error while leaving the store untouched.
+`published-v5-to-v6`, `published-v6-to-v7`, `labelled-current-v7`,
+`ordinary-current-plan` or, from the bridge, `legacy-v1-bridge-to-v3`.
+Resolving a frozen schema's identity builds a temporary store, so it is memoized
+per process and consulted only where a label is undecidable without it
+(`1.0.0`, `2.0.0`); a `3.0.0` label takes the default plan without any probe,
+and a probe failure on the undecidable labels refuses the open with the probe's
+own error while leaving the store untouched.
 
 ## Legacy stores before the release registry
 
@@ -287,8 +304,13 @@ adding another stage. The guard compares declarations as text
 (`schema_freeze_guard.py`); it narrows the window and does not replace the
 native hash and index checks. Opening, reopening or closing a freeze PR
 re-evaluates every open pull request to that base, so a build that was green
-before the release was published is refused too. The status blocks merging
-only where branch protection requires it.
+before the release was published is refused too. Other events on a pull request
+that changes nothing under `packages/swift-sdk/` do not run the guard, because
+it cannot change the stored shape. A refusal blocks merging through `PR Hygiene`,
+which does not pass while any status on the pull request is failed; one that had
+already passed is blocked when `PR Hygiene` next runs, at the latest in its hourly
+sweep. Do not make the guard's status a required check itself: the pull requests
+that skip the guard may never get one.
 
 Fixtures contain synthetic records created by the release code on an arm64
 simulator in Release configuration. They are not extracted from the device IPA
@@ -324,9 +346,12 @@ and never contain user wallet material.
   runs default to a dry run that only reports PRs that are behind.
 - A pull request refused by **Swift schema freeze guard** is released when the
   freeze PR merges or is closed; nothing needs to be pushed. If a status looks
-  stale, or the guard reports that it cannot read the model shape, run the
-  workflow manually on the base branch: with `dry_run` it only prints each
-  open pull request's verdict, without it the statuses are set again. A freeze
+  stale (for example after the pull request or the freeze PR moved to a base
+  where it changes nothing under `packages/swift-sdk/`), or the guard reports
+  that it cannot read the model shape, run the workflow manually on the base
+  branch, and on the one a freeze PR left: with
+  `dry_run` it only prints each open pull request's verdict, without it the
+  statuses are set again. A freeze
   PR closed without merging lifts the guard while its release is still
   unregistered; reopen it rather than leaving that release unprotected.
 

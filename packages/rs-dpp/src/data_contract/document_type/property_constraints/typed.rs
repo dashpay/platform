@@ -39,11 +39,8 @@ pub(in crate::data_contract::document_type) fn named_rules(
         ));
     }
 
-    let context = ParseContext {
-        document_type_name,
-        property_kind,
-        platform_version,
-    };
+    let context = ParseContext::new(document_type_name, property_kind, platform_version)
+        .map_err(structure_error)?;
     let mut constraints = BTreeMap::new();
     for (name, rule) in rules.iter() {
         if !is_rule_name(name) {
@@ -68,11 +65,7 @@ pub(in crate::data_contract::document_type) fn constraint_condition(
     property_kind: &dyn Fn(&str) -> Option<EqualityKind>,
     platform_version: &PlatformVersion,
 ) -> Result<PropertyConstraint, String> {
-    let context = ParseContext {
-        document_type_name,
-        property_kind,
-        platform_version,
-    };
+    let context = ParseContext::new(document_type_name, property_kind, platform_version)?;
     condition(rule, &mut String::new(), 0, &context)
 }
 

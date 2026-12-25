@@ -2,13 +2,14 @@
 //!
 //! This module provides helper functions for creating and sending DashPay contact requests
 //! according to DIP-15 specification, for creating, updating and fetching DashPay profiles,
-//! the DashPay invitation link codec and claim, and private contact requests (protocol
-//! version 15).
+//! the DashPay invitation link codec and claim, private contact requests (protocol version 15),
+//! and private contact requests through a key exchange (protocol version 16).
 
 mod contact_request;
 mod contact_request_queries;
 mod invitation;
 mod private_contact_request;
+mod private_contact_request_v2;
 mod profile;
 
 pub use contact_request::{
@@ -35,6 +36,14 @@ pub use private_contact_request::{
     PRIVATE_CONTACT_REQUEST_AUTO_ACCEPT_PROOF_MAX_LEN,
     PRIVATE_CONTACT_REQUEST_AUTO_ACCEPT_PROOF_MIN_LEN, PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
     PRIVATE_CONTACT_REQUEST_SHIELDED_ADDRESS_LEN, PRIVATE_CONTACT_REQUEST_SIGNING_KEY_TYPES,
+};
+pub use private_contact_request_v2::{
+    add_private_contact_request_v2_channels, private_contact_request_v2_bucket,
+    private_contact_request_v2_buckets_to_read, private_contact_request_v2_reader,
+    private_contact_request_v2_root_to_pay, seal_private_contact_request_v2, AddressRoot,
+    PrivateContactRequestV2, PrivateContactRequestV2Channels,
+    PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN,
+    PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
 };
 pub use profile::{PaymentAddressUpdate, ProfileFields};
 

@@ -40,6 +40,8 @@
 //! holds, and the first that lacks one ends the contract's walk.
 
 use super::definitions::{follow_written_pointer, is_nested, REF};
+#[cfg(test)]
+use crate::data_contract::document_type::class_methods::shared_validation::testing::READS;
 use crate::data_contract::document_type::definition::v0::written::{Written, WrittenShape};
 use crate::data_contract::document_type::schema::{json_pointer_of, unescape};
 use crate::data_contract::serialized_version::property_names::DEFINITIONS;
@@ -283,6 +285,8 @@ impl<'a> SharedDefinitions<'a> {
     /// stands deeper than `max_level`. `None` where the definitions alone make the walk refuse
     /// every document type.
     pub(super) fn read(definitions: &'a dyn WrittenShape, max_level: usize) -> Option<Self> {
+        #[cfg(test)]
+        READS.set(READS.get() + 1);
         // The schema stands at 1 and holds the definitions
         let containers = Containers::read(Written::Of(definitions), 2, max_level)?;
         let mut shared = SharedDefinitions {

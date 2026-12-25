@@ -178,12 +178,46 @@ interface IdentityDao {
     )
     suspend fun recordResolvedMasternode(identityId: ByteArray, networkRaw: Int, proTxHash: ByteArray, roleRaw: String): Int
 
+    /**
+     * Store [revision], from a Platform fetch of the identity, when it is higher than the
+     * stored one (← `PersistentIdentity.raiseRevision(toFetched:)`). A lower one is an older
+     * answer. Only for an identity no wallet holds: the wallet's own persister writes the
+     * revision of the others, with the keys it belongs to.
+     */
+    @Query(
+        "UPDATE identities SET revision = :revision, lastUpdated = :nowMillis " +
+            "WHERE identityId = :identityId AND networkRaw = :networkRaw " +
+            "AND walletId IS NULL AND revision < :revision"
+    )
+    suspend fun raiseRevision(identityId: ByteArray, networkRaw: Int, revision: Long, nowMillis: Long): Int
+
+    /**
+     * Store [balance], from a Platform fetch of the identity on [networkRaw], for an identity no
+     * wallet holds. A wallet's persister writes the balance of the others, through its proved
+     * refresh, and the same id on another network is another identity's state.
+     */
+    @Query(
+        "UPDATE identities SET balance = :balance, lastUpdated = :nowMillis " +
+            "WHERE identityId = :identityId AND networkRaw = :networkRaw AND walletId IS NULL"
+    )
+    suspend fun updateFetchedBalance(identityId: ByteArray, networkRaw: Int, balance: Long, nowMillis: Long): Int
+
     /** Mirror of `PersistentIdentity.updateBalance(in:identityId:balance:)`. */
     @Query(
         "UPDATE identities SET balance = :balance, lastUpdated = :nowMillis " +
             "WHERE identityId = :identityId"
     )
     suspend fun updateBalance(identityId: ByteArray, balance: Long, nowMillis: Long): Int
+
+    /**
+     * Set the user's own label for the identity, or clear it with null (← the
+     * alias write of SwiftExampleApp's `EditAliasView`). Local to the device.
+     */
+    @Query(
+        "UPDATE identities SET alias = :alias, lastUpdated = :nowMillis " +
+            "WHERE identityId = :identityId"
+    )
+    suspend fun updateAlias(identityId: ByteArray, alias: String?, nowMillis: Long): Int
 
     /** Mirror of `PersistentIdentity.updateDpnsName`. */
     @Query(

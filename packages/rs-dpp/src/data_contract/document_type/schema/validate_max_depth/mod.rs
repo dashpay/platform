@@ -4,6 +4,8 @@ use platform_value::Value;
 use platform_version::version::PlatformVersion;
 
 mod definitions;
+#[cfg(feature = "validation")]
+pub(in crate::data_contract::document_type) use definitions::DefinitionDepth;
 mod shared_definitions;
 mod v0;
 mod v1;

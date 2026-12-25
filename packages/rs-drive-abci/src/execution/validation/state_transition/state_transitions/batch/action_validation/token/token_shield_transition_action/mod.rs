@@ -1,8 +1,10 @@
+use crate::execution::validation::state_transition::batch::BatchMemberValidation;
+use state_v1::TokenShieldTransitionActionStateValidationV1;
+
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::token::token_shield_transition_action::state_v0::TokenShieldTransitionActionStateValidationV0;
-use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformStateRef;
 use dpp::block::block_info::BlockInfo;
 use dpp::identifier::Identifier;
@@ -12,42 +14,42 @@ use drive::grovedb::TransactionArg;
 use drive::state_transition_action::batch::batched_transition::token_transition::token_shield_transition_action::TokenShieldTransitionAction;
 
 mod state_v0;
+mod state_v1;
 
 pub trait TokenShieldTransitionActionValidation {
-    /// Stateful validation. `validation_mode` decides whether the Orchard proof is verified
-    /// here (block processing) or left to CheckTx's admission-limited path.
+    /// State validation with the witness source selected by the batch processor.
     #[allow(clippy::too_many_arguments)]
-    fn validate_state(
+    fn validate_state<'a>(
         &self,
         platform: &PlatformStateRef,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
-        validation_mode: ValidationMode,
+        validation: impl Into<BatchMemberValidation<'a>>,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
 }
 
 impl TokenShieldTransitionActionValidation for TokenShieldTransitionAction {
-    fn validate_state(
+    fn validate_state<'a>(
         &self,
         platform: &PlatformStateRef,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
-        validation_mode: ValidationMode,
+        validation: impl Into<BatchMemberValidation<'a>>,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        match platform_version
+        let version = platform_version
             .drive_abci
             .validation_and_processing
             .state_transitions
             .batch_state_transition
-            .token_shield_transition_state_validation
-        {
-            0 => self.validate_state_v0(
+            .token_shield_transition_state_validation;
+        match (version, validation.into()) {
+            (0 | 1, BatchMemberValidation::LegacyForm(validation_mode)) => self.validate_state_v0(
                 platform,
                 owner_id,
                 block_info,
@@ -56,9 +58,23 @@ impl TokenShieldTransitionActionValidation for TokenShieldTransitionAction {
                 transaction,
                 platform_version,
             ),
-            version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            (1, BatchMemberValidation::ExecutionInput(member)) => self.validate_state_v1(
+                platform,
+                owner_id,
+                block_info,
+                execution_context,
+                member,
+                transaction,
+                platform_version,
+            ),
+            (0, BatchMemberValidation::ExecutionInput(_)) => {
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "generation zero requires a witnessed token pool action",
+                )))
+            }
+            (version, _) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "TokenShieldTransitionAction::validate_state".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

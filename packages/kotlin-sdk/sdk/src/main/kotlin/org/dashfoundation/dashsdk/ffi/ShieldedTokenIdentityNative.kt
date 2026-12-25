@@ -1,0 +1,130 @@
+package org.dashfoundation.dashsdk.ffi
+
+/**
+ * Raw JNI surface for the token shielded pool operations an identity signs
+ * and pays for: the deposits into a token's pool (shield, purchase, mint)
+ * and the spends of the wallet's notes there with the fee paid by an
+ * identity (transfer, unshield, burn). Mirrors
+ * `rs-unified-sdk-jni/src/shielded_token_identity.rs`; each function is one
+ * call into `platform-wallet-ffi` (`shielded_token_deposit` and
+ * `shielded_token_identity_spend`). The parameter lists are checked against
+ * the exports by that file's tests: change both sides together.
+ *
+ * Internal: the public API is the `PlatformWalletManager.shieldedToken*FromIdentity`
+ * extension functions. Available only when the native library was built
+ * with shielded support ([org.dashfoundation.dashsdk.Sdk.hasShielded]);
+ * calling these on a non-shielded build throws [UnsatisfiedLinkError].
+ *
+ * Unsigned 64-bit amounts cross as their two's-complement `Long`.
+ * [identitySignerHandle] is a native `SignerHandle` for the identity's key;
+ * [resolverHandle] the manager's `MnemonicResolverHandle` (the spend
+ * authority over the notes).
+ */
+internal object ShieldedTokenIdentityNative {
+
+    /**
+     * Type 26 batch with an identity-paid fee (bridges
+     * `platform_wallet_manager_shielded_token_transfer_from_identity`).
+     */
+    @Suppress("LongParameterList")
+    external fun transferFromIdentity(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        account: Int,
+        identityId: ByteArray,
+        dataContractId: ByteArray,
+        tokenPosition: Int,
+        recipientRaw43: ByteArray,
+        amount: Long,
+        identitySignerHandle: Long,
+    )
+
+    /**
+     * Unshield to an identity's token balance, the fee paid by an identity
+     * (bridges `platform_wallet_manager_shielded_token_unshield_from_identity`).
+     */
+    @Suppress("LongParameterList")
+    external fun unshieldFromIdentity(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        account: Int,
+        identityId: ByteArray,
+        dataContractId: ByteArray,
+        tokenPosition: Int,
+        recipientIdentityId: ByteArray,
+        amount: Long,
+        identitySignerHandle: Long,
+    )
+
+    /**
+     * Burn tokens from the pool, the fee paid by an identity (bridges
+     * `platform_wallet_manager_shielded_token_burn_from_pool_from_identity`).
+     */
+    @Suppress("LongParameterList")
+    external fun burnFromPoolFromIdentity(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        account: Int,
+        identityId: ByteArray,
+        dataContractId: ByteArray,
+        tokenPosition: Int,
+        amount: Long,
+        identitySignerHandle: Long,
+    )
+
+    /**
+     * An identity's token balance into the pool (bridges
+     * `platform_wallet_manager_shielded_token_shield_from_identity`).
+     * Returns the identity's proved token balance as the two's-complement
+     * `Long` of the unsigned value.
+     */
+    @Suppress("LongParameterList")
+    external fun shieldFromIdentity(
+        managerHandle: Long,
+        walletId: ByteArray,
+        shieldedAccount: Int,
+        identityId: ByteArray,
+        dataContractId: ByteArray,
+        tokenPosition: Int,
+        amount: Long,
+        identitySignerHandle: Long,
+    ): Long
+
+    /**
+     * An identity's credits buy tokens into the pool (bridges
+     * `platform_wallet_manager_shielded_token_purchase_to_pool_from_identity`).
+     */
+    @Suppress("LongParameterList")
+    external fun purchaseToPoolFromIdentity(
+        managerHandle: Long,
+        walletId: ByteArray,
+        shieldedAccount: Int,
+        identityId: ByteArray,
+        dataContractId: ByteArray,
+        tokenPosition: Int,
+        tokenCount: Long,
+        totalAgreedPrice: Long,
+        identitySignerHandle: Long,
+    )
+
+    /**
+     * An identity mints tokens into the pool (bridges
+     * `platform_wallet_manager_shielded_token_mint_to_pool_from_identity`).
+     * [publicNote] is null for none.
+     */
+    @Suppress("LongParameterList")
+    external fun mintToPoolFromIdentity(
+        managerHandle: Long,
+        walletId: ByteArray,
+        shieldedAccount: Int,
+        identityId: ByteArray,
+        dataContractId: ByteArray,
+        tokenPosition: Int,
+        amount: Long,
+        publicNote: String?,
+        identitySignerHandle: Long,
+    )
+}

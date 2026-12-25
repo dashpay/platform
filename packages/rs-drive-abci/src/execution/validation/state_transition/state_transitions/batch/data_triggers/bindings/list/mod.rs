@@ -86,6 +86,7 @@ mod tests {
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
             shielded_token_payment: None,
+            external_token_payment: None,
         });
         match action_type {
             DocumentTransitionActionType::Replace => DocumentTransitionAction::ReplaceAction(
@@ -108,12 +109,19 @@ mod tests {
                     creator_id: None,
                     moderated_at: None,
                     moderated_by: None,
+                    editor_id: None,
                     property_constraint_reads: None,
+                    stored_owner_id: None,
+                    storage_holder_id: None,
+                    bar: None,
+                    judged: None,
                 }),
             ),
-            DocumentTransitionActionType::Delete => DocumentTransitionAction::DeleteAction(
-                DocumentDeleteTransitionAction::V0(DocumentDeleteTransitionActionV0 { base }),
-            ),
+            DocumentTransitionActionType::Delete => {
+                DocumentTransitionAction::DeleteAction(DocumentDeleteTransitionAction::V0(
+                    DocumentDeleteTransitionActionV0 { base, bar: None },
+                ))
+            }
             other => panic!("not an order write: {other:?}"),
         }
     }

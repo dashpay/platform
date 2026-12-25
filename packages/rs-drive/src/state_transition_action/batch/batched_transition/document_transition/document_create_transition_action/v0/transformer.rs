@@ -262,6 +262,7 @@ impl DocumentCreateTransitionActionV0 {
                     consumed_documents: Vec::new(),
                     derived_index_values: None,
                     decision_proposal,
+                    change_set: None,
                 }
                 .into(),
             ))

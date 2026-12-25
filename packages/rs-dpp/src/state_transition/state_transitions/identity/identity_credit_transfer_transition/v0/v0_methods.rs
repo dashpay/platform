@@ -32,7 +32,42 @@ impl IdentityCreditTransferTransitionMethodsV0 for IdentityCreditTransferTransit
         _platform_version: &PlatformVersion,
         _version: Option<FeatureVersion>,
     ) -> Result<StateTransition, ProtocolError> {
-        let mut transition: StateTransition = IdentityCreditTransferTransitionV0 {
+        let (mut transition, identity_public_key) = Self::prepare_transfer(
+            identity,
+            to_identity_with_identifier,
+            amount,
+            user_fee_increase,
+            &signer,
+            signing_withdrawal_key_to_use,
+            nonce,
+        )?;
+
+        transition
+            .sign_external(
+                identity_public_key,
+                &signer,
+                None::<GetDataContractSecurityLevelRequirementFn>,
+            )
+            .await?;
+
+        Ok(transition)
+    }
+}
+
+#[cfg(feature = "state-transition-signing")]
+impl IdentityCreditTransferTransitionV0 {
+    /// Construct the transfer and select its key before choosing the signature
+    /// preimage. Both wire forms use the same key selection and nonce.
+    pub fn prepare_transfer<'a, S: Signer<IdentityPublicKey>>(
+        identity: &'a Identity,
+        to_identity_with_identifier: Identifier,
+        amount: u64,
+        user_fee_increase: UserFeeIncrease,
+        signer: &S,
+        signing_withdrawal_key_to_use: Option<&'a IdentityPublicKey>,
+        nonce: IdentityNonce,
+    ) -> Result<(StateTransition, &'a IdentityPublicKey), ProtocolError> {
+        let transition: StateTransition = IdentityCreditTransferTransitionV0 {
             identity_id: identity.id(),
             recipient_id: to_identity_with_identifier,
             amount,
@@ -86,14 +121,6 @@ impl IdentityCreditTransferTransitionMethodsV0 for IdentityCreditTransferTransit
             }
         };
 
-        transition
-            .sign_external(
-                identity_public_key,
-                &signer,
-                None::<GetDataContractSecurityLevelRequirementFn>,
-            )
-            .await?;
-
-        Ok(transition)
+        Ok((transition, identity_public_key))
     }
 }

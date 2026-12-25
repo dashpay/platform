@@ -119,8 +119,8 @@ public final class PersistentDashpayProfile {
 extension PersistentDashpayProfile {
     /// Predicate filtering all rows that belong to a specific
     /// identity. Traverses the non-optional `identity` relationship
-    /// to match its `identityId` — same shape as
-    /// `PersistentDPNSName.predicate(identityId:)`.
+    /// to match its `identityId`, the same traversal as
+    /// `PersistentDPNSName.predicate(identityId:network:)`.
     public static func predicate(identityId: Data) -> Predicate<PersistentDashpayProfile> {
         let target = identityId
         return #Predicate<PersistentDashpayProfile> { profile in

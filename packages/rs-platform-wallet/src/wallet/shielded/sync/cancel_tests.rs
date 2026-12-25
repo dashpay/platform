@@ -1,14 +1,7 @@
 //! Cancellation of a note-sync pass (dashpay/platform#5200), and the
 //! height a completed pass covers.
-//!
-//! Feeds `sync_notes_from_stream` a synthetic batch stream so the
-//! cancel path runs without a network. The stream yields real-shaped
-//! batches, then a tail future that cancels the token and pends forever
-//! — exactly the moment a stop would land between two chunk fetches.
-//! A cut-short pass keeps the tree progress it made and publishes
-//! nothing else; the next pass re-walks from the completed watermark.
 
-use std::sync::Arc;
+use crate::test_support::prelude::*;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
 use drive_proof_verifier::types::ShieldedEncryptedNote;
@@ -17,10 +10,12 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_from_stream, MultiSyncNotesResult, NoteSyncOutcome, StoreEpoch};
-use crate::wallet::shielded::balance::ShieldedBalanceSource;
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::{AccountViewingKeys, OrchardKeySet};
-use crate::wallet::shielded::store::{InMemoryShieldedStore, ShieldedStore, SubwalletId};
+use crate::wallet::shielded::{
+    balance::ShieldedBalanceSource,
+    file_store::FileBackedShieldedStore,
+    keys::AccountViewingKeys,
+    store::{InMemoryShieldedStore, ShieldedStore, SubwalletId},
+};
 
 type BatchItem = Result<ShieldedChunkBatch, dash_sdk::Error>;
 
@@ -33,9 +28,7 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
 }
 
 fn subwallet(account: u32) -> (SubwalletId, AccountViewingKeys) {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     (SubwalletId::new([0x11; 32], account), views)
 }
 
@@ -43,11 +36,6 @@ fn one_subwallet() -> Vec<(SubwalletId, AccountViewingKeys)> {
     vec![subwallet(0)]
 }
 
-/// A batch of `len` notes at `start_index`. The notes are opaque to the
-/// scanner: an empty ciphertext never OVK-recovers, the single subwallet
-/// is the stream driver so no IVK trial-decryption runs, and a nullifier
-/// nobody owns is a no-op in the spend replay. Only the commitment is
-/// load-bearing — a distinct small value is a valid Pallas element.
 fn batch(start_index: u64, len: u64, total_count: u64) -> ShieldedChunkBatch {
     let notes = (0..len)
         .map(|i| {
@@ -73,8 +61,6 @@ fn batch(start_index: u64, len: u64, total_count: u64) -> ShieldedChunkBatch {
     }
 }
 
-/// `batches`, then a tail that fires `cancel` when first polled and never
-/// yields: the consumer sees the cancellation exactly between batches.
 fn batches_then_cancel(
     batches: Vec<ShieldedChunkBatch>,
     cancel: CancellationToken,
@@ -93,7 +79,7 @@ async fn run(
 ) -> NoteSyncOutcome {
     let epoch = StoreEpoch::default();
     tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        Duration::from_secs(5),
         sync_notes_from_stream(
             store,
             &epoch.watch(),
@@ -105,14 +91,11 @@ async fn run(
     )
     .await
     .expect("a cancelled pass must return promptly")
-    .expect("pass must succeed")
+    .unwrap()
 }
 
 fn assert_cancelled(outcome: NoteSyncOutcome) {
-    assert!(
-        matches!(outcome, NoteSyncOutcome::Cancelled),
-        "a cut-short pass publishes nothing, got {outcome:?}"
-    );
+    assert_matches!(outcome, NoteSyncOutcome::Cancelled);
 }
 
 fn expect_completed(outcome: NoteSyncOutcome) -> MultiSyncNotesResult {
@@ -125,9 +108,7 @@ fn expect_completed(outcome: NoteSyncOutcome) -> MultiSyncNotesResult {
 #[tokio::test]
 async fn should_keep_tree_progress_and_publish_nothing_when_cancelled_mid_stream() {
     let path = temp_tree_path("prefix");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     let cancel = CancellationToken::new();
@@ -140,19 +121,11 @@ async fn should_keep_tree_progress_and_publish_nothing_when_cancelled_mid_stream
     )
     .await;
 
-    // The appended leaves stay, checkpointed; nothing else is published.
     assert_cancelled(outcome);
     let store = store.read().await;
-    assert_eq!(store.tree_size().unwrap(), 8, "both batches appended");
-    assert!(
-        store.witness(7).unwrap().is_some(),
-        "a checkpoint covers the appended leaves"
-    );
-    assert_eq!(
-        store.last_synced_note_index(sub).unwrap(),
-        0,
-        "the watermark only moves when a pass reaches the tip"
-    );
+    assert_eq!(store.tree_size().unwrap(), 8);
+    assert!(store.witness(7).unwrap().is_some());
+    assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
     let balance = store.local_account_balance(sub).unwrap();
     assert_eq!(balance.last_scanned_index, None);
     assert_eq!(balance.source, ShieldedBalanceSource::NoHistory);
@@ -163,9 +136,7 @@ async fn should_keep_tree_progress_and_publish_nothing_when_cancelled_mid_stream
 #[tokio::test]
 async fn should_return_empty_without_touching_store_when_cancelled_before_scan() {
     let path = temp_tree_path("before");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     let cancel = CancellationToken::new();
@@ -182,7 +153,7 @@ async fn should_return_empty_without_touching_store_when_cancelled_before_scan()
         },
     )
     .await
-    .expect("pass must succeed");
+    .unwrap();
 
     assert_cancelled(outcome);
     let store = store.read().await;
@@ -195,13 +166,10 @@ async fn should_return_empty_without_touching_store_when_cancelled_before_scan()
 #[tokio::test]
 async fn should_rewalk_the_appended_prefix_without_reappending_on_next_pass() {
     let path = temp_tree_path("resume");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
 
-    // Pass 1: cancelled after two batches.
     let cancel = CancellationToken::new();
     assert_cancelled(
         run(
@@ -215,9 +183,6 @@ async fn should_rewalk_the_appended_prefix_without_reappending_on_next_pass() {
     assert_eq!(store.read().await.last_synced_note_index(sub).unwrap(), 0);
     assert_eq!(store.read().await.tree_size().unwrap(), 8);
 
-    // Pass 2: re-walks from the completed watermark (0), so the stream
-    // re-delivers the first two batches — gate-skipped by the tree-size
-    // snapshot — and then the new one. Runs to completion.
     let cancel = CancellationToken::new();
     let result = expect_completed(
         run(
@@ -233,50 +198,30 @@ async fn should_rewalk_the_appended_prefix_without_reappending_on_next_pass() {
         .await,
     );
 
-    assert_eq!(
-        result.total_scanned, 12,
-        "the whole range from the completed watermark is scanned"
-    );
+    assert_eq!(result.total_scanned, 12);
     let store = store.read().await;
-    assert_eq!(
-        store.tree_size().unwrap(),
-        12,
-        "re-delivered positions are not re-appended"
-    );
+    assert_eq!(store.tree_size().unwrap(), 12);
     assert_eq!(store.last_synced_note_index(sub).unwrap(), 12);
-    assert!(
-        store.witness(11).unwrap().is_some(),
-        "the second pass checkpoints past the partial one"
-    );
+    assert!(store.witness(11).unwrap().is_some());
     assert!(store.witness(7).unwrap().is_some());
     let balance = store.local_account_balance(sub).unwrap();
     assert_eq!(balance.last_scanned_index, Some(12));
-    assert_eq!(
-        balance.source,
-        ShieldedBalanceSource::ScannedThisSession,
-        "the completed pass certifies the scan"
-    );
+    assert_eq!(balance.source, ShieldedBalanceSource::ScannedThisSession);
 
     let _ = std::fs::remove_file(&path);
 }
 
-/// Two subwallets, one already past where the cancelled prefix ends.
-/// `aligned_start` is the union MIN, so the pass walks 0..8 while the
-/// second subwallet sits at 12: neither watermark moves, and the
-/// changeset carries nothing to the host.
 #[tokio::test]
 async fn should_leave_every_watermark_alone_when_cancelled() {
     let path = temp_tree_path("no_rewind");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = vec![subwallet(0), subwallet(1)];
     let (lagging, advanced) = (subwallets[0].0, subwallets[1].0);
     store
         .write()
         .await
         .set_last_synced_note_index(advanced, 12)
-        .expect("seed the advanced watermark");
+        .unwrap();
     let cancel = CancellationToken::new();
 
     let outcome = run(
@@ -291,30 +236,22 @@ async fn should_leave_every_watermark_alone_when_cancelled() {
     let store = store.read().await;
     assert_eq!(store.tree_size().unwrap(), 8);
     assert_eq!(store.last_synced_note_index(lagging).unwrap(), 0);
-    assert_eq!(
-        store.last_synced_note_index(advanced).unwrap(),
-        12,
-        "a partial prefix below a subwallet's watermark must not rewind it"
-    );
+    assert_eq!(store.last_synced_note_index(advanced).unwrap(), 12);
 
     let _ = std::fs::remove_file(&path);
 }
 
-/// Cancelled after the store lock but before the first batch: nothing
-/// was consumed, so the store and the changeset stay untouched.
 #[tokio::test]
 async fn should_leave_store_and_changeset_empty_when_cancelled_before_first_batch() {
     let path = temp_tree_path("first_batch");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     store
         .write()
         .await
         .set_last_synced_note_index(sub, 4)
-        .expect("seed the watermark");
+        .unwrap();
     let cancel = CancellationToken::new();
 
     let outcome = run(
@@ -333,14 +270,10 @@ async fn should_leave_store_and_changeset_empty_when_cancelled_before_first_batc
     let _ = std::fs::remove_file(&path);
 }
 
-/// Cancelled while another writer holds the store: the pass has touched
-/// nothing yet, so it must return without waiting for that writer.
 #[tokio::test]
 async fn should_return_while_waiting_for_the_store_lock_when_cancelled() {
     let path = temp_tree_path("lock_wait");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     let cancel = CancellationToken::new();
@@ -352,28 +285,23 @@ async fn should_return_while_waiting_for_the_store_lock_when_cancelled() {
         futures::stream::iter(vec![batch(0, 4, 4)].into_iter().map(Ok))
     });
     futures::pin_mut!(pass);
-    assert!(
-        futures::poll!(pass.as_mut()).is_pending(),
-        "the pass is queued behind the held guard"
-    );
+    assert!(futures::poll!(pass.as_mut()).is_pending());
 
     cancel.cancel();
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), pass.as_mut())
+    let outcome = tokio::time::timeout(Duration::from_secs(2), pass.as_mut())
         .await
-        .expect("a cancelled pass returns without the guard")
-        .expect("pass must succeed");
+        .unwrap()
+        .unwrap();
     assert_cancelled(outcome);
 
     drop(held);
     let store = store.read().await;
-    assert_eq!(store.tree_size().unwrap(), 0, "nothing was appended");
+    assert_eq!(store.tree_size().unwrap(), 0);
     assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
 
     let _ = std::fs::remove_file(&path);
 }
 
-/// A batch of `len` notes at `start_index`, proved at `block_height`, whose
-/// proof (with every one read before it) shows `total_count` notes.
 fn proved_batch(
     start_index: u64,
     len: u64,
@@ -386,9 +314,6 @@ fn proved_batch(
     }
 }
 
-/// A completed pass covers the proved height of the last batch of its run
-/// whose proof shows the tree ending within that run, and no height when
-/// every proof shows a longer tree than the run reached.
 #[tokio::test]
 async fn should_report_the_height_a_completed_scan_covers() {
     let cases: [(&str, Vec<ShieldedChunkBatch>, Option<u64>); 4] = [
@@ -415,9 +340,7 @@ async fn should_report_the_height_a_completed_scan_covers() {
     ];
     for (case, batches, covered) in cases {
         let path = temp_tree_path("covered");
-        let store = Arc::new(RwLock::new(
-            FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-        ));
+        let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
         let result = expect_completed(
             run(
                 &store,
@@ -432,23 +355,15 @@ async fn should_report_the_height_a_completed_scan_covers() {
     }
 }
 
-/// A pass that sees a saved spend's fee note spent keeps, durably and
-/// before the mark drops the spend's record, the highest height any of its
-/// batches was proven at, even when a later batch was proven lower: the
-/// token note sweep must not judge that spend from a token pool scan below
-/// it, after a restart too.
 #[tokio::test]
 async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() {
     use crate::wallet::shielded::store::{PendingRedrive, ShieldedNote};
     use crate::wallet::shielded::token_pool::{raise_sweep_height, TokenPoolConnection};
 
     let path = temp_tree_path("spend_floor");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
-    // Every note of the synthetic batches reveals this nullifier.
     let fee_nf = [0xAA; 32];
     {
         let mut store = store.write().await;
@@ -456,13 +371,8 @@ async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() 
             .save_note(
                 sub,
                 &ShieldedNote {
-                    position: 0,
-                    cmx: [0x11; 32],
-                    nullifier: fee_nf,
                     block_height: 10,
-                    is_spent: false,
-                    value: 1_000,
-                    note_data: vec![0u8; 115],
+                    ..fixtures::note([0x11; 32], fee_nf, 1_000, vec![0u8; 115])
                 },
             )
             .unwrap();
@@ -470,15 +380,8 @@ async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() 
             .arm_redrive(
                 sub,
                 PendingRedrive {
-                    spend_context: None,
-                    activity_id: [0xA1; 32],
-                    anchor: [0xA2; 32],
-                    nullifiers: vec![fee_nf],
-                    st_bytes: vec![0],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
                     anchor_height: Some(1),
+                    ..fixtures::redrive([0xA1; 32], [0xA2; 32], vec![fee_nf], vec![0])
                 },
             )
             .unwrap();
@@ -503,34 +406,22 @@ async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() 
     };
     {
         let store = store.read().await;
-        assert!(
-            store.pending_redrives(sub).unwrap().is_empty(),
-            "the fee note seen spent dropped the record"
-        );
-        assert_eq!(
-            floor(&store),
-            1_011,
-            "the highest batch height, not the last"
-        );
+        assert!(store.pending_redrives(sub).unwrap().is_empty());
+        assert_eq!(floor(&store), 1_011);
     }
     drop(store);
-    let reopened = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
-    assert_eq!(floor(&reopened), 1_011, "kept across a restart");
+    let reopened = fixtures::open_store(&path);
+    assert_eq!(floor(&reopened), 1_011);
     let _ = std::fs::remove_file(&path);
 }
 
-/// The spend-scan height is kept before anything the pass marks: when that
-/// write fails, the pass fails with the fee note still unspent and the saved
-/// spend's record still there, so a retry sees the spend again.
 #[tokio::test]
 async fn should_mark_nothing_spent_when_the_spend_scan_height_is_not_kept() {
     use crate::wallet::shielded::store::{PendingRedrive, ShieldedNote};
     use crate::wallet::shielded::token_pool::TokenPoolConnection;
 
     let path = temp_tree_path("spend_floor_fails");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     let fee_nf = [0xAA; 32];
@@ -540,13 +431,8 @@ async fn should_mark_nothing_spent_when_the_spend_scan_height_is_not_kept() {
             .save_note(
                 sub,
                 &ShieldedNote {
-                    position: 0,
-                    cmx: [0x11; 32],
-                    nullifier: fee_nf,
                     block_height: 10,
-                    is_spent: false,
-                    value: 1_000,
-                    note_data: vec![0u8; 115],
+                    ..fixtures::note([0x11; 32], fee_nf, 1_000, vec![0u8; 115])
                 },
             )
             .unwrap();
@@ -554,23 +440,15 @@ async fn should_mark_nothing_spent_when_the_spend_scan_height_is_not_kept() {
             .arm_redrive(
                 sub,
                 PendingRedrive {
-                    spend_context: None,
-                    activity_id: [0xA1; 32],
-                    anchor: [0xA2; 32],
-                    nullifiers: vec![fee_nf],
-                    st_bytes: vec![0],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
                     anchor_height: Some(1),
+                    ..fixtures::redrive([0xA1; 32], [0xA2; 32], vec![fee_nf], vec![0])
                 },
             )
             .unwrap();
-        // The height write fails from here on.
         store
             .with_token_pool_conn(|conn| {
                 conn.execute("DROP TABLE shielded_token_pool_sweep", [])
-                    .expect("drop the sweep table");
+                    .unwrap();
                 Ok(())
             })
             .unwrap();
@@ -586,17 +464,14 @@ async fn should_mark_nothing_spent_when_the_spend_scan_height_is_not_kept() {
         |_, _| futures::stream::iter(vec![Ok(batch(0, 4, 4))]),
     )
     .await;
-    assert!(pass.is_err(), "the pass fails when the height is not kept");
+    assert!(pass.is_err());
 
     let store = store.read().await;
-    assert!(
-        store
-            .get_unspent_notes(sub)
-            .unwrap()
-            .iter()
-            .any(|note| note.nullifier == fee_nf),
-        "the fee note is not marked spent"
-    );
+    assert!(store
+        .get_unspent_notes(sub)
+        .unwrap()
+        .iter()
+        .any(|note| note.nullifier == fee_nf));
     assert_eq!(
         store
             .pending_redrives(sub)
@@ -604,30 +479,18 @@ async fn should_mark_nothing_spent_when_the_spend_scan_height_is_not_kept() {
             .into_iter()
             .map(|record| record.activity_id)
             .collect::<Vec<_>>(),
-        vec![[0xA1; 32]],
-        "the saved spend's record is still there"
+        vec![[0xA1; 32]]
     );
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
 
-/// A pass that appended leaves and then failed before its checkpoint (a
-/// batch error here; a process killed at the same point leaves the same
-/// tree) must not leave those leaves past the latest checkpoint for good.
-/// The next pass, after a relaunch, gate-skips them and appends nothing;
-/// it still checkpoints, so a note saved at one of them can be witnessed
-/// at depth 0 instead of failing the spend with
-/// `ShieldedMerkleWitnessUnavailable`.
 #[tokio::test]
 async fn should_checkpoint_leaves_a_failed_pass_appended_on_the_next_pass() {
     let path = temp_tree_path("failed_then_resume");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
 
-    // Pass 1: a fully checkpointed first batch, then a pass that appends a
-    // second batch and fails on the next one, before its checkpoint.
     let cancel = CancellationToken::new();
     run(
         &store,
@@ -652,22 +515,15 @@ async fn should_checkpoint_leaves_a_failed_pass_appended_on_the_next_pass() {
         },
     )
     .await;
-    assert!(failed.is_err(), "the batch error fails the pass");
+    assert!(failed.is_err());
     {
         let store = store.read().await;
-        assert_eq!(store.tree_size().unwrap(), 8, "the appends are persisted");
-        assert!(
-            matches!(store.witness(7), Ok(None)),
-            "no checkpoint covers the leaves the failed pass appended"
-        );
+        assert_eq!(store.tree_size().unwrap(), 8);
+        assert_matches!(store.witness(7), Ok(None));
     }
 
-    // Relaunch: reopen the same file, then run a pass that re-delivers only
-    // positions the tree already holds.
     drop(store);
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("reopen store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     run(
         &store,
         &subwallets,
@@ -678,24 +534,16 @@ async fn should_checkpoint_leaves_a_failed_pass_appended_on_the_next_pass() {
     .finished();
 
     let store = store.read().await;
-    assert_eq!(store.tree_size().unwrap(), 8, "nothing is re-appended");
-    assert!(
-        matches!(store.witness(7), Ok(Some(_))),
-        "a pass that appended nothing still checkpoints the tree's leaves"
-    );
+    assert_eq!(store.tree_size().unwrap(), 8);
+    assert_matches!(store.witness(7), Ok(Some(_)));
 
     let _ = std::fs::remove_file(&path);
 }
 
-/// A pass over a tree whose latest checkpoint already sits at its size
-/// keeps that checkpoint: the witnesses at depth 0 and depth 1 are the ones
-/// before the pass.
 #[tokio::test]
 async fn should_keep_the_checkpoints_when_nothing_is_past_the_latest() {
     let path = temp_tree_path("no_new_leaves");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).expect("open store"),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let cancel = CancellationToken::new();
     for stream in [vec![batch(0, 4, 4)], vec![batch(0, 4, 8), batch(4, 4, 8)]] {
@@ -743,14 +591,11 @@ async fn should_keep_the_checkpoints_when_nothing_is_past_the_latest() {
             .map(|p| format!("{p:?}")),
     );
     assert!(before.0.is_some() && before.1.is_some());
-    assert_eq!(before, after, "no checkpoint is added or moved");
+    assert_eq!(before, after);
 
     let _ = std::fs::remove_file(&path);
 }
 
-/// The in-memory store honours the same `checkpoint_tree` contract as the
-/// file-backed one: a pass that appends nothing re-uses the tree size as its
-/// checkpoint identifier, and that adds no checkpoint.
 #[tokio::test]
 async fn should_add_no_checkpoint_on_an_idle_pass_over_the_in_memory_store() {
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -758,7 +603,7 @@ async fn should_add_no_checkpoint_on_an_idle_pass_over_the_in_memory_store() {
     let cancel = CancellationToken::new();
     for _ in 0..2 {
         tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            Duration::from_secs(5),
             sync_notes_from_stream(
                 &store,
                 &StoreEpoch::default().watch(),
@@ -769,16 +614,12 @@ async fn should_add_no_checkpoint_on_an_idle_pass_over_the_in_memory_store() {
             ),
         )
         .await
-        .expect("the pass returns")
-        .expect("pass must succeed")
+        .unwrap()
+        .unwrap()
         .finished();
     }
 
     let store = store.read().await;
     assert_eq!(store.tree_size().unwrap(), 4);
-    assert_eq!(
-        store.checkpoint_ids(),
-        &[4],
-        "the idle second pass adds no checkpoint"
-    );
+    assert_eq!(store.checkpoint_ids(), &[4]);
 }

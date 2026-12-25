@@ -1,3 +1,4 @@
+import withAbort from '../util/withAbort.js';
 import renderCertificateGuidance from './renderCertificateGuidance.js';
 import { RENEWAL_RECORD_STATES } from './renewalRecord/RenewalRecordRepository.js';
 import deriveRenewalGuidance from './renewalGuidance.js';
@@ -63,6 +64,7 @@ export async function reportUnresolved({
   renewalRecordRepository,
   pull,
   obtainAttemptFailed = false,
+  signal,
 }) {
   // Left null when it cannot be established. Docker being unavailable, or this
   // caller not being permitted to ask it, says nothing about whether the node
@@ -71,15 +73,34 @@ export async function reportUnresolved({
   // opposite of the truth. Read node-wide rather than from the gateway alone:
   // a gateway down beside a running Core is recovered by a different command
   // from a node that is stopped.
-  const nodeState = await readNodeState(config, { dockerCompose, getConfigProfiles });
+  let nodeState = null;
+  try {
+    nodeState = await withAbort(signal, () => readNodeState(
+      config,
+      { dockerCompose, getConfigProfiles, signal },
+    ));
+  } catch {
+    // An expired probe says nothing about the certificate either, so the
+    // verdict stands.
+  }
 
   // Asked only for a gateway stopped beside a running Core, the one state
   // whose command depends on it: with the helper on an earlier dashmate,
   // starting Platform alone would recreate the helper ahead of Core.
   const isGatewayStoppedBesideCore = nodeState === NODE_STATE.PLATFORM_STOPPED
     || nodeState === NODE_STATE.GATEWAY_STOPPED;
-  const isHelperOutdated = isGatewayStoppedBesideCore && readOlderHelper !== null
-    && await readOlderHelper() !== null;
+  // Bounded by the same signal as the node-state probe; a helper read that
+  // outlasts it leaves the guidance silent about the helper.
+  let isHelperOutdated = false;
+  if (isGatewayStoppedBesideCore && readOlderHelper !== null) {
+    try {
+      isHelperOutdated = await withAbort(signal, readOlderHelper) !== null;
+    } catch (error) {
+      if (!signal?.aborted) {
+        throw error;
+      }
+    }
+  }
 
   // Read through the same module the doctor's sample uses, so both surfaces
   // apply one definition of which record still describes this node - a record

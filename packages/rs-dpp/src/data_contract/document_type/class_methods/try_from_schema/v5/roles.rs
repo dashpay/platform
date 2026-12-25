@@ -1,6 +1,6 @@
 //! A shared role as a document type naming it reads it ([`parse_role`]).
 
-use super::{is_frozen, may_be_absent};
+use super::{may_be_absent, required_property_is_frozen};
 use crate::data_contract::document_type::class_methods::compile_role::{
     located, role_target_refusal,
 };
@@ -69,7 +69,7 @@ fn document_reads<'a>(leaf: RoleLeaf<'a>) -> Vec<&'a str> {
 /// transient), required single value of the type, frozen once written and not under a field the
 /// type's moderators change; the id property of a by-id leaf an identifier; a creation time a
 /// `where` bounds by one the type records. The caller keeps `target` once it is judged.
-pub(super) fn parse_role(
+pub(in crate::data_contract::document_type::class_methods::try_from_schema) fn parse_role(
     declaring: &DocumentTypeV2,
     type_name: &str,
     role: &str,
@@ -148,7 +148,7 @@ pub(super) fn parse_role(
                      around it: the role reads it of every document it judges"
                 )));
             }
-            if !is_frozen(declaring, path) {
+            if !required_property_is_frozen(declaring, path) {
                 return Err(refuse(format!(
                     "reads \"{path}\", which the type's documents may change: a value a role \
                      reads of the document must be frozen once written (immutable without a \

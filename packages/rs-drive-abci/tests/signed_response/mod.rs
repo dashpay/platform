@@ -71,12 +71,25 @@ pub fn signed_by_quorum(
     quorum_hash: [u8; 32],
     secret: &SecretKey,
 ) -> Proof {
+    signed_by_quorum_for_block(bytes, metadata, root, quorum_hash, secret, vec![3; 32])
+}
+
+/// [`signed_by_quorum`], with the vote naming the block by `block_id_hash`, the hash of the
+/// block's id a wait's transaction receipt is checked against.
+pub fn signed_by_quorum_for_block(
+    bytes: Vec<u8>,
+    metadata: &ResponseMetadata,
+    root: [u8; 32],
+    quorum_hash: [u8; 32],
+    secret: &SecretKey,
+    block_id_hash: Vec<u8>,
+) -> Proof {
     let mut proof = Proof {
         grovedb_proof: bytes,
         quorum_hash: quorum_hash.to_vec(),
         quorum_type: 106,
         round: 1,
-        block_id_hash: vec![3; 32],
+        block_id_hash,
         ..Default::default()
     };
     let state = StateId {

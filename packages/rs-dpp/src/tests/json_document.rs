@@ -221,6 +221,7 @@ pub fn json_document_to_document(
         creator_id: data.remove_optional_identifier("$creatorId")?,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     };
 
     data.replace_at_paths(

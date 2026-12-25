@@ -384,7 +384,7 @@ struct CoSignProposalView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let mode = GroupActionMode.signExisting(
             position: UInt16(position),
             actionId: proposal.actionId,
@@ -608,6 +608,7 @@ struct CoSignProposalView: View {
         if let reason = ContractDownloader.storeConfigUpdateOutcome(
             outcome,
             contractId: contractId,
+            network: identity.network,
             modelContext: modelContext
         ) {
             return "The change is applied, but the updated contract could not be saved on this "

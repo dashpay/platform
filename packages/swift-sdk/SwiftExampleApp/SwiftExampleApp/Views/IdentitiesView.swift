@@ -42,7 +42,10 @@ struct IdentityRow: View {
     }
 
     var body: some View {
-        NavigationLink(destination: IdentityDetailView(identityId: identity.identityId)) {
+        NavigationLink(destination: IdentityDetailView(
+            identityId: identity.identityId,
+            network: appState.currentNetwork
+        )) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 4) {

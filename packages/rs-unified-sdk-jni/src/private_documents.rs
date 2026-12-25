@@ -68,29 +68,28 @@ fn cursor_from_parts(
 /// A required 32-byte array; throws `InvalidParameter` and returns `None` otherwise. Shared
 /// with `private_document_create`.
 pub(crate) fn read_32(env: &mut JNIEnv, array: &JByteArray, field: &str) -> Option<[u8; 32]> {
+    try_read_32(env, array, field)
+        .map_err(|message| throw_sdk_exception(env, 1, &message))
+        .ok()
+}
+
+/// Decode without throwing so callers can preserve a payment's delivery class.
+pub(crate) fn try_read_32(
+    env: &mut JNIEnv,
+    array: &JByteArray,
+    field: &str,
+) -> Result<[u8; 32], String> {
     if array.is_null() {
-        throw_sdk_exception(env, 1, &format!("{field} was null"));
-        return None;
+        return Err(format!("{field} was null"));
     }
-    let bytes = match env.convert_byte_array(array) {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            let _ = env.exception_clear();
-            throw_sdk_exception(env, 1, &format!("{field} byte[] was invalid"));
-            return None;
-        }
-    };
-    match <[u8; 32]>::try_from(bytes.as_slice()) {
-        Ok(bytes) => Some(bytes),
-        Err(_) => {
-            throw_sdk_exception(
-                env,
-                1,
-                &format!("{field} must be 32 bytes, got {}", bytes.len()),
-            );
-            None
-        }
-    }
+    let bytes = env.convert_byte_array(array).map_err(|_| {
+        let _ = env.exception_clear();
+        format!("{field} byte[] was invalid")
+    })?;
+    bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| format!("{field} must be 32 bytes, got {}", bytes.len()))
 }
 
 /// The C string `ptr` points to, as an owned string; `None` for null.

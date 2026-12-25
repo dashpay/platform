@@ -20,6 +20,10 @@ pub struct EmergencySwitchPauseTier {
 
 #[derive(Clone, Debug, Default)]
 pub struct SystemLimits {
+    /// Most TRANSFER keys a withdrawal without an output script may choose from.
+    /// Generation 1 of `fetch_withdrawal_destination_key` reads one more to detect overflow.
+    /// Earlier versions use a fixed window and leave this unset.
+    pub max_transfer_keys_read_for_withdrawal: Option<u16>,
     /// Maximum retained revisions removed by one erase, read by
     /// `erase_document_for_contract_operations` 0; absent before lifecycle activation.
     pub max_document_revisions_erased_per_transition: Option<u16>,
@@ -117,14 +121,12 @@ pub struct SystemLimits {
     /// definition shared through `$defs` is written once and built into every document type
     /// that refers to it, so a contract within `max_serialized_size` can be built into far
     /// more: registration and update refuse a contract over it before anything is built
-    /// (`DataContractExpandedDefinitionsSizeExceededError`), and so does a mempool. Four times
-    /// `max_serialized_size`, and about seventeen times what the largest contract registered on
-    /// mainnet and testnet expands to.
+    /// (`DataContractExpandedDefinitionsSizeExceededError`), and so does a mempool.
     pub max_expanded_definitions_size: Option<u32>,
     /// Most bytes an entry of a private document type may take (`private.entrySize`, protocol
     /// version 15): 4096 in `SYSTEM_LIMITS_V5`, 16,384 from `SYSTEM_LIMITS_V6`, `None` in the
     /// earlier tables, which admit no private document type. A private create transition's
-    /// basic structure holds every entry to it as well. Read by `parse_private_document` 0 of parser generation 3
+    /// basic structure holds every entry to it as well. Read by both generations of `parse_private_document`
     /// (`apply_private_document`) under full validation: registration refuses a larger
     /// `entrySize`; a contract read back from state passed it. Drive stores each entry with a 16-byte header of its own, which
     /// this does not count.
@@ -149,12 +151,19 @@ pub struct SystemLimits {
     /// in the earlier tables, which refuse the transition before validating it. Read by the
     /// transition's basic structure 0.
     pub max_private_document_entries_per_transition: Option<u16>,
+    /// Most targets one `PrivateDocumentCreateFromShieldedPool` of version 1 may name (protocol
+    /// version 16): 4 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where the
+    /// transition appends to one store and names none. A target is a bucket of a private
+    /// document type of a contract, and each costs a node a contract read and a store read
+    /// before the transition is paid for, so the number is kept small: a key exchange and the
+    /// first document under it take two. Read by the transition's basic structure 0.
+    pub max_private_document_targets_per_transition: Option<u16>,
     /// Most buckets a private document type may declare (`private.buckets`, protocol version
     /// 16): 256 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where a private type has
     /// one store. A bucket is a store of its own under the type, at the one-byte key of its
-    /// index, so 256 is also the most the layout takes. Read by `try_from_definition` 0 under
-    /// full validation: registration refuses a type declaring more; a contract read back from
-    /// state passed it.
+    /// index, so 256 is also the most the layout takes. Read by `try_from_definition` (0 and 1)
+    /// under full validation: registration refuses a type declaring more; a contract read back
+    /// from state passed it.
     pub max_private_document_buckets: Option<u16>,
     /// Most stores the private document types of one contract may hold together, the sum of
     /// their buckets (protocol version 16): 1024 from `SYSTEM_LIMITS_V6`, `None` in the
@@ -192,7 +201,7 @@ pub struct SystemLimits {
     /// consensus error carrying the declaration accepts; a test there holds every version to
     /// it. Read by document type parser generation 3 (protocol version 14) and never reached
     /// before. Also read by the contract-wide permission checks (`validate_permissions` 0,
-    /// selected only with the permission tables), which refuse a shared role (`config.roles`)
+    /// protocol version 16), which refuse a shared role (`config.roles`)
     /// nested deeper, under full validation only, as the references are; a role is read and
     /// decoded up to `dpp`'s `MAX_ROLE_EXPRESSION_DECODE_DEPTH` (16) in every validation mode.
     pub max_reference_expression_depth: u16,
@@ -252,37 +261,35 @@ pub struct SystemLimits {
     /// rule granting an action may be evaluated on each document action of the type, so
     /// this and `max_property_constraint_nodes` bound the evaluation one action causes.
     /// Refused under full validation only, by `validate_permissions` 0 (parser generation
-    /// 5), which no protocol version selects yet, so nothing reads it there.
+    /// 5, protocol version 16); no earlier version reads it.
     pub max_permission_rules_per_document_type: u16,
     /// Maximum number of shared roles a contract may declare in `config.roles`. Refused
-    /// under full validation only, by `validate_permissions` 0, which no protocol version
-    /// selects yet, so nothing reads it there.
+    /// under full validation only, by `validate_permissions` 0 (protocol version 16); no
+    /// earlier version reads it.
     pub max_contract_roles: u16,
     /// The longest chain of roles a role may be closed through, the role closed directly by
     /// the contract owner counting as 1: a role whose closedness needs a longer chain, or a
-    /// cycle, is open. Read by `validate_permissions` 0, which no protocol version selects
-    /// yet, so nothing reads it there.
+    /// cycle, is open. Read by `validate_permissions` 0 (protocol version 16); no earlier
+    /// version reads it.
     pub max_role_delegation_depth: u16,
     /// The most steps the contract-wide checks of a contract's roles may take: one per leaf of
     /// a role on every pass over it (reading it, checking it against its source, judging it
-    /// with each type naming it, collecting its scope keys, reading its scope-owner form), and
-    /// one per role and scope key classified (open, closed, or closed relative to a scope) and
-    /// per leaf and subject judged, a remembered answer included. A contract over it is
-    /// refused. The classifier memoises every answer, so no contract the other limits admit
-    /// comes near it; it bounds the work of every validator against a check that would not.
-    /// Read by `validate_permissions` 0, which no protocol version selects yet, so nothing
-    /// reads it there.
+    /// with each type naming it, classifying it), and, classifying it open, closed, or closed
+    /// relative to a scope, one per role and subject judged, a remembered answer included, one
+    /// per property a leaf reads of its source and per generated property looked at to find
+    /// them, and one per rule of the source each time its rules are read. A contract over it is
+    /// refused. The classifier judges a leaf once, and once more for each scope key every leaf
+    /// open globally reads, so a contract takes a small multiple of its leaves; this bounds the
+    /// work of every validator for one whose leaves, rules and subjects multiply.
+    /// Read by `validate_permissions` 0 (protocol version 16); no earlier version reads it.
     pub max_role_classification_steps: u32,
-    /// Max size of a serialized state transition in bytes: 20,480 through protocol version 15
-    /// and 65,535 from `SYSTEM_LIMITS_V6` (protocol version 16). Read by
-    /// `decode_raw_state_transitions` 0 and 1, which refuse a larger one before decoding it,
-    /// and by `validate_state_transition_size`, the same check for clients.
-    ///
-    /// NOTE: Tenderdash has its own cap on a transaction, `max-tx-bytes` in its config, which
-    /// is not versioned. It must be at least the largest value any protocol version the node
-    /// may run has here, so that Tenderdash hands the transition to this check. Dashmate's
-    /// template sets it.
+    /// General wire limit in bytes, checked before decoding. Every transition is held to
+    /// 20,480 through protocol version 15. From version 16 the general limit is 65,535.
     pub max_state_transition_size: u64,
+    /// Wire limit for a data contract create or update. Equal to the general limit through
+    /// protocol version 15, then 112,000 to fit the contract, group fields and signature.
+    /// Tenderdash's unversioned `max-tx-bytes` must accommodate both limits.
+    pub max_contract_state_transition_size: u64,
     /// Optional per-transition witness limit, counted inside the transition size limit.
     pub max_witness_size: Option<u64>,
     /// Maximum number of batched transitions (document and token transitions counted together)
@@ -309,13 +316,15 @@ pub struct SystemLimits {
     /// The cap is not the only thing standing between that machinery and a live path, and a
     /// reader raising it needs to know what the others are:
     ///
-    /// * `Drive::update_contract_keywords_operations` puts N blind document deletes and M adds
-    ///   in one batch over a single shared index group. Every batch it actually emits refills
-    ///   the group it empties, but only because its caller skips it outright when the new
-    ///   keyword set is empty — and that skip is a shield, not a fix. Called directly with an
-    ///   empty set it does strand the group, and the skip leaves the old keyword documents in
-    ///   place, so a contract that clears its keywords keeps being found under them. Both
-    ///   halves are pinned by tests; see the call site in `update_contract_v1`.
+    /// * `Drive::update_contract_keywords_operations` puts N document deletes and M adds in one
+    ///   batch over a single shared index group. Up to protocol version 15 the deletes are
+    ///   blind. Every batch it actually emits there refills the group it empties, but only
+    ///   because its caller skips it outright when the new keyword set is empty, and that skip
+    ///   is a shield, not a fix. Called directly with an empty set it does strand the group,
+    ///   and the skip leaves the old keyword documents in place, so a contract that clears its
+    ///   keywords keeps being found under them. Both halves are pinned by tests; see the call
+    ///   site in `update_contract_v1`. From protocol version 16 the deletes know the rest of
+    ///   the batch, and an empty set deletes the documents and their group.
     /// * `DocumentOperationType::MultipleDocumentOperationsForSameContractDocumentType` threads
     ///   the accumulated operations through, so document operations in *that* variant do see
     ///   their siblings — which is why the withdrawal paths batch many documents safely. It is
@@ -360,6 +369,13 @@ pub struct SystemLimits {
     /// reason; the rest of that suite runs. Anyone raising this cap should un-ignore those five
     /// first and make them pass.
     pub max_transitions_in_documents_batch: u16,
+    /// Maximum paid multi-item batch rewinds per block, read by
+    /// `process_batch` when set to `Some(0)`.
+    pub max_paid_rewinds_per_block: Option<u16>,
+    /// Maximum distinct terminal keys of a merged batch proof, including the signer.
+    pub max_batch_proof_keys: u16,
+    /// Maximum encoded GroveDB bytes of a merged batch proof.
+    pub max_batch_proof_bytes: u32,
     pub withdrawal_transactions_per_block_limit: u16,
     /// How many queued withdrawals one block reads for pooling, in the queue's order, read by
     /// `pool_withdrawals_into_transactions_queue` 3, which passes over a withdrawal that does
@@ -479,6 +495,28 @@ pub struct SystemLimits {
     pub max_contract_group_name_length: u16,
     /// Maximum length, in characters, of a contract group description.
     pub max_contract_group_description_length: u16,
+    /// Most keywords a data contract may have. Read by `DataContract::validate_keywords`, which
+    /// contract create (`validate_basic_structure` 0) and contract update (`validate_update` 0
+    /// and later) run, like the two limits on a keyword's length below.
+    pub max_contract_keywords: u16,
+    /// Least bytes of UTF-8 a data contract keyword takes.
+    pub min_contract_keyword_length: u16,
+    /// Most bytes of UTF-8 a data contract keyword takes.
+    pub max_contract_keyword_length: u16,
+    /// Least length of a data contract description, counted in characters at contract update
+    /// (`validate_update` 0 and later) and, from protocol version 16, at contract create, which
+    /// counts bytes of UTF-8 before (`DataContract::validate_new_contract_description`). Read by
+    /// `DataContract::validate_description`, which both run and which is given the measure.
+    pub min_contract_description_length: u16,
+    /// Most length of a data contract description, counted as `min_contract_description_length`
+    /// is.
+    pub max_contract_description_length: u16,
+    /// Least credits an identity credit transfer to another identity moves. Read by the
+    /// transition's `validate_basic_structure` 0.
+    pub min_identity_credit_transfer_amount: u64,
+    /// Most keys one identity update may disable. Read by the transition's
+    /// `validate_basic_structure` 0.
+    pub max_keys_disabled_per_identity_update: u16,
     /// Maximum number of moderator identities a moderated data contract may name
     /// (`DataContractConfigV2::moderation`); the owner counts when it is named, and moderates
     /// without being named. Contract moderation exists from protocol
@@ -814,6 +852,23 @@ pub struct SystemLimits {
     /// `AddressKeySet::new` from protocol version 16; `None` in the earlier tables,
     /// where no such address or witness decodes.
     pub max_p2pqsh_keys: Option<u8>,
+    /// Longest a temporary classical key may last, in milliseconds: the furthest its expiry
+    /// may be from the time of the block that adds the key, or of the block that moves the
+    /// expiry later. A temporary classical key is an ECDSA_SECP256K1 or ECDSA_P384 key that
+    /// may be added only because it has an expiry (`IdentityPublicKeyInCreation::
+    /// is_temporary_classical_key`). The bound is what makes such a key temporary: a quantum
+    /// computer has at most this long to break it from the block that last set its expiry.
+    /// Read by `validate_identity_public_keys_limits` 1 and by the key limits update
+    /// transformation 1, from protocol version 16; `None` in the earlier tables, where any
+    /// expiry after the block time is accepted.
+    pub max_temporary_classical_key_lifetime_ms: Option<u64>,
+    /// Most credits a temporary classical key may be given as its total budget, when it is
+    /// added and when a key limits update raises the budget. Such a key must carry a budget,
+    /// so this bounds what whoever breaks the key can take from its identity. Read by key
+    /// structure validation 2 and by the key limits update transformation 1, from protocol
+    /// version 16; `None` in the earlier tables, where a budget is optional and has no
+    /// maximum.
+    pub max_temporary_classical_key_budget: Option<u64>,
     /// The most work the random draws a block asks for may take, summed over the documents of
     /// drawing types it creates (`DocumentTypeBasicMethods::random_draw_work`: the values drawn
     /// and the index entries they move). The next block pays for it in time, before anything
@@ -883,17 +938,10 @@ mod tests {
         use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
         use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
         use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
-        use crate::version::mocks::v5_test::TEST_PLATFORM_V5;
         use crate::version::protocol_version::PLATFORM_TEST_VERSIONS;
 
-        let versions = PLATFORM_TEST_VERSIONS.get_or_init(|| {
-            vec![
-                TEST_PLATFORM_V2,
-                TEST_PLATFORM_V3,
-                TEST_PLATFORM_V4,
-                TEST_PLATFORM_V5,
-            ]
-        });
+        let versions = PLATFORM_TEST_VERSIONS
+            .get_or_init(|| vec![TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4]);
         assert!(
             !versions.is_empty(),
             "the mock version registry is empty; this test would assert nothing"
@@ -929,6 +977,47 @@ mod tests {
                 .max_document_value_depth,
             Some(256)
         );
+    }
+
+    /// The checks that bound a temporary classical key read both limits, and a table that
+    /// selects one of them without the limits would fail every transition it reaches with an
+    /// internal error. They come together: the key structure check that bounds the budget, the
+    /// limits check that bounds the expiry, and the key limits update that keeps both.
+    #[test]
+    fn should_set_the_temporary_classical_key_limits_wherever_their_checks_are_selected() {
+        for platform_version in PLATFORM_VERSIONS {
+            let limits = &platform_version.system_limits;
+            let state_transitions = &platform_version
+                .drive_abci
+                .validation_and_processing
+                .state_transitions;
+            let key_limits_update = &state_transitions.identity_key_limits_update_state_transition;
+            let selected = [
+                platform_version
+                    .dpp
+                    .state_transition_method_versions
+                    .public_key_in_creation_methods
+                    .validate_identity_public_keys_structure
+                    >= 2,
+                state_transitions
+                    .common_validation_methods
+                    .validate_identity_public_keys_limits
+                    >= Some(1),
+                key_limits_update.state >= 1,
+                key_limits_update.transform_into_action >= 1,
+            ];
+            let has_limits = [
+                limits.max_temporary_classical_key_lifetime_ms.is_some(),
+                limits.max_temporary_classical_key_budget.is_some(),
+            ];
+            let bounded = selected[0];
+            assert!(
+                selected.iter().all(|check| *check == bounded)
+                    && has_limits.iter().all(|has_limit| *has_limit == bounded),
+                "protocol version {}: checks selected {selected:?}, limits set {has_limits:?}",
+                platform_version.protocol_version
+            );
+        }
     }
 
     /// An emergency switch's pause tiers fire in the order of the table, each spending the ones

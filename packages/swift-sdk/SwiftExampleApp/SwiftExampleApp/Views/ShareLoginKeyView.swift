@@ -11,18 +11,26 @@ import SwiftUI
 ///
 ///   1. draws a random login key and derives the AUTHENTICATION key
 ///      the browser will use from it (`HKDF(loginKey, identityId, "auth")`),
-///   2. registers `ECDSA_HASH160(authPub)` as a HIGH key carrying the
-///      chosen `totalBudget` and `expiresAt` through
-///      `wallet.updateIdentity(addPublicKeys:)`, signed by the
-///      identity's MASTER key from the Keychain,
+///   2. registers the `ECDSA_SECP256K1` key `authPub` as a HIGH key
+///      carrying the chosen `totalBudget` and `expiresAt` through
+///      `wallet.updateIdentity(addPublicKeys:externalKeyIds:)`, signed
+///      by the identity's MASTER key from the Keychain and, to prove who
+///      holds it, by the new key itself,
 ///   3. encrypts the login key to the browser's ephemeral public key
 ///      and exposes it on the response characteristic.
 ///
 /// The login key is never stored on the phone: it exists only in this
 /// view's memory until the response is served, and the identity key it
 /// controls can only sign Batch transitions within its budget until it
-/// expires. A HASH160 key needs no ownership proof, which is why the
-/// phone can register a key whose private half it never keeps.
+/// expires. The new key's private key is lent to the signer in memory
+/// for the one update (`KeychainSigner.withAdditionalSigningKeys`) and
+/// zeroed when the update ends, however it ends; it is never written to
+/// the Keychain.
+///
+/// The lifetimes and spend limits offered are those within the bounds
+/// Rust reports for a temporary classical key
+/// (`wallet.temporaryClassicalKeyBounds()`); sharing does not start
+/// until they are read.
 struct ShareLoginKeyView: View {
     let identity: PersistentIdentity
 
@@ -59,6 +67,8 @@ struct ShareLoginKeyView: View {
             case .oneMonth: return 30 * 86_400
             }
         }
+
+        var milliseconds: UInt64 { UInt64(seconds) * 1000 }
     }
 
     /// How many credits the browser's key may spend in total.
@@ -81,7 +91,15 @@ struct ShareLoginKeyView: View {
         }
     }
 
+    /// The terms on offer, once Rust's bounds are read.
+    enum TermsLoad: Equatable {
+        case loading
+        case loaded(LoginKeyTermOptions, boundsSentence: String?)
+        case failed(String)
+    }
+
     @State private var phase: Phase = .configuring
+    @State private var termsLoad: TermsLoad = .loading
     @State private var lifetime: Lifetime = .oneDay
     @State private var budget: Budget = .centiDash
     @State private var request: BrowserLoginKeyProtocol.BrowserLoginRequest?
@@ -94,38 +112,12 @@ struct ShareLoginKeyView: View {
                 LabeledContent("Balance", value: identity.formattedBalance)
             }
 
-            Section {
-                Picker("Valid for", selection: $lifetime) {
-                    ForEach(Lifetime.allCases) { Text($0.rawValue).tag($0) }
-                }
-                Picker("Spend limit", selection: $budget) {
-                    ForEach(Budget.allCases) { Text($0.rawValue).tag($0) }
-                }
-            } header: {
-                Text("Limits")
-            } footer: {
-                Text("The browser gets its own authentication key. Platform refuses anything it signs after the key expires or once it has spent its limit, and the key can never change your identity's keys.")
-            }
-            .disabled(phase != .configuring)
+            limitsSection
 
             Section("Bluetooth") {
                 switch phase {
                 case .configuring:
-                    Button {
-                        startAdvertising()
-                    } label: {
-                        Label("Start sharing", systemImage: "antenna.radiowaves.left.and.right")
-                    }
-                    .disabled(!hasLoadedWallet || !hasMasterKey)
-                    if !hasLoadedWallet {
-                        Text("This identity's wallet is not loaded, so the phone cannot sign the key registration.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    } else if !hasMasterKey {
-                        Text("This identity has no MASTER key on the phone, so it cannot add keys.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
+                    configuringRows
                 case .advertising:
                     HStack {
                         ProgressView()
@@ -198,12 +190,107 @@ struct ShareLoginKeyView: View {
         .onAppear {
             peripheral.onRequest = { bytes in handle(requestBytes: bytes) }
         }
+        .task { await loadTerms() }
         .onDisappear {
             peripheral.stop()
         }
     }
 
+    // MARK: - Sections
+
+    private var offeredTerms: LoginKeyTermOptions? {
+        if case .loaded(let options, _) = termsLoad { return options }
+        return nil
+    }
+
+    private var limitsSection: some View {
+        Section {
+            if let offeredTerms {
+                Picker("Valid for", selection: $lifetime) {
+                    ForEach(offeredTerms.lifetimes) { Text($0.rawValue).tag($0) }
+                }
+                .accessibilityIdentifier("shareLoginKey.lifetime")
+                Picker("Spend limit", selection: $budget) {
+                    ForEach(offeredTerms.budgets) { Text($0.rawValue).tag($0) }
+                }
+                .accessibilityIdentifier("shareLoginKey.budget")
+            } else {
+                termsLoadRows
+            }
+        } header: {
+            Text("Limits")
+        } footer: {
+            Text(limitsFooter)
+                .accessibilityIdentifier("shareLoginKey.limitsFooter")
+        }
+        .disabled(phase != .configuring)
+    }
+
+    /// What the Limits section shows until the bounds are read.
+    @ViewBuilder
+    private var termsLoadRows: some View {
+        if case .failed(let message) = termsLoad {
+            Label(
+                "Could not read this network's bounds for a login key: \(message)",
+                systemImage: "exclamationmark.triangle"
+            )
+            .foregroundColor(.red)
+            .accessibilityIdentifier("shareLoginKey.boundsError")
+            Button("Try again") {
+                Task { await loadTerms() }
+            }
+            .accessibilityIdentifier("shareLoginKey.boundsRetry")
+        } else {
+            HStack {
+                ProgressView()
+                Text("Reading this network's bounds…")
+            }
+            .accessibilityIdentifier("shareLoginKey.boundsLoading")
+        }
+    }
+
+    private var limitsFooter: String {
+        var text = "The browser gets its own authentication key. Platform refuses anything it signs after "
+            + "the key expires or once it has spent its limit, and the key can never change your identity's keys."
+        if case .loaded(_, let sentence?) = termsLoad {
+            text += " \(sentence)"
+        }
+        return text
+    }
+
+    @ViewBuilder
+    private var configuringRows: some View {
+        Button {
+            startAdvertising()
+        } label: {
+            Label("Start sharing", systemImage: "antenna.radiowaves.left.and.right")
+        }
+        .disabled(!canStart)
+        .accessibilityIdentifier("shareLoginKey.start")
+        if !hasLoadedWallet {
+            Text("This identity's wallet is not loaded, so the phone cannot sign the key registration.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        } else if !hasMasterKey {
+            Text("This identity has no MASTER key on the phone, so it cannot add keys.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        } else if let offeredTerms, offeredTerms.isEmpty {
+            Text("None of this app's lifetimes and spend limits is within this network's bounds for a login key.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .accessibilityIdentifier("shareLoginKey.noTerms")
+        }
+    }
+
     // MARK: - Derived state
+
+    /// Sharing starts only once the bounds are read and a lifetime and a
+    /// limit within them are on offer.
+    private var canStart: Bool {
+        guard hasLoadedWallet, hasMasterKey, let offeredTerms else { return false }
+        return !offeredTerms.isEmpty
+    }
 
     private var hasLoadedWallet: Bool {
         guard let walletId = identity.wallet?.walletId else { return false }
@@ -235,7 +322,29 @@ struct ShareLoginKeyView: View {
 
     // MARK: - Flow
 
+    /// Reads the bounds Rust reports for a temporary classical key and keeps
+    /// the picked lifetime and limit among what is offered within them.
+    @MainActor
+    private func loadTerms() async {
+        guard let walletId = identity.wallet?.walletId,
+              let wallet = walletManager.wallet(for: walletId) else {
+            termsLoad = .failed("Wallet not loaded in the wallet manager.")
+            return
+        }
+        termsLoad = .loading
+        do {
+            let bounds = try await wallet.temporaryClassicalKeyBounds()
+            let options = LoginKeyTermOptions(bounds)
+            if let offered = options.lifetime(preferring: lifetime) { lifetime = offered }
+            if let offered = options.budget(preferring: budget) { budget = offered }
+            termsLoad = .loaded(options, boundsSentence: TemporaryKeyBoundsText.sentence(bounds))
+        } catch {
+            termsLoad = .failed(PlatformRefusalText.describe(error))
+        }
+    }
+
     private func startAdvertising() {
+        guard canStart else { return }
         phase = .advertising
         peripheral.start()
     }
@@ -292,30 +401,35 @@ struct ShareLoginKeyView: View {
             )
             defer { authPrivateKey.resetBytes(in: 0..<authPrivateKey.count) }
             let authPublicKey = try Secp256k1Primitives.compressedPublicKey(privateKey: authPrivateKey)
-            let authKeyHash = BrowserLoginKeyProtocol.hash160(authPublicKey)
-            guard authKeyHash.count == 20 else {
-                fail("Could not hash the browser's public key.")
-                return
-            }
 
             let expiresAt = UInt64((Date().timeIntervalSince1970 + lifetime.seconds) * 1000)
             let keyId = (identity.identityPublicKeys.map { $0.id }.max() ?? 0) + 1
             let newKey = ManagedPlatformWallet.IdentityPubkey(
                 keyId: keyId,
-                keyType: .ecdsaHash160,
+                keyType: .ecdsaSecp256k1,
                 purpose: .authentication,
                 securityLevel: .high,
-                pubkeyBytes: authKeyHash,
+                pubkeyBytes: authPublicKey,
                 totalBudget: budget.credits,
                 expiresAt: expiresAt
             )
 
-            let signer = KeychainSigner(modelContainer: modelContext.container)
-            try await wallet.updateIdentity(
-                identityId: identity.identityId,
-                addPublicKeys: [newKey],
-                signer: signer
-            )
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
+            // A key of a signing type signs the update that adds it. The
+            // signer holds the browser's private key in memory for this
+            // call only and zeroes it when the scope ends, on every
+            // outcome; nothing is written to the Keychain.
+            try await signer.withAdditionalSigningKeys(
+                [(publicKey: authPublicKey, privateKey: authPrivateKey)]
+            ) {
+                try await wallet.updateIdentity(
+                    identityId: identity.identityId,
+                    addPublicKeys: [newKey],
+                    // The browser's key: this wallet does not derive it.
+                    externalKeyIds: [keyId],
+                    signer: signer
+                )
+            }
             _ = signer  // keepalive: see KeychainSigner lifetime contract.
 
             let ephemeral = try BrowserLoginKeyProtocol.generateEphemeralKeyPair()
@@ -346,7 +460,7 @@ struct ShareLoginKeyView: View {
                 )
             }
         } catch {
-            fail(error.localizedDescription)
+            fail(PlatformRefusalText.describe(error))
         }
     }
 

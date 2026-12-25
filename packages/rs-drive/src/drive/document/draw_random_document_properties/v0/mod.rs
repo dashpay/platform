@@ -983,6 +983,45 @@ mod tests {
     }
 
     #[test]
+    fn should_draw_a_document_past_its_time_to_live_the_cleanup_has_not_removed() {
+        let platform_version = PlatformVersion::latest();
+        let (drive, contract) = setup(platform_version);
+        let mut document = card(1);
+        document.set_created_at(Some(0));
+        insert(
+            &drive,
+            &contract,
+            "fleetingCard",
+            &document,
+            platform_version,
+        );
+        let request = request(contract.id(), "fleetingCard", document.id());
+        let rarity = draw_v0(&SEED, &request, "rarity", rarity_range()).expect("draws");
+
+        let two_hours_later = BlockInfo::default_with_time(7_200_000);
+        let drawn = drive
+            .draw_random_document_properties(
+                &SEED,
+                &[request],
+                &two_hours_later,
+                None,
+                platform_version,
+            )
+            .expect("the draw applies");
+        assert_eq!(drawn, 1);
+
+        let found = cards_of_type_where(
+            &drive,
+            &contract,
+            "fleetingCard",
+            &format!("rarity = {rarity}"),
+            platform_version,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id(), document.id());
+    }
+
+    #[test]
     fn should_skip_a_deleted_document_and_a_type_drawing_nothing() {
         let platform_version = PlatformVersion::latest();
         let (drive, contract) = setup(platform_version);

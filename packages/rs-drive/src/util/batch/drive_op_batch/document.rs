@@ -402,7 +402,7 @@ impl DocumentOperationType<'_> {
     /// document history write system types and are not visited. Resolution reads are unbilled
     /// maintenance; normal conversion still resolves and bills the contract
     /// through its usual path.
-    pub(crate) fn for_each_document_type(
+    pub fn for_each_document_type(
         &self,
         drive: &Drive,
         block_info: &BlockInfo,

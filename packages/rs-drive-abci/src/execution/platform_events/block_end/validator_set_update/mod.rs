@@ -136,6 +136,7 @@ mod tests {
             block_address_balance_changes: BTreeMap::new(),
             block_platform_state,
             proposer_results: None,
+            consensus_params_record: None,
         })
     }
 
