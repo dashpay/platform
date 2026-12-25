@@ -3,6 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
@@ -804,6 +805,8 @@ struct AttemptReads {
     in_block: Vec<([u8; 32], u64, u32)>,
     /// The attempts whose lookup gives no answer.
     unanswered: Vec<[u8; 32]>,
+    /// The attempt whose lookup never ends.
+    hanging: Option<[u8; 32]>,
     /// Whether the read of the inputs gives no answer.
     inputs_unreachable: bool,
     /// The hashes asked about, in order.
@@ -835,6 +838,9 @@ impl OutcomeSource for AttemptReads {
     ) -> Result<Option<VerifiedTransactionReceipt>, dash_sdk::Error> {
         let hash = raw.id();
         self.asked.lock().expect("asked").push(hash);
+        if self.hanging == Some(hash) {
+            return std::future::pending().await;
+        }
         if self.unanswered.contains(&hash) {
             return unreachable_read();
         }
@@ -855,8 +861,21 @@ impl OutcomeSource for AttemptReads {
 
 impl Fixture {
     /// A dispatched operation that holds the asset lock outpoint numbered 1
-    /// and was signed twice over it: the two attempts, oldest first.
+    /// and was signed and sent twice over it: the two attempts, oldest first.
     fn dispatched_with_two_attempts(
+        &self,
+        attribution: Attribution,
+    ) -> (OperationId, [Attempt; 2]) {
+        let (id, attempts) = self.dispatched_with_an_unsent_attempt(attribution);
+        self.store
+            .note_delivery(id, DispatchState::MaybeSent)
+            .expect("the further attempt is sent");
+        (id, attempts)
+    }
+
+    /// The same operation when the process stopped before the second attempt
+    /// was handed to a node.
+    fn dispatched_with_an_unsent_attempt(
         &self,
         attribution: Attribution,
     ) -> (OperationId, [Attempt; 2]) {
@@ -1013,8 +1032,90 @@ async fn should_close_as_failed_and_paid_when_every_attempt_failed() {
         "{resolution:?}"
     );
     assert!(fixture.out_point_is_free());
-    // Decided at once: the operation was never left as one that may execute.
-    assert_eq!(fixture.store.count("set_outcome"), 1);
+}
+
+/// The bytes of an attempt are stored before it is marked as sent. A process
+/// that stops in between leaves an attempt no node was given: it is in no
+/// block, and once the other one failed it is not sent, so nothing is left to
+/// wait for.
+#[tokio::test]
+async fn should_close_as_failed_and_paid_when_the_other_attempt_was_never_sent() {
+    let fixture = Fixture::new().await;
+    let (id, [earlier, _]) = fixture.dispatched_with_an_unsent_attempt(Attribution::Unknown);
+    let reads = AttemptReads::default().holding(&earlier, FAILED.0, FAILED.1);
+
+    let resolution = fixture.resolve_from(&reads, id).await.expect("resolved");
+
+    assert!(
+        matches!(resolution, Resolution::Closed(outcome) if outcome == FAILED_PAID),
+        "{resolution:?}"
+    );
+    assert!(fixture.out_point_is_free());
+}
+
+/// A rebroadcast does not wait for a resolver, so it can send that attempt
+/// after the resolver read the record.
+#[tokio::test]
+async fn should_stay_open_when_the_other_attempt_was_sent_during_the_look() {
+    let fixture = Fixture::new().await;
+    let (id, [earlier, _]) = fixture.dispatched_with_an_unsent_attempt(Attribution::Unknown);
+    let reads = AttemptReads::default().holding(&earlier, FAILED.0, FAILED.1);
+    fixture.store.after("get", move |store| {
+        // Refused once the failure is stored.
+        let _ = store.note_rebroadcast(id, now());
+    });
+
+    let resolution = fixture.resolve_from(&reads, id).await.expect("resolved");
+
+    assert!(
+        matches!(resolution, Resolution::AttemptFailedPaid { .. }),
+        "{resolution:?}"
+    );
+    let record = stored(&*fixture.store, id);
+    assert!(record.is_open() && record.state == ATTEMPT_FAILED_PAID);
+    assert_eq!(record.rebroadcasts, 1);
+    assert_eq!(record.attempts[1].dispatch, DispatchState::MaybeSent);
+}
+
+/// A process that stops during the lookups that follow keeps the failure
+/// too, so the other attempt is not sent again after a restart.
+#[tokio::test]
+async fn should_store_a_paid_failure_before_the_next_attempt_is_looked_up() {
+    let fixture = Fixture::new().await;
+    let (id, [earlier, later]) = fixture.dispatched_with_two_attempts(Attribution::Unknown);
+    let mut reads = AttemptReads::default().holding(&earlier, FAILED.0, FAILED.1);
+    reads.hanging = Some(later.hash);
+
+    let stopped =
+        tokio::time::timeout(Duration::from_millis(50), fixture.resolve_from(&reads, id)).await;
+
+    assert!(stopped.is_err(), "{stopped:?}");
+    assert_eq!(reads.asked(), [earlier.hash, later.hash]);
+    assert_eq!(stored(&*fixture.store, id).state, ATTEMPT_FAILED_PAID);
+}
+
+/// A resolver can find the failure while the other attempt is being sent
+/// again: what was not handed to a node by then is not.
+#[tokio::test]
+async fn should_stop_a_rebroadcast_under_way_once_an_attempt_failed_paid() {
+    let fixture = Fixture::new().await;
+    let (id, _) = fixture.dispatched_with_two_attempts(Attribution::Unknown);
+    fixture.store.after("note_rebroadcast", move |store| {
+        store
+            .set_outcome(id, ATTEMPT_FAILED_PAID)
+            .expect("a resolver's finding");
+    });
+    let (sdk, _port) = sdk_refusing_connections();
+
+    let sent = fixture
+        .outbox
+        .rebroadcast_once(&sdk, &fixture.wallet, id)
+        .await;
+
+    assert!(
+        matches!(sent, Err(ResolveError::NotDispatched(refused)) if refused == id),
+        "{sent:?}"
+    );
 }
 
 /// Each look asks the same again. The failure stays known when its own
@@ -1120,6 +1221,10 @@ async fn should_not_report_a_failure_when_the_other_attempt_may_have_consumed_th
             .store
             .record_attempt(id, attempts[1].clone())
             .expect("a further attempt");
+        fixture
+            .store
+            .note_delivery(id, DispatchState::MaybeSent)
+            .expect("the further attempt is sent");
         let reads = AttemptReads::default().holding(&attempts[0], FAILED.0, FAILED.1);
 
         let resolution = fixture.resolve_from(&reads, id).await.expect("resolved");

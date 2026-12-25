@@ -32,7 +32,9 @@ use crate::manager::WalletWorker;
 use crate::outbox::crash_point::{Stage, CRASH_AT_VARIABLE, CRASH_LOG_PREFIX};
 use crate::outbox::kind::Attribution;
 use crate::outbox::policy::ResumePolicy;
-use crate::outbox::record::{IntentKey, LandedBy, OperationId, OperationState, OperationSummary};
+use crate::outbox::record::{
+    DispatchState, IntentKey, LandedBy, OperationId, OperationState, OperationSummary,
+};
 use crate::outbox::resolve::{OutcomeSource, ResolveError};
 use crate::outbox::row::{host_outbox_store, HostOutboxStore, MemoryRows};
 use crate::outbox::store::OutboxStoreError;
@@ -447,6 +449,10 @@ async fn should_send_nothing_more_and_keep_looking_once_an_attempt_failed_paid()
         .store()
         .record_attempt(id, asset_lock_attempt(1, 1))
         .expect("a further attempt");
+    fixture
+        .store()
+        .note_delivery(id, DispatchState::MaybeSent)
+        .expect("the further attempt is sent");
     let reads = Reads::holding_only(asset_lock_attempt(1, 0).hash, 30, 1_005);
 
     // The bytes are long due to be sent again at each of these passes.

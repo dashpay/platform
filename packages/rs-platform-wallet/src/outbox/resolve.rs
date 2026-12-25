@@ -23,10 +23,12 @@ use dpp::version::PlatformVersion;
 use super::crash_point::Stage;
 use super::kind::{ApplyError, Attribution, Evidence, HandlerContext};
 use super::policy::ResumePolicy;
-use super::record::{CannotLandReason, LandedBy, OperationId, OperationState, PendingOperation};
+use super::record::{
+    CannotLandReason, DispatchState, LandedBy, OperationId, OperationState, PendingOperation,
+};
 use super::store::OutboxStoreError;
 use super::{now, Outbox};
-use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery};
+use crate::broadcast_outcome::{broadcast_stored_checked, BroadcastDelivery, DispatchStopped};
 use crate::error::PlatformWalletError;
 use crate::wallet::PlatformWallet;
 
@@ -181,10 +183,11 @@ enum Receipts {
     },
     /// None of them is known to have executed.
     NoneExecuted {
-        /// The first paid failure found.
+        /// The paid failure an earlier look stored, or else the first one
+        /// found.
         failed: Option<PaidFailure>,
-        /// Whether every attempt failed and paid for it.
-        all_failed: bool,
+        /// The hashes of the attempts with no block result.
+        without_result: Vec<[u8; 32]>,
     },
 }
 
@@ -304,7 +307,8 @@ impl Outbox {
 
     /// Send the stored bytes of a dispatched operation once more, if `due`
     /// says so of the record as it stands. One of which an attempt failed
-    /// and was paid for is not sent again.
+    /// and was paid for is not sent again, and a send that is under way when
+    /// that is found stops before its next dispatch.
     ///
     /// The network executes the same bytes at most once, so this is always
     /// safe. Whatever the node answers, the record's state stays as it was:
@@ -347,18 +351,16 @@ impl Outbox {
                 })?;
             stored
         };
-        Ok(Some(
-            broadcast_stored_checked(
-                sdk,
-                &transition,
-                &raw,
-                None,
-                || Ok::<_, std::convert::Infallible>(()),
-                version,
-            )
+        let check = || self.check_no_attempt_failed(id);
+        broadcast_stored_checked(sdk, &transition, &raw, None, check, version)
             .await
-            .unwrap_or_else(|stop| match stop.error {}),
-        ))
+            .map(Some)
+            .map_err(|DispatchStopped { error, .. }| match error {
+                OutboxStoreError::NotAllowed { .. } => ResolveError::NotDispatched(id),
+                other @ (OutboxStoreError::NotFound(_)
+                | OutboxStoreError::Unreadable(_)
+                | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
+            })
     }
 
     fn load(
@@ -384,9 +386,9 @@ impl Outbox {
     /// share (an asset lock after a failed identity create), so another
     /// attempt can have executed after it. For the same reason a paid
     /// failure is the operation's outcome only when no other attempt can
-    /// execute: there is none, every one failed so, or the failure used up
-    /// what they all spend. Until then it is stored in `record`, which stops
-    /// every further send, and the operation is judged by the other reads.
+    /// execute: there is none, every one that was sent failed so, or the
+    /// failure used up what they all spend. Until then the operation is
+    /// judged by the other reads.
     async fn find(
         &self,
         source: &impl OutcomeSource,
@@ -411,37 +413,31 @@ impl Outbox {
             }
         }
 
-        let (failed, all_failed) = match Self::receipts(source, record).await? {
+        let (failed, without_result) = match self.receipts(source, record).await? {
             Receipts::Executed { height } => {
                 return Ok(Finding::Outcome(OperationState::Landed {
                     height,
                     by: LandedBy::Hash,
                 }))
             }
-            Receipts::NoneExecuted { failed, all_failed } => (failed, all_failed),
-        };
-        // The failure an earlier look stored is the one reported, and it
-        // stands though its lookup gives no answer now.
-        let failed = if let OperationState::AttemptFailedPaid { height, code } = record.state {
-            Some(PaidFailure { height, code })
-        } else {
-            failed
+            Receipts::NoneExecuted {
+                failed,
+                without_result,
+            } => (failed, without_result),
         };
         let Some(failure @ PaidFailure { height, code }) = failed else {
             return Self::judge(source, context, record).await;
         };
         let failed_paid = OperationState::FailedPaid { height, code };
-        if all_failed || !record.outlives_paid_failure() {
+        // An attempt that was handed to no node (the process stopped before
+        // its first dispatch) is in no block, and the stored failure keeps it
+        // from being sent.
+        let another_may_execute = record.outlives_paid_failure()
+            && record.attempts.iter().any(|attempt| {
+                attempt.dispatch != DispatchState::NotYet && without_result.contains(&attempt.hash)
+            });
+        if !another_may_execute {
             return Ok(Finding::Outcome(failed_paid));
-        }
-        let noted = OperationState::AttemptFailedPaid { height, code };
-        if record.state != noted {
-            // Before anything else is read: a read that fails must not leave
-            // the other attempt to be sent again, and to pay again.
-            self.store()
-                .set_outcome(record.id, noted)
-                .map_err(ResolveError::Store)?;
-            record.state = noted;
         }
         Ok(match Self::judge(source, context, record).await? {
             // No attempt executed and none can: what is known of the
@@ -469,18 +465,32 @@ impl Outbox {
 
     /// Look up the block result of every attempt of `record`, by its hash: any
     /// of them may be the one in a block. The first one found to have executed
-    /// ends the search.
+    /// ends the search, and the first paid failure is stored as it is found.
     async fn receipts(
+        &self,
         source: &impl OutcomeSource,
-        record: &PendingOperation,
+        record: &mut PendingOperation,
     ) -> Result<Receipts, ResolveError> {
-        let mut failed = None;
-        let mut all_failed = true;
-        for attempt in &record.attempts {
+        // The failure an earlier look stored is the one reported, and it
+        // stands though its lookup gives no answer now.
+        let mut failed = match record.state {
+            OperationState::AttemptFailedPaid { height, code } => {
+                Some(PaidFailure { height, code })
+            }
+            OperationState::Recorded
+            | OperationState::Dispatched
+            | OperationState::Landed { .. }
+            | OperationState::FailedPaid { .. }
+            | OperationState::CannotLand { .. }
+            | OperationState::Unattributed { .. }
+            | OperationState::Abandoned => None,
+        };
+        let mut without_result = Vec::new();
+        for attempt in record.attempts.clone() {
             // A block may contain split transactions, including ones whose
             // witnesses have been pruned. Match the transaction leaf directly.
             let raw = RawStateTransition {
-                transaction: attempt.bytes.clone(),
+                transaction: attempt.bytes,
                 witness: None,
             };
             if raw.id() != attempt.hash {
@@ -488,21 +498,25 @@ impl Outbox {
             }
             match source.receipt(&raw).await {
                 Ok(Some(receipt)) if receipt.proved_included_paid() => {
-                    failed.get_or_insert(PaidFailure {
-                        height: receipt.block_height,
-                        code: receipt.code,
-                    });
+                    if failed.is_none() {
+                        let failure = PaidFailure {
+                            height: receipt.block_height,
+                            code: receipt.code,
+                        };
+                        self.note_paid_failure(record, failure)?;
+                        failed = Some(failure);
+                    }
                 }
                 Ok(Some(receipt)) => {
                     return Ok(Receipts::Executed {
                         height: receipt.block_height,
                     })
                 }
-                Ok(None) => all_failed = false,
+                Ok(None) => without_result.push(attempt.hash),
                 // A network that does not serve the lookup yet, or a node
                 // that did not answer: the inputs still decide.
                 Err(error) => {
-                    all_failed = false;
+                    without_result.push(attempt.hash);
                     tracing::debug!(
                         operation = %record.id,
                         %error,
@@ -511,7 +525,41 @@ impl Outbox {
                 }
             }
         }
-        Ok(Receipts::NoneExecuted { failed, all_failed })
+        Ok(Receipts::NoneExecuted {
+            failed,
+            without_result,
+        })
+    }
+
+    /// Store that an attempt of `record` failed and paid for it, when another
+    /// may still execute after it.
+    ///
+    /// Before anything else is read: neither a read that fails nor a process
+    /// that stops may leave the other attempt to be sent again, and to pay
+    /// again.
+    fn note_paid_failure(
+        &self,
+        record: &mut PendingOperation,
+        PaidFailure { height, code }: PaidFailure,
+    ) -> Result<(), ResolveError> {
+        if !record.outlives_paid_failure() {
+            return Ok(());
+        }
+        let id = record.id;
+        let noted = OperationState::AttemptFailedPaid { height, code };
+        self.store()
+            .set_outcome(id, noted)
+            .map_err(ResolveError::Store)?;
+        record.state = noted;
+        // A rebroadcast may have marked an attempt as sent since the record
+        // was read. From here none can.
+        record.attempts = self
+            .store()
+            .get(id)
+            .map_err(ResolveError::Store)?
+            .ok_or(ResolveError::NotFound(id))?
+            .attempts;
+        Ok(())
     }
 
     /// What the inputs of the operation, and its handler, show of it when no

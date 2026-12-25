@@ -27,7 +27,7 @@ struct ScriptedStore {
     inner: Arc<dyn OutboxStore>,
     calls: Mutex<Vec<&'static str>>,
     failing: Mutex<Option<&'static str>>,
-    after_record_attempt: Mutex<Option<StoreHook>>,
+    after: Mutex<Option<(&'static str, StoreHook)>>,
 }
 
 /// What a test has a store do right after a call it took.
@@ -39,7 +39,7 @@ impl ScriptedStore {
             inner,
             calls: Mutex::default(),
             failing: Mutex::default(),
-            after_record_attempt: Mutex::default(),
+            after: Mutex::default(),
         })
     }
 
@@ -48,10 +48,19 @@ impl ScriptedStore {
         *self.failing.lock().expect("failing") = Some(method);
     }
 
-    /// Run `hook` on the store right after each attempt it records, as
-    /// another caller's change landing at that moment.
-    fn after_record_attempt(&self, hook: impl Fn(&dyn OutboxStore) + Send + Sync + 'static) {
-        *self.after_record_attempt.lock().expect("hook") = Some(Box::new(hook));
+    /// Run `hook` on the store right after each call of `method`
+    /// (`record_attempt`, `note_rebroadcast` or `get`), as another caller's
+    /// change landing at that moment.
+    fn after(&self, method: &'static str, hook: impl Fn(&dyn OutboxStore) + Send + Sync + 'static) {
+        *self.after.lock().expect("hook") = Some((method, Box::new(hook)));
+    }
+
+    fn ran(&self, method: &'static str) {
+        if let Some((after, hook)) = self.after.lock().expect("hook").as_ref() {
+            if *after == method {
+                hook(&*self.inner);
+            }
+        }
     }
 
     /// Fail nothing from here on.
@@ -107,9 +116,7 @@ impl OutboxStore for ScriptedStore {
     fn record_attempt(&self, id: OperationId, attempt: Attempt) -> Result<(), OutboxStoreError> {
         self.call("record_attempt")?;
         self.inner.record_attempt(id, attempt)?;
-        if let Some(hook) = self.after_record_attempt.lock().expect("hook").as_ref() {
-            hook(&*self.inner);
-        }
+        self.ran("record_attempt");
         Ok(())
     }
 
@@ -148,11 +155,15 @@ impl OutboxStore for ScriptedStore {
 
     fn note_rebroadcast(&self, id: OperationId, at: u64) -> Result<(), OutboxStoreError> {
         self.call("note_rebroadcast")?;
-        self.inner.note_rebroadcast(id, at)
+        self.inner.note_rebroadcast(id, at)?;
+        self.ran("note_rebroadcast");
+        Ok(())
     }
 
     fn get(&self, id: OperationId) -> Result<Option<PendingOperation>, OutboxStoreError> {
-        self.inner.get(id)
+        let record = self.inner.get(id);
+        self.ran("get");
+        record
     }
 
     fn open_operations(
