@@ -427,7 +427,7 @@ names! {
         /// The decimals of the token a property names.
         "sys.tokens.decimals" => TokenDecimals,
         /// An integer the platform draws from the property's minimum to its maximum, out of
-        /// the random beacon of the block that accepted the document. Available from protocol
+        /// the random seed of the block that accepted the document. Available from protocol
         /// version 17 ([`SystemFunction::initial_protocol_version`]).
         "sys.random.uniform" => RandomUniform,
     }

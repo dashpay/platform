@@ -44,7 +44,7 @@ const CLEARED_ONCE_DELETED: &str = "a replace can clear once its document is del
 
 /// Why a key part moves when it is drawn at random (`sys.random`): the draw writes it into its
 /// document once the block's transitions are accepted.
-const DRAWN_AT_RANDOM: &str = "the draw from the block's random beacon changes";
+const DRAWN_AT_RANDOM: &str = "the draw from the block's random seed changes";
 use crate::data_contract::document_type::{property_names, DocumentTypeRef, Index};
 use crate::data_contract::errors::DataContractError;
 use crate::document::property_names::{

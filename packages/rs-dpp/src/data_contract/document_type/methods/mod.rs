@@ -421,7 +421,7 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
 
     /// Keeps every `generatedFrom` property of `data` that a random function generates
     /// (`sys.random`, protocol version 17) as the stored document has it. The platform draws
-    /// such a value from the block's random beacon after the block that creates the document,
+    /// such a value from the block's random seed after the block that creates the document,
     /// so no client knows it when it sends the document:
     ///
     /// * on a create (`stored` is `None`), the property stays absent, which marks it as pending
@@ -448,7 +448,7 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
         Self: DocumentTypeV2Getters,
     {
         for (path, generated_from) in self.generated_from_fields() {
-            if !matches!(generated_from.function, SystemFunction::Random(_)) {
+            if !generated_from.function.draws_at_random() {
                 continue;
             }
             let Ok(sent) = read_data_at_path(data, path) else {
@@ -486,7 +486,7 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
         self.generated_from_fields()
             .iter()
             .filter(|(path, generated_from)| {
-                matches!(generated_from.function, SystemFunction::Random(_))
+                generated_from.function.draws_at_random()
                     && matches!(read_data_at_path(properties, path), Ok(None))
             })
             .map(|(path, _)| path.as_str())
@@ -594,9 +594,7 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
         let drawn: Vec<&str> = self
             .generated_from_fields()
             .iter()
-            .filter(|(_, generated_from)| {
-                matches!(generated_from.function, SystemFunction::Random(_))
-            })
+            .filter(|(_, generated_from)| generated_from.function.draws_at_random())
             .map(|(path, _)| path.as_str())
             .collect();
         if drawn.is_empty() {
@@ -623,7 +621,7 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
 
     /// Writes into `data` (a document rebuilt from a create or replace transition) every
     /// property only the platform generates (`sys.tokens`, read from state, and `sys.random`,
-    /// drawn from the block's random beacon) that it leaves out while supplying the
+    /// drawn from the block's random seed) that it leaves out while supplying the
     /// parameters, as `stored` (the document as the platform stored it) holds it. A proof
     /// verifier rebuilds the document a transition wrote to compare it with the proved one,
     /// and holds no state: it takes such a value from the proved document, which the
@@ -795,7 +793,7 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
                         // Nothing to generate from: the property must be left out too
                         value.is_none()
                     } else if generated_from.function.platform_generated() {
-                        // Generated from state or drawn at random (protocol version 15, inert
+                        // Generated from state (protocol version 15) or drawn at random (17; inert
                         // before: no type parsed earlier declares such a function): the
                         // platform checked it when it built the write
                         // (`generate_state_read_properties`, `keep_random_properties`), and a
@@ -911,7 +909,7 @@ pub fn read_data_at_path<'a>(
 }
 
 /// The paths of the properties only the platform generates (`sys.tokens`, read from state, and
-/// `sys.random`, drawn from the block's random beacon) that `properties`, a document's data,
+/// `sys.random`, drawn from the block's random seed) that `properties`, a document's data,
 /// leaves out while supplying their parameters. The platform writes a value read from state
 /// when it builds the write (`generate_state_read_properties`), before it judges the rules, and
 /// no rule reads a value drawn at random; a client leaves both out
@@ -968,7 +966,7 @@ pub(crate) fn with_pending_random_stand_ins(
     properties: Value,
 ) -> Value {
     with_stand_ins_for(generated_from_fields, properties, |function| {
-        matches!(function, SystemFunction::Random(_))
+        function.draws_at_random()
     })
 }
 

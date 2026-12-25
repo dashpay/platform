@@ -636,7 +636,7 @@ impl DocumentTypeRef<'_> {
                 }
                 continue;
             }
-            if matches!(generated_from.function, SystemFunction::Random(_)) {
+            if generated_from.function.draws_at_random() {
                 return SimpleConsensusValidationResult::new_with_error(
                     DocumentTypeUpdateError::new(
                         self.data_contract_id(),

@@ -287,7 +287,9 @@ fn should_refuse_sys_random_uniform_on_a_property_without_a_bounded_range() {
     );
     for (keyword, value) in [
         ("enum", platform_value!([1, 2, 3])),
+        ("const", platform_value!(5)),
         ("multipleOf", platform_value!(2)),
+        ("exclusiveMinimum", platform_value!(1)),
         ("exclusiveMaximum", platform_value!(100)),
     ] {
         let mut rarity = platform_value!({ "type": "integer", "minimum": 1, "maximum": 100, "generatedFrom": generated.clone(), "position": 1 });

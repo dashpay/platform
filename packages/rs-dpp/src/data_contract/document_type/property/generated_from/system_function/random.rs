@@ -3,7 +3,7 @@
 //!
 //! A document is created without the property one of them generates, which marks the value as
 //! pending. The platform writes it at the start of the next block, derived from the block's
-//! random beacon: a threshold signature the block's quorum makes once the block is committed,
+//! random seed: a threshold signature the block's quorum makes once the block is committed,
 //! which no one can compute before. The value is kept after: a replace leaves it as it is. A
 //! client cannot know it, so it leaves the property out, like a property generated from state.
 

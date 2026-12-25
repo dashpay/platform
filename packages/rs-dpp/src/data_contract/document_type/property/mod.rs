@@ -1830,7 +1830,7 @@ pub fn is_transient(document_type: DocumentTypeRef, path: &str) -> bool {
 
 /// Whether the property at the dotted `path` of `document_type` is drawn at random
 /// (`generatedFrom` with a `sys.random` function, protocol version 17): absent when its document
-/// is created, and drawn from the block's random beacon once the block's transitions are
+/// is created, and drawn from the block's random seed once the block's transitions are
 /// accepted, when nothing can be refused any more. A rule judging a write that reads it would
 /// judge the document before its draw, and a value read from it would move with the draw, so
 /// registration refuses both. `false` on every type parsed before protocol version 17,
@@ -1840,7 +1840,7 @@ pub fn is_drawn_at_random(document_type: DocumentTypeRef, path: &str) -> bool {
         .flattened_properties()
         .get(path)
         .and_then(|property| property.generated_from.as_ref())
-        .is_some_and(|generated_from| matches!(generated_from.function, SystemFunction::Random(_)))
+        .is_some_and(|generated_from| generated_from.function.draws_at_random())
 }
 
 /// Whether `index`, of `document_type`, holds a property drawn at random

@@ -8,8 +8,8 @@
 //! [`tokens`], which a `generatedFrom` property is generated with from protocol
 //! version 15: unlike the string transformations, its functions read state.
 //! `sys.random` is [`RandomFunction`], in [`random`], which a `generatedFrom`
-//! property is generated with from protocol version 15 too: the platform draws its
-//! value from the block's random beacon. Each keyword takes the functions of its
+//! property is generated with from protocol version 17: the platform draws its
+//! value from the block's random seed. Each keyword takes the functions of its
 //! own namespaces only.
 
 pub mod hash;
@@ -32,7 +32,7 @@ use std::fmt;
 /// so each function is defined without any table that could differ between
 /// builds (Unicode case mappings change between Rust releases): the string
 /// transformations change ASCII characters only, the token functions read
-/// committed state, and the random functions read the block's random beacon,
+/// committed state, and the random functions read the block's random seed,
 /// which every node recovers to the same bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemFunction {
@@ -44,7 +44,7 @@ pub enum SystemFunction {
     /// (protocol version 15).
     Token(TokenFunction),
     /// `sys.random.*`: no parameters to a value drawn from the block's random
-    /// beacon (protocol version 15).
+    /// seed (protocol version 17).
     Random(RandomFunction),
 }
 
@@ -130,6 +130,11 @@ impl SystemFunction {
         }
     }
 
+    /// Whether the platform draws the value at random, in the block after the document's.
+    pub const fn draws_at_random(&self) -> bool {
+        matches!(self, SystemFunction::Random(_))
+    }
+
     /// Whether the function reads state: a token function reads the token's
     /// configuration. A property such a function generates is generated when
     /// the document is created, and again only when a replace changes a
@@ -141,7 +146,7 @@ impl SystemFunction {
 
     /// Whether only the platform can generate a property the function generates, so a
     /// client leaves it out: a token function reads state, and a random function draws from
-    /// the block's random beacon, which no one knows when the document is sent. Such a value
+    /// the block's random seed, which no one knows when the document is sent. Such a value
     /// is generated when the document is created and kept after. A string transformation
     /// generates from the document's own data, which a client can do too.
     pub const fn platform_generated(&self) -> bool {
@@ -296,9 +301,9 @@ mod tests {
     /// Meta-schema v3 lists every system function the parser knew at protocol
     /// version 14, each where its keyword takes it, so a name it admits always
     /// parses: the string transformations for `generatedFrom`, the hashes for a
-    /// lookup key. The token and random functions came with protocol version 15,
-    /// whose registration is checked natively (`native_schema`), and the
-    /// meta-schema, frozen with protocol version 14, keeps refusing them.
+    /// lookup key. The token functions came with protocol version 15 and the random
+    /// ones with 17, whose registration is checked natively (`native_schema`), and
+    /// the meta-schema, frozen with protocol version 14, keeps refusing them.
     #[test]
     fn should_list_every_function_in_the_meta_schema() {
         let meta_schema: serde_json::Value = serde_json::from_str(include_str!(

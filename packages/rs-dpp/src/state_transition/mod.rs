@@ -5336,6 +5336,56 @@ mod tests {
         }
     }
 
+    /// The name makes a contract wait for protocol version 17 wherever a definition holds it.
+    #[cfg(feature = "json-conversion")]
+    #[test]
+    fn should_find_sys_random_uniform_in_nested_properties_and_shared_definitions() {
+        use crate::data_contract::document_type::definition::{
+            DocumentTypeDefinition, SchemaDefinitions,
+        };
+        use platform_value::platform_value;
+
+        let version = PlatformVersion::latest();
+        let drawn = platform_value!({
+            "type": "u8", "minimum": 1, "maximum": 100, "position": 0,
+            "generatedFrom": { "function": "sys.random.uniform", "params": [] }
+        });
+        let nested = DocumentTypeDefinition::try_from_schema(
+            &platform_value!({
+                "type": "object",
+                "properties": { "stats": {
+                    "type": "object",
+                    "properties": { "rarity": drawn.clone() },
+                    "additionalProperties": false,
+                    "position": 0
+                } },
+                "additionalProperties": false
+            }),
+            version,
+        )
+        .expect("expected the definition to read");
+        assert_eq!(nested.initial_protocol_version(), 17);
+
+        let DataContractInSerializationFormat::V3(mut contract) =
+            DataContractInSerializationFormat::try_from_data_contract_for_storage(
+                &sample_data_contract(),
+                version,
+            )
+            .expect("expected the contract to compile")
+        else {
+            panic!("expected the latest version to hold the contract as definitions");
+        };
+        assert_eq!(contract.initial_protocol_version(), 16);
+        contract.definitions = Some(
+            SchemaDefinitions::try_from_schema_defs(
+                &std::collections::BTreeMap::from([("rarity".to_string(), drawn)]),
+                version,
+            )
+            .expect("expected the shared definitions to read"),
+        );
+        assert_eq!(contract.initial_protocol_version(), 17);
+    }
+
     // The `generatedFrom` function `sys.random.uniform` is a name appended to the typed
     // definitions after protocol version 16. Software from before it cannot decode a definition
     // using it, so new software refuses a transition carrying one, without charging, while an

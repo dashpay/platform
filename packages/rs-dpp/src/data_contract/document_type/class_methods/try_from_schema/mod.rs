@@ -4379,6 +4379,149 @@ fn refuse_state_generated_schema_path(schema: &Value, path: &str) -> Result<(), 
     }
 }
 
+/// What a property drawn at random (`sys.random`, protocol version 17) may be combined with:
+/// the document is stored without its value, which the next block writes, when nothing can be
+/// refused any more.
+fn validate_random_declaration(
+    document_type: &DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
+    path: &str,
+    property: &DocumentProperty,
+    function: &SystemFunction,
+    structure_error: impl Fn(String) -> DataContractError,
+) -> Result<(), DataContractError> {
+    if property.required {
+        return Err(structure_error(format!(
+            "function {function} draws a value the platform writes after the block that creates \
+                 the document, which lacks the property until then, so the property may not \
+                 be required"
+        )));
+    }
+    if let Some(object) = path
+        .match_indices('.')
+        .map(|(end, _)| &path[..end])
+        .find(|object| {
+            !property_at_path(&document_type.properties, object)
+                .is_some_and(DocumentProperty::always_required)
+        })
+    {
+        return Err(structure_error(format!(
+            "function {function} draws a value the platform writes into the object \"{object}\" \
+                 after the block that creates the document, so every document must hold the \
+                 object: list it in required, without requiredSince"
+        )));
+    }
+    if document_type.index_only {
+        return Err(structure_error(format!(
+            "function {function} draws a value the platform keeps from the document's creation, \
+                 and an indexOnly type keeps no document: draw it on a type that stores its \
+                 documents"
+        )));
+    }
+    if document_type.documents_keep_history {
+        return Err(structure_error(format!(
+            "function {function} draws a value the platform writes once the block is accepted, \
+                 and a type that keeps history would keep the document as it was without it"
+        )));
+    }
+    if let Some(index) = document_type.indices.values().find(|index| {
+        index.unique
+            && index
+                .properties
+                .iter()
+                .any(|property| property.name == path)
+    }) {
+        return Err(structure_error(format!(
+            "function {function} draws a value once the block is accepted, when nothing can be \
+                 refused any more, so the property may not be in unique index \"{}\", where \
+                 two drawn values could collide",
+            index.name
+        )));
+    }
+    // A contested create waits in its contest, outside the documents tree the draw
+    // rewrites, so the document a contest awards would never be drawn
+    if let Some(index) = document_type
+        .indices
+        .values()
+        .find(|index| index.contested_index.is_some())
+    {
+        return Err(structure_error(format!(
+            "function {function} draws a value into the documents a block stored, and the type \
+                 has contested index \"{}\": a contested document waits in its contest \
+                 until it is awarded, so it would never be drawn",
+            index.name
+        )));
+    }
+    for index in document_type.indices.values().filter(|index| {
+        index
+            .properties
+            .iter()
+            .any(|property| property.name == path)
+    }) {
+        if let Some(summed) = &index.summable {
+            return Err(structure_error(format!(
+                "function {function} draws a value once the block is accepted, when nothing \
+                 can be refused any more, so index \"{}\" holding the property may \
+                 not sum or average \"{summed}\": the draw moves the document's \
+                 contribution into the group of the drawn value, whose total could not \
+                 be held to its bounds",
+                index.name
+            )));
+        }
+        if index
+            .integer_range
+            .as_ref()
+            .is_some_and(|transform| transform.source == path)
+        {
+            return Err(structure_error(format!(
+                "function {function} draws a value once the block is accepted, and integerRange \
+                 index \"{}\" files a value in every window holding it, so the draw \
+                 could create more entries than the create wrote and prepaid",
+                index.name
+            )));
+        }
+    }
+    // A reference is judged when the document is written, before the draw
+    if paths_read_by_references(DocumentTypeRef::V2(document_type)).contains(path) {
+        return Err(structure_error(format!(
+            "function {function} draws a value once the block is accepted, and a reference \
+                 declared on the type reads the property: it would be judged before the \
+                 value is drawn"
+        )));
+    }
+    if let Some((holder, _)) = document_type
+        .flattened_properties
+        .iter()
+        .find(|(_, property)| {
+            property
+                .encrypted_for
+                .as_ref()
+                .is_some_and(|encrypted_for| {
+                    encrypted_for.recipient_key == path || encrypted_for.sender_key == path
+                })
+        })
+    {
+        return Err(structure_error(format!(
+            "function {function} draws a value once the block is accepted, and the encryptedFor \
+                 of \"{holder}\" names the property as a key: the ciphertext is made \
+                 before the key it names is drawn"
+        )));
+    }
+    // A client leaves the value out, and its schema check reads a stand-in, as for a
+    // value read from state
+    match definition {
+        Some(definition) => refuse_state_generated_defined_path(definition, path),
+        None => refuse_state_generated_schema_path(&document_type.schema, path),
+    }
+    .map_err(|message| {
+        structure_error(format!(
+            "function {function} draws a value a client cannot know, so {message}: the client \
+                 could not tell whether its document matches"
+        ))
+    })?;
+    Ok(())
+}
+
 /// Checks every `generatedFrom` declaration of a document type against the
 /// properties its parameters name, once all of them are parsed. Each
 /// parameter:
@@ -4505,140 +4648,15 @@ pub(super) fn validate_generated_from_declarations(
             })?;
         }
 
-        if let SystemFunction::Random(_) = generated_from.function {
-            if property.required {
-                return Err(structure_error(format!(
-                    "function {} draws a value the platform writes after the block that creates \
-                     the document, which lacks the property until then, so the property may not \
-                     be required",
-                    generated_from.function
-                )));
-            }
-            if let Some(object) =
-                path.match_indices('.')
-                    .map(|(end, _)| &path[..end])
-                    .find(|object| {
-                        !property_at_path(&document_type.properties, object)
-                            .is_some_and(DocumentProperty::always_required)
-                    })
-            {
-                return Err(structure_error(format!(
-                    "function {} draws a value the platform writes into the object \"{object}\" \
-                     after the block that creates the document, so every document must hold the \
-                     object: list it in required, without requiredSince",
-                    generated_from.function
-                )));
-            }
-            if document_type.index_only {
-                return Err(structure_error(format!(
-                    "function {} draws a value the platform keeps from the document's creation, \
-                     and an indexOnly type keeps no document: draw it on a type that stores its \
-                     documents",
-                    generated_from.function
-                )));
-            }
-            if document_type.documents_keep_history {
-                return Err(structure_error(format!(
-                    "function {} draws a value the platform writes once the block is accepted, \
-                     and a type that keeps history would keep the document as it was without it",
-                    generated_from.function
-                )));
-            }
-            if let Some(index) = document_type.indices.values().find(|index| {
-                index.unique
-                    && index
-                        .properties
-                        .iter()
-                        .any(|property| &property.name == path)
-            }) {
-                return Err(structure_error(format!(
-                    "function {} draws a value once the block is accepted, when nothing can be \
-                     refused any more, so the property may not be in unique index \"{}\", where \
-                     two drawn values could collide",
-                    generated_from.function, index.name
-                )));
-            }
-            // A contested create waits in its contest, outside the documents tree the draw
-            // rewrites, so the document a contest awards would never be drawn
-            if let Some(index) = document_type
-                .indices
-                .values()
-                .find(|index| index.contested_index.is_some())
-            {
-                return Err(structure_error(format!(
-                    "function {} draws a value into the documents a block stored, and the type \
-                     has contested index \"{}\": a contested document waits in its contest \
-                     until it is awarded, so it would never be drawn",
-                    generated_from.function, index.name
-                )));
-            }
-            for index in document_type.indices.values().filter(|index| {
-                index
-                    .properties
-                    .iter()
-                    .any(|property| &property.name == path)
-            }) {
-                if let Some(summed) = &index.summable {
-                    return Err(structure_error(format!(
-                        "function {} draws a value once the block is accepted, when nothing \
-                         can be refused any more, so index \"{}\" holding the property may \
-                         not sum or average \"{summed}\": the draw moves the document's \
-                         contribution into the group of the drawn value, whose total could not \
-                         be held to its bounds",
-                        generated_from.function, index.name
-                    )));
-                }
-                if index
-                    .integer_range
-                    .as_ref()
-                    .is_some_and(|transform| &transform.source == path)
-                {
-                    return Err(structure_error(format!(
-                        "function {} draws a value once the block is accepted, and integerRange \
-                         index \"{}\" files a value in every window holding it, so the draw \
-                         could create more entries than the create wrote and prepaid",
-                        generated_from.function, index.name
-                    )));
-                }
-            }
-            // A reference is judged when the document is written, before the draw
-            if paths_read_by_references(DocumentTypeRef::V2(document_type)).contains(path.as_str())
-            {
-                return Err(structure_error(format!(
-                    "function {} draws a value once the block is accepted, and a reference \
-                     declared on the type reads the property: it would be judged before the \
-                     value is drawn",
-                    generated_from.function
-                )));
-            }
-            if let Some((holder, _)) = flattened_properties.iter().find(|(_, property)| {
-                property
-                    .encrypted_for
-                    .as_ref()
-                    .is_some_and(|encrypted_for| {
-                        &encrypted_for.recipient_key == path || &encrypted_for.sender_key == path
-                    })
-            }) {
-                return Err(structure_error(format!(
-                    "function {} draws a value once the block is accepted, and the encryptedFor \
-                     of \"{holder}\" names the property as a key: the ciphertext is made \
-                     before the key it names is drawn",
-                    generated_from.function
-                )));
-            }
-            // A client leaves the value out, and its schema check reads a stand-in, as for a
-            // value read from state
-            match definition {
-                Some(definition) => refuse_state_generated_defined_path(definition, path),
-                None => refuse_state_generated_schema_path(&document_type.schema, path),
-            }
-            .map_err(|message| {
-                structure_error(format!(
-                    "function {} draws a value a client cannot know, so {message}: the client \
-                     could not tell whether its document matches",
-                    generated_from.function
-                ))
-            })?;
+        if generated_from.function.draws_at_random() {
+            validate_random_declaration(
+                document_type,
+                definition,
+                path,
+                property,
+                &generated_from.function,
+                structure_error,
+            )?;
         }
 
         // The kind of property a param names: the messages of the string functions are
@@ -4770,9 +4788,9 @@ pub(super) fn validate_random_declarations_after_moderation(
         let Some(generated_from) = &property.generated_from else {
             continue;
         };
-        let SystemFunction::Random(_) = generated_from.function else {
+        if !generated_from.function.draws_at_random() {
             continue;
-        };
+        }
         let structure_error = |message: String| {
             DataContractError::InvalidContractStructure(format!(
                 "document type \"{document_type_name}\" property \"{path}\" generatedFrom \
