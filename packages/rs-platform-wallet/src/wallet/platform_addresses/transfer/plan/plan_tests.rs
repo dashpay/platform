@@ -414,6 +414,7 @@ fn should_refuse_to_plan_an_address_type_the_version_does_not_have() {
     );
     assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
     assert!(!refusal.is_retryable());
+    assert!(!refusal.is_address_preflight_answer());
     assert_eq!(
         most_sendable(
             &candidates,
@@ -446,10 +447,12 @@ fn should_refuse_to_plan_outputs_the_network_refuses() {
     let minimum = latest.dpp.state_transitions.address_funds.min_output_amount;
 
     plan(p2pqkh(0xEE), minimum).unwrap();
-    for (recipient, amount, code) in [
-        (p2pkh(0xEE), DASH, 10830),
-        (PlatformAddress::P2sh([0xEE; 20]), DASH, 10830),
-        (p2pqkh(0xEE), minimum - 1, 10810),
+    // Another amount can be sent, so that refusal answers a preflight; no amount can be sent to
+    // an address of a type no longer credited.
+    for (recipient, amount, code, answers_a_preflight) in [
+        (p2pkh(0xEE), DASH, 10830, false),
+        (PlatformAddress::P2sh([0xEE; 20]), DASH, 10830, false),
+        (p2pqkh(0xEE), minimum - 1, 10810, true),
     ] {
         let refusal = plan(recipient, amount).unwrap_err();
         assert_eq!(
@@ -457,6 +460,7 @@ fn should_refuse_to_plan_outputs_the_network_refuses() {
             Some(code),
             "{refusal:?}"
         );
+        assert_eq!(refusal.is_address_preflight_answer(), answers_a_preflight);
         assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
         assert!(!refusal.is_retryable());
     }

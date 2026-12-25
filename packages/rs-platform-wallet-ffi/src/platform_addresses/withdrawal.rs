@@ -6,11 +6,8 @@ use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::platform_address_types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
-use dash_sdk::dapi_client::CanRetry;
 use dashcore::address::NetworkUnchecked;
 use dpp::address_funds::AddressFundsFeeStrategy;
-use dpp::consensus::basic::BasicError;
-use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identity::core_script::CoreScript;
 use platform_wallet::panicked_payment_class;
@@ -557,9 +554,7 @@ unsafe fn withdraw_to_checked_address(
 /// `PlatformWalletError` returned by the planner.
 ///
 /// Extracted from the FFI entry point so the exact error→outcome mapping is
-/// unit-testable without a wallet handle or a mock SDK (the classification is
-/// the part that carries the retryability policy; see
-/// [`classify_preflight_error`]).
+/// unit-testable without a wallet handle or a mock SDK.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum PreflightOutcome {
     /// Not an FFI error: write `can_withdraw = false` (zeroed figures) and
@@ -573,53 +568,13 @@ pub(super) enum PreflightOutcome {
     Structural,
 }
 
-/// Classify a planner error into the FFI outcome the preflight entry point
-/// should present.
-///
-/// * `OnlyDustInputs` / `AddressOperation` — the planner's typed "can't fund"
-///   states (dust-only, fee/per-input/minimum headroom, too-many-inputs,
-///   above-maximum, no funded addresses) → [`PreflightOutcome::DisabledWithReason`].
-/// * `PendingOperationInProgress` — a pending operation holds one of the plan's input addresses,
-///   so the withdrawal would be refused before it is signed until that operation settles →
-///   [`PreflightOutcome::DisabledWithReason`].
-/// * `Sdk(e)` where `e.can_retry()` — the balance query
-///   (`AddressInfo::fetch_many`) failed transiently (stale node, timeout, or
-///   proof-verification error, per [`CanRetry::can_retry`]); a retry could
-///   clear it → [`PreflightOutcome::DisabledWithReason`] ("can't confirm right
-///   now").
-/// * A plan the protocol's structure rules refuse for an amount below a minimum or for too many
-///   addresses: an answer, like the planner's own limits →
-///   [`PreflightOutcome::DisabledWithReason`]. A refused address type is not one: it is an error,
-///   so its consensus code reaches the host.
-/// * Everything else — a bad/missing handle-or-account (`WalletNotFound` /
-///   `AddressSync`) AND NON-retryable `Sdk` errors (misconfiguration, invariant
-///   violation, protocol/consensus error, …) → [`PreflightOutcome::Structural`].
-///   A non-retryable SDK fault must NOT masquerade as a retryable "can't fund";
-///   it is a real error a caller should see.
+/// The FFI outcome of a planner error. The wallet decides whether it is an answer about the
+/// spend or a failure ([`PlatformWalletError::is_address_preflight_answer`]).
 pub(super) fn classify_preflight_error(err: &PlatformWalletError) -> PreflightOutcome {
-    match err {
-        PlatformWalletError::OnlyDustInputs { .. }
-        | PlatformWalletError::OnlyOutputAddressesFunded { .. }
-        | PlatformWalletError::AddressOperation(_)
-        | PlatformWalletError::WithdrawalAmountOutOfRange { .. }
-        | PlatformWalletError::PendingOperationInProgress { .. } => {
-            PreflightOutcome::DisabledWithReason
-        }
-        PlatformWalletError::Sdk(e) if e.can_retry() => PreflightOutcome::DisabledWithReason,
-        PlatformWalletError::RefusedBeforeDispatch { source }
-            if matches!(
-                source.consensus_error(),
-                Some(ConsensusError::BasicError(
-                    BasicError::InputBelowMinimumError(_)
-                        | BasicError::OutputBelowMinimumError(_)
-                        | BasicError::TransitionOverMaxInputsError(_)
-                        | BasicError::TransitionOverMaxOutputsError(_)
-                ))
-            ) =>
-        {
-            PreflightOutcome::DisabledWithReason
-        }
-        _ => PreflightOutcome::Structural,
+    if err.is_address_preflight_answer() {
+        PreflightOutcome::DisabledWithReason
+    } else {
+        PreflightOutcome::Structural
     }
 }
 
@@ -994,6 +949,7 @@ mod p2pqkh_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dash_sdk::dapi_client::CanRetry;
     use dashcore::Network;
 
     /// Pins the exact network-validation mechanism
