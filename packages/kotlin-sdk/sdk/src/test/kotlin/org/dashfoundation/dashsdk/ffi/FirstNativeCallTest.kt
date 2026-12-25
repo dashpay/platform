@@ -7,6 +7,7 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
 import org.dashfoundation.dashsdk.persistence.DashDatabase
+import org.dashfoundation.dashsdk.persistence.NativeCanonicalTokenIds
 import org.dashfoundation.dashsdk.security.KeystoreSigner
 import org.dashfoundation.dashsdk.security.MnemonicResolverAndPersister
 import org.dashfoundation.dashsdk.security.WalletStorage
@@ -55,6 +56,10 @@ class FirstNativeCallTest {
     @Test
     fun shouldLoadTheLibraryBeforeSplittingAContractUpdate() =
         assertLoadsTheLibraryFirst { DataContractUpdateSource.split("{}") }
+
+    @Test
+    fun shouldLoadTheLibraryBeforeCalculatingATokenId() =
+        assertLoadsTheLibraryFirst { NativeCanonicalTokenIds.canonicalTokenId(ByteArray(32), 0) }
 
     @Test
     fun shouldLoadTheLibraryBeforeCreatingAMnemonicResolver() =

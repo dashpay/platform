@@ -7482,11 +7482,13 @@ fun interface CanonicalTokenIds {
  * persistence callback cannot deadlock (as for [NativeStoredTransactionInputs]).
  */
 object NativeCanonicalTokenIds : CanonicalTokenIds {
-    override fun canonicalTokenId(contractId: ByteArray, position: Int): String? =
-        org.dashfoundation.dashsdk.ffi.QueriesNative.calculateTokenId(
+    override fun canonicalTokenId(contractId: ByteArray, position: Int): String? {
+        org.dashfoundation.dashsdk.ffi.NativeLoader.ensureLoaded()
+        return org.dashfoundation.dashsdk.ffi.QueriesNative.calculateTokenId(
             contractId.toBase58String(),
             position,
         )
+    }
 }
 
 fun interface StoredTransactionInputs {
