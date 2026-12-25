@@ -187,8 +187,23 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     ).close()
                     kickDashPaySync(scope, m)
                     navController.popBackStack()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    errorMessage = "QR request failed: ${e.message ?: "unknown error"}"
+                    when (val outcome = ContactRequestSubmissionOutcome.of(e)) {
+                        // Pending, not failed, as for a typed recipient: the
+                        // wallet holds the pair until a sync settles it.
+                        ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+                        ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
+                        -> {
+                            kickDashPaySync(scope, m)
+                            unconfirmedNotice =
+                                ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE
+                        }
+                        is ContactRequestSubmissionOutcome.Failed ->
+                            errorMessage = "QR request failed: ${outcome.message}"
+                        else -> errorMessage = "QR request failed: ${e.message ?: "unknown error"}"
+                    }
                 } finally {
                     isSending = false
                 }
