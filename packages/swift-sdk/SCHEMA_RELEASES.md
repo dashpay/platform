@@ -65,13 +65,14 @@ it fills the column, the same step repairs what V6 did to such wallets:
 
 - It gives a wallet back the Standard, CoinJoin and Platform payment rows another
   wallet of its phrase took, and links each coin to its own wallet's row. Two
-  wallets are of one phrase when their accounts have the same extended public
-  key; the stored network is not used.
-- It sets every test network Platform address back to a balance, nonce and height
-  of zero and drops its wallet's sync position. A row that changed wallets kept
-  the other network's balance, and a greater height kept a scan from correcting
-  it. The wallet's next Platform sync scans all its addresses, and until then its
-  Platform balance reads zero. Mainnet rows are left alone.
+  wallets are of one phrase when Rust renders the same extended public key for
+  their accounts; the stored network is not used.
+- It sets the height of every test network Platform balance to zero, which is
+  "unknown" to Rust, and drops the wallet's sync position. A row that changed
+  wallets kept the other network's balance, and a greater height kept a scan from
+  correcting it. The wallet's next Platform sync scans all its addresses and
+  replaces the balances; until then the stored ones stay. Mainnet rows are left
+  alone.
 
 It cannot restore rows already deleted with the other wallet, or rows of other
 account types, because nothing stored says which of their keys were used.

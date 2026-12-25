@@ -47,7 +47,7 @@ enum AddressRowUpgrade {
         if try context.fetchCount(FetchDescriptor<PersistentWallet>()) > 1 {
             try giveBackTakenRows(in: context)
         }
-        try forgetPlatformBalances(in: context)
+        try distrustPlatformBalances(in: context)
         try context.save()
         let ids = pending.map(\.persistentModelID)
         for start in stride(from: 0, to: ids.count, by: fillBatch) {
@@ -138,42 +138,36 @@ enum AddressRowUpgrade {
     /// The accounts of `repairedAccountTypes`, grouped where several wallets
     /// hold the same one, which is proof that they derive the same addresses.
     ///
-    /// It is read from the account's extended public key, not from the
-    /// network stored with the wallet, which is that of the manager that
-    /// created it. The key is stored as Rust encodes it: one byte for the
-    /// network it was derived for (mainnet is 0), then depth, parent, child
-    /// number, key and chain code. Mainnet is kept apart because a BIP32
-    /// account has the same key there, and other address strings.
+    /// Same means that Rust renders one extended public key for both. The
+    /// text is alike on testnet, devnet and regtest, as addresses are, and
+    /// another on mainnet, where the same key has other address strings. The
+    /// network stored with the wallet is not used: it is that of the manager
+    /// that created it. An account whose key Rust cannot read is in no group.
     private static func accountsOfOneKey(in context: ModelContext) throws -> [[PersistentAccount]] {
-        struct AccountKey: Hashable {
-            let isMainnet: Bool
-            let key: Data
-        }
-        var accounts: [AccountKey: [PersistentAccount]] = [:]
+        var accounts: [String: [PersistentAccount]] = [:]
         for account in try context.fetch(FetchDescriptor<PersistentAccount>())
         where repairedAccountTypes.contains(account.accountType) {
-            guard let bytes = account.accountExtendedPubKeyBytes, bytes.count > 1 else { continue }
-            accounts[AccountKey(isMainnet: bytes.first == 0, key: Data(bytes.dropFirst())), default: []]
-                .append(account)
+            guard let bytes = account.accountExtendedPubKeyBytes,
+                  let key = PlatformWalletManager.accountExtendedPubKeyString(bytes: bytes) else { continue }
+            accounts[key, default: []].append(account)
         }
         return accounts.values.filter { $0.count > 1 }
     }
 
-    /// Set every test network Platform address back to "never seen", and drop
-    /// its wallet's sync position, so that the wallet's next sync scans them
-    /// all and stores what its own network says.
+    /// Mark the balance of every test network Platform address as one of
+    /// unknown height, and drop its wallet's sync position, so that the
+    /// wallet's next sync scans them all and replaces each with what its own
+    /// network says. Until then the stored balance stays what is shown.
     ///
     /// A row that changed wallets kept the balance, nonce and height of the
     /// other network, and a scan does not correct a row that has a greater
-    /// height. Nothing stored tells such a row from a right one, not even
-    /// that there is a second wallet: it can be deleted by now.
-    private static func forgetPlatformBalances(in context: ModelContext) throws {
+    /// height. Height 0 is what Rust reads as unknown, and any scan replaces
+    /// it. Nothing stored tells such a row from a right one, not even that
+    /// there is a second wallet: it can be deleted by now.
+    private static func distrustPlatformBalances(in context: ModelContext) throws {
         var wallets = Set<Data>()
         for row in try context.fetch(FetchDescriptor<PersistentPlatformAddress>())
         where row.address.hasPrefix("tdash1") {
-            row.balance = 0
-            row.nonce = 0
-            row.isUsed = false
             row.lastSeenHeight = 0
             wallets.insert(row.walletId)
         }

@@ -139,18 +139,17 @@ final class AddressRowsPerWalletTests: XCTestCase {
             XCTAssertTrue(try coreRows(container, id).allSatisfy { $0.walletId == id })
         }
 
-        // What `AddressRowUpgrade` tells the wallets of one phrase by: their
-        // keys are stored alike but for the first byte, the network.
-        func keys(_ id: Data) throws -> [String: Data] {
+        // What `AddressRowUpgrade` tells the wallets of one phrase by.
+        func keys(_ id: Data) throws -> [String: String] {
             Dictionary(uniqueKeysWithValues: try wallet(container, id).accounts
                 .filter { [0, 1, 14].contains($0.accountType) }
-                .map { ("\($0.accountType) \($0.standardTag)", try XCTUnwrap($0.accountExtendedPubKeyBytes)) })
+                .map { ("\($0.accountType) \($0.standardTag)", try XCTUnwrap(
+                    PlatformWalletManager.accountExtendedPubKeyString(
+                        bytes: try XCTUnwrap($0.accountExtendedPubKeyBytes)))) })
         }
-        let (devnetKeys, testnetKeys) = (try keys(devnet), try keys(testnet))
-        XCTAssertEqual(devnetKeys.count, 4)
-        XCTAssertEqual(devnetKeys.mapValues { $0.dropFirst() }, testnetKeys.mapValues { $0.dropFirst() })
-        XCTAssertEqual(Set(devnetKeys.values.map(\.first)), [2])
-        XCTAssertEqual(Set(testnetKeys.values.map(\.first)), [1])
+        XCTAssertEqual(try keys(devnet).count, 4)
+        XCTAssertEqual(try keys(devnet), try keys(testnet))
+        XCTAssertEqual(Set(try keys(devnet).values).count, 4)
 
         // The mock SDK's network, which the manager stored on both rows.
         try Handler(modelContainer: container, network: sdk.network).deleteWalletData(walletId: testnet)
@@ -261,14 +260,14 @@ final class AddressRowsPerWalletTests: XCTestCase {
         XCTAssertEqual(try platformRows(container, devnetId).map(\.balance), [500])
     }
 
-    private final class OneMnemonicStorage: WalletStorage, @unchecked Sendable {
-        let owner: Data
-        init(owner: Data) {
-            self.owner = owner
+    private final class MnemonicsStorage: WalletStorage, @unchecked Sendable {
+        let owners: [Data]
+        init(owners: [Data]) {
+            self.owners = owners
             super.init()
         }
         override func mnemonicAvailability(for walletId: Data) -> MnemonicAvailability {
-            walletId == owner ? .present : .absent
+            owners.contains(walletId) ? .present : .absent
         }
     }
 
@@ -286,9 +285,9 @@ final class AddressRowsPerWalletTests: XCTestCase {
                 .first { $0.wallet.walletId == id && $0.accountType == 14 }
             try context.save()
         }
-        func canSign(_ network: Network, unlocked: Data) -> Bool {
+        func canSign(_ network: Network, unlocked: Data...) -> Bool {
             KeychainSigner(
-                modelContainer: container, network: network, storage: OneMnemonicStorage(owner: unlocked)
+                modelContainer: container, network: network, storage: MnemonicsStorage(owners: unlocked)
             ).canSign(publicKey: platformHash, keyType: 0xFF)
         }
         try addRow(testnetId)
@@ -308,6 +307,15 @@ final class AddressRowsPerWalletTests: XCTestCase {
         try context.save()
         XCTAssertTrue(canSign(.regtest, unlocked: devnetId))
         XCTAssertFalse(canSign(.testnet, unlocked: devnetId))
+
+        // One manager created both and stored its network with both, so the
+        // network does not say which of them signs.
+        try XCTUnwrap(context.fetch(FetchDescriptor<PersistentWallet>(
+            predicate: #Predicate { $0.walletId == id })).first).networkRaw = Network.testnet.rawValue
+        try context.save()
+        XCTAssertFalse(canSign(.testnet, unlocked: devnetId))
+        XCTAssertFalse(canSign(.testnet, unlocked: testnetId))
+        XCTAssertTrue(canSign(.testnet, unlocked: devnetId, testnetId))
     }
 
     // MARK: - Stores of schema V6
@@ -316,6 +324,16 @@ final class AddressRowsPerWalletTests: XCTestCase {
 
     private let mainnetId = Data(repeating: 0xAA, count: 32)
     private let otherId = Data(repeating: 0xBB, count: 32)
+
+    /// An account's extended public key as Rust stores it: network (mainnet
+    /// 0, testnet 1, devnet 2), depth, parent, hardened child number, public
+    /// key and chain code. `point` is a public key on the curve.
+    private func storedKey(network: UInt8, account: UInt8, point: String) throws -> Data {
+        Data([network, 3, 5, 5, 5, 5, 1, account]) + (try XCTUnwrap(Data(hexString: point)))
+            + Data(repeating: 6, count: 32)
+    }
+    private let phrasePoint = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+    private let otherPoint = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
 
     /// A V6 store in which testnet took devnet's rows: both wallets have the
     /// Standard and the identity invitation account, testnet owns every
@@ -331,10 +349,10 @@ final class AddressRowsPerWalletTests: XCTestCase {
         ])
         let context = ModelContext(container)
         var accounts: [String: V6.PersistentAccount] = [:]
-        for (id, network, name, keyNetwork, key) in [
-            (devnetId, Network.mainnet, "devnet", UInt8(2), UInt8(7)),
-            (testnetId, .testnet, "testnet", 1, 7), (mainnetId, .mainnet, "mainnet", 0, 7),
-            (otherId, .devnet, "other", 2, 8),
+        for (id, network, name, keyNetwork, point) in [
+            (devnetId, Network.mainnet, "devnet", UInt8(2), phrasePoint),
+            (testnetId, .testnet, "testnet", 1, phrasePoint), (mainnetId, .mainnet, "mainnet", 0, phrasePoint),
+            (otherId, .devnet, "other", 2, otherPoint),
         ] {
             let wallet = V6.PersistentWallet(walletId: id, walletGroupId: phraseId, network: network)
             context.insert(wallet)
@@ -343,7 +361,8 @@ final class AddressRowsPerWalletTests: XCTestCase {
                     wallet: wallet, accountType: type, accountIndex: 0, accountTypeName: "\(type)")
                 account.userIdentityId = Data(count: 32)
                 account.friendIdentityId = Data(count: 32)
-                account.accountExtendedPubKeyBytes = Data([keyNetwork, UInt8(type)] + [UInt8](repeating: key, count: 71))
+                account.accountExtendedPubKeyBytes = try storedKey(
+                    network: keyNetwork, account: UInt8(type), point: point)
                 context.insert(account)
                 accounts["\(name)\(type)"] = account
             }
@@ -447,12 +466,12 @@ final class AddressRowsPerWalletTests: XCTestCase {
             XCTAssertTrue(coins.values.allSatisfy { $0.account != nil })
             XCTAssertTrue(try coreRows(container, otherId).isEmpty)
 
-            // Both test network wallets have the address, and neither the
-            // balance or the height that was stored for one of them.
-            for id in [testnetId, devnetId] {
-                XCTAssertEqual(
-                    describe(try platformRows(container, id)), ["tdash [9] 0 6 m/p used:false 0/0/0 own:true"])
-            }
+            // The stored balance stays, as one of unknown height. The copy
+            // starts without one.
+            XCTAssertEqual(
+                describe(try platformRows(container, testnetId)), ["tdash [9] 0 6 m/p used:true 77/2/0 own:true"])
+            XCTAssertEqual(
+                describe(try platformRows(container, devnetId)), ["tdash [9] 0 6 m/p used:false 0/0/0 own:true"])
             XCTAssertEqual(
                 describe(try platformRows(container, mainnetId)), ["dash1 [9] 0 6 m/p used:true 77/2/9000 own:true"])
             XCTAssertTrue(try platformRows(container, otherId).isEmpty)
@@ -477,10 +496,10 @@ final class AddressRowsPerWalletTests: XCTestCase {
         XCTAssertEqual(try coreRows(container, devnetId).count, 3)
         XCTAssertEqual(try coreRows(container, testnetId).count, 3)
         XCTAssertEqual(try platformRows(container, devnetId).map(\.balance), [500])
-        XCTAssertEqual(try platformRows(container, testnetId).map(\.balance), [0])
-        // What a scan stored after the upgrade stays at the next open.
+        XCTAssertEqual(try platformRows(container, testnetId).map(\.balance), [77])
+        // The height a scan stored after the upgrade stays at the next open.
         XCTAssertEqual(
-            try platformRows(try DashModelContainer.create(url: url), devnetId).map(\.balance), [500])
+            try platformRows(try DashModelContainer.create(url: url), devnetId).map(\.lastSeenHeight), [12])
 
         try handler(container, testnetId).deleteWalletData(walletId: testnetId)
         XCTAssertEqual(try coins(container).keys.sorted(), [1, 3, 4])
@@ -490,7 +509,7 @@ final class AddressRowsPerWalletTests: XCTestCase {
 
     /// The wallet whose balance it was can be deleted by now, so a wallet
     /// that is alone in the store is no proof that its balances are its own.
-    func testShouldForgetPlatformBalancesOfAV6StoreWithOneWallet() throws {
+    func testShouldScanPlatformBalancesOfAV6StoreWithOneWalletAgain() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -510,7 +529,8 @@ final class AddressRowsPerWalletTests: XCTestCase {
         XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<PersistentWallet>()), 1)
         XCTAssertEqual(try coreRows(container, testnetId).count, 3)
         XCTAssertEqual(
-            describe(try platformRows(container, testnetId)), ["tdash [9] 0 6 m/p used:false 0/0/0 own:true"])
+            describe(try platformRows(container, testnetId)), ["tdash [9] 0 6 m/p used:true 77/2/0 own:true"])
+        XCTAssertNil(handler(container, testnetId).loadCachedSyncState(walletId: testnetId))
     }
 
     /// An upgrade cut off after the schema changed is finished by the next
