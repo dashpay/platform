@@ -750,10 +750,9 @@ final class DashModelMigrationTests: XCTestCase {
         let after = ModelContext(container)
         let coin = try XCTUnwrap(after.fetch(FetchDescriptor<PersistentTxo>()).first)
         XCTAssertEqual(coin.walletId, devnetId)
-        XCTAssertEqual(coin.coreAddress?.account?.wallet.walletId, devnetId)
-        let platformAfter = try after.fetch(FetchDescriptor<PersistentPlatformAddress>())
-        XCTAssertEqual(platformAfter.map(\.walletId), [devnetId])
-        XCTAssertEqual(platformAfter.map(\.balance), [0], "the testnet balance is not the devnet wallet's")
+        XCTAssertEqual(coin.account?.wallet.walletId, devnetId)
+        XCTAssertNil(coin.coreAddress)
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<PersistentPlatformAddress>()), 0)
     }
 
     /// A published V6 store keeps every DPNS name row and value, and then

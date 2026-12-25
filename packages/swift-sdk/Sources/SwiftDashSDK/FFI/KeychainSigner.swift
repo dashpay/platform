@@ -986,7 +986,9 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 }
             )
             // Wallets of one phrase on two test networks each have a row for
-            // the hash: take the one of the signer's network.
+            // the hash: take the one of the signer's network. A store from
+            // before each had its own may hold only the other's, which names
+            // the same key: the hash matches, and test networks share paths.
             let networkRaw = self.network.rawValue
             let rows = (try? context.fetch(descriptor)) ?? []
             guard let row = rows.first(where: { $0.account?.wallet.networkRaw == networkRaw }) ?? rows.first

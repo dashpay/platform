@@ -6,7 +6,7 @@ import DashSDKFFI
 /// One recovery phrase on two test networks is two wallets with the same
 /// address strings. Each wallet must keep its own address rows and coins,
 /// also when the other is imported or deleted, and a store an earlier version
-/// damaged must get them back.
+/// damaged must not lose more.
 @MainActor
 final class SharedTestNetworkAddressTests: XCTestCase {
     private let devnetId = Data(repeating: 0xD0, count: 32)
@@ -133,13 +133,6 @@ final class SharedTestNetworkAddressTests: XCTestCase {
             predicate: #Predicate { $0.walletId == walletId }))
     }
 
-    private func load(_ container: ModelContainer, _ network: Network) {
-        let handler = handler(container, network)
-        let loaded = handler.loadWalletList()
-        XCTAssertFalse(loaded.errored)
-        handler.loadWalletListFree(entries: loaded.entries.map { UnsafeRawPointer($0) })
-    }
-
     // MARK: - New stores
 
     func testShouldKeepBothWalletsRowsAndCoinsAfterImportAndDelete() throws {
@@ -235,119 +228,48 @@ final class SharedTestNetworkAddressTests: XCTestCase {
         }
         guard case .walletIdInvalidLength = failure(.devnet) else { return XCTFail("not the devnet row") }
         guard case .derivationPathMissing = failure(.testnet) else { return XCTFail("not the testnet row") }
+        guard case .some = failure(.regtest) else { return XCTFail("no row") }
+        if case .platformAddressNotFound = failure(.regtest) {
+            XCTFail("a store that holds only another network's row still names the key")
+        }
     }
 
     // MARK: - Stores damaged by an earlier version
-
-    func testShouldGiveRowsAndCoinsBackWhenTheWalletLoads() throws {
-        let container = try damagedStore()
-
-        load(container, .devnet)
-
-        let own = try rows(container, devnetId)
-        XCTAssertEqual(own.map(\.address), addresses)
-        XCTAssertEqual(own.map(\.publicKey), [Data([0]), Data([1]), Data([2])])
-        XCTAssertEqual(own.map(\.derivationPath), ["m/0", "m/1", "m/2"])
-        XCTAssertEqual(own.map(\.isUsed), [false, true, false], "used is known only where the wallet has a coin")
-        XCTAssertEqual(try rows(container, testnetId).map(\.isUsed), [true, false, false])
-        let coin = try XCTUnwrap(coins(container, devnetId).first)
-        XCTAssertEqual(coin.coreAddress?.account?.wallet.walletId, devnetId)
-
-        load(container, .devnet)
-        load(container, .testnet)
-        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<PersistentCoreAddress>()), 6)
-    }
 
     func testShouldKeepTheOtherWalletsCoinsWhenTheWalletHoldingThemIsDeleted() throws {
         let container = try damagedStore()
 
         try handler(container, .testnet).deleteWalletData(walletId: testnetId)
 
-        XCTAssertEqual(try rows(container, devnetId).map(\.address), addresses)
-        let coin = try XCTUnwrap(coins(container, devnetId).first)
-        XCTAssertEqual(coin.coreAddress?.account?.wallet.walletId, devnetId)
-    }
-
-    /// Without a group id the wallets cannot be matched, so no row is copied,
-    /// but the delete must still leave the coin.
-    func testShouldKeepTheOtherWalletsCoinsWithoutAGroupId() throws {
-        let container = try damagedStore()
-        let context = ModelContext(container)
-        for wallet in try context.fetch(FetchDescriptor<PersistentWallet>()) { wallet.walletGroupId = Data() }
-        try context.save()
-
-        try handler(container, .testnet).deleteWalletData(walletId: testnetId)
-
         let coin = try XCTUnwrap(coins(container, devnetId).first)
         XCTAssertNil(coin.coreAddress)
-        XCTAssertEqual(try rows(container, devnetId).count, 0)
+        XCTAssertEqual(coin.account?.wallet.walletId, devnetId)
+
+        emit(container, .devnet, devnetId, addresses)
+        XCTAssertEqual(
+            try XCTUnwrap(coins(container, devnetId).first).coreAddress?.account?.wallet.walletId, devnetId)
     }
 
-    /// A sibling that is further along has rows this wallet never had.
-    func testShouldNotCopyRowsPastTheEndOfAnUndamagedPool() throws {
-        let container = try DashModelContainer.createInMemory()
-        try addWallets(to: container)
-        emit(container, .devnet, devnetId, Array(addresses.prefix(2)))
-        emit(container, .testnet, testnetId, addresses)
-
-        load(container, .devnet)
-
-        XCTAssertEqual(try rows(container, devnetId).map(\.address), Array(addresses.prefix(2)))
-    }
-
-    /// A pool extended after the damage holds only its newest rows.
-    func testShouldFillTheGapBelowRowsStoredAfterTheDamage() throws {
+    func testShouldMoveACoinToItsOwnWalletsRowWhenThatIsStored() throws {
         let container = try damagedStore()
-        let context = ModelContext(container)
-        let devnet = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentAccount>())
-            .first { $0.wallet.walletId == devnetId })
-        let newest = PersistentCoreAddress(
-            address: "ySharedAddress3", poolTypeTag: 0, addressIndex: 3, derivationPath: "m/3")
-        context.insert(newest)
-        newest.account = devnet
-        try context.save()
 
-        load(container, .devnet)
+        emit(container, .devnet, devnetId, addresses)
 
-        XCTAssertEqual(try rows(container, devnetId).map(\.address), addresses + ["ySharedAddress3"])
-    }
-
-    /// After the damage each wallet took back rows as it went on, so the
-    /// devnet wallet's highest row is one it has used and not the pool's end.
-    func testShouldRestoreAPoolWhoseLastOwnRowIsUsed() throws {
-        let container = try damagedStore()
-        let context = ModelContext(container)
-        let first = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentCoreAddress>())
-            .first { $0.addressIndex == 0 })
-        first.account = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentAccount>())
-            .first { $0.wallet.walletId == devnetId })
-        try context.save()
-
-        load(container, .devnet)
         XCTAssertEqual(try rows(container, devnetId).map(\.address), addresses)
-        XCTAssertEqual(try rows(container, testnetId).count, 2)
-
-        load(container, .testnet)
         XCTAssertEqual(try rows(container, testnetId).map(\.address), addresses)
+        XCTAssertEqual(
+            try XCTUnwrap(coins(container, devnetId).first).coreAddress?.account?.wallet.walletId, devnetId)
     }
 
     /// Both managers stay alive while the app switches networks, so the
-    /// testnet one deletes its wallet with an old view of the devnet rows.
-    func testShouldKeepRowsWrittenByAnotherHandlerSinceThisOneLoaded() throws {
+    /// testnet one deletes its wallet with an old view of the devnet coin.
+    func testShouldKeepWhatAnotherHandlerWroteSinceThisOneLoaded() throws {
         let container = try damagedStore()
         let testnet = handler(container, .testnet)
-        let devnet = handler(container, .devnet)
-        for handler in [testnet, devnet] {
-            let loaded = handler.loadWalletList()
-            XCTAssertFalse(loaded.errored)
-            handler.loadWalletListFree(entries: loaded.entries.map { UnsafeRawPointer($0) })
-        }
-        devnet.beginChangeset(walletId: devnetId)
-        XCTAssertTrue(devnet.persistAccountAddresses(walletId: devnetId, accountKey: key(), entries: [
-            .init(address: addresses[2], publicKey: Data([9]), keyType: 0, poolTypeTag: 0,
-                  addressIndex: 2, isUsed: true, derivationPath: "m/2"),
-        ]))
-        XCTAssertTrue(devnet.endChangeset(walletId: devnetId, success: true))
+        let loaded = testnet.loadWalletList()
+        XCTAssertFalse(loaded.errored)
+        testnet.loadWalletListFree(entries: loaded.entries.map { UnsafeRawPointer($0) })
+        emit(container, .devnet, devnetId, addresses, used: true)
         let elsewhere = ModelContext(container)
         let spent = try XCTUnwrap(elsewhere.fetch(FetchDescriptor<PersistentTxo>()).first)
         spent.isSpent = true
@@ -355,72 +277,11 @@ final class SharedTestNetworkAddressTests: XCTestCase {
 
         try testnet.deleteWalletData(walletId: testnetId)
 
-        let own = try rows(container, devnetId)
-        XCTAssertEqual(own.map(\.address), addresses)
-        XCTAssertEqual(own.map(\.isUsed), [false, true, true])
-        XCTAssertEqual(own.last?.publicKey, Data([9]))
+        XCTAssertEqual(try rows(container, devnetId).map(\.address), addresses)
+        XCTAssertEqual(try rows(container, devnetId).map(\.isUsed), [true, true, true])
         let coin = try XCTUnwrap(coins(container, devnetId).first)
         XCTAssertEqual(coin.coreAddress?.account?.wallet.walletId, devnetId)
         XCTAssertTrue(coin.isSpent, "the delete must not write its old view of the coin")
         XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<PersistentCoreAddress>()), 3)
-    }
-
-    func testShouldGivePlatformRowsBackAndScanTheirBalancesAgain() throws {
-        let container = try DashModelContainer.createInMemory()
-        try addWallets(to: container, accountType: 14)
-        let context = ModelContext(container)
-        let testnet = try XCTUnwrap(context.fetch(FetchDescriptor<PersistentAccount>())
-            .first { $0.wallet.walletId == testnetId })
-        let row = PersistentPlatformAddress(
-            address: "tdash1shared", addressType: 0, addressHash: Data(repeating: 7, count: 20),
-            publicKey: Data([1]), accountIndex: 0, addressIndex: 0, derivationPath: "m/0",
-            isUsed: true, balance: 500, nonce: 3, walletId: testnetId)
-        context.insert(row)
-        row.account = testnet
-        for (id, network) in [(devnetId, Network.devnet), (testnetId, .testnet)] {
-            context.insert(PersistentPlatformAddressesSyncState(
-                walletId: id, network: network, syncHeight: 90, syncTimestamp: 1, lastKnownRecentBlock: 90))
-        }
-        try context.save()
-
-        load(container, .devnet)
-
-        let stored = try ModelContext(container).fetch(FetchDescriptor<PersistentPlatformAddress>())
-        let own = try XCTUnwrap(stored.first { $0.walletId == devnetId })
-        XCTAssertEqual(stored.count, 2)
-        XCTAssertEqual(own.account?.wallet.walletId, devnetId)
-        XCTAssertEqual(own.derivationPath, "m/0")
-        XCTAssertEqual([own.balance, UInt64(own.nonce), own.lastSeenHeight], [0, 0, 0])
-        XCTAssertEqual(stored.first { $0.walletId == testnetId }?.balance, 500)
-        XCTAssertEqual(
-            try ModelContext(container).fetch(FetchDescriptor<PersistentPlatformAddressesSyncState>())
-                .map(\.walletId), [testnetId])
-    }
-
-    /// Rows go to every test network's wallet of the phrase, never to its
-    /// mainnet wallet or to a wallet of another phrase.
-    func testShouldRepairOnlyWalletsThatShareTheAddresses() throws {
-        let container = try damagedStore()
-        let context = ModelContext(container)
-        let regtestId = Data(repeating: 0x4E, count: 32)
-        let mainnetId = Data(repeating: 0x3A, count: 32)
-        let strangerId = Data(repeating: 0x5B, count: 32)
-        for (id, group, network) in [
-            (regtestId, groupId, Network.regtest), (mainnetId, groupId, .mainnet),
-            (strangerId, Data(repeating: 1, count: 32), .devnet),
-        ] {
-            let wallet = PersistentWallet(walletId: id, walletGroupId: group, network: network)
-            context.insert(wallet)
-            context.insert(PersistentAccount(
-                wallet: wallet, accountType: 0, accountIndex: 0, accountTypeName: "Standard"))
-        }
-        try context.save()
-
-        try handler(container, .testnet).deleteWalletData(walletId: testnetId)
-
-        XCTAssertEqual(try rows(container, devnetId).map(\.address), addresses)
-        XCTAssertEqual(try rows(container, regtestId).map(\.address), addresses)
-        XCTAssertEqual(try rows(container, mainnetId).count, 0)
-        XCTAssertEqual(try rows(container, strangerId).count, 0)
     }
 }

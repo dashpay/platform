@@ -7935,9 +7935,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 // Run before the first saved deletion, including retries where
                 // the wallet row is already absent. Stay on the handler queue.
                 try deleteCompletedMigrationSnapshotsOnQueue()
-                // Before this wallet's rows go, the same phrase's wallets on
-                // other test networks get back what they lost to it.
-                try SharedAddressRepair.runForSiblings(of: walletId, in: modelContainer)
                 let walletDescriptor = FetchDescriptor<PersistentWallet>(
                     predicate: walletRecordPredicate(walletId: walletId)
                 )
@@ -8115,8 +8112,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     for account in accountsToDelete {
                         // An address row's delete cascades to its coins, and
                         // one stored by an earlier version can hold another
-                        // wallet's, in the store or in what this context read
-                        // before the repair above. Those go to their owner's row.
+                        // wallet's. Those go to their owner's row, or to none
+                        // until that wallet stores one.
                         for row in account.coreAddresses {
                             for txo in row.txos where !txo.belongs(to: walletId) {
                                 let owner = txo.walletId.isEmpty
@@ -8437,28 +8434,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }
     }
 
-    /// Give this network's wallets back the address rows and coin links an
-    /// earlier version moved to another network's wallet. Every load runs it,
-    /// because a wallet of a network not opened since the upgrade is still
-    /// damaged.
-    private func repairSharedAddresses() {
-        guard !inChangeset else { return }
-        do {
-            if try SharedAddressRepair.run(in: modelContainer, network: network) {
-                SDKLogger.event("persistence_shared_addresses_repaired", category: .persistence)
-            }
-        } catch {
-            // Non-fatal, as in `healIdentityIsLocalFlags`: the next load
-            // retries.
-            SDKLogger.event(
-                "persistence_shared_addresses_repair_failed",
-                category: .persistence,
-                severity: .error,
-                error: error
-            )
-        }
-    }
-
     /// Wire-order funding txids of every persisted asset lock whose
     /// status is `InstantSendLocked` or beyond — the locks whose
     /// funding TXOs are provably gone.
@@ -8522,8 +8497,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             ]
         )
         return onQueue {
-        // Before this context reads any wallet, so that it sees the result.
-        repairSharedAddresses()
         healIdentityIsLocalFlags()
         // Scope the fetch to the handler's bound network so a
         // per-network manager only sees its own wallets. If
