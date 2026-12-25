@@ -40,4 +40,26 @@ class KeyExchangeContactSyncResultTest {
             Dashpay.KeyExchangeContactSyncResult.of(LongArray(10))
         }
     }
+
+    /** `CONTACT_REQUEST_ROUTE_*` (`rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs`). */
+    @Test
+    fun `should read every contact request route by its number`() {
+        assertEquals(
+            listOf(
+                Dashpay.ContactRequestRoute.CLASSICAL,
+                Dashpay.ContactRequestRoute.KEY_EXCHANGE,
+                Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING,
+                Dashpay.ContactRequestRoute.CLASSICAL_KEYS_MISSING,
+            ),
+            (0..3).map(Dashpay.ContactRequestRoute::of),
+        )
+    }
+
+    /** -1 is what a call with an exception pending returns: never a route. */
+    @Test
+    fun `should refuse a contact request route it does not know`() {
+        for (raw in listOf(-1, 4, 255)) {
+            assertThrows(IllegalStateException::class.java) { Dashpay.ContactRequestRoute.of(raw) }
+        }
+    }
 }

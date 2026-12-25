@@ -12,6 +12,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
+import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.TokensNative
@@ -522,6 +523,68 @@ class Dashpay internal constructor(private val walletHandle: Long,
     }
 
     /**
+     * How an identity sends a contact request to a contact now, or replies to
+     * one from it, as Rust decides it (`CONTACT_REQUEST_ROUTE_*`). Follow it:
+     * a host holds no protocol version and no preference of its own.
+     */
+    enum class ContactRequestRoute(internal val raw: Int) {
+        /** One of DashPay's older request types: the older sends and accepts. */
+        CLASSICAL(0),
+
+        /**
+         * Through a key exchange, paid from shielded notes:
+         * [org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest] and
+         * [org.dashfoundation.dashsdk.wallet.acceptContactRequestThroughKeyExchange].
+         */
+        KEY_EXCHANGE(1),
+
+        /**
+         * No send yet: the request has to go through a key exchange, and the
+         * identity lacks a key for one. Add its key exchange keys first
+         * ([org.dashfoundation.dashsdk.identity.IdentityRegistration.keyExchangeKeys]).
+         */
+        KEY_EXCHANGE_KEYS_MISSING(2),
+
+        /**
+         * No send yet: the contact holds only the classical DashPay keys, and
+         * the identity lacks those. Add them first
+         * ([org.dashfoundation.dashsdk.identity.IdentityRegistration.classicalDashPayKeys]).
+         */
+        CLASSICAL_KEYS_MISSING(3),
+        ;
+
+        internal companion object {
+            /** The route of the number `KeyExchangesNative.contactRequestRoute` returns. */
+            fun of(raw: Int): ContactRequestRoute =
+                checkNotNull(entries.firstOrNull { it.raw == raw }) { "unknown contact request route $raw" }
+        }
+    }
+
+    /**
+     * How [identityId], an identity of this wallet, sends a contact request to
+     * [contactId] now, or replies to one from it. Rust reads the network's
+     * DashPay contract and both identities, proved, on every call. Without a
+     * [contactId] only the identity's own side is judged: ask again once the
+     * contact is known.
+     *
+     * Run
+     * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]
+     * first, then ask, then send or accept. Until that read has run since the
+     * app started, this and the older sends are refused with
+     * [DashSdkError.PlatformWallet.PrivateContactStoreNotRead] where the two
+     * identities may share a key exchange. Asking again alone does not help
+     * then; the read does. Nothing is sent, so any failure may be asked again.
+     */
+    suspend fun contactRequestRoute(
+        identityId: ByteArray,
+        contactId: ByteArray? = null,
+    ): ContactRequestRoute = gate.op {
+        ContactRequestRoute.of(
+            mapNativeErrors { KeyExchangesNative.contactRequestRoute(walletHandle, identityId, contactId) },
+        )
+    }
+
+    /**
      * How [ourIdentityId] and [contactId] exchanged private contact
      * requests: whether the contact's request came privately, whether ours
      * went privately, and the shielded address the contact asked to be paid
@@ -593,7 +656,8 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * proven never to execute (its anchor pruned, which the shielded sync
      * judges); an endpoint's refusal of the payment does not. A journal
      * record discharged since is applied first. Empty when the identity
-     * isn't managed.
+     * isn't managed. A request through a key exchange holds its pair too, but
+     * another read ends it: [keyExchangeRequestsPending] tells the two apart.
      * ← Swift `ManagedPlatformWallet.privatePairHeld(senderId:recipientId:)`
      * (packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PrivateContactRequests.swift).
      */
@@ -610,6 +674,34 @@ class Dashpay internal constructor(private val walletHandle: Long,
             } else {
                 contactIds.filter { DashpayNative.privatePairHeld(walletHandle, ourIdentityId, it) }
             }
+        }
+    }
+
+    /**
+     * The contacts among [contactIds] to which a contact request through a key
+     * exchange from [ourIdentityId] is being paid for, or was paid for and is
+     * not read back yet, as the wallet knows it
+     * (`DashPayState::key_exchange_request_pending`). Show them as pending and
+     * offer no second request. All of them are in [privateRepliesPending] too.
+     *
+     * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]
+     * ends one by reading the request back. A pass that returns without doing
+     * so says nothing about the payment, so read this again after each. It is
+     * kept in memory only: after a restart it reads empty while an earlier
+     * payment may still settle, and a payment that never executes stays here
+     * until the next request through a key exchange to that contact, or a
+     * restart (dashpay/platform#7030). Empty when the identity isn't managed.
+     */
+    suspend fun keyExchangeRequestsPending(
+        ourIdentityId: ByteArray,
+        contactIds: List<ByteArray>,
+    ): List<ByteArray> = withContext(Dispatchers.IO) {
+        if (contactIds.isEmpty()) return@withContext emptyList()
+        mapNativeErrors {
+            // One snapshot, taken for this read, answers for every contact.
+            withManagedIdentity(ourIdentityId) { handle ->
+                contactIds.filter { KeyExchangesNative.managedIdentityContactRequestPending(handle, it) }
+            }.orEmpty()
         }
     }
 

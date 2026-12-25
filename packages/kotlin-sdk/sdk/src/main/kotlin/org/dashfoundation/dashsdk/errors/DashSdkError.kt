@@ -1461,6 +1461,17 @@ sealed class DashSdkError(
             PlatformWallet(message, cause)
 
         /**
+         * `ErrorKeyExchangeRequestsUsedUp` (native code 128). The identity has
+         * sent this contact as many contact requests through a key exchange as
+         * can be numbered, so no further one can be sent. Refused before
+         * anything was signed, paid or sent. Not retryable. The requests sent
+         * before stay as they are, and the contact with them.
+         * ← Swift `PlatformWalletError.keyExchangeRequestsUsedUp`.
+         */
+        class KeyExchangeRequestsUsedUp(message: String, cause: Throwable? = null) :
+            PlatformWallet(message, cause)
+
+        /**
          * `ErrorIdentityUpdateKeysAlreadyHeld` (native code 106). An identity
          * update would add keys that conflict with keys the identity
          * [identityId] (base58) already holds: by key id, or as the same key
@@ -2000,6 +2011,7 @@ sealed class DashSdkError(
             125 -> PlatformWallet.KeyExchangeAlreadyEstablished(message, cause)
             126 -> PlatformWallet.KeyExchangeReadNotSettled(message, cause)
             127 -> PlatformWallet.KeyExchangeSigningTurnedOff(message, cause)
+            128 -> PlatformWallet.KeyExchangeRequestsUsedUp(message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.

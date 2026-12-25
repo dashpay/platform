@@ -47,7 +47,10 @@ data class DashpayContactRequestEntity(
     val recipientKeyIndex: Int,
     /** `ContactRequest::account_reference`; Swift `UInt32` → [Int]. */
     val accountReference: Int,
-    /** ECDH-sealed key bytes — opaque passthrough. Always non-empty. */
+    /**
+     * ECDH-sealed key bytes, an opaque passthrough. Empty for a request
+     * through a key exchange, which carries none ([cameThroughKeyExchange]).
+     */
     val encryptedPublicKey: ByteArray,
     val encryptedAccountLabel: ByteArray? = null,
     val autoAcceptProof: ByteArray? = null,
@@ -93,4 +96,18 @@ data class DashpayContactRequestEntity(
     val externalAccountReference: Int? = null,
     val createdAt: Date = Date(),
     val lastUpdated: Date = Date(),
-)
+) {
+    /**
+     * Whether this request went through a key exchange
+     * (`privateContactRequestV2`, protocol version 16) rather than as one of
+     * DashPay's older types. It gives no Core address to pay its sender at.
+     *
+     * Rust marks such a request in the row it hands over to be stored: no Core
+     * height and no sealed key (`ContactRequest::came_through_key_exchange`,
+     * which reads the same two fields back when the row is restored). This
+     * reads that mark and decides nothing.
+     * ← Swift `ContactRequest.cameThroughKeyExchange()`.
+     */
+    val cameThroughKeyExchange: Boolean
+        get() = coreHeightCreatedAt == 0 && encryptedPublicKey.isEmpty()
+}

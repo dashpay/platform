@@ -835,9 +835,10 @@ class DashSdkErrorTest {
     }
 
     /**
-     * The refusals of a key exchange each have their own code (120 to 127), so
-     * a host tells an empty account from a pending exchange without reading
-     * the message. Whether to call again is Rust's to say.
+     * The refusals of a key exchange, and of a contact request through one,
+     * each have their own code (120 to 128), so a host tells an empty account
+     * from a pending exchange without reading the message. Whether to call
+     * again is Rust's to say.
      */
     @Test
     fun shouldReportEveryKeyExchangeRefusalByItsOwnCode() {
@@ -850,6 +851,7 @@ class DashSdkErrorTest {
             DashSdkError.PlatformWallet.KeyExchangeAlreadyEstablished::class,
             DashSdkError.PlatformWallet.KeyExchangeReadNotSettled::class,
             DashSdkError.PlatformWallet.KeyExchangeSigningTurnedOff::class,
+            DashSdkError.PlatformWallet.KeyExchangeRequestsUsedUp::class,
         )
         types.forEachIndexed { index, type ->
             val code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 120 + index
