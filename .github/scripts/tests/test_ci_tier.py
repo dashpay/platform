@@ -1,4 +1,5 @@
 """Keep the tiers of tests.yml complete: a job no tier starts would never run."""
+import http.client
 import importlib.util
 import os
 from pathlib import Path
@@ -129,10 +130,14 @@ class FullCiRequestTest(unittest.TestCase):
     def test_should_assume_a_new_version_when_the_diff_fails(self):
         self.assertTrue(self.requested(git=broken_git))
 
-    def test_should_go_by_the_event_when_the_labels_cannot_be_read(self):
-        def unreachable(number):
-            raise OSError("api down")
-        self.assertFalse(self.requested(labels=unreachable))
+    def test_should_go_by_the_event_and_the_manifest_when_the_labels_cannot_be_read(self):
+        bump = diff_of('+version = "5.2.0"\n')
+        for error in (OSError("api down"), http.client.IncompleteRead(b""), ValueError("not JSON")):
+            with self.subTest(error=type(error).__name__):
+                def unreadable(number, error=error):
+                    raise error
+                self.assertFalse(self.requested(labels=unreadable))
+                self.assertTrue(self.requested(git=bump, labels=unreadable))
 
 
 class TierOutputTest(unittest.TestCase):

@@ -240,6 +240,9 @@ jobs:
       - kotlin-sdk-build
     runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -248,6 +251,7 @@ jobs:
       - name: Name the record after the tested tree
         id: record
         env:
+          GH_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
         run: python3 .github/scripts/check-release-full-ci.py record --kind kotlin --needs "$NEEDS"
 
@@ -259,7 +263,6 @@ jobs:
           path: ${{ steps.record.outputs.path }}
           if-no-files-found: error
           retention-days: 90
-          overwrite: true
 
   report-nightly-failure:
     name: Report a failed nightly run
@@ -267,6 +270,7 @@ jobs:
       - changes
       - select-runner
       - kotlin-sdk-build
+      - record-full-ci
     if: ${{ failure() }}
     secrets: inherit
     uses: ./.github/workflows/report-nightly-failure.yml

@@ -714,6 +714,7 @@ jobs:
       - name: Name the record after the tested tree
         id: record
         env:
+          GH_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
         run: python3 .github/scripts/check-release-full-ci.py record --kind tests --needs "$NEEDS"
 
@@ -725,7 +726,6 @@ jobs:
           path: ${{ steps.record.outputs.path }}
           if-no-files-found: error
           retention-days: 90
-          overwrite: true
 
   # Nobody is waiting for the nightly run, and it is the only one that starts
   # most jobs after a merge.

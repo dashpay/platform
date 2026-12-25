@@ -15,6 +15,7 @@ the paths-filter results into one output per job. `kotlin` says whether the
 Kotlin SDK workflow builds.
 """
 import argparse
+import http.client
 import json
 import os
 import re
@@ -118,7 +119,7 @@ def full_ci_requested(env, git=subprocess.check_output, labels=pull_request_labe
     if FULL_CI_LABEL not in names:
         try:
             names |= {name.lower() for name in labels(env["PR_NUMBER"])}
-        except (OSError, ValueError, KeyError) as error:
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
             print(f"::warning::Could not read the pull request's labels: {error}")
     return FULL_CI_LABEL in names or new_version(env["BASE_SHA"], git)
 

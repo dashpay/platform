@@ -224,13 +224,30 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(self.verify(api=Api(), event="workflow_dispatch", skip="false")[0], 1)
 
 
+class Clock:
+    def __init__(self):
+        self.now, self.timeouts = 0, []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def hang(self, request, timeout):
+        """An answer that never comes."""
+        self.timeouts.append(timeout)
+        self.now += timeout
+        raise OSError("timed out")
+
+
 class GitHubApiTest(unittest.TestCase):
     ENV = {"GITHUB_API_URL": "https://api.github.invalid", "GITHUB_REPOSITORY": REPO, "GH_TOKEN": "token"}
 
     def call(self, *answers):
-        with mock.patch.dict("os.environ", self.ENV), mock.patch.object(gate.time, "sleep"), \
+        with mock.patch.object(gate.time, "sleep"), \
                 mock.patch.object(gate.urllib.request, "urlopen", side_effect=answers) as opened:
-            return gate.github_api("x"), opened.call_count
+            return gate.github(self.ENV)("x"), opened.call_count
 
     def test_should_retry_a_read_that_fails(self):
         self.assertEqual(self.call(OSError("reset"), http.client.IncompleteRead(b""), io.BytesIO(b'{"a": 1}')),
@@ -239,6 +256,40 @@ class GitHubApiTest(unittest.TestCase):
     def test_should_give_up_after_three_reads(self):
         with self.assertRaises(OSError):
             self.call(OSError("1"), OSError("2"), OSError("3"), io.BytesIO(b"{}"))
+
+    def test_should_stop_reading_when_its_time_is_up(self):
+        """The job's own time limit would kill it before it could say anything."""
+        clock = Clock()
+        with mock.patch.object(gate, "time", clock), \
+                mock.patch.object(gate.urllib.request, "urlopen", side_effect=clock.hang):
+            api = gate.github(self.ENV)
+            for _ in range(10):
+                with self.assertRaises(OSError):
+                    api("x")
+        self.assertEqual(clock.now, gate.BUDGET_SECONDS)
+        self.assertEqual(max(clock.timeouts), 30)
+        limit = re.search(r"timeout-minutes: (\d+)", jobs((ROOT / ".github/workflows/release.yml").read_text())
+                          ["verify-full-ci"])
+        self.assertLess(gate.BUDGET_SECONDS, int(limit.group(1)) * 60 - 120)
+
+
+class CommandTest(unittest.TestCase):
+    def test_should_check_a_commit_before_its_release_is_published(self):
+        """The release skill runs the gate on the merge commit, outside Actions."""
+        seen = {}
+
+        def verify(env, api, tree):
+            seen.update(env=env, tree=tree())
+            return 7
+
+        argv = ["check-release-full-ci.py", "verify", "--commit", "abc"]
+        with mock.patch.dict("os.environ", {"TAG": "v5.2.0", "GH_TOKEN": "token"}, clear=True), \
+                mock.patch.object(gate, "verify", verify), mock.patch.object(gate.sys, "argv", argv), \
+                mock.patch.object(gate.subprocess, "check_output", return_value=TREE + "\n") as git:
+            self.assertEqual(gate.main(), 7)
+        self.assertEqual(git.call_args.args[0], ["git", "rev-parse", "abc^{tree}"])
+        self.assertEqual(seen["tree"], TREE)
+        self.assertEqual((seen["env"]["GITHUB_REPOSITORY"], seen["env"]["EVENT_NAME"]), (REPO, "release"))
 
 
 class RecordTest(unittest.TestCase):
@@ -269,19 +320,43 @@ class RecordTest(unittest.TestCase):
         with mock.patch("sys.stdout", new_callable=io.StringIO):
             self.assertEqual(gate.record("tests", {}, TREE), "")
 
-    def test_should_write_the_record_for_the_upload_step(self):
+    def recording(self, listed):
+        """Run `record` in a run that lists the artifacts `listed`, or cannot be read."""
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "output"
+            output.touch()
             env = {"GITHUB_OUTPUT": str(output), "RUNNER_TEMP": directory, "GITHUB_RUN_ID": "5", "GITHUB_SHA": "c" * 40}
             argv = ["check-release-full-ci.py", "record", "--kind", "tests",
                     "--needs", json.dumps(self.needs("changes"))]
+
+            def api(path):
+                self.assertEqual(path, f"actions/runs/5/artifacts?name=full-ci-tests-{TREE}")
+                if listed is None:
+                    raise OSError("HTTP 503")
+                return {"artifacts": listed}
+
             with mock.patch.dict("os.environ", env), mock.patch.object(gate, "head_tree", return_value=TREE), \
-                    mock.patch.object(gate.sys, "argv", argv), mock.patch("sys.stdout", new_callable=io.StringIO):
+                    mock.patch.object(gate, "github", return_value=api), mock.patch.object(gate.sys, "argv", argv), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(gate.main(), 0)
             values = dict(line.split("=", 1) for line in output.read_text().splitlines())
-            self.assertEqual(values["name"], f"full-ci-tests-{TREE}")
-            self.assertEqual(json.loads(Path(values["path"]).read_text()),
-                             {"tree": TREE, "sha": "c" * 40, "run_id": "5"})
+            if values:
+                values["content"] = json.loads(Path(values["path"]).read_text())
+            return values
+
+    def test_should_write_the_record_for_the_upload_step(self):
+        values = self.recording([])
+        self.assertEqual(values["name"], f"full-ci-tests-{TREE}")
+        self.assertEqual(values["content"], {"tree": TREE, "sha": "c" * 40, "run_id": "5"})
+
+    def test_should_keep_the_record_an_earlier_attempt_uploaded(self):
+        """Replacing it deletes it first, and a failed upload would leave none."""
+        self.assertEqual(self.recording([{"expired": False}]), {})
+
+    def test_should_record_again_when_the_earlier_record_expired_or_cannot_be_seen(self):
+        for listed in ([{"expired": True}], None):
+            with self.subTest(listed=listed):
+                self.assertIn("name", self.recording(listed))
 
 
 def jobs(text):
@@ -349,8 +424,15 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 self.assertIn("path: ${{ steps.record.outputs.path }}", record)
                 self.assertIn("if: steps.record.outputs.name != ''", record)
                 self.assertIn("if-no-files-found: error", record)
+                self.assertNotIn("overwrite", record)
+                self.assertIn("GH_TOKEN: ${{ github.token }}", record)
                 self.assertIn(workflow, gate.WORKFLOWS[kind][1])
                 self.assertIn(f"    name: {gate.RECORD_JOBS[kind]}\n", record)
+
+    def test_should_let_the_kotlin_record_job_list_its_run_and_report_its_failure(self):
+        kotlin = jobs((ROOT / KOTLIN).read_text())
+        self.assertIn("      actions: read\n      contents: read\n", kotlin["record-full-ci"])
+        self.assertIn("record-full-ci", needed(kotlin["report-nightly-failure"]))
 
     def test_should_keep_a_reusable_call_in_every_recording_workflow(self):
         """Without one, GitHub does not say which merge commit a pull request run checked out."""

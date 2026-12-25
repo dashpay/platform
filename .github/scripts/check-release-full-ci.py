@@ -12,6 +12,7 @@ branch holds, and a squash merge gives a commit nothing ran on, but both have th
 tree of what is released.
 
 A `-dev` release is only warned about. Every other one fails without both passes.
+`verify --commit <sha>` answers the same before a release is published.
 """
 import argparse
 import http.client
@@ -35,6 +36,9 @@ WORKFLOWS = {
 # The name of the job that records each kind of pass. A workflow that calls another
 # one lists it as `<calling job> / <name>`.
 RECORD_JOBS = {"tests": "Record a full Tests pass", "kotlin": "Record a full Kotlin SDK pass"}
+# How long one command may spend reading GitHub, well inside the job's time
+# limit, so that the gate still says what it found.
+BUDGET_SECONDS = 300
 # A run after a merge tests only what changed, so it records nothing.
 EVENTS = ("pull_request", "schedule", "workflow_dispatch")
 # The jobs of tests.yml that a full run skips: the ARM64 check runs only when its
@@ -42,8 +46,8 @@ EVENTS = ("pull_request", "schedule", "workflow_dispatch")
 SKIPPABLE = ("rs-arm64-image-tests", "rs-wallet-tests")
 
 
-def head_tree():
-    return subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], text=True).strip()
+def head_tree(commit="HEAD"):
+    return subprocess.check_output(["git", "rev-parse", f"{commit}^{{tree}}"], text=True).strip()
 
 
 def artifact_name(kind, tree):
@@ -61,6 +65,21 @@ def record(kind, needs, tree):
         print(f"::warning::Not recording a full CI pass: {', '.join(unmet) or 'no job ran'}")
         return ""
     return artifact_name(kind, tree)
+
+
+def already_recorded(api, run_id, name):
+    """Whether an earlier attempt of this run uploaded the record, which is then kept.
+
+    Replacing an artifact deletes it first, so a failed upload would leave none.
+    When the run cannot be read the upload goes ahead, and fails on a name that
+    is taken without touching what holds it.
+    """
+    try:
+        listed = api(f"actions/runs/{run_id}/artifacts?name={name}")
+        return any(not artifact["expired"] for artifact in listed["artifacts"])
+    except Exception as error:
+        print(f"::warning::Could not list this run's artifacts: {type(error).__name__}: {error}")
+        return False
 
 
 def checked_out(api, repository, run):
@@ -185,36 +204,51 @@ def verify(env, api, tree):
     return 0 if advisory else 1
 
 
-def github_api(path):
-    url = f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}"
-    request = urllib.request.Request(url, headers={
-        "Accept": "application/vnd.github+json",
-        "Authorization": "Bearer " + os.environ["GH_TOKEN"],
-    })
-    for attempt in range(1, 4):
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return json.load(response)
-        except (OSError, ValueError, http.client.HTTPException):
-            if attempt == 3:
-                raise
-            time.sleep(2 * attempt)
+def github(env):
+    """Return a reader of the repository's API that gives up after BUDGET_SECONDS."""
+    deadline = time.monotonic() + BUDGET_SECONDS
+
+    def read(path):
+        url = f"{env['GITHUB_API_URL']}/repos/{env['GITHUB_REPOSITORY']}/{path}"
+        request = urllib.request.Request(url, headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + env["GH_TOKEN"],
+        })
+        for attempt in range(1, 4):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError(f"gave up on GitHub after {BUDGET_SECONDS} seconds")
+            try:
+                with urllib.request.urlopen(request, timeout=min(30, left)) as response:
+                    return json.load(response)
+            except (OSError, ValueError, http.client.HTTPException):
+                if attempt == 3:
+                    raise
+                time.sleep(min(2 * attempt, max(0, deadline - time.monotonic())))
+
+    return read
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("verify")
+    checking = commands.add_parser("verify")
+    checking.add_argument("--commit", default="HEAD", help="the commit to be released")
     recording = commands.add_parser("record")
     recording.add_argument("--kind", choices=sorted(WORKFLOWS), required=True)
     recording.add_argument("--needs", required=True, help="the `needs` context of the job, as JSON")
     args = parser.parse_args()
     if args.command == "verify":
-        return verify(os.environ, github_api, head_tree)
+        # The defaults are for a run by hand; Actions sets all three.
+        env = {"EVENT_NAME": "release", "GITHUB_REPOSITORY": "dashpay/platform",
+               "GITHUB_API_URL": "https://api.github.com", **os.environ}
+        return verify(env, github(env), lambda: head_tree(args.commit))
 
     tree = head_tree()
     name = record(args.kind, json.loads(args.needs), tree)
-    if name:
+    if name and already_recorded(github(os.environ), os.environ["GITHUB_RUN_ID"], name):
+        print(f"An earlier attempt of this run already recorded {name}")
+    elif name:
         path = Path(os.environ["RUNNER_TEMP"]) / "full-ci.json"
         path.write_text(json.dumps(
             {"tree": tree, "sha": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"]}
