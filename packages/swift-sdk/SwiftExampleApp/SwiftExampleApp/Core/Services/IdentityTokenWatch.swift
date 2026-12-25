@@ -101,6 +101,24 @@ enum IdentityTokenWatch {
     }
 }
 
+extension IdentityTokenWatch {
+    /// Follow `identityId` and run one pass now, for a screen that shows its
+    /// stored balances.
+    static func syncNow(
+        _ walletManager: PlatformWalletManager,
+        sdk: SDK,
+        in modelContext: ModelContext,
+        network: Network,
+        identityId: Data
+    ) async throws {
+        // Already done for the identities the wallets own; a screen can also
+        // show another one.
+        try refresh(
+            walletManager, sdk: sdk, in: modelContext, network: network, including: identityId)
+        try await walletManager.syncIdentityTokensNow()
+    }
+}
+
 /// Leaf that refreshes the token watch when an identity or a saved token
 /// appears on or disappears from `network`. As a leaf it is the only view that
 /// re-renders for the rows it queries.

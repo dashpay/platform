@@ -153,7 +153,7 @@ class IdentityTokenSyncTest {
     fun shouldClearEveryIdentityWithoutASyncPassBeforeAContractIsDeleted() = runTest {
         val recorder = Recorder()
 
-        val cleared = IdentityTokenSync.clear(listOf(identityId, otherIdentityId), recorder.register)
+        val cleared = IdentityTokenSync.clear({ listOf(identityId, otherIdentityId) }, recorder.register)
 
         assertTrue(cleared)
         assertEquals(listOf("register", "register"), recorder.calls)
@@ -165,7 +165,7 @@ class IdentityTokenSyncTest {
         val recorder = Recorder()
         var deleted = false
 
-        val ok = IdentityTokenSync.clear(listOf(identityId), recorder.register) {
+        val ok = IdentityTokenSync.clear({ listOf(identityId) }, recorder.register) {
             assertEquals("cleared before the delete", listOf("register"), recorder.calls)
             deleted = true
         }
@@ -183,7 +183,7 @@ class IdentityTokenSyncTest {
         val recorder = Recorder()
 
         val deletion = launch {
-            IdentityTokenSync.clear(listOf(identityId), recorder.register) {
+            IdentityTokenSync.clear({ listOf(identityId) }, recorder.register) {
                 deleteStarted.complete(Unit)
                 releaseDelete.await()
                 saved.removeAt(1)
@@ -209,7 +209,7 @@ class IdentityTokenSyncTest {
     fun shouldKeepTheContractWhenClearingFails() = runTest {
         var deleted = false
 
-        val ok = IdentityTokenSync.clear(listOf(identityId), { _, _ -> error("dead manager") }) {
+        val ok = IdentityTokenSync.clear({ listOf(identityId) }, { _, _ -> error("dead manager") }) {
             deleted = true
         }
 

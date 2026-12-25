@@ -320,11 +320,15 @@ class AppContainer(private val context: Context) {
     suspend fun unwatchTokensThenDelete(delete: suspend () -> Unit): Boolean {
         val manager = walletManagerStore.activeManager.value
             ?: return IdentityTokenSync.withWatchLock { delete(); true }
-        val identityIds = database.identityDao()
-            .observeWalletOwnedByNetwork(manager.network.ffiValue).first()
-            .map { it.identityId }
         return try {
-            IdentityTokenSync.clear(identityIds, manager::registerIdentityForTokenSync, delete)
+            IdentityTokenSync.clear(
+                readIdentityIds = {
+                    database.identityDao().observeWalletOwnedByNetwork(manager.network.ffiValue).first()
+                        .map { it.identityId }
+                },
+                register = manager::registerIdentityForTokenSync,
+                then = delete,
+            )
         } finally {
             refreshIdentityTokens()
         }

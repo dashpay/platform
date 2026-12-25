@@ -383,8 +383,7 @@ struct IdentityDetailView: View {
                             NavigationLink(
                                 destination: TokenActionPermissionsView(
                                     token: entry.token,
-                                    identity: identity,
-                                    initialBalance: entry.balance
+                                    identity: identity
                                 )
                             ) {
                                 IdentityTokenRow(entry: entry)
@@ -1018,16 +1017,13 @@ struct IdentityDetailView: View {
         Task { @MainActor in
             defer { isLoadingTokens = false }
             do {
-                // Already done for the identities the wallets own; this
-                // screen can also show another one.
-                try IdentityTokenWatch.refresh(
+                try await IdentityTokenWatch.syncNow(
                     walletManager,
                     sdk: sdk,
                     in: modelContext,
                     network: network,
-                    including: identityId
+                    identityId: identityId
                 )
-                try await walletManager.syncIdentityTokensNow()
                 // The pass goes on when one identity's read fails, and then
                 // leaves that identity's sync time as it was.
                 if try walletManager.lastIdentityTokenSyncUnixSeconds(for: identityId) < startedAt {

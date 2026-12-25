@@ -31,8 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -64,13 +62,13 @@ import org.dashfoundation.example.util.toHex
  * render dimmed with the denial reason (this doubles as the
  * control-rule viewer over the rules JSON columns).
  *
- * The live balance refresh (`calculateTokenId` +
- * `getIdentityTokenBalances`) and the on-chain pause-flag reconciliation
- * (`getTokenStatuses`) run against the acting identity once the SDK is
- * connected (matching `TokenActionPermissionsView.swift`); they fall back
- * to the persisted balance / `isPaused` columns when the SDK is offline or
- * the queries fail. Platform's paused status is also written to the
- * `isPaused` column, as the Swift view's `refreshTokenStatus` does.
+ * The balance shown is the stored one, which the wallet's token sync keeps
+ * up to date. The on-chain pause-flag reconciliation (`getTokenStatuses`)
+ * runs once the SDK is connected (matching
+ * `TokenActionPermissionsView.swift`); it falls back to the persisted
+ * `isPaused` column when the SDK is offline or the query fails. Platform's
+ * paused status is also written to the `isPaused` column, as the Swift view's
+ * `refreshTokenStatus` does.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -111,54 +109,36 @@ fun TokenActionPermissionsScreen(
     val resolvedIdentity = identities.firstOrNull { it.identityId.toHex() == pickedIdentityHex }
         ?: identities.firstOrNull()
 
-    // Transfer and Burn read the stored balance, so read the balances now: a
-    // change the token sync has not seen yet is then stored too.
+    // The balance here and in Transfer and Burn is the stored one: read the
+    // balances now, so a change the token sync has not seen yet is stored.
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     LaunchedEffect(manager) { container.refreshIdentityTokens() }
 
-    // Live balance + on-chain pause reconciliation for the acting identity.
-    // null balance = not yet fetched / unavailable; livePaused overrides the
-    // persisted `isPaused` column when the status query succeeds. Mirrors
-    // TokenActionPermissionsView.swift's `refreshLiveState`.
-    var liveBalance by remember { mutableStateOf<ULong?>(null) }
-    var livePaused by remember { mutableStateOf<Boolean?>(null) }
-    // The stored balance shows until the read below answers, and one the token
-    // sync stores while the screen is open replaces it. No row when the screen
-    // opens means not read yet, not zero.
-    LaunchedEffect(resolvedIdentity?.identityId?.toHex(), token?.id?.toHex()) {
-        liveBalance = null
-        val identityId = resolvedIdentity?.identityId ?: return@LaunchedEffect
-        val rowId = token?.id ?: return@LaunchedEffect
-        var opened = false
-        container.database.tokenDao().observeBalancesByIdentity(identityId)
-            .map { rows -> rows.firstOrNull { it.tokenRef.contentEquals(rowId) }?.balance?.value }
-            .distinctUntilChanged()
-            .collect { stored ->
-                if (stored != null || opened) liveBalance = stored ?: 0uL
-                opened = true
-            }
+    // The acting identity's stored balance; null until one is stored. The token
+    // sync updates it while the screen is open.
+    val storedBalancesFlow = remember(resolvedIdentity?.identityId?.toHex()) {
+        resolvedIdentity?.let {
+            container.database.tokenDao().observeBalancesByIdentity(it.identityId)
+        } ?: kotlinx.coroutines.flow.flowOf(emptyList())
     }
-    LaunchedEffect(sdk, resolvedIdentity?.identityId?.toHex(), token?.contractId?.toHex(),
-        token?.position) {
+    val storedBalances by storedBalancesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val storedBalance = storedBalances
+        .firstOrNull { row -> token?.id?.let { row.tokenRef.contentEquals(it) } == true }
+        ?.balance?.value
+
+    // On-chain pause reconciliation: livePaused overrides the persisted
+    // `isPaused` column when the status query succeeds. Mirrors
+    // TokenActionPermissionsView.swift's `refreshTokenStatus`.
+    var livePaused by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(sdk, token?.contractId?.toHex(), token?.position) {
         livePaused = null
         val activeSdk = sdk ?: return@LaunchedEffect
-        val identity = resolvedIdentity ?: return@LaunchedEffect
         val currentToken = token ?: return@LaunchedEffect
         val canonicalId = runCatching {
             activeSdk.tokenQueries.calculateTokenId(
                 Base58.encode(currentToken.contractId), currentToken.position,
             )
         }.getOrNull() ?: return@LaunchedEffect
-        val identityBase58 = Base58.encode(identity.identityId)
-        // Balances: {"<identityBase58>": <u64 balance>}
-        runCatching {
-            activeSdk.tokenQueries.identityTokenBalances(identityBase58, listOf(canonicalId))
-        }.getOrNull()?.let { json ->
-            runCatching {
-                LenientJson.parseToJsonElement(json).jsonObject[canonicalId]
-                    ?.jsonPrimitive?.content?.toULongOrNull()
-            }.getOrNull()?.let { liveBalance = it }
-        }
         // Statuses: {"<canonicalId>": {"paused": bool}}
         runCatching { activeSdk.tokenQueries.statuses(listOf(canonicalId)) }
             .getOrNull()?.let { json ->
@@ -229,7 +209,7 @@ fun TokenActionPermissionsScreen(
                     ) { pickedIdentityHex = it.identityId.toHex() }
                 }
 
-                liveBalance?.let { bal ->
+                storedBalance?.let { bal ->
                     Text(
                         "Balance: " + TokenAmounts.format(bal, currentToken.decimals),
                         style = MaterialTheme.typography.bodyMedium,

@@ -94,7 +94,8 @@ object IdentityTokenSync {
     }
 
     /**
-     * Register each of [identityIds] with no tokens, without a sync pass, and
+     * Register each identity [readIdentityIds] returns, read under the lock,
+     * with no tokens, without a sync pass, and
      * then, still under the lock, run [then]. Contract deletion and Data
      * Management delete their rows in [then]: a pass already reading those
      * tokens cannot store their balances after the delete (platform-wallet
@@ -104,12 +105,12 @@ object IdentityTokenSync {
      * without running [then], when registration failed.
      */
     suspend fun clear(
-        identityIds: List<ByteArray>,
+        readIdentityIds: suspend () -> List<ByteArray>,
         register: suspend (identityId: ByteArray, tokenIds: List<ByteArray>) -> Unit,
         then: suspend () -> Unit = {},
     ): Boolean = mutex.withLock {
         val cleared = try {
-            for (identityId in identityIds) register(identityId, emptyList())
+            for (identityId in readIdentityIds()) register(identityId, emptyList())
             true
         } catch (e: CancellationException) {
             throw e
