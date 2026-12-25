@@ -214,6 +214,7 @@ integrator should check the state of the SDK it targets. As this page is written
 | Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift, Kotlin and React Native SDKs |
 | Sending a `privateContactRequestV2`, which accepting one needs too | Not built yet |
 | Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them. A request's `shieldedAddress` does not wait for it |
+| Following that route on Android, with a first `privateContactRequestV2`, an accept or a further request (`Dashpay.contactRequestRoute`, `sendKeyExchangeContactRequest`, `acceptContactRequestThroughKeyExchange`) | In the Kotlin SDK, and in KotlinExampleApp on the same screens as in SwiftExampleApp |
 
 The work is tracked in
 [#6804](https://github.com/dashpay/platform/issues/6804).

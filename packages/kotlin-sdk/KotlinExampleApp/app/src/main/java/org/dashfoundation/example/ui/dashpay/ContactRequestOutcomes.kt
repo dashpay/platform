@@ -132,13 +132,10 @@ sealed interface ContactRequestSubmissionOutcome {
          * which another sync ends than the older private kind.
          */
         const val KEY_EXCHANGE_REQUEST_PENDING_MESSAGE = "Your private request to this contact " +
-            "is still settling. It clears once the request is read back. Sync private requests " +
-            "to check; do not send it again. If it stays, its payment may not have gone " +
-            "through: restart the app, and the wallet checks it before it sends another."
+            "is still settling. It clears once the request is read back. Sync requests to check."
 
         const val PAID_NOT_READ_BACK_MESSAGE = "Your request is paid for, but it has not been " +
-            "read back yet. It shows up once private requests are read: pull to refresh on " +
-            "Requests. Do not send it again."
+            "read back yet. It shows up after the next sync of requests; do not send it again."
 
         /**
          * The wallet refused a request because an earlier one is not settled,
@@ -147,7 +144,7 @@ sealed interface ContactRequestSubmissionOutcome {
          */
         const val EARLIER_REQUEST_SETTLING_MESSAGE = "An earlier private request to this " +
             "contact may already be paid for and is still settling, so nothing new was sent. " +
-            "Sync private requests before you try again."
+            "Sync requests before you try again."
 
         /** The wallet found the request it was asked to send. */
         const val ALREADY_SENT_MESSAGE = "This contact already has your request. Nothing new " +
@@ -517,6 +514,19 @@ data class PrivateRepliesPendingSnapshot(
 
     /** Whether [contactId] is pending for a request through a key exchange, as the last successful read found it. */
     fun isKeyExchangePending(contactId: String): Boolean = contactId in keyExchangePending
+
+    /**
+     * Whether the user may have the wallet look again at the request
+     * [contactId] is held for ([HeldRequestRetryButton]): one through a key
+     * exchange that may have been sent. The wallet ends the hold of a payment
+     * that never landed only at that next attempt, so without it the contact
+     * waits for a restart. [isRotation] says that the contact has a request of
+     * this identity through a key exchange already, so that what is held is
+     * another one: that is never tried again, as it would be paid for again.
+     */
+    fun offersKeyExchangeRetry(contactId: String, isRotation: Boolean): Boolean =
+        available && isKeyExchangePending(contactId) && !isRotation &&
+            !isAwaitingOutcome(contactId) && !isRestoringPrivatePayments
 
     /**
      * What to say of a send or accept to [contactId] that was refused because

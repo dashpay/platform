@@ -49,7 +49,8 @@ internal fun rotationWarning(displayName: String): String =
  * Gives a contact a new shielded address to pay this identity at: another
  * contact request through a key exchange. Shown for a contact this identity's
  * request went to that way. Every one is paid for, so it is sent only on this
- * button, after a warning, and never repeated by the app.
+ * button, after a warning, and never repeated by the app: one that may have been
+ * sent has no [HeldRequestRetryButton] either.
  * ← Swift `KeyExchangeRotationSection`.
  */
 @Composable
@@ -80,7 +81,10 @@ internal fun KeyExchangeRotationSection(
     var holdsReadAfter by remember(key) { mutableStateOf<State?>(null) }
     val syncing by manager.dashPaySyncIsSyncing.collectAsStateWithLifecycle()
     LaunchedEffect(key, rotation, syncing, holdsReadVersion) {
-        holds = holds.recorded(contactRequestHolds(wallet, identityId, listOf(contactId)), listOf(contactHex))
+        val readiness = privateContactReadiness(wallet, identityId)
+        holds = holds
+            .withReadiness(readiness?.readiness, readiness?.restoreFailure)
+            .recorded(contactRequestHolds(wallet, identityId, listOf(contactId)), listOf(contactHex))
         holdsReadAfter = rotation
     }
     // The first proof does not wait for the prover's key then.
@@ -161,6 +165,8 @@ internal fun KeyExchangeRotationSection(
         val message = ContactRequestSubmissionOutcome.rowMessage(
             pending = holds.isPending(contactHex),
             awaitingOutcome = holds.isAwaitingOutcome(contactHex),
+            restoring = holds.isRestoringPrivatePayments,
+            restoreFailure = holds.restoreFailure,
             unavailable = holds.isUnavailable,
             keyExchangePending = holds.isKeyExchangePending(contactHex),
             error = syncNotice ?: (rotation as? State.Ended)?.message,

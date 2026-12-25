@@ -63,7 +63,9 @@ import org.dashfoundation.example.util.toHex
  *
  * Accept asks Rust how the contact is reached ([readContactRequestRoute]) and
  * follows it. A reply through a key exchange is private and paid for from the
- * shielded balance, so the user is asked first.
+ * shielded balance, so the user is asked first. While one that may have been
+ * sent holds the row, the user can have the wallet look at it again
+ * ([HeldRequestRetryButton]).
  *
  * Deviation from Swift: the cross-screen optimistic *sent* overlay is dropped
  * (AddContact is a separate route here, not a child sharing a `@Binding`); a
@@ -107,8 +109,11 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // the wallet refused as pending but reads as free (`unheldNotice`).
     var refusals by remember { mutableStateOf(emptyMap<String, ContactRequestSubmissionOutcome>()) }
     // Contacts whose reply through a key exchange may have been paid for while
-    // the wallet holds nothing for them: no other one is offered here.
+    // the wallet holds nothing for them: held here as the wallet's own are.
     var unsettledIds by remember { mutableStateOf(emptySet<String>()) }
+    // What the wallet answered when it was asked again about a held reply. Shown
+    // beside the row's pending text, which alone would not say that it was asked.
+    var retryAnswers by remember { mutableStateOf(emptyMap<String, String>()) }
     // The incoming request whose accept would go through a key exchange, and
     // so be paid for, while the user is asked.
     var keyExchangeAccept by remember { mutableStateOf<ByteArray?>(null) }
@@ -239,12 +244,17 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // Accepts the way Rust says. A reply through a key exchange is paid for, so
     // the user is asked first, and this runs again once they agreed
     // ([agreedTo]), with the route read again.
-    fun accept(contactId: ByteArray, agreedTo: Dashpay.ContactRequestRoute? = null) {
+    fun accept(
+        contactId: ByteArray,
+        agreedTo: Dashpay.ContactRequestRoute? = null,
+        isRetry: Boolean = false,
+    ) {
         val w = wallet ?: return
         val m = manager ?: return
         val hex = contactId.toHex()
         rowErrors = rowErrors - hex
         refusals = refusals - hex
+        retryAnswers = retryAnswers - hex
         inFlightIds = inFlightIds + hex
         scope.launch {
             // The route the accept takes, once it is one
@@ -255,18 +265,18 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                     ContactRequestStep.AskFirst -> keyExchangeAccept = contactId
                     is ContactRequestStep.Go -> {
                         acceptingOn = step.route
-                        val ok = acceptIncomingContactRequest(
+                        val accepted = acceptIncomingContactRequest(
                             wallet = w,
                             manager = m,
                             ourIdentityId = idBytes,
                             senderId = contactId,
                             accept = CollisionAccept.of(step.route, sendPrivately = false),
                         )
-                        if (ok) {
+                        if (accepted == AcceptedRequest.NOT_FOUND) {
+                            rowErrors = rowErrors + (hex to "Request not in local state — pull to refresh")
+                        } else {
                             removedOverlayIds = removedOverlayIds + hex
                             kickDashPaySync(scope, m)
-                        } else {
-                            rowErrors = rowErrors + (hex to "Request not in local state — pull to refresh")
                         }
                     }
                 }
@@ -276,6 +286,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 val outcome = ContactRequestSubmissionOutcome.of(e, acceptingOn)
                 walletPending = walletPending.withOutcome(outcome, hex)
                 refusals = refusals + (hex to outcome)
+                if (isRetry) retryAnswers = retryAnswers + (hex to outcome.text(e))
                 if (acceptingOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
                     val failed = failedKeyExchangeRequest(e, acceptingOn, hex) {
                         contactRequestHolds(w, idBytes, listOf(contactId))
@@ -320,10 +331,21 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                 }
             } finally {
                 inFlightIds = inFlightIds - hex
+                // A row that stays held does not show its error.
+                if (isRetry && hex !in retryAnswers) {
+                    rowErrors[hex]?.let { retryAnswers = retryAnswers + (hex to it) }
+                }
                 pendingReadVersion++
             }
         }
     }
+
+    // Whether the wallet may be asked again about the reply a row is held for.
+    // An incoming row has no request of ours yet, so it is never a rotation.
+    fun offersRetry(hex: String): Boolean = hex !in inFlightIds && (
+        walletPending.offersKeyExchangeRetry(hex, isRotation = false) ||
+            (hex in unsettledIds && walletPending.allowsSubmission(hex))
+        )
 
     fun ignore(contactId: ByteArray) {
         val w = wallet ?: return
@@ -419,6 +441,16 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                 ),
                                 onAccept = { accept(row.contactId) },
                                 onIgnore = { ignore(row.contactId) },
+                                retryAnswer = retryAnswers[hex],
+                                // The same accept: the wallet decides whether
+                                // anything is sent, as the user was told.
+                                onRetryHeld = {
+                                    accept(
+                                        row.contactId,
+                                        agreedTo = Dashpay.ContactRequestRoute.KEY_EXCHANGE,
+                                        isRetry = true,
+                                    )
+                                }.takeIf { offersRetry(hex) },
                             )
                         }
                     }
@@ -487,6 +519,10 @@ private fun IncomingRequestRow(
     errorMessage: String?,
     onAccept: () -> Unit,
     onIgnore: () -> Unit,
+    /** What the wallet answered when it was last asked again, while it still holds the contact. */
+    retryAnswer: String?,
+    /** Asks the wallet again about a held reply; null when there is none to ask about. */
+    onRetryHeld: (() -> Unit)?,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -534,6 +570,17 @@ private fun IncomingRequestRow(
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.testTag("dashpay.request.message"),
             )
+        }
+        if (onRetryHeld != null) {
+            if (retryAnswer != null && retryAnswer != errorMessage) {
+                Text(
+                    retryAnswer,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.testTag("dashpay.request.retryAnswer"),
+                )
+            }
+            HeldRequestRetryButton(testTag = "dashpay.request.retryHeld", onConfirm = onRetryHeld)
         }
     }
 }

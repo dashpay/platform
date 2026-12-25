@@ -366,7 +366,7 @@ fun ClaimInvitationSheet(
                     -> kickDashPaySync(container.applicationScope, mgr)
                     ContactRequestSubmissionOutcome.PublicRequestUnconfirmed -> {
                         kickDashPaySync(container.applicationScope, mgr)
-                        errorMessage = "Identity claimed. ${outcome.text(t)}"
+                        errorMessage = "Identity claimed. Contact request: ${outcome.text(t)}"
                     }
                     ContactRequestSubmissionOutcome.PrivateRequestPending,
                     ContactRequestSubmissionOutcome.KeyExchangePending,

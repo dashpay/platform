@@ -102,10 +102,11 @@ data class DashpayContactRequestEntity(
      * (`privateContactRequestV2`, protocol version 16) rather than as one of
      * DashPay's older types. It gives no Core address to pay its sender at.
      *
-     * Rust marks such a request in the row it hands over to be stored: no Core
-     * height and no sealed key (`ContactRequest::came_through_key_exchange`,
-     * which reads the same two fields back when the row is restored). This
-     * reads that mark and decides nothing.
+     * Not final: this repeats Rust's test
+     * (`ContactRequest::came_through_key_exchange`: no Core height and no
+     * sealed key), the only place in Kotlin that does. JNI does not export
+     * `contact_request_came_through_key_exchange` yet. Once it does, that
+     * export replaces this test.
      * ← Swift `ContactRequest.cameThroughKeyExchange()`.
      */
     val cameThroughKeyExchange: Boolean

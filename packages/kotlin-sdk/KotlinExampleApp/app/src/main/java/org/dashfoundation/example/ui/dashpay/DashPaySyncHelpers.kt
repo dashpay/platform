@@ -166,6 +166,35 @@ suspend fun syncAllPrivateContactRequests(
     syncKeyExchangeContactRequests(wallet, manager),
 ).joinToString("\n").ifEmpty { null }
 
+/** What became of an accept ([acceptIncomingContactRequest]). */
+enum class AcceptedRequest {
+    /** The wallet replied, or took a reply it had sent before. It does not say which. */
+    ACCEPTED,
+
+    /** The request is answered and the sender a contact: a reply sent before was read back just now. */
+    ALREADY_ANSWERED,
+
+    /** The request is not in local state. */
+    NOT_FOUND,
+}
+
+/**
+ * Accepts the request [find] gives. A request that is answered is no longer
+ * among the incoming ones, and the read that comes before every route can find
+ * our own reply just then, so one that is missing is an answered one where
+ * [isContact] says so.
+ */
+internal suspend fun <R : AutoCloseable> acceptFoundRequest(
+    find: suspend () -> R?,
+    isContact: suspend () -> Boolean,
+    accept: suspend (R) -> Unit,
+): AcceptedRequest {
+    val request = find()
+        ?: return if (isContact()) AcceptedRequest.ALREADY_ANSWERED else AcceptedRequest.NOT_FOUND
+    request.use { accept(it) }
+    return AcceptedRequest.ACCEPTED
+}
+
 /**
  * Accept the incoming request from [senderId] to [ourIdentityId] the way
  * [accept] says. Ask Rust for the route first ([readContactRequestRoute]):
@@ -178,7 +207,6 @@ suspend fun syncAllPrivateContactRequests(
  * wallet decides and the app makes one call. [CollisionAccept.PrivateReply]
  * replies privately, paid from the shielded balance, even to a request that
  * came publicly: Add Contact's collision accept with "Send privately" on.
- * Returns false when the request is not in local state.
  * ← Swift `PlatformWalletManager.acceptContactRequestReplyingInKind`,
  * `acceptPrivateContactRequest` and `acceptThroughKeyExchange`, as `ContactRequestsView.swift` and
  * `AddContactView.swift` call them.
@@ -189,14 +217,14 @@ suspend fun acceptIncomingContactRequest(
     ourIdentityId: ByteArray,
     senderId: ByteArray,
     accept: CollisionAccept,
-): Boolean {
-    val request = wallet.dashpay.incomingContactRequest(ourIdentityId, senderId) ?: return false
-    request.use {
+): AcceptedRequest = acceptFoundRequest(
+    find = { wallet.dashpay.incomingContactRequest(ourIdentityId, senderId) },
+    isContact = { wallet.dashpay.contacts(ourIdentityId).established.any { it.contentEquals(senderId) } },
+    accept = {
         when (accept) {
             CollisionAccept.PrivateReply -> manager.acceptPrivateContactRequest(wallet.walletId, it)
             CollisionAccept.ReplyInKind -> manager.acceptContactRequestReplyingInKind(wallet.walletId, it)
             CollisionAccept.ThroughKeyExchange -> manager.acceptContactRequestThroughKeyExchange(wallet.walletId, it)
         }.close()
-    }
-    return true
-}
+    },
+)

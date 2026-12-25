@@ -1072,7 +1072,113 @@ class ContactRequestOutcomesTest {
             }
         }
     }
+
+    /**
+     * Offered only for a first request, or a reply, that is held for a key
+     * exchange. A rotation would be paid for again.
+     */
+    @Test
+    fun shouldOfferTheRetryOnlyForAHeldFirstRequest() {
+        fun offers(snapshot: PrivateRepliesPendingSnapshot, isRotation: Boolean = false) =
+            snapshot.offersKeyExchangeRetry("01", isRotation)
+        val unread = PrivateRepliesPendingSnapshot()
+        assertFalse("nothing is held", offers(unread.recorded(privatelyHeld(), listOf("01"))))
+        assertFalse("the older kind", offers(unread.recorded(privatelyHeld("01"), listOf("01"))))
+
+        val held = unread.recorded(heldForAKeyExchange("01"), listOf("01", "02"))
+        assertTrue(offers(held))
+        assertFalse(offers(held, isRotation = true))
+        assertFalse("another contact is not held", held.offersKeyExchangeRetry("02", isRotation = false))
+        assertFalse("an ordinary send stays off", held.allowsSubmission("01"))
+        assertFalse("it would be refused", offers(held.withRestoringRefusal()))
+        assertFalse("the read failed", offers(held.recorded(null, listOf("01"))))
+    }
+
+    /** The first request arrived: the wallet found it, and the screen closes saying that nothing was paid. */
+    @Test
+    fun shouldShowAHeldRequestThatArrivedAsAlreadySent() {
+        assertEquals("Already sent", ContactRequestClosingNotice.ALREADY_SENT.title)
+        assertTrue(ContactRequestClosingNotice.ALREADY_SENT.message.contains("nothing was paid"))
+    }
+
+    /** The earlier payment may still land: refused, said so, and the mark and the retry stay. */
+    @Test
+    fun shouldKeepAHeldRequestPendingWhenTheWalletStillWaits() {
+        val scanBehind = DashSdkError.PlatformWallet.KeyExchangeReadNotSettled("126", classed(PaymentDelivery.NOT_SENT))
+        for ((error, answer) in mapOf(
+            pending(PaymentDelivery.NOT_SENT) to
+                ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+            DashSdkError.PlatformWallet.KeyExchangePending("124", classed(PaymentDelivery.NOT_SENT, retryable = false)) to
+                ContactRequestSubmissionOutcome.EARLIER_REQUEST_SETTLING_MESSAGE,
+            // Settled in a block the wallet has not read the requests up to.
+            scanBehind to
+                "${ContactRequestSubmissionOutcome.KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE} Try again in a moment.",
+        )) {
+            val outcome = ContactRequestSubmissionOutcome.of(error, KEY_EXCHANGE)
+            assertNull("nothing was sent", closingNotice(error))
+            assertEquals(answer, outcome.text(error))
+
+            val snapshot = retried(outcome)
+            assertEquals(
+                ContactRequestSubmissionOutcome.KEY_EXCHANGE_REQUEST_PENDING_MESSAGE,
+                rowMessage(snapshot, "01"),
+            )
+            assertFalse(snapshot.allowsSubmission("01"))
+            assertTrue(snapshot.offersKeyExchangeRetry("01", isRotation = false))
+        }
+    }
+
+    /**
+     * The wallet sent it again and is not sure of the result: the hold stays,
+     * and the screen only closes.
+     */
+    @Test
+    fun shouldKeepTheHoldOfARetryThatMayHaveBeenSent() {
+        for (error in listOf(
+            DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed("18", classed(PaymentDelivery.MAYBE_SENT)),
+            pending(PaymentDelivery.MAYBE_SENT),
+            DashSdkError.PlatformWallet.WalletOperation("no class", DashSDKException(1006, "no class")),
+        )) {
+            assertEquals("Submitted", closingNotice(error)?.title)
+            val outcome = ContactRequestSubmissionOutcome.of(error, KEY_EXCHANGE)
+            assertFalse("held before the next read", heldForAKeyExchangeSnapshot().withOutcome(outcome, "01").allowsSubmission("01"))
+            assertFalse(retried(outcome).allowsSubmission("01"))
+        }
+    }
+
+    /**
+     * The read before every route can find our own reply, which answers the
+     * request: it is then missing among the incoming ones, and accepted.
+     */
+    @Test
+    fun shouldTellAnAnsweredRequestFromOneThatIsNotInLocalState() = runTest {
+        var closed = 0
+        var accepts = 0
+        suspend fun accept(found: Boolean, isContact: Boolean) = acceptFoundRequest(
+            find = { if (found) AutoCloseable { closed++ } else null },
+            isContact = { isContact },
+            accept = { accepts++ },
+        )
+        assertEquals(AcceptedRequest.ALREADY_ANSWERED, accept(found = false, isContact = true))
+        assertEquals(AcceptedRequest.NOT_FOUND, accept(found = false, isContact = false))
+        assertEquals("nothing was accepted, so nothing was paid", 0, accepts)
+
+        assertEquals(AcceptedRequest.ACCEPTED, accept(found = true, isContact = false))
+        assertEquals(1, accepts)
+        assertEquals("the handle is released", 1, closed)
+    }
 }
+
+/** A read that found [contact] held for a request through a key exchange. */
+private fun heldForAKeyExchange(contact: String) =
+    ContactRequestHolds(privatelyHeld = setOf(contact), throughKeyExchange = setOf(contact))
+
+private fun heldForAKeyExchangeSnapshot() =
+    PrivateRepliesPendingSnapshot().recorded(heldForAKeyExchange("01"), listOf("01"))
+
+/** A contact that was held, after a retry that ended in [outcome] and the read that follows, which finds it held still. */
+private fun retried(outcome: ContactRequestSubmissionOutcome): PrivateRepliesPendingSnapshot =
+    heldForAKeyExchangeSnapshot().withOutcome(outcome, "01").recorded(heldForAKeyExchange("01"), listOf("01"))
 
 /** Code 71 with the class that says which of its two meanings it has. */
 private fun pending(delivery: PaymentDelivery) =
