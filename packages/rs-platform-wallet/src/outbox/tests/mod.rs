@@ -64,6 +64,12 @@ impl ScriptedStore {
         self.calls.lock().expect("calls").clone()
     }
 
+    /// How many calls of `method` were taken so far.
+    fn count(&self, method: &'static str) -> usize {
+        let calls = self.calls();
+        calls.iter().filter(|call| **call == method).count()
+    }
+
     fn call(&self, method: &'static str) -> Result<(), OutboxStoreError> {
         self.calls.lock().expect("calls").push(method);
         if *self.failing.lock().expect("failing") == Some(method) {

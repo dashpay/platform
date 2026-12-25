@@ -35,7 +35,8 @@ pub use manager::pending_operations::PendingOperationsManager;
 pub use outbox::conformance::check_operation_row_store;
 pub use outbox::row::{host_outbox_store, OperationRow, OperationRowStore, RowInsert};
 pub use outbox::view::{
-    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStoreStatus,
+    FailedAttempt, PendingOperationInfo, PendingOperationKind, PendingOperationStatus,
+    PendingOperationStoreStatus,
 };
 
 pub use error::{
