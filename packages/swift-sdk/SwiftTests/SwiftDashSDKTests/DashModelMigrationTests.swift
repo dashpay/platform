@@ -640,7 +640,7 @@ final class DashModelMigrationTests: XCTestCase {
     /// V7 adds one optional contact-request column, two optional asset-lock
     /// columns, post-quantum addresses, wallet transaction accounting and
     /// the two pending operation tables to the published V6, and makes a DPNS
-    /// name unique per identity.
+    /// name unique per identity and an address per account or wallet.
     func testV7AddsAccountReferenceAndPostQuantumAddressesToPublishedV6() throws {
         let v6 = Schema(versionedSchema: DashSchemaV6.self)
         let v7 = Schema(versionedSchema: DashSchemaV7.self)
@@ -668,6 +668,92 @@ final class DashModelMigrationTests: XCTestCase {
         let nameKey = ["networkRaw", "normalizedParentDomainName", "normalizedLabel"]
         XCTAssertEqual(publishedName.uniquenessConstraints, [nameKey])
         XCTAssertEqual(liveName.uniquenessConstraints, [nameKey + ["identity"]])
+        for (name, publishedKeys, liveKeys) in [
+            ("PersistentCoreAddress", [["address"]], [["address", "account"]]),
+            ("PersistentPlatformAddress", [["address"], ["addressHash"]],
+             [["address", "walletId"], ["addressHash", "walletId"]]),
+        ] {
+            let published = try XCTUnwrap(v6.entities.first { $0.name == name })
+            let live = try XCTUnwrap(v7.entities.first { $0.name == name })
+            XCTAssertEqual(Set(live.attributesByName.keys), Set(published.attributesByName.keys), name)
+            XCTAssertEqual(Set(published.uniquenessConstraints), Set(publishedKeys), name)
+            XCTAssertEqual(Set(live.uniquenessConstraints), Set(liveKeys), name)
+        }
+    }
+
+    /// A published V6 store in which the testnet import took the devnet
+    /// wallet's address and coin keeps every row through the migration, and
+    /// deleting the testnet wallet then leaves the devnet coin.
+    func testPublishedV6KeepsAddressRowsAndACoinLinkedToAnotherWalletsAddress() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("v6.store")
+        let devnetId = Data(repeating: 0xD0, count: 32)
+        let testnetId = Data(repeating: 0x70, count: 32)
+        let groupId = Data(repeating: 0x99, count: 32)
+
+        try autoreleasepool {
+            let schema = Schema(versionedSchema: DashSchemaV6.self)
+            let container = try ModelContainer(
+                for: schema,
+                configurations: [ModelConfiguration(
+                    schema: schema, url: url, allowsSave: true, cloudKitDatabase: .none)])
+            let context = ModelContext(container)
+            var accounts: [DashSchemaSnapshotV6.PersistentAccount] = []
+            for (id, network) in [(devnetId, Network.devnet), (testnetId, .testnet)] {
+                let wallet = DashSchemaSnapshotV6.PersistentWallet(
+                    walletId: id, walletGroupId: groupId, network: network)
+                context.insert(wallet)
+                for type: UInt32 in [0, 14] {
+                    let account = DashSchemaSnapshotV6.PersistentAccount(
+                        wallet: wallet, accountType: type, accountIndex: 0, accountTypeName: "account")
+                    context.insert(account)
+                    accounts.append(account)
+                }
+            }
+            let row = DashSchemaSnapshotV6.PersistentCoreAddress(
+                address: "yShared", poolTypeTag: 0, addressIndex: 0, derivationPath: "m/0")
+            context.insert(row)
+            row.account = accounts[2]
+            let platform = DashSchemaSnapshotV6.PersistentPlatformAddress(
+                address: "tdash1shared", addressType: 0, addressHash: Data(repeating: 7, count: 20),
+                accountIndex: 0, addressIndex: 0, derivationPath: "m/0", balance: 9, walletId: testnetId)
+            context.insert(platform)
+            platform.account = accounts[3]
+            let funding = DashSchemaSnapshotV6.PersistentTransaction(
+                txid: Data(repeating: 1, count: 32), transactionData: Data())
+            context.insert(funding)
+            let coin = DashSchemaSnapshotV6.PersistentTxo(
+                transaction: funding, vout: 0, amount: 1_000, address: "yShared")
+            coin.walletId = devnetId
+            context.insert(coin)
+            coin.account = accounts[0]
+            coin.coreAddress = row
+            try context.save()
+        }
+
+        let container = try DashModelContainer.create(url: url)
+        let migrated = ModelContext(container)
+        let rows = try migrated.fetch(FetchDescriptor<PersistentCoreAddress>())
+        XCTAssertEqual(rows.map(\.address), ["yShared"])
+        XCTAssertEqual(rows.first?.account?.wallet.walletId, testnetId)
+        XCTAssertEqual(rows.first?.txos.count, 1)
+        let platformRows = try migrated.fetch(FetchDescriptor<PersistentPlatformAddress>())
+        XCTAssertEqual(platformRows.map(\.balance), [9])
+        XCTAssertEqual(platformRows.first?.account?.wallet.walletId, testnetId)
+
+        try PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
+            .deleteWalletData(walletId: testnetId)
+
+        let after = ModelContext(container)
+        let coin = try XCTUnwrap(after.fetch(FetchDescriptor<PersistentTxo>()).first)
+        XCTAssertEqual(coin.walletId, devnetId)
+        XCTAssertEqual(coin.coreAddress?.account?.wallet.walletId, devnetId)
+        let platformAfter = try after.fetch(FetchDescriptor<PersistentPlatformAddress>())
+        XCTAssertEqual(platformAfter.map(\.walletId), [devnetId])
+        XCTAssertEqual(platformAfter.map(\.balance), [0], "the testnet balance is not the devnet wallet's")
     }
 
     /// A published V6 store keeps every DPNS name row and value, and then

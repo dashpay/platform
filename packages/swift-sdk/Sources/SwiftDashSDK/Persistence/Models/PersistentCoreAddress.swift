@@ -12,10 +12,15 @@ import SwiftData
 /// Cascade-owned by `PersistentAccount`.
 @Model
 public final class PersistentCoreAddress {
-    /// Base58check-encoded address. Unique across the SwiftData store
-    /// because the same address can't validly exist under two accounts
-    /// (collision would imply a wallet-id hash collision).
-    @Attribute(.unique) public var address: String
+    /// One row per address and account. Testnet, devnet and regtest encode
+    /// addresses alike, so the wallets one phrase has on two of them hold the
+    /// same addresses, and each needs its own row. `address` comes first so
+    /// that lookups by address alone use this key's index.
+    #Unique<PersistentCoreAddress>([\.address, \.account])
+
+    /// Base58check-encoded address. Other wallets can hold it too, so a
+    /// lookup by address must also check the row's wallet.
+    public var address: String
     /// Typed public key bytes, or empty Data when the Rust side couldn't
     /// produce one (e.g. a pool entry that stored only a script). The
     /// curve is given by `keyType`: 33-byte compressed secp256k1 (ECDSA),
@@ -69,8 +74,8 @@ public final class PersistentCoreAddress {
     /// address row takes its TXOs with it. The address is the
     /// canonical owning record — no meaningful render path for an
     /// address-less TXO. Pool rebuilds therefore need to reuse
-    /// existing rows (the persister upserts by Base58Check string,
-    /// which it already does) rather than wholesale-replace, or
+    /// existing rows (the persister upserts by wallet and Base58Check
+    /// string, which it already does) rather than wholesale-replace, or
     /// the historical TXO chain gets wiped.
     @Relationship(deleteRule: .cascade, inverse: \PersistentTxo.coreAddress)
     public var txos: [PersistentTxo] = []

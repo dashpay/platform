@@ -443,8 +443,10 @@ public enum DashSchemaV6: VersionedSchema {
 /// `PersistentPendingOperationGate`). The columns are optional and the
 /// tables start empty, so a lightweight migration preserves every existing
 /// row. `PersistentDPNSName` is unique per name and identity, where V6 has one
-/// row per name; the new key contains the published one, so no two migrated
-/// rows can collide.
+/// row per name. `PersistentCoreAddress` is unique per address and account, and
+/// `PersistentPlatformAddress` per address and wallet, where V6 has one row per
+/// address. Each new key contains the published one, so no two migrated rows
+/// can collide.
 public enum DashSchemaV7: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(7, 0, 0) }
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }

@@ -50,6 +50,19 @@ kept as history and the buyer's owned. The new key contains the published V6
 one, so every migrated row is kept unchanged and none can collide. V6 kept only
 one side of such a trade, and the migration cannot restore the other.
 
+V7 keys `PersistentCoreAddress` by `(address, account)` and
+`PersistentPlatformAddress` by `(address, walletId)` and `(addressHash,
+walletId)`, where V6 keyed both by the address alone. Testnet, devnet and
+regtest share address strings, so a phrase imported on a second test network
+used to take the first wallet's rows, and deleting either wallet could delete
+the other's coins. The new keys contain the published ones, so every row is
+kept unchanged and none can collide. The migration itself repairs nothing:
+`SharedAddressRepair` gives a wallet back its rows and coin links when it is
+loaded, and before a wallet of the same phrase is deleted, as long as the wallet
+that took them is still on the device. The balances the Platform rows held were
+overwritten, so their copies start at zero and the wallet's Platform sync
+checkpoint is dropped, which makes the next sync scan its addresses in full.
+
 The route decision is logged as `store_migration_route` with the validated
 `source_version`, `source_checksum` and one of `new-store`,
 `accepted-v1-to-v3`, `historical-v2-to-v3`, `previous-live-v2-current-shape`,

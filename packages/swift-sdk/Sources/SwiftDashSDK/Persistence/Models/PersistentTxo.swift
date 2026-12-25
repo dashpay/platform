@@ -186,6 +186,21 @@ public final class PersistentTxo {
         return data
     }
 
+    /// Whether `walletId` owns this coin. A row that names no owner, by
+    /// `walletId` or by `account`, belongs to whichever wallet asks.
+    func belongs(to walletId: Data) -> Bool {
+        guard self.walletId.isEmpty else { return self.walletId == walletId }
+        guard let account else { return true }
+        return account.wallet.walletId == walletId
+    }
+
+    /// Whether `coreAddress` is set and is not another wallet's row.
+    func isLinkedInside(walletId: Data) -> Bool {
+        guard let coreAddress else { return false }
+        guard let account = coreAddress.account else { return true }
+        return account.wallet.walletId == walletId
+    }
+
     /// Convenience accessor for the containing transaction's txid
     /// as raw 32-byte `Data`. Prefers the `transaction` relationship;
     /// falls back to the first 32 bytes of `outpoint` when the

@@ -985,7 +985,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     row.addressHash == addressHash
                 }
             )
-            guard let row = try? context.fetch(descriptor).first else {
+            // Wallets of one phrase on two test networks each have a row for
+            // the hash: take the one of the signer's network.
+            let networkRaw = self.network.rawValue
+            let rows = (try? context.fetch(descriptor)) ?? []
+            guard let row = rows.first(where: { $0.account?.wallet.networkRaw == networkRaw }) ?? rows.first
+            else {
                 resolved = .noMatch
                 return
             }
