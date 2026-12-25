@@ -113,7 +113,8 @@ struct AccountListView: View {
 
     private var accountRows: some View {
         let balances = walletManager.accountBalances(for: wallet.walletId)
-        return ForEach(orderedAccounts) { account in
+        let rows = orderedAccounts
+        return ForEach(rows) { account in
             let match = balances.first { b in
                 UInt32(b.typeTag) == account.accountType &&
                 b.standardTag == account.standardTag &&
@@ -134,7 +135,9 @@ struct AccountListView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Divider()
+            if account.id != rows.last?.id {
+                Divider()
+            }
         }
     }
 
@@ -153,7 +156,9 @@ struct AccountListView: View {
                     address: shieldedAddress(for: account)
                 )
                 .padding(.vertical, 8)
-                Divider()
+                if account != shieldedAccountsForThisWallet.last {
+                    Divider()
+                }
             }
         }
     }
