@@ -7,15 +7,22 @@
  * `locateMasternode`'s query and the key of `verifyMasternodeKey` and
  * `trackedMasternodeWithdraw` can be private keys. Their fields are masked,
  * and the text is kept in this component's state only: the query is cleared
- * once a search returned a result, the key after every withdrawal attempt,
- * and both when the screen is no longer the one shown. No output shows
+ * once a search returned a result, the key after every withdrawal attempt
+ * (one refused because a withdrawal runs or is held included), and both when the screen is no longer the one shown. No output shows
  * either: a result holds none, and the SDK puts none in an error.
+ *
+ * Everything typed and shown here belongs to the session's manager and its
+ * network, as on the other two tracked masternode screens. When either
+ * changes while the screen is open, it starts over: the query, the key and
+ * every other field are dropped, so a key typed for one manager is never
+ * sent with another, and the result of a call made before the change is not
+ * shown. A withdrawal made before the change still settles its own hold.
  *
  * `trackedMasternodeWithdraw` pays. It refuses, without calling the SDK,
  * while a withdrawal of the same masternode on the manager's network runs
- * or is held, as the masternode's own screen does
- * (`trackedMasternodeLogic.ts`), and a failure of it that may have been sent
- * sets that hold. Unlike the masternode's screen it does not check the key
+ * or is held, as the masternode's own screen does: the hold store decides
+ * (`withdrawalHolds` in `trackedMasternodeLogic.ts`), and a failure that may
+ * have been sent turns this attempt's own hold into a held one. Unlike the masternode's screen it does not check the key
  * text first, so text that is not a key holds too: the SDK refuses it
  * without saying that nothing was sent.
  */
@@ -44,7 +51,9 @@ import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
 import {
   KEY_ROLES,
+  managerScope,
   mayHaveBeenSent,
+  newWithdrawalAttempt,
   unconfirmedText,
   useWithdrawalHold,
   withdrawalHoldKey,
@@ -66,8 +75,30 @@ export function rolesOf(text: string): MasternodeKeyRole[] {
 
 export function TrackedMasternodeCallsScreen({ params }: ScreenProps) {
   const { managerId, managerStoreNames } = useSession();
+  // A new manager or network gives a new instance: the query, the key, the
+  // other fields and the outputs of the earlier one are gone with it, and a
+  // call still in flight for it lands on nothing.
+  return (
+    <TrackedMasternodeCalls
+      key={managerScope(managerId, managerStoreNames)}
+      managerId={managerId}
+      managerStoreNames={managerStoreNames}
+      initialProTxHash={params.proTxHash ?? ''}
+    />
+  );
+}
+
+function TrackedMasternodeCalls({
+  managerId,
+  managerStoreNames,
+  initialProTxHash,
+}: {
+  managerId: string;
+  managerStoreNames: Readonly<Record<string, string>>;
+  initialProTxHash: string;
+}) {
   const shown = useScreenShown();
-  const [proTxHash, setProTxHash] = useState(params.proTxHash ?? '');
+  const [proTxHash, setProTxHash] = useState(initialProTxHash);
   const [query, setQuery] = useState('');
   const [searchPlatform, setSearchPlatform] =
     useState<(typeof SEARCH_PLATFORM)[number]>('false');
@@ -238,18 +269,24 @@ export function TrackedMasternodeCallsScreen({ params }: ScreenProps) {
 
       <Action
         call="trackedMasternodeWithdraw"
-        note="Uses managerId, proTxHash, the role and the key. Pays. owner pays the registered payout address; ownerPayout pays the destination, or the payout address without one. Only a rejection with delivery notSent may be tried again: wallet code 42, delivery maybeSent and a rejection without a delivery may have executed, and hold further withdrawals of this masternode until released below."
+        note="Uses managerId, proTxHash, the role and the key. Pays. owner pays the registered payout address; ownerPayout pays the destination, or the payout address without one. Only after a rejection with delivery notSent may another withdrawal be submitted without a check: wallet code 42, delivery maybeSent and a rejection without a delivery may have executed, and hold further withdrawals of this masternode until released below. The hold is in memory only: a reload or a restart drops it. The key is cleared after every press."
         run={() => {
-          const refusal = withdrawalRefusal(withdrawalHolds.get(holdKey));
-          if (refusal !== null) {
-            return Promise.reject(new Error(refusal));
-          }
+          // The masternode's key as of this press: the attempt settles its
+          // own hold there, whatever the fields or the session name later.
           const heldFor = holdKey;
-          withdrawalHolds.set(heldFor, {
-            state: 'running',
-            text: null,
-            submittedBalance: null,
-          });
+          const attempt = newWithdrawalAttempt(null);
+          // The store decides: while the masternode has any hold, running
+          // or held, nothing is sent.
+          if (!withdrawalHolds.acquire(heldFor, attempt)) {
+            // The key is cleared after every attempt, this one included.
+            setKey('');
+            return Promise.reject(
+              new Error(
+                withdrawalRefusal(withdrawalHolds.get(heldFor)) ??
+                  'a withdrawal of this masternode cannot start now',
+              ),
+            );
+          }
           return trackedMasternodeWithdraw(managerId, {
             proTxHash,
             amountCredits: amount,
@@ -259,18 +296,18 @@ export function TrackedMasternodeCallsScreen({ params }: ScreenProps) {
           } as TrackedMasternodeWithdrawArgs)
             .then(
               remaining => {
-                withdrawalHolds.clear(heldFor);
+                withdrawalHolds.settle(heldFor, attempt);
                 return remaining;
               },
               (error: unknown) => {
                 if (mayHaveBeenSent(error)) {
-                  withdrawalHolds.set(heldFor, {
-                    state: 'held',
-                    text: unconfirmedText(error),
-                    submittedBalance: null,
-                  });
+                  withdrawalHolds.markHeld(
+                    heldFor,
+                    attempt,
+                    unconfirmedText(error),
+                  );
                 } else {
-                  withdrawalHolds.clear(heldFor);
+                  withdrawalHolds.settle(heldFor, attempt);
                 }
                 throw error;
               },

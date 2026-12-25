@@ -39,6 +39,7 @@ import { TrackedMasternodeDetailScreen } from '../src/screens/sync/TrackedMaster
 import {
   RELEASE_DIALOG_TEXT,
   RELEASE_DIALOG_TITLE,
+  newWithdrawalAttempt,
   RELEASE_LABEL,
   UNCONFIRMED_NOTE,
   withdrawalHoldKey,
@@ -439,6 +440,38 @@ describe('the tracked list', () => {
     expect(shown(`trackedMasternodes.track.${SHORT}`)).toBe(false);
     expect(shown('trackedMasternodes.noMatches')).toBe(false);
     expect(everythingShown()).not.toContain(KEY);
+  });
+
+  test('should not put an earlier list read that returns late over a later one', async () => {
+    const first = deferred('trackedMasternodes');
+    nativeModule.trackedMasternodes.mockResolvedValue([tracked()]);
+    await open('trackedMasternodes');
+    // The first read has not answered: nothing is listed yet.
+    expect(shown(`trackedMasternodes.row.${SHORT}`)).toBe(false);
+
+    // Shown again: a second read, which answers at once.
+    await press('tab-sync');
+    await press('tab-identities');
+    expect(nativeCalls().trackedMasternodes).toHaveLength(2);
+    expect(shown(`trackedMasternodes.row.${SHORT}`)).toBe(true);
+
+    // The first read answers now, with the older (empty) list.
+    await first.resolve([]);
+    expect(shown(`trackedMasternodes.row.${SHORT}`)).toBe(true);
+    expect(shown('trackedMasternodes.empty')).toBe(false);
+  });
+
+  test('should not show the error of an earlier list read over a later list', async () => {
+    const first = deferred('trackedMasternodes');
+    nativeModule.trackedMasternodes.mockResolvedValue([tracked()]);
+    await open('trackedMasternodes');
+    await press('tab-sync');
+    await press('tab-identities');
+
+    await first.reject(rejection({ message: 'storage is busy' }));
+
+    expect(shown('trackedMasternodes.listError')).toBe(false);
+    expect(shown(`trackedMasternodes.row.${SHORT}`)).toBe(true);
   });
 
   test('should open a row with the proTxHash only', async () => {
@@ -943,6 +976,168 @@ describe('a withdrawal with a typed key', () => {
     expect(enabled('trackedMasternode.withdraw.submit')).toBe(false);
   });
 
+  test('should send one withdrawal when the submit handler runs twice before anything renders', async () => {
+    await openDetail();
+    await openFormWithKey();
+    nativeModule.verifyMasternodeKey.mockResolvedValue('matches');
+    nativeModule.trackedMasternodeWithdraw.mockResolvedValue('500000000');
+    // The handler of one render, called twice in one tick: both calls see
+    // the same rendered state, so only the hold store can tell them apart.
+    const submit = pressable('trackedMasternode.withdraw.submit').props
+      .onPress as () => void;
+
+    await settle(() => {
+      submit();
+      submit();
+    });
+
+    expect(nativeCalls().verifyMasternodeKey).toHaveLength(1);
+    expect(nativeCalls().trackedMasternodeWithdraw).toHaveLength(1);
+    expect(text('trackedMasternode.withdraw.result')).toBe(
+      'Withdrawal submitted. New balance: 0.005 DASH',
+    );
+    expect(
+      withdrawalHolds.get(withdrawalHoldKey('m', {}, WIRE)),
+    ).toBeUndefined();
+  });
+
+  test('should send one withdrawal when two submits in one tick both end with an outcome that is not known', async () => {
+    await openDetail();
+    await openFormWithKey();
+    nativeModule.verifyMasternodeKey.mockResolvedValue('matches');
+    nativeModule.trackedMasternodeWithdraw.mockRejectedValue(
+      rejection({ code: 42, delivery: 'maybeSent', message: 'timed out' }),
+    );
+    const submit = pressable('trackedMasternode.withdraw.submit').props
+      .onPress as () => void;
+
+    await settle(() => {
+      submit();
+      submit();
+    });
+
+    expect(nativeCalls().trackedMasternodeWithdraw).toHaveLength(1);
+    expect(shown('trackedMasternode.withdraw.release')).toBe(true);
+    expect(withdrawalHolds.get(withdrawalHoldKey('m', {}, WIRE))?.state).toBe(
+      'held',
+    );
+  });
+
+  test('should send nothing from the form while a withdrawal made elsewhere holds the masternode, whatever the form rendered', async () => {
+    await openDetail();
+    await openFormWithKey();
+    const submit = pressable('trackedMasternode.withdraw.submit').props
+      .onPress as () => void;
+    const key = withdrawalHoldKey('m', {}, WIRE);
+    const elsewhere = newWithdrawalAttempt(null);
+
+    // In one tick: another screen's attempt starts, then this form's
+    // handler runs with the state it rendered before that.
+    await settle(() => {
+      withdrawalHolds.acquire(key, elsewhere);
+      submit();
+    });
+
+    expect(nativeCalls().verifyMasternodeKey).toBeUndefined();
+    expect(nativeCalls().trackedMasternodeWithdraw).toBeUndefined();
+    expect(withdrawalHolds.get(key)).toBe(elsewhere);
+  });
+
+  test('should not show a balance whose read began before the withdrawal was held as the balance now, and read again', async () => {
+    await openDetail();
+    const key = withdrawalHoldKey('m', {}, WIRE);
+    // A read is in flight when a withdrawal made on the calls screen ends
+    // with an outcome that is not known.
+    const early = deferred('getIdentityBalance');
+    await press('trackedMasternode.refreshBalance');
+    const attempt = newWithdrawalAttempt(BALANCE);
+    await settle(() => {
+      withdrawalHolds.acquire(key, attempt);
+      withdrawalHolds.markHeld(key, attempt, 'outcome not known');
+    });
+    expect(text('trackedMasternode.withdraw.heldBalances')).toBe(
+      'Balance when submitted: 0.025 DASH.',
+    );
+
+    // The early read answers with a lower balance: it began before the
+    // hold, so it says nothing about the time since.
+    const fresh = deferred('getIdentityBalance');
+    await early.resolve('500000000');
+
+    expect(text('trackedMasternode.withdraw.heldBalances')).toBe(
+      'Balance when submitted: 0.025 DASH.',
+    );
+    expect(text('trackedMasternode.withdraw.heldBalances')).not.toContain(
+      'Balance now',
+    );
+    // A fresh read was started for it.
+    expect(nativeCalls().getIdentityBalance).toHaveLength(3);
+
+    await fresh.resolve('700000000');
+    expect(text('trackedMasternode.withdraw.heldBalances')).toBe(
+      'Balance when submitted: 0.025 DASH. Balance now: 0.007 DASH.',
+    );
+    expect(text('trackedMasternode.balance')).toBe('700000000 credits');
+    // Held either way: no read releases it.
+    expect(withdrawalHolds.get(key)?.state).toBe('held');
+    expect(shown('trackedMasternode.withdraw.release')).toBe(true);
+  });
+
+  test('should wait for a withdrawal that still runs before reading again after a balance read it overtook', async () => {
+    await openDetail();
+    const key = withdrawalHoldKey('m', {}, WIRE);
+    const early = deferred('getIdentityBalance');
+    await press('trackedMasternode.refreshBalance');
+    const attempt = newWithdrawalAttempt(BALANCE);
+    await settle(() => withdrawalHolds.acquire(key, attempt));
+
+    // The read answers while the withdrawal runs: not shown, and no read
+    // is made while it runs.
+    await early.resolve('500000000');
+    expect(text('trackedMasternode.balance')).toBe(`${BALANCE} credits`);
+    expect(nativeCalls().getIdentityBalance).toHaveLength(2);
+
+    nativeModule.getIdentityBalance.mockResolvedValue('700000000');
+    await settle(() =>
+      withdrawalHolds.markHeld(key, attempt, 'outcome not known'),
+    );
+
+    expect(nativeCalls().getIdentityBalance).toHaveLength(3);
+    expect(text('trackedMasternode.withdraw.heldBalances')).toBe(
+      'Balance when submitted: 0.025 DASH. Balance now: 0.007 DASH.',
+    );
+  });
+
+  test('should release nothing when the withdrawal the question was asked about is no longer the one held', async () => {
+    await openDetail();
+    const key = withdrawalHoldKey('m', {}, WIRE);
+    const a = newWithdrawalAttempt(BALANCE);
+    await settle(() => {
+      withdrawalHolds.acquire(key, a);
+      withdrawalHolds.markHeld(key, a, 'outcome of A');
+    });
+    await press('trackedMasternode.withdraw.release');
+    const confirm = pressable('trackedMasternode.withdraw.release.confirm')
+      .props.onPress as () => void;
+
+    // A is gone and B is held before the answer arrives.
+    const b = newWithdrawalAttempt(BALANCE);
+    let heldB: unknown;
+    await settle(() => {
+      withdrawalHolds.reset();
+      withdrawalHolds.acquire(key, b);
+      heldB = withdrawalHolds.markHeld(key, b, 'outcome of B');
+      // The answer to the question about A.
+      confirm();
+    });
+
+    expect(withdrawalHolds.get(key)).toBe(heldB);
+    expect(text('trackedMasternode.withdraw.lastError')).toBe('outcome of B');
+    // The question is asked again for B, not answered for it.
+    expect(shown('trackedMasternode.withdraw.release.confirm')).toBe(false);
+    expect(shown('trackedMasternode.withdraw.release')).toBe(true);
+  });
+
   test('should take no second withdrawal, no balance read and no close while one runs', async () => {
     await openDetail();
     await openFormWithKey();
@@ -1124,10 +1319,12 @@ describe('the raw calls', () => {
     );
     expect(everythingShown()).not.toContain(KEY);
 
-    // Held: the next press is refused here, with no call.
+    // Held: the next press is refused here, with no call, and its key is
+    // cleared like any attempt's.
     await type('trackedMasternodeCalls-key-input', KEY);
     await press('trackedMasternodeWithdraw-button');
     expect(nativeCalls().trackedMasternodeWithdraw).toHaveLength(1);
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
     expect(output('trackedMasternodeWithdraw')).toMatchObject({
       ok: false,
       error: {
@@ -1145,6 +1342,7 @@ describe('the raw calls', () => {
     await press('trackedMasternodeCalls.hold.release');
     await press('trackedMasternodeCalls.hold.release.confirm');
     nativeModule.trackedMasternodeWithdraw.mockResolvedValue('900');
+    await type('trackedMasternodeCalls-key-input', KEY);
     await type('trackedMasternodeWithdraw-destinationAddress-input', 'yChosen');
     await press('trackedMasternodeCalls-role-ownerPayout');
     await press('trackedMasternodeWithdraw-button');
@@ -1187,6 +1385,165 @@ describe('the raw calls', () => {
     );
     await openFormWithKey();
     expect(enabled('trackedMasternode.withdraw.submit')).toBe(false);
+  });
+
+  test('should start over when the manager changes: nothing typed is kept, the query and the key included', async () => {
+    await type('locateMasternode-query-input', KEY);
+    await type('trackedMasternodeCalls-key-input', KEY);
+    await type('trackedMasternodeWithdraw-amountCredits-input', '100');
+    await type('trackedMasternodeWithdraw-destinationAddress-input', 'yChosen');
+    await type('trackMasternode-label-input', 'mine');
+    await type('trackedMasternodeCalls-proTxHash-input', 'aa'.repeat(32));
+    await press('trackedMasternodeCalls-role-ownerPayout');
+
+    await type('session-managerId-input', 'm2');
+
+    expect(inputValue('locateMasternode-query-input')).toBe('');
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
+    expect(inputValue('trackedMasternodeWithdraw-amountCredits-input')).toBe(
+      '',
+    );
+    expect(
+      inputValue('trackedMasternodeWithdraw-destinationAddress-input'),
+    ).toBe('');
+    expect(inputValue('trackMasternode-label-input')).toBe('');
+    // Back to what the screen was opened with.
+    expect(inputValue('trackedMasternodeCalls-proTxHash-input')).toBe(WIRE);
+    expect(everythingShown()).not.toContain(KEY);
+
+    // A withdrawal pressed now carries the new manager and no key of the old.
+    nativeModule.trackedMasternodeWithdraw.mockResolvedValue('1');
+    await press('trackedMasternodeWithdraw-button');
+    expect(nativeCalls().trackedMasternodeWithdraw).toStrictEqual([
+      ['m2', { proTxHash: WIRE, amountCredits: '', role: 'owner', key: '' }],
+    ]);
+    expect(JSON.stringify(nativeCalls())).not.toContain(KEY);
+  });
+
+  test('should not show the result of a call made for the manager the session named before', async () => {
+    const list = deferred('trackedMasternodes');
+    const search = deferred('locateMasternode');
+    await type('locateMasternode-query-input', KEY);
+    await press('trackedMasternodes-button');
+    await press('locateMasternode-button');
+    expect(text('trackedMasternodes-status')).toBe('running');
+
+    await type('session-managerId-input', 'm2');
+    await list.resolve([tracked()]);
+    await search.reject(rejection({ message: 'refused for the old manager' }));
+
+    for (const call of ['trackedMasternodes', 'locateMasternode']) {
+      expect(text(`${call}-status`)).toBe('idle');
+      expect(text(`${call}-output`)).toBe('');
+    }
+    expect(inputValue('locateMasternode-query-input')).toBe('');
+  });
+
+  test('should let a withdrawal made before a manager change settle its own hold, and show the new manager none', async () => {
+    await type('trackedMasternodeCalls-key-input', KEY);
+    await type('trackedMasternodeWithdraw-amountCredits-input', '100');
+    const withdrawal = deferred('trackedMasternodeWithdraw');
+    await press('trackedMasternodeWithdraw-button');
+    const key = withdrawalHoldKey('m', {}, WIRE);
+    expect(withdrawalHolds.get(key)?.state).toBe('running');
+
+    await type('session-managerId-input', 'm2');
+    await withdrawal.reject(
+      rejection({ code: 42, delivery: 'maybeSent', message: 'timed out' }),
+    );
+
+    // Held for the manager it was made with.
+    expect(withdrawalHolds.get(key)).toMatchObject({
+      state: 'held',
+      text: `${UNCONFIRMED_NOTE}\n\ntimed out`,
+    });
+    // The new manager shows no hold, no outcome and no key.
+    expect(shown('trackedMasternodeCalls.hold.release')).toBe(false);
+    expect(text('trackedMasternodeWithdraw-output')).toBe('');
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
+    expect(
+      withdrawalHolds.get(withdrawalHoldKey('m2', {}, WIRE)),
+    ).toBeUndefined();
+
+    // Back on the first manager the hold is there, to be released.
+    await type('session-managerId-input', 'm');
+    expect(text('trackedMasternodeCalls.hold')).toBe(
+      `${UNCONFIRMED_NOTE}\n\ntimed out`,
+    );
+  });
+
+  test('should let a withdrawal that succeeds after a manager change clear its own hold only', async () => {
+    await type('trackedMasternodeCalls-key-input', KEY);
+    const withdrawal = deferred('trackedMasternodeWithdraw');
+    await press('trackedMasternodeWithdraw-button');
+
+    await type('session-managerId-input', 'm2');
+    // The new manager's masternode is held by another withdrawal.
+    const other = withdrawalHoldKey('m2', {}, WIRE);
+    const attempt = newWithdrawalAttempt(null);
+    let heldOther: unknown;
+    await settle(() => {
+      withdrawalHolds.acquire(other, attempt);
+      heldOther = withdrawalHolds.markHeld(other, attempt, 'outcome not known');
+    });
+    await withdrawal.resolve('900');
+
+    expect(
+      withdrawalHolds.get(withdrawalHoldKey('m', {}, WIRE)),
+    ).toBeUndefined();
+    expect(withdrawalHolds.get(other)).toBe(heldOther);
+  });
+
+  test('should clear the key also when the press is refused because a withdrawal is held', async () => {
+    const key = withdrawalHoldKey('m', {}, WIRE);
+    const attempt = newWithdrawalAttempt(null);
+    await settle(() => {
+      withdrawalHolds.acquire(key, attempt);
+      withdrawalHolds.markHeld(key, attempt, 'outcome not known');
+    });
+    await type('trackedMasternodeCalls-key-input', KEY);
+
+    await press('trackedMasternodeWithdraw-button');
+
+    expect(nativeCalls().trackedMasternodeWithdraw).toBeUndefined();
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
+    expect(output('trackedMasternodeWithdraw')).toMatchObject({
+      ok: false,
+      error: { kind: 'other' },
+    });
+    expect(everythingShown()).not.toContain(KEY);
+  });
+
+  test('should clear the key also when the press is refused because a withdrawal still runs', async () => {
+    await type('trackedMasternodeCalls-key-input', KEY);
+    const first = deferred('trackedMasternodeWithdraw');
+    await press('trackedMasternodeWithdraw-button');
+    await type('trackedMasternodeCalls-key-input', KEY);
+
+    await press('trackedMasternodeWithdraw-button');
+
+    expect(nativeCalls().trackedMasternodeWithdraw).toHaveLength(1);
+    expect(inputValue('trackedMasternodeCalls-key-input')).toBe('');
+    await first.resolve('900');
+  });
+
+  test('should make one withdrawal call when the button is pressed twice before anything renders', async () => {
+    await type('trackedMasternodeCalls-key-input', KEY);
+    nativeModule.trackedMasternodeWithdraw.mockRejectedValue(
+      rejection({ code: 42, delivery: 'maybeSent', message: 'timed out' }),
+    );
+    const pressOnce = pressable('trackedMasternodeWithdraw-button').props
+      .onPress as () => void;
+
+    await settle(() => {
+      pressOnce();
+      pressOnce();
+    });
+
+    expect(nativeCalls().trackedMasternodeWithdraw).toHaveLength(1);
+    expect(withdrawalHolds.get(withdrawalHoldKey('m', {}, WIRE))?.state).toBe(
+      'held',
+    );
   });
 
   test('should drop the query and the key when the screen is no longer the one shown', async () => {

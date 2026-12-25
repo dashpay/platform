@@ -29,6 +29,8 @@
  * (`trackedMasternodeLogic.ts`): nothing is submitted again until the user
  * checked whether it went through and released the hold, after a
  * confirmation. A balance read only informs; it never releases the hold.
+ * Whether a withdrawal may start, and what its end may change, is decided by
+ * the hold store (`withdrawalHolds`), never from what this screen rendered.
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -60,6 +62,7 @@ import {
   managerScope,
   masternodeIdentityId,
   mayHaveBeenSent,
+  newWithdrawalAttempt,
   typeName,
   unconfirmedText,
   useWithdrawalHold,
@@ -125,9 +128,12 @@ function TrackedMasternodeDetail({
   const [balance, setBalance] = useState<string | null>(null);
   const [balanceLoading, setBalanceLoading] = useState(false);
   const [balanceError, setBalanceError] = useState<string | null>(null);
-  // Whether a balance was read since the hold began: only then is there a
-  // "now" to show beside the balance the withdrawal was submitted on.
-  const [balanceReadSinceHold, setBalanceReadSinceHold] = useState(false);
+  // The held withdrawal the balance shown was read for: one whose read
+  // began while that withdrawal was already held. Only then is there a "now"
+  // to show beside the balance the withdrawal was submitted on.
+  const [balanceReadFor, setBalanceReadFor] = useState<WithdrawalHold | null>(
+    null,
+  );
 
   const [formOpen, setFormOpen] = useState(false);
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
@@ -151,8 +157,8 @@ function TrackedMasternodeDetail({
   const shownNow = useRef(shown);
   shownNow.current = shown;
   // The latest values, for the steps of a flow that began before a render.
-  const state = useRef({ record, refreshing, balanceLoading, withdrawing });
-  state.current = { record, refreshing, balanceLoading, withdrawing };
+  const state = useRef({ record, refreshing, balanceLoading });
+  state.current = { record, refreshing, balanceLoading };
 
   /** The record as the tracked set holds it now; a failed read keeps the one shown. */
   const readRecord = async (): Promise<Masternode | null> => {
@@ -201,26 +207,43 @@ function TrackedMasternodeDetail({
     }
   };
 
+  // A balance read was dropped while a withdrawal ran, so one is owed when
+  // that withdrawal ends.
+  const readOwed = useRef(false);
+
+  /** The withdrawal held for this masternode now, or `null`. */
+  const heldNow = (): WithdrawalHold | null => {
+    const current = withdrawalHolds.get(holdKey);
+    return current?.state === 'held' ? current : null;
+  };
+
   const readBalance = async () => {
     const now = state.current;
     // Only evonodes take part in Platform and hold credits. No balance is
-    // read while a withdrawal runs: its own answer is the balance.
+    // read while a withdrawal runs: its own answer is the balance. Whether
+    // one runs is read from the hold store, not from the last render.
     if (
       now.record?.isEvonode !== true ||
       now.balanceLoading ||
-      now.withdrawing
+      withdrawalHolds.get(holdKey)?.state === 'running'
     ) {
       return;
     }
     now.balanceLoading = true;
     setBalanceLoading(true);
     setBalanceError(null);
+    // The masternode's hold as this read begins. When a withdrawal started,
+    // ended or was released while the read ran, what it read may be from
+    // before that: it is not shown, as the balance or as a held
+    // withdrawal's "Balance now", and another read follows it.
+    const changesAtStart = withdrawalHolds.changes(holdKey);
+    const overtaken = () => withdrawalHolds.changes(holdKey) !== changesAtStart;
     try {
       const credits = await getIdentityBalance(
         managerId,
         masternodeIdentityId(proTxHash),
       );
-      if (!alive.current) {
+      if (!alive.current || overtaken()) {
         return;
       }
       if (typeof credits !== 'string') {
@@ -229,12 +252,12 @@ function TrackedMasternodeDetail({
         return;
       }
       setBalance(credits);
-      // A held withdrawal is not settled by a balance: the read only informs.
-      if (withdrawalHolds.get(holdKey)?.state === 'held') {
-        setBalanceReadSinceHold(true);
-      }
+      // A held withdrawal is not settled by a balance: the read only
+      // informs. The hold was there when the read began and is unchanged,
+      // so the read is from after it.
+      setBalanceReadFor(heldNow());
     } catch (error) {
-      if (!alive.current) {
+      if (!alive.current || overtaken()) {
         return;
       }
       setBalance(null);
@@ -247,6 +270,14 @@ function TrackedMasternodeDetail({
       state.current.balanceLoading = false;
       if (alive.current) {
         setBalanceLoading(false);
+        if (overtaken()) {
+          if (withdrawalHolds.get(holdKey)?.state === 'running') {
+            // No balance is read while a withdrawal runs: read when it ends.
+            readOwed.current = true;
+          } else {
+            readBalance();
+          }
+        }
       }
     }
   };
@@ -278,7 +309,8 @@ function TrackedMasternodeDetail({
   // A withdrawal this instance did not start has ended (the screen was
   // opened while it ran, or it was made on Tracked masternode calls): no
   // balance was read meanwhile, so read it now. This instance's own attempt
-  // sets the balance it returned.
+  // sets the balance it returned; a read is made after it only when one was
+  // dropped while it ran.
   const ownAttempt = useRef<WithdrawalHold | null>(null);
   const lastRunning = useRef<WithdrawalHold | null>(null);
   useEffect(() => {
@@ -288,7 +320,11 @@ function TrackedMasternodeDetail({
     }
     const ended = lastRunning.current;
     lastRunning.current = null;
-    if (ended !== null && ended !== ownAttempt.current) {
+    if (ended === null) {
+      return;
+    }
+    if (ended !== ownAttempt.current || readOwed.current) {
+      readOwed.current = false;
       readBalance();
     }
     // `readBalance` reads this instance's manager and masternode, which never change.
@@ -426,16 +462,17 @@ function TrackedMasternodeDetail({
       signingRole === 'ownerPayout' && destinationText.trim() !== ''
         ? destinationText.trim()
         : undefined;
-    // Shown beside later balance reads, should the outcome stay unknown.
-    const submittedBalance = balance;
-    setWithdrawError(null);
-    const attempt: WithdrawalHold = {
-      state: 'running',
-      text: null,
-      submittedBalance,
-    };
+    // The balance is shown beside later balance reads, should the outcome
+    // stay unknown.
+    const attempt = newWithdrawalAttempt(balance);
+    // The store decides, not what this screen rendered: while the
+    // masternode has any hold (another submit of this same tick included)
+    // nothing is sent.
+    if (!withdrawalHolds.acquire(holdKey, attempt)) {
+      return;
+    }
     ownAttempt.current = attempt;
-    withdrawalHolds.set(holdKey, attempt);
+    setWithdrawError(null);
     try {
       // Only for reading the key text: the withdraw call refuses text that
       // is not a key without a class, which holds the form like an unknown
@@ -446,7 +483,7 @@ function TrackedMasternodeDetail({
       try {
         await verifyMasternodeKey(managerId, proTxHash, signingRole, key);
       } catch (error) {
-        withdrawalHolds.clear(holdKey);
+        withdrawalHolds.settle(holdKey, attempt);
         if (alive.current) {
           setWithdrawError(keyCheckFailedText(error));
         }
@@ -454,7 +491,7 @@ function TrackedMasternodeDetail({
       }
       if (!alive.current) {
         // The manager or network changed during the check: nothing was sent.
-        withdrawalHolds.clear(holdKey);
+        withdrawalHolds.settle(holdKey, attempt);
         return;
       }
       const newBalance = await trackedMasternodeWithdraw(managerId, {
@@ -466,7 +503,7 @@ function TrackedMasternodeDetail({
           ? {}
           : { destinationAddress: destination }),
       });
-      withdrawalHolds.clear(holdKey);
+      withdrawalHolds.settle(holdKey, attempt);
       if (!alive.current) {
         return;
       }
@@ -479,16 +516,9 @@ function TrackedMasternodeDetail({
     } catch (error) {
       if (mayHaveBeenSent(error)) {
         // Kept for its network also when this screen is gone by now.
-        withdrawalHolds.set(holdKey, {
-          state: 'held',
-          text: unconfirmedText(error),
-          submittedBalance,
-        });
-        if (alive.current) {
-          setBalanceReadSinceHold(false);
-        }
+        withdrawalHolds.markHeld(holdKey, attempt, unconfirmedText(error));
       } else {
-        withdrawalHolds.clear(holdKey);
+        withdrawalHolds.settle(holdKey, attempt);
         if (alive.current) {
           setWithdrawError(describeError(error));
         }
@@ -508,11 +538,10 @@ function TrackedMasternodeDetail({
       prefix="trackedMasternode.withdraw"
       holdKey={holdKey}
       hold={hold}
-      balanceNow={balanceReadSinceHold ? balance : null}
-      onReleased={() => {
-        setWithdrawError(null);
-        setBalanceReadSinceHold(false);
-      }}
+      balanceNow={
+        hold !== undefined && balanceReadFor === hold ? balance : null
+      }
+      onReleased={() => setWithdrawError(null)}
     />
   );
 

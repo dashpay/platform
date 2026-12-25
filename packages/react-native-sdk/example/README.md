@@ -126,7 +126,8 @@ What the screens decide by themselves is in
   key, a WIF of another network): it then shows "Nothing was sent." with the
   SDK's message, and holds nothing. Its verdict is not used, since it
   prefers a loaded wallet's record over the tracked one; a key that does not
-  match is refused by the withdraw call itself, as not sent.
+  match is refused by the withdraw call itself, as not sent and not
+  retryable: the right key can be typed for a new attempt at once.
 - **A withdrawal that may have been sent holds the form.** Every failure of
   the withdraw call holds, except one the wallet classed as not sent
   (`delivery` `notSent`): wallet code 42, `maybeSent`, a failure with no
@@ -134,14 +135,26 @@ What the screens decide by themselves is in
   no withdrawal of that masternode is submitted, from the form or from
   `trackedMasternodeWithdraw`'s own button. Nothing releases it but the
   user: "Withdrawal checked: release", then a confirmation. A balance read
-  only informs ("Balance when submitted: X. Balance now: Y."). The hold is
-  kept per network and masternode, in memory: it outlives the screen, and a
-  JavaScript reload drops it. This follows the app's marketplace trade hold
+  only informs ("Balance when submitted: X. Balance now: Y."), and only a
+  read that began after the withdrawal was held is shown as "now". The hold
+  is kept per network and masternode and outlives the screen. Whether a
+  withdrawal may start, and what its end may change, is decided by the hold
+  store (`withdrawalHolds`), never from what a screen rendered: of two
+  submits in one tick one sends nothing, and an attempt's end touches only
+  its own hold.
+- **The hold lives in JavaScript memory only.** A JavaScript reload, the app
+  being killed or a crash drops it, a withdrawal that was still running
+  included. After any of those, check the last withdrawal (for example that
+  its payout arrived on Core) before submitting another: the app no longer
+  knows about it. The app has no storage dependency to keep it in.
+- **Where the rule comes from.** This follows the app's marketplace trade hold
   (`src/screens/names/state.ts`: held on a payment that may have been sent,
   released by the user only), with the Kotlin app's confirmation added and
   without the trade hold's end when its screens close.
-- **A change of manager or network starts the screens over**, and an answer
-  to a call made before the change is not shown. A hold that such a late
+- **A change of manager or network starts all three screens over**, the
+  calls screen included: what was typed is dropped (a key typed for one
+  manager is never sent with another), and an answer to a call made before
+  the change is not shown. A hold that such a late
   answer leaves is kept for the network it belongs to.
 
 The wallet-owned masternode screen (`masternodeDetail`) is unchanged: its

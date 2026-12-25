@@ -916,8 +916,9 @@ export function trackedMasternodesAreDurable(managerId: ManagerId): Promise<bool
  * each match says which roles it fills. Rust reads the text.
  *
  * `searchPlatform` also asks Platform for the owner and payout roles of a
- * secp256k1 key, one query per key. **That shows a node which key hash the
- * user holds**, so pass `true` only when the user asked for it.
+ * secp256k1 key, potentially over several queries (the results are paged).
+ * **That shows a node which key hash the user holds**, so pass `true` only
+ * when the user asked for it.
  * `platformLookup` of the result reports that step; the local matches stand
  * either way.
  *
@@ -1071,8 +1072,9 @@ export function verifyMasternodeKey(
  * whose owner key hash is not known yet ({@link refreshTrackedMasternode}
  * learns it).
  *
- * **This pays. Only a rejection whose `delivery` is `notSent` may be tried
- * again.** Once the withdrawal may have reached a node, any outcome short of
+ * **This pays. Only after a rejection whose `delivery` is `notSent` may a
+ * withdrawal be submitted again without a check: nothing left the wallet.**
+ * Once the withdrawal may have reached a node, any outcome short of
  * the proved balance rejects with wallet code 42
  * (`masternodeWithdrawalUnconfirmed`): the withdrawal may have executed.
  * After that error, after a rejection whose `delivery` is `maybeSent`, and
@@ -1081,7 +1083,9 @@ export function verifyMasternodeKey(
  * does not prove it, since other activity on the identity changes it too.
  *
  * A key that is not the role's key of this masternode is refused before
- * anything is sent (`notSent`). Text that is not a key at all, or a WIF of
+ * anything is sent: `notSent`, with `retryable` `false`. Repeating the same
+ * call is no use; a new attempt with the right key can be made at once. Text
+ * that is not a key at all, or a WIF of
  * another network, is refused before anything is sent too, but without a
  * `delivery`: call {@link verifyMasternodeKey} first, which rejects for such
  * a text and sends nothing.

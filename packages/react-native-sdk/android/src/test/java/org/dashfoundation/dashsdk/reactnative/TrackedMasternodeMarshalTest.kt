@@ -202,11 +202,15 @@ class TrackedMasternodeMarshalTest {
         assertEquals("maybeSent", unconfirmed.delivery)
         assertFalse(unconfirmed.retryable)
 
-        // A key that is not the role's key of the masternode: refused before anything is sent.
-        val mismatch = ErrorInfo.of(wallet(INVALID_PARAMETER, "the key does not match", NOT_SENT, retryable = true))
+        // A key that is not the role's key of the masternode: refused before anything is
+        // sent, and not retryable (the same call cannot succeed).
+        val mismatch = ErrorInfo.of(wallet(INVALID_PARAMETER, "the key does not match", NOT_SENT))
         assertEquals(INVALID_PARAMETER, mismatch.code)
         assertEquals("notSent", mismatch.delivery)
-        assertTrue(mismatch.retryable)
+        assertFalse(mismatch.retryable)
+
+        // The retry flag crosses as Rust set it, for a not-sent failure that is retryable.
+        assertTrue(ErrorInfo.of(wallet(INVALID_PARAMETER, "busy", NOT_SENT, retryable = true)).retryable)
 
         // Text that is not a key: the same code, and no class at all.
         val unreadable = ErrorInfo.of(wallet(INVALID_PARAMETER, "not a private key", UNKNOWN))

@@ -654,8 +654,9 @@ wallet. Call `loadWallets` on a newly opened manager before the first
 change to the set: each change stores the whole set the manager holds in
 place of the stored one.
 
-**The withdrawal pays.** Only a rejection whose `delivery` is `notSent` may
-be tried again. Once the withdrawal may have reached a node, any outcome
+**The withdrawal pays.** Only after a rejection whose `delivery` is `notSent`
+may a withdrawal be submitted again without a check: nothing left the wallet.
+Once the withdrawal may have reached a node, any outcome
 short of the proved balance rejects with wallet code 42
 (`masternodeWithdrawalUnconfirmed`): it may have executed. After that error,
 after a rejection whose `delivery` is `maybeSent`, and after one with no
@@ -665,7 +666,8 @@ claimable balance alone does not prove it: the evonode's rewards, another
 withdrawal or a transfer change it too.
 
 A key that is not the chosen role's key of this masternode is refused as
-`notSent`. Text that is not a key, or a WIF of another network, is refused
+`notSent`, with `retryable` `false`: repeating the same call is no use, and a
+new attempt with the right key can be made at once. Text that is not a key, or a WIF of another network, is refused
 before anything is sent as well, but without a `delivery`. Call
 `verifyMasternodeKey` first: it rejects for such text and sends nothing. Use
 only that it rejects, not its verdict: it prefers a loaded wallet's record of

@@ -217,16 +217,18 @@ describe('tracked masternodes', () => {
     expect(error.platformRefusal).toBe(false);
   });
 
-  it('should reject a withdrawal refused before sending as not sent', async () => {
+  // A key that does not match is the wallet's `InvalidParameter`, which Rust
+  // classes not sent and not retryable: the same call cannot succeed.
+  it('should reject a withdrawal with a key that does not match as not sent and not retryable', async () => {
     sync().trackedMasternodeWithdraw.mockRejectedValueOnce(
-      rejection({ code: 2, delivery: 'notSent', retryable: true, message: 'the key does not match' }),
+      rejection({ code: 2, delivery: 'notSent', retryable: false, message: 'the key does not match' }),
     );
 
     const error = await rejected(api.trackedMasternodeWithdraw(M, trackedWithdrawArgs));
 
     expect(error.code).toBe(2);
     expect(error.delivery).toBe('notSent');
-    expect(error.retryable).toBe(true);
+    expect(error.retryable).toBe(false);
   });
 
   it('should keep a rejection without a delivery class without one: nothing is defaulted to not sent', async () => {

@@ -94,16 +94,23 @@ function TrackedMasternodes({ managerId }: { managerId: string }) {
     };
   }, []);
 
+  // Counts the list reads: an answer is shown only while its read is still
+  // the latest one started, so an earlier read that returns late never puts
+  // an older list (or its error) over a newer one.
+  const listReads = useRef(0);
   const readList = async () => {
+    listReads.current += 1;
+    const started = listReads.current;
+    const latest = () => alive.current && started === listReads.current;
     try {
       const read = rowsOf<Masternode>(await trackedMasternodes(managerId));
-      if (alive.current) {
+      if (latest()) {
         setRecords(read);
         setListError(null);
       }
     } catch (error) {
       // The list shown stays the one read before.
-      if (alive.current) {
+      if (latest()) {
         setListError(describeError(error));
       }
     }

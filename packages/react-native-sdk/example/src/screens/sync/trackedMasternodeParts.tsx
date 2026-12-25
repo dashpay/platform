@@ -231,9 +231,8 @@ export function WithdrawalHoldNotice({
           onConfirm={() => {
             setAsking(null);
             // Only the hold that was asked about, and only while it is
-            // still the one held.
-            if (withdrawalHolds.get(holdKey) === hold) {
-              withdrawalHolds.clear(holdKey);
+            // still the one held: the store decides.
+            if (withdrawalHolds.release(holdKey, hold)) {
               onReleased?.();
             }
           }}

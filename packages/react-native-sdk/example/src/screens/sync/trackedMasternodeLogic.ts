@@ -131,7 +131,9 @@ export function withdrawalAmount(
  *
  * Only a failure the wallet classed as not sent (`delivery` `notSent`: a key
  * that is not the chosen role's, a destination of another network) is an
- * ordinary error to correct and send again. Everything else holds: the
+ * ordinary error: nothing left the wallet, so a new attempt with the
+ * corrected input can be made at once (repeating the same one is no use).
+ * Everything else holds: the
  * withdrawal-unconfirmed error (wallet code 42), any failure classed as
  * possibly sent or as holding a lock, a failure with no class at all, which
  * is how the result of a paid call arrives when it could not be handed back,
@@ -193,9 +195,11 @@ export function heldBalancesText(
 
 export const RELEASE_LABEL = 'Withdrawal checked: release';
 export const RELEASE_DIALOG_TITLE = 'Release this withdrawal?';
+// A balance is not offered as evidence: it cannot attribute a change to this
+// withdrawal.
 export const RELEASE_DIALOG_TEXT =
-  'Release only after you have checked whether the withdrawal went through, for example ' +
-  'that the payout arrived on Core or that the balance went down by its amount. ' +
+  'Release only after checking whether the withdrawal went through, for example by ' +
+  'confirming the payout on Core. A balance change alone does not prove the outcome. ' +
   'A new withdrawal may otherwise pay twice.';
 
 // ---------------------------------------------------------------------------
@@ -258,9 +262,21 @@ type Listener = () => void;
 
 let holds: Readonly<Record<string, WithdrawalHold>> = {};
 const holdListeners = new Set<Listener>();
+// How many times each key's hold changed, and how many times all were dropped.
+let holdChanges: Readonly<Record<string, number>> = {};
+let holdResets = 0;
 
-function publishHolds(next: Readonly<Record<string, WithdrawalHold>>): void {
+/** Publishes `next`, in which the hold of `key` changed (`null`: every key's). */
+function publishHolds(
+  next: Readonly<Record<string, WithdrawalHold>>,
+  key: string | null,
+): void {
   holds = next;
+  if (key === null) {
+    holdResets += 1;
+  } else {
+    holdChanges = { ...holdChanges, [key]: (holdChanges[key] ?? 0) + 1 };
+  }
   holdListeners.forEach(listener => listener());
 }
 
@@ -271,10 +287,36 @@ function subscribeHolds(listener: Listener): () => void {
   };
 }
 
+/** A withdrawal attempt about to start, for {@link withdrawalHolds.acquire}. */
+export function newWithdrawalAttempt(
+  submittedBalance: string | null,
+): WithdrawalHold {
+  return { state: 'running', text: null, submittedBalance };
+}
+
 /**
- * The withdrawal holds, by {@link withdrawalHoldKey}. Only the three fields
- * of {@link WithdrawalHold} are ever kept: never a key, an amount or a
- * destination. In memory only, so a JavaScript reload drops them.
+ * The withdrawal holds, by {@link withdrawalHoldKey}, and the only place
+ * that decides whether a withdrawal may start and what its end may change.
+ * A screen never decides either from what it rendered:
+ *
+ * - an attempt starts only through {@link withdrawalHolds.acquire}, which
+ *   refuses while the key has any hold, running or held, so of two submits
+ *   in one tick one sends nothing;
+ * - an attempt's end ({@link withdrawalHolds.settle}, or
+ *   {@link withdrawalHolds.markHeld}) changes the key's hold only while it
+ *   is still that attempt's own, so a completion never clears or replaces
+ *   another attempt's hold;
+ * - {@link withdrawalHolds.release} ends only the held withdrawal the user
+ *   was shown.
+ *
+ * A hold is its attempt: holds are compared by identity. Only the three
+ * fields of {@link WithdrawalHold} are ever kept: never a key, an amount or
+ * a destination.
+ *
+ * In JavaScript memory only: a JavaScript reload, the app being killed and a
+ * crash all drop every hold, a withdrawal that was still running included.
+ * After any of those the user must check the last withdrawal before
+ * submitting another; nothing here remembers it.
  *
  * Unlike the marketplace trade hold (`names/state.ts`), a hold does not end
  * when its screens close: it stays until the user releases it, on the
@@ -284,20 +326,78 @@ export const withdrawalHolds = {
   get(key: string): WithdrawalHold | undefined {
     return holds[key];
   },
-  set(key: string, hold: WithdrawalHold): void {
-    publishHolds({ ...holds, [key]: hold });
+  /**
+   * A token that differs after any change to the hold of `key`: a
+   * withdrawal started, ended or was released. What was read of the
+   * masternode's balance across such a change says nothing about now.
+   */
+  changes(key: string): string {
+    return `${holdResets}:${holdChanges[key] ?? 0}`;
   },
-  clear(key: string): void {
-    if (holds[key] === undefined) {
-      return;
+  /**
+   * Starts `attempt` (from {@link newWithdrawalAttempt}) for `key`. `false`,
+   * with nothing changed, while the key has a hold of any state: the caller
+   * then makes no SDK call.
+   */
+  acquire(key: string, attempt: WithdrawalHold): boolean {
+    if (holds[key] !== undefined || attempt.state !== 'running') {
+      return false;
+    }
+    publishHolds({ ...holds, [key]: attempt }, key);
+    return true;
+  },
+  /**
+   * `attempt` ended with nothing left open (it succeeded, or nothing was
+   * sent): its hold is removed. `false`, with nothing changed, when the
+   * key's hold is not this attempt.
+   */
+  settle(key: string, attempt: WithdrawalHold): boolean {
+    if (holds[key] !== attempt) {
+      return false;
     }
     const rest = { ...holds };
     delete rest[key];
-    publishHolds(rest);
+    publishHolds(rest, key);
+    return true;
+  },
+  /**
+   * `attempt` ended with an outcome that is not known: its running hold
+   * becomes a held one, which is returned. `null`, with nothing changed,
+   * when the key's hold is not this attempt.
+   */
+  markHeld(
+    key: string,
+    attempt: WithdrawalHold,
+    text: string,
+  ): WithdrawalHold | null {
+    if (holds[key] !== attempt) {
+      return null;
+    }
+    const held: WithdrawalHold = {
+      state: 'held',
+      text,
+      submittedBalance: attempt.submittedBalance,
+    };
+    publishHolds({ ...holds, [key]: held }, key);
+    return held;
+  },
+  /**
+   * The user checked the held withdrawal `shown` and releases it. `false`,
+   * with nothing changed, when the key's hold is not that one any more, or
+   * when it still runs.
+   */
+  release(key: string, shown: WithdrawalHold): boolean {
+    if (shown.state !== 'held' || holds[key] !== shown) {
+      return false;
+    }
+    const rest = { ...holds };
+    delete rest[key];
+    publishHolds(rest, key);
+    return true;
   },
   /** Drops every hold. For tests. */
   reset(): void {
-    publishHolds({});
+    publishHolds({}, null);
   },
 };
 
@@ -307,9 +407,10 @@ export function useWithdrawalHold(key: string): WithdrawalHold | undefined {
 }
 
 /**
- * Why no withdrawal of the masternode can be submitted now, or `null`. The
- * raw `trackedMasternodeWithdraw` call refuses with it, as the form's
- * Withdraw button is off.
+ * Why no withdrawal of the masternode can be submitted now, or `null`: the
+ * words for a refused {@link withdrawalHolds.acquire}. The raw
+ * `trackedMasternodeWithdraw` call rejects with it, as the form's Withdraw
+ * button is off.
  */
 export function withdrawalRefusal(
   hold: WithdrawalHold | undefined,
