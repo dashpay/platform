@@ -91,4 +91,4 @@ Define an async function taking `Arc<CaseContext>` and returning `anyhow::Result
 
 Use proved SDK queries for Platform state. Call `permit_broadcast` before sending, inspect typed waits with `accept` and check negative cases with `submit_expecting_refusal`. A paid refusal from protocol 16 requires a verified receipt and matching outer and nested codes. The node reports the detail fields. Count older receiptless execution refusals separately. Use `HarnessError` for setup failures so a matching expected failure cannot mask them.
 
-For a port, add the corresponding keys from [legacy-manifest.toml](legacy-manifest.toml) to `legacy`. The offline tests compare titles and skip states to the JavaScript files and check case and step names through `CURRENT_STAGE`. Live cases run only through the binary.
+Live cases run only through the binary. See the [end-to-end testing guide](../../book/src/testing/e2e-tests.md) for placement rules, refusal stages and the coverage map.
