@@ -1,14 +1,14 @@
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::protocol_version::PlatformVersion;
 use crate::version::v15::PLATFORM_V15;
-use crate::version::v16::PLATFORM_V16;
+use crate::version::v17::PLATFORM_V17;
 
 pub const TEST_PROTOCOL_VERSION_7: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES) + 7;
 
 /// Separate authorization from execution while retaining the legacy wire form
 /// and consensus policy. This isolates processor changes from witness activation.
 pub const TEST_PLATFORM_V7: PlatformVersion = {
-    let mut version = PLATFORM_V16;
+    let mut version = PLATFORM_V17;
     version.protocol_version = TEST_PROTOCOL_VERSION_7;
     version.consensus = PLATFORM_V15.consensus;
     version

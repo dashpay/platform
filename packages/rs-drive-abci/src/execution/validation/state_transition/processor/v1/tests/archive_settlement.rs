@@ -132,8 +132,10 @@ fn check(
 fn execute(p: &TestPlatform, raw: Vec<u8>, pv: &PlatformVersion) -> Outcome {
     // The block dispatcher reads the canonical version back from the state.
     // For the local closed-gate comparison supply a zero byte charge directly
-    // to the same validator and settlement path, keeping the PV16 wire format.
-    if pv.dpp.methods.archive_fee.is_none() && pv.protocol_version == 16 {
+    // to the same validator and settlement path, keeping the latest wire format.
+    if pv.dpp.methods.archive_fee.is_none()
+        && pv.protocol_version == PlatformVersion::latest().protocol_version
+    {
         let state = state_at(p, pv.protocol_version);
         let platform = PlatformRef {
             drive: &p.drive,
@@ -1277,7 +1279,9 @@ pub(in crate::execution::validation::state_transition::processor::v1) fn exact_a
 }
 
 fn pool_gas_wanted(p: &TestPlatform, st: &StateTransition, pv: &PlatformVersion) -> Credits {
-    if pv.dpp.methods.archive_fee.is_some() || pv.protocol_version != 16 {
+    if pv.dpp.methods.archive_fee.is_some()
+        || pv.protocol_version != PlatformVersion::latest().protocol_version
+    {
         return check(
             p,
             &st.serialize_to_bytes().unwrap(),

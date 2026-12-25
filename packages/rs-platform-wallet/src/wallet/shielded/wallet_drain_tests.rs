@@ -1504,10 +1504,10 @@ async fn should_refuse_a_post_quantum_surplus_output_from_an_sdk_pinned_at_the_l
 }
 
 #[tokio::test]
-async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_from_an_sdk_pinned_at_the_latest_version_on_a_network_proven_at_protocol_version_16(
+async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_from_an_sdk_pinned_at_the_latest_version_on_a_network_proven_at_the_latest_version(
 ) {
     let (error, seen, _tracked_before, tracked_after) = shield_with_surplus_output_on(
-        pinned_mock_sdk_on_network_at(16),
+        pinned_mock_sdk_on_network_at(PlatformVersion::latest().protocol_version),
         POST_QUANTUM_SURPLUS_OUTPUT,
     )
     .await;

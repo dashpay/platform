@@ -1,6 +1,6 @@
 //! Drive Initialization
 //!
-//! Version 6: version 5 plus the token marketplace escrow trees (protocol version 17).
+//! Version 6: version 5 plus the token marketplace escrow trees (protocol version 18).
 
 use crate::drive::Drive;
 use crate::error::Error;
@@ -16,7 +16,7 @@ impl Drive {
     ) -> Result<(), Error> {
         self.create_initial_state_structure_v5(transaction, platform_version)?;
 
-        // Token marketplace escrow trees (protocol version 17): the BigSumTree under the Tokens
+        // Token marketplace escrow trees (protocol version 18): the BigSumTree under the Tokens
         // tree of the tokens open listings hold, and the SumTree under the prefunded specialized
         // balances of the credits open offers hold. Last, after everything version 5 builds, and
         // through the helper the upgrade to that version must use too, so a chain born at it and
