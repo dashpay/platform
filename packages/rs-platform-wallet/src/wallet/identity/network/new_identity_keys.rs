@@ -965,8 +965,8 @@ impl IdentityWallet {
 /// never reads the seed; a seed that is not this wallet's is then not used, as if none was given.
 /// A registration resumed from a tracked lock calls it once, before anything is relayed or
 /// signed, to check that every key is the one the wallet derives at the lock's slot, and is
-/// refused without it or with another wallet's seed. The seed is wiped when the registration
-/// drops it.
+/// refused without it or with another wallet's seed. An identity update asks for it as a new lock's
+/// registration does, for the keys it added. The seed is wiped when the caller drops it.
 pub type IdentityKeySeedResolver<'a> =
     &'a (dyn Fn() -> WalletResult<Zeroizing<[u8; 64]>> + Send + Sync);
 
@@ -999,7 +999,7 @@ pub(crate) fn seed_verified_key_ids<'a>(
                         identity_index,
                         key_id = key.id(),
                         key_type = %key.key_type(),
-                        "the new identity's key is not the key the wallet derives at its slot; \
+                        "the identity's key is not the key the wallet derives at its slot; \
                          it is stored without a derivation breadcrumb"
                     );
                     None
@@ -1011,7 +1011,7 @@ pub(crate) fn seed_verified_key_ids<'a>(
                         key_id = key.id(),
                         key_type = %key.key_type(),
                         error = %e,
-                        "could not check the new identity's key against the wallet's seed; it \
+                        "could not check the identity's key against the wallet's seed; it \
                          is stored without a derivation breadcrumb"
                     );
                     None
@@ -1046,7 +1046,7 @@ impl IdentityWallet {
                     flow,
                     identity_index,
                     error = %e,
-                    "could not read the wallet's seed to check the new identity's keys; the keys \
+                    "could not read the wallet's seed to check the identity's keys; the keys \
                      that need the check are stored without a derivation breadcrumb"
                 );
                 return BTreeSet::new();
@@ -1057,7 +1057,7 @@ impl IdentityWallet {
                 flow,
                 identity_index,
                 error = %e,
-                "the seed given to check the new identity's keys is not shown to be this \
+                "the seed given to check the identity's keys is not shown to be this \
                  wallet's; the keys that need the check are stored without a derivation \
                  breadcrumb"
             );

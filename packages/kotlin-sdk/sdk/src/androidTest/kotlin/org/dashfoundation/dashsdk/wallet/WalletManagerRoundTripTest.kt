@@ -3,6 +3,7 @@ package org.dashfoundation.dashsdk.wallet
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -173,6 +174,76 @@ class WalletManagerRoundTripTest {
             assertEquals(false, locks[0].identityRecipientUnassigned)
             assertNull(locks[1].identityRecipient)
             assertTrue(locks[1].identityRecipientUnassigned)
+        }
+    }
+
+    /**
+     * The recipients of an external Platform-address funding through the REAL
+     * native load path: a reload hands the stored record to Rust, which names
+     * the payee and the remainder it holds, a 21- and a 33-byte address
+     * alike, and flags the lock. A lock without a record names none. A row
+     * the store cannot hand back fails the load instead of restoring the
+     * wallet without that payment.
+     */
+    @Test
+    fun platformAddressRecipientsRoundTripThroughAReload() = runBlocking {
+        val walletId: ByteArray
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
+            walletId = manager.createWallet(
+                mnemonic = testMnemonic,
+                name = "recipients-round-trip",
+                createDefaultAccounts = true,
+            ).walletId
+            assertTrue(
+                manager.persistenceCapabilities.contains(
+                    PlatformWalletPersistenceCapabilities.ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
+                ),
+            )
+        }
+
+        val lockTxid = ByteArray(32) { 0x55 }
+        val remainder = byteArrayOf(0x00) + ByteArray(20) { 0x11 }
+        val payee = byteArrayOf(0x02) + ByteArray(32) { 0x22 }
+        // `PlatformAddressRecipients::to_bytes`: the format byte, a u16 count,
+        // then each address, its amount flag and, after 1, its credits.
+        val record = byteArrayOf(1, 0, 2) + remainder + 0 + payee + 1 +
+            ByteBuffer.allocate(8).putLong(700).array()
+        fun row(vout: Int, recipients: ByteArray?) = AssetLockEntity(
+            outPointHex = encodeOutPointHex(makeOutpoint(lockTxid, vout)),
+            walletId = walletId,
+            transactionBytes = MINIMAL_TRANSACTION,
+            fundingTypeRaw = 4,
+            identityIndexRaw = 0,
+            amountDuffs = 100_000,
+            statusRaw = 1,
+            platformAddressRecipients = recipients,
+        )
+        db.assetLockDao().upsert(row(0, record))
+        db.assetLockDao().upsert(row(1, null))
+
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            reloaded.loadPersistedWallets()
+            val wallet = requireNotNull(reloaded.wallet(forWalletId = walletId))
+            assertEquals(
+                listOf(
+                    PlatformAddressDestinationFunding(PlatformAddressDestination(remainder), null),
+                    PlatformAddressDestinationFunding(PlatformAddressDestination(payee), 700),
+                ),
+                wallet.assetLockPlatformAddressRecipients(lockTxid, 0),
+            )
+            assertNull(wallet.assetLockPlatformAddressRecipients(lockTxid, 1))
+            assertNull("an untracked lock", wallet.assetLockPlatformAddressRecipients(lockTxid, 2))
+            assertEquals(
+                mapOf(0L to true, 1L to false),
+                reloaded.trackedAssetLocksSnapshot(walletId)
+                    .filter { it.outpointTxid.contentEquals(lockTxid) }
+                    .associate { it.outpointVout to it.hasPlatformAddressRecipients },
+            )
+        }
+
+        db.assetLockDao().upsert(row(0, record).copy(transactionBytes = ByteArray(0)))
+        PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { reloaded ->
+            assertTrue(runCatching { reloaded.loadPersistedWallets() }.isFailure)
         }
     }
 

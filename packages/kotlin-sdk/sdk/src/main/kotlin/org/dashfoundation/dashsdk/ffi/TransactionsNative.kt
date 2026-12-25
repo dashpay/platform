@@ -46,6 +46,9 @@ internal object TransactionsNative {
      *   one of add / disable must be non-empty.
      * @param externalKeyIds ids of the added keys the wallet does not derive
      *   at their slot, stored without derivation coordinates; may be empty.
+     * @param mnemonicResolverHandle lets Rust read the wallet's seed, after
+     *   Platform accepted, to check an added post-quantum key against its
+     *   slot and store it with the slot's coordinates; 0 for none.
      */
     external fun updateIdentity(
         walletHandle: Long,
@@ -54,6 +57,7 @@ internal object TransactionsNative {
         disablePublicKeyIds: IntArray,
         signerHandle: Long,
         externalKeyIds: IntArray,
+        mnemonicResolverHandle: Long,
     )
 
     /**

@@ -703,8 +703,9 @@ pub enum PlatformWalletError {
     #[error("SDK error: {0}")]
     Sdk(#[from] dash_sdk::Error),
 
-    /// Platform could not be asked for an identity an operation names, so nothing was signed,
-    /// reserved or broadcast: the operation never started and may be retried as it is. Distinct
+    /// A proved lookup of an identity or its key failed. For key exchanges and other
+    /// pre-funding lookups the call is unsent and retryable. A resumed top-up can wrap
+    /// this in [`Self::PaymentAlreadyDispatched`] for an already funded lock. Distinct
     /// from [`Self::Sdk`], which a host that treats an unknown error as "may have gone through"
     /// cannot tell from a failure after a dispatch, and from [`Self::IdentityNotFound`], which is
     /// Platform's answer that the identity does not exist. `source` is the SDK's error.
@@ -1867,7 +1868,8 @@ pub enum PlatformWalletError {
     /// A key exchange was not written: `identity`, the writer or the
     /// recipient, was proved at `proved_at_height`, a block too old to write
     /// an exchange from. Its block time is further from the device clock than
-    /// the wallet allows, or it is before the block of an exchange the wallet
+    /// the wallet allows, the signing key read is behind another proof
+    /// of the send, or it is before the block of an exchange the wallet
     /// keeps with that identity, whose keys it was read to judge. A key
     /// changed since would make an exchange its readers refuse, or hide one
     /// the pair already has. The node is behind, or the device clock is wrong.
@@ -1962,13 +1964,9 @@ pub enum PlatformWalletError {
     )]
     KeyExchangeShieldedBalanceNotKnown { account: u32 },
 
-    /// A key exchange was not written: key `key_id` of `identity`, the
-    /// recipient's key the entry was written to, stopped being in force while
-    /// the entry was signed. It expired, at a time its proof already named: an
-    /// entry with it would be refused by its readers. The writer's signing key
-    /// has no expiry, so it is never the key named. Raised once the entry is sealed and before
-    /// anything is paid or sent. Retryable: the next send reads the keys
-    /// again and uses those in force.
+    /// The writer's signing key was absent, changed or no longer usable at
+    /// hand-over, or the recipient's key expired. Nothing was paid or sent.
+    /// Retryable: the next send reads the keys again and uses those in force.
     #[error(
         "Key {key_id} of identity {identity} stopped being in force while the key exchange was \
          signed; nothing was sent"
@@ -1979,11 +1977,11 @@ pub enum PlatformWalletError {
     /// (the `KeyTypeEcdsaP384` emergency switch) in a block of time
     /// `off_since_ms`, and every reader refuses an exchange appended from
     /// that time on, so the entry would be paid for and never accepted.
-    /// Raised before anything is sealed or sent. Not retryable: off is
+    /// Raised before anything is paid or sent. Not retryable: off is
     /// latched, and exchanges start again only with a later entry format.
     #[error(
         "ECDSA P-384 was turned off at {off_since_ms}, and no reader accepts a key exchange \
-         appended after that; nothing was signed or sent"
+         appended after that; nothing was paid or sent"
     )]
     KeyExchangeSigningTurnedOff { off_since_ms: u64 },
 
@@ -1993,15 +1991,23 @@ pub enum PlatformWalletError {
     /// at (its identities, and its reading of the key exchange buckets). The
     /// switch may have gone off in between, and an exchange written then is
     /// refused by every reader. The switch was read once more first. Raised
-    /// before anything is sealed or sent. Retryable: the node that served the
+    /// before anything is paid or sent. Retryable: the node that served the
     /// switch is behind.
     #[error(
         "The ECDSA P-384 switch was proved at height {proved_at_height}, before height \
-         {needed_height} the send's other reads were proved at; nothing was signed or sent"
+         {needed_height} the send's other reads were proved at; nothing was paid or sent"
     )]
     KeyExchangeSigningCutOffStale {
         proved_at_height: u64,
         needed_height: u64,
+    },
+
+    /// The wallet could not prove the ECDSA P-384 switch again after signing.
+    /// Nothing was paid or sent. A retry can obtain a new proof.
+    #[error("could not refresh the ECDSA P-384 switch before paying for a key exchange: {source}")]
+    KeyExchangeSigningCutOffRefreshFailed {
+        #[source]
+        source: dash_sdk::Error,
     },
 }
 

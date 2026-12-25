@@ -425,7 +425,11 @@ mod send {
     fn should_keep_a_key_exchange_refusal_its_own_code_and_class() {
         // Every refusal the send's mapping names: one it dropped would fold into
         // `ErrorWalletOperation` without failing to compile.
-        let refusals: [fn() -> PlatformWalletError; 16] = [
+        let refusals: [fn() -> PlatformWalletError; 18] = [
+            || PlatformWalletError::IdentityLookupFailed {
+                identity_id: Identifier::from(OWNER),
+                source: dash_sdk::Error::Generic("the node did not answer".to_string()),
+            },
             || PlatformWalletError::KeyExchangeNoShieldedFunds { account: 0 },
             || PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { account: 0 },
             || PlatformWalletError::KeyExchangeSigningKeyMissing {
@@ -466,6 +470,9 @@ mod send {
             || PlatformWalletError::KeyExchangeSigningCutOffStale {
                 proved_at_height: 9,
                 needed_height: 10,
+            },
+            || PlatformWalletError::KeyExchangeSigningCutOffRefreshFailed {
+                source: dash_sdk::Error::Generic("switch transport failed".into()),
             },
         ];
         for refusal in refusals {

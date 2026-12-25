@@ -106,6 +106,30 @@ class FundFromAssetLockBindingTest {
         )
     }
 
+    /**
+     * The two calls that name no recipients: reading the ones a lock recorded
+     * and resuming to them. A bad outpoint stops at JNI, a well-formed one
+     * crosses into the FFI and fails there on the dead handle.
+     */
+    @Test
+    fun shouldBindTheRecordedRecipientCalls() {
+        val calls = listOf<(ByteArray, Int) -> Unit>(
+            { txid, vout ->
+                WalletManagerNative.walletAssetLockPlatformAddressRecipients(0L, txid, vout)
+            },
+            { txid, vout ->
+                WalletManagerNative.walletResumeFundFromAssetLockToRecordedRecipients(0L, txid, vout, 0L, 0L)
+            },
+        )
+        for (call in calls) {
+            fun failure(txid: ByteArray, vout: Int) =
+                assertThrows(DashSDKException::class.java) { call(txid, vout) }
+            assertJniRejection(failure(ByteArray(31), 0), "outPointTxid")
+            assertJniRejection(failure(ByteArray(32), -1), "outPointVout")
+            assertReachedFfi(failure(ByteArray(32), 0))
+        }
+    }
+
     @Test
     fun shouldRejectBadFundArgumentsBeforeTheFfi() {
         for (external in listOf(false, true)) {

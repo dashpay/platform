@@ -1522,7 +1522,7 @@ struct DashPayProfileEditorView: View {
                 )
             } catch {
                 releaseOwn(running)
-                errorMessage = error.localizedDescription
+                errorMessage = PlatformRefusalText.describe(error)
             }
         }
     }

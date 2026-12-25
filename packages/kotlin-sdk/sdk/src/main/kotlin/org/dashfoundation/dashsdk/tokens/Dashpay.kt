@@ -13,6 +13,7 @@ import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
+import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.TokensNative
 
 /**
@@ -1090,7 +1091,11 @@ class Dashpay internal constructor(private val walletHandle: Long,
          * client-side copy diverges the moment the constant moves.
          * ← Swift `ManagedPlatformWallet.maxInvitationDuffs`.
          */
-        val maxInvitationDuffs: Long get() = DashpayNative.invitationMaxDuffs()
+        val maxInvitationDuffs: Long
+            get() {
+                NativeLoader.ensureLoaded()
+                return DashpayNative.invitationMaxDuffs()
+            }
 
         /**
          * Fixed floor, in duffs, under every invitation voucher. Not the
@@ -1098,7 +1103,11 @@ class Dashpay internal constructor(private val walletHandle: Long,
          * [invitationMinimumDuffs] for the amount [createInvitation] takes.
          * ← Swift `ManagedPlatformWallet.minInvitationDuffs`.
          */
-        val minInvitationDuffs: Long get() = DashpayNative.invitationMinDuffs()
+        val minInvitationDuffs: Long
+            get() {
+                NativeLoader.ensureLoaded()
+                return DashpayNative.invitationMinDuffs()
+            }
     }
 }
 
