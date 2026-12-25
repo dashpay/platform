@@ -2948,6 +2948,9 @@ struct TransferIdentityToAddressesView: View {
     }
     .navigationTitle("Transfer Identity → Addresses")
     .navigationBarTitleDisplayMode(.inline)
+    // The transfer's state lives in this view: leaving while it runs would offer
+    // a second transfer in a fresh form before the first one's result is known.
+    .navigationBarBackButtonHidden(isLoading)
   }
 
   /// The storage bytes of the address to pay, read by Rust.
