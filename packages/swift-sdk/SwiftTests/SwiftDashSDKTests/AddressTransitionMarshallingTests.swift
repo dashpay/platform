@@ -151,6 +151,9 @@ final class AddressTransitionMarshallingTests: XCTestCase {
     /// bounds) and reaches the broadcast, which the mock fails.
     func testShouldChargeAnAssetLockTopUpFeeToTheRemainder() throws {
         let sdk = try SDK(mockVectorsDirectory: nil)
+        // A post-quantum output is refused before the broadcast at the
+        // protocol version an unverified mock starts at.
+        XCTAssertTrue(dash_sdk_mock_verify_latest_protocol_version(sdk.handle))
         let message = failureMessage {
             try sdk.addresses.topUpAddressFromAssetLock(
                 proofType: .chain,
