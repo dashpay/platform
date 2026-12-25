@@ -521,3 +521,38 @@ enum PrivateContactRefreshNotice {
         return "Private requests could not be read: \(error.localizedDescription)"
     }
 }
+
+/// What the request list's refresh tells the user about the contact requests
+/// that come through a key exchange. A network without key exchanges (before
+/// protocol version 16) is expected and stays quiet. So does an entry left for
+/// a later read because a node was behind: the next refresh reads it, and the
+/// user has nothing to do.
+enum KeyExchangeContactRefreshNotice {
+    static let secureStoreLockedMessage = "Some contact requests could not be opened because this "
+        + "device's secure storage was locked. Unlock the device, then pull to refresh again."
+
+    /// The notice a pass that ended without an error leaves, or nil.
+    static func notice(secureStoreLocked: Bool, unpersistedIdentityCount: UInt32) -> String? {
+        if secureStoreLocked { return secureStoreLockedMessage }
+        guard unpersistedIdentityCount > 0 else { return nil }
+        return "Contact requests for \(unpersistedIdentityCount) "
+            + (unpersistedIdentityCount == 1 ? "identity were" : "identities were")
+            + " read but not saved. Pull to refresh again."
+    }
+
+    /// The notice a pass that failed leaves, or nil when the network has no
+    /// key exchanges yet.
+    static func notice(for error: Error) -> String? {
+        if let walletError = error as? PlatformWalletError {
+            switch walletError {
+            case .protocolVersionNotActive:
+                return nil
+            case .sdkPinnedBelowProtocolVersion:
+                return ContactRequestSubmissionOutcome.sdkPinnedMessage
+            default:
+                break
+            }
+        }
+        return "Contact requests could not be read: \(error.localizedDescription)"
+    }
+}

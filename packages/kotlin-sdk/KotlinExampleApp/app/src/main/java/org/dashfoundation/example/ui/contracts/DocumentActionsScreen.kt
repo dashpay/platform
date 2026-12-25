@@ -338,7 +338,9 @@ fun DocumentActionsScreen(
                         // rejects a change, addition or removal of one as a
                         // PAID invalid transition (code 40128). A settable-once
                         // property stays open only while the stored document
-                        // has no value for it.
+                        // has no value for it. A property frozen under a
+                        // condition stays open and names the condition: only
+                        // Rust evaluates it.
                         val lock = immutablePropertyLock(
                             property = name,
                             immutability = immutability,
@@ -368,6 +370,15 @@ fun DocumentActionsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.testTag("replaceDocument.settableOnce.$name"),
+                            )
+                            ImmutablePropertyLock.CONDITIONAL -> Text(
+                                "Immutable under a condition: Platform refuses a replace " +
+                                    "that changes, adds or removes it, and still charges " +
+                                    "for it, when " +
+                                    "${immutability.conditional[name]} holds.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.testTag("replaceDocument.conditional.$name"),
                             )
                             ImmutablePropertyLock.EDITABLE -> Unit
                         }

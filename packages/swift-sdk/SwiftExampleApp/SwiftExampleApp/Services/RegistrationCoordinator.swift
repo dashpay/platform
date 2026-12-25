@@ -76,6 +76,21 @@ final class RegistrationCoordinator: ObservableObject {
         controllers[SlotKey(walletId: walletId, identityIndex: identityIndex)]
     }
 
+    /// What keeps a registration resuming `resuming` (`nil` for a fresh one)
+    /// from starting on the slot: an earlier failure whose class refuses it,
+    /// `nil` when it may start. A form that knows its slot asks before it
+    /// submits and shows `RegistrationHold.message`; `startRegistration`
+    /// would only hand back the earlier attempt.
+    func holdAgainst(
+        walletId: Data,
+        identityIndex: UInt32,
+        resuming: AssetLockBuiltOutPoint?
+    ) -> RegistrationHold? {
+        controller(walletId: walletId, identityIndex: identityIndex)?
+            .phase.holdAgainst(resuming: resuming)
+            .map { RegistrationHold(identityIndex: identityIndex, failure: $0) }
+    }
+
     /// Snapshot of every active controller, sorted by recency of
     /// last submit (most recent first). Used by the "Pending
     /// registrations" row so dismissed-but-still-running flows
@@ -108,7 +123,9 @@ final class RegistrationCoordinator: ObservableObject {
     /// registration. A failed slot restarts only as its payment class
     /// allows (`PaymentFailure.permitsRestart`): any registration after a
     /// failure that releases the slot (any `.notSent`), a resume only of the
-    /// lock a held failure names, nothing after one that may have left.
+    /// lock a held failure names, nothing after one that may have left. A
+    /// refused one hands back the failed controller and never runs `body`
+    /// (`holdAgainst`).
     func startRegistration(
         walletId: Data,
         identityIndex: UInt32,

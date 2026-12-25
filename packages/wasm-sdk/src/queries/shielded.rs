@@ -81,7 +81,9 @@ impl WasmSdk {
         Ok(result.map(|s| s.0))
     }
 
-    /// Fetches encrypted notes from the shielded pool, paginated.
+    /// Fetches encrypted notes from the shielded pool, paginated. The node refuses a
+    /// `startIndex` that is not a multiple of 2048, the number of notes in one chunk of
+    /// the pool.
     #[wasm_bindgen(
         js_name = "getShieldedEncryptedNotes",
         unchecked_return_type = "ShieldedEncryptedNote[]"

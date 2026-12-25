@@ -1510,7 +1510,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.provisionNewIdentity(withClassicalDashPayKeys:) marshals only, over platform_wallet_provision_new_identity: platform-wallet picks the slot (the lowest one the wallet's stored identities, unconsumed registration locks and other provisionings of the process leave free and Platform holds no identity at) and holds it, and decides the keys and the classical DashPay pair; Swift hands each private key to the Keychain persister. ManagedPlatformWallet.releaseProvisionedIdentitySlot(_:) gives a slot back for an attempt that registers nothing there. SwiftExampleApp's CreateIdentityView, ClaimInvitationSheet and ReclaimInvitationSheet call it instead of picking a slot and assembling the pair themselves, run their own checks before provisioning and give the slot back on each refusal after it; a resume keeps the tracked lock's slot. Partial until TEST_PLAN ID-01, DP-13 and DP-18 are run on a simulator with this build. Restart does not apply: the hold is in memory by design, a restart picks the slot again from stored identities, tracked locks and a Platform lookup of the slot, and an interrupted registration resumes through identity.asset_lock_resume."
+          "reason": "ManagedPlatformWallet.provisionNewIdentity(withClassicalDashPayKeys:) marshals only, over platform_wallet_provision_new_identity: platform-wallet picks the slot (the lowest one the wallet's stored identities, unconsumed registration locks and other provisionings of the process leave free and Platform holds no identity at) and holds it, and decides the keys and the classical DashPay pair; Swift hands each private key to the Keychain persister. ManagedPlatformWallet.releaseProvisionedIdentitySlot(_:) gives a slot back for an attempt that registers nothing there. SwiftExampleApp's CreateIdentityView, ClaimInvitationSheet and ReclaimInvitationSheet call it instead of picking a slot and assembling the pair themselves, run their own checks before provisioning and give the slot back on each refusal after it (CreateIdentityView keeps one an earlier registration in the app still holds, so the next create takes another); a resume keeps the tracked lock's slot. Partial until TEST_PLAN ID-01, DP-13 and DP-18 are run on a simulator with this build. Restart does not apply: the hold is in memory by design, a restart picks the slot again from stored identities, tracked locks and a Platform lookup of the slot, and an interrupted registration resumes through identity.asset_lock_resume."
         },
         "kotlin": {
           "sdk": "supported",
@@ -10658,16 +10658,16 @@
       "required_persistence_capabilities": [],
       "hosts": {
         "swift": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
+          "sdk": "partial",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "No Swift wrapper calls the two exports yet. The contact rows such a request becomes are stored and restored by the existing contact callbacks."
+          "reason": "KeyExchangeContactRequests.swift wraps the read (counted as a native manager operation; Rust reads the key exchanges first) and ContactRequest.cameThroughKeyExchange() the accessor; KeyExchangeTests cover the marshalling, the accessor and the admission. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh, and lists what the wallet tracked; KeyExchangeContactRequestsTests cover what it says of a read. Accepting one is refused before anything is signed: the wallet cannot send such a request yet."
         },
         "kotlin": {
           "sdk": "unsupported",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "No JNI wrapper calls the two exports yet, and none calls the key exchange sync they need first. The contact rows such a request becomes are stored and restored by the existing contact callbacks."
+          "reason": "No JNI wrapper calls the two exports yet, and no Android Keystore store answers the wrapping-key callbacks they take. The contact rows such a request becomes are stored and restored by the existing contact callbacks."
         }
       },
       "verification": [
@@ -10675,8 +10675,16 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests/tests.rs",
-          "id": "should_say_that_an_identity_waits_for_its_exchanges",
+          "id": "should_read_the_key_exchanges_first_and_leave_the_outputs_empty_when_that_fails",
           "command": "cargo test -p platform-wallet-ffi --features shielded --lib key_exchange_contact_requests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeyExchangeTests.swift",
+          "id": "testShouldTellARequestThroughAKeyExchange",
+          "command": "swift test --package-path packages/swift-sdk --filter KeyExchangeTests",
           "covers_restart": false
         },
         {
