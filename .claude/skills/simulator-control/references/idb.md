@@ -34,6 +34,7 @@ xcrun simctl io $U screenshot $S/screen.png
 Coordinates are points, the same as the frames in the tree. Do not write them down: find the element and tap the centre of its frame. `idb` sees accessibility identifiers (`AXUniqueId`), so the identifiers in `TEST_PLAN.md` work here directly and are safer than labels.
 
 ```bash
+export PATH="$HOME/.local/bin:$PATH"     # again in each shell
 # tap_ui <UDID> <identifier or label>: exact identifier, then exact label, then part of a label
 tap_ui() {
     idb ui describe-all --udid "$1" > "$S/tree.json" || return 1
@@ -58,7 +59,7 @@ print(f"tapped {hit.get('AXLabel')!r} at ({x},{y})")
 PY
 }
 
-tap_ui "$U" receive.testnetFaucetButton
+tap_ui "$U" wallets.addWalletButton
 ```
 
 ## Pitfalls
@@ -69,4 +70,4 @@ tap_ui "$U" receive.testnetFaucetButton
 - Menu items enter the tree only after you tap the menu's button. Read the tree again after that, and after every navigation, sheet or alert.
 - Save the tree to a file before you look at it: `head` cuts the JSON in the middle.
 - Pass values to Python through the environment and a heredoc, as above, not into `python3 -c`.
-- While a recovery phrase shows, `describe-all` contains it. Use `describe-point` on the control you need, and print nothing else.
+- On the recovery phrase screen `describe-all` contains the phrase, so neither it nor `tap_ui` may run there. Ask the user to do that step by hand: turn on "I wrote it down", then tap "Create Wallet". Go on once the wallet is in the store.
