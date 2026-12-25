@@ -92,6 +92,10 @@
 //! found without a look at them, and an answer that differs and is no error is not told
 //! from a difference between the engines.
 //!
+//! `FinalizeBlock` carries a block's split transactions without their witnesses, so the
+//! shadow executes them as a node does that replays a committed block. Their signatures
+//! are checked by the primary alone, where it is given `ProcessProposal`.
+//!
 //! At `InitChain` the shadow asks Core for the first core height after the primary did,
 //! and waits as the primary waits, with the node's answer, where Core then says that
 //! the height is not chain locked or the fork not active, or where the node's clock is
@@ -424,8 +428,8 @@ struct Executed {
     round: i32,
     block_hash: Vec<u8>,
     answer: proto::ResponseProcessProposal,
-    /// The fee calculations of the block. `None` where the answer came from a proposal
-    /// the primary prepared and the calculations of that preparation are not held.
+    /// The fee calculations of the block. `None` where the answer came from what the
+    /// primary held of the block and the calculations of that execution are not held.
     fees: Option<Vec<FeeCalculation>>,
 }
 
@@ -454,29 +458,41 @@ struct PrimarySide {
 }
 
 impl PrimarySide {
-    /// The execution an answer of the primary's handler is of. `from_prepared` says that
-    /// the handler answered from the proposal it prepared and executed nothing: the fee
-    /// calculations are then those of the preparation, where they are held for this
-    /// height, round and app hash, and not the ones recorded around the handler, which
-    /// are none.
+    /// The execution an answer of the primary's handler is of. `from_the_cache` says that
+    /// the handler answered from what it held of the block and executed nothing: from a
+    /// proposal it accepted before, or from the one it prepared. The fee calculations are
+    /// then those of that execution, where they are held: of the same block, or of the
+    /// preparation for this height, round and app hash. The ones recorded around the
+    /// handler are none.
     fn executed(
         &self,
         (height, round, block_hash): (i64, i32, Vec<u8>),
         answer: proto::ResponseProcessProposal,
         recorded: Vec<FeeCalculation>,
-        from_prepared: bool,
+        from_the_cache: bool,
     ) -> Executed {
-        let fees = match from_prepared {
+        let fees = match from_the_cache {
             false => Some(recorded),
             true => self
-                .prepared
+                .executed
                 .as_ref()
-                .filter(|prepared| {
-                    prepared.height == height
-                        && prepared.round == round
-                        && prepared.app_hash == answer.app_hash
+                .filter(|executed| {
+                    executed.height == height
+                        && executed.round == round
+                        && executed.block_hash == block_hash
+                        && executed.answer.app_hash == answer.app_hash
                 })
-                .map(|prepared| prepared.fees.clone()),
+                .and_then(|executed| executed.fees.clone())
+                .or_else(|| {
+                    self.prepared
+                        .as_ref()
+                        .filter(|prepared| {
+                            prepared.height == height
+                                && prepared.round == round
+                                && prepared.app_hash == answer.app_hash
+                        })
+                        .map(|prepared| prepared.fees.clone())
+                }),
         };
         Executed {
             height,
@@ -1344,7 +1360,7 @@ impl<'a, C: CoreRPCLike> Shadow<'a, C> {
             return handler::process_proposal(primary, request).map_err(error_into_exception);
         }
         let block = (request.height, request.round, request.hash.clone());
-        let from_prepared = handler::answers_from_the_prepared_proposal(primary, &request);
+        let from_the_cache = handler::answers_from_a_cached_proposal(primary, &request);
         let began = Instant::now();
         let (answer, fees) = recorded(&primary.platform().drive, || {
             handler::process_proposal(primary, request)
@@ -1354,10 +1370,10 @@ impl<'a, C: CoreRPCLike> Shadow<'a, C> {
             return Ok(answer);
         }
         let mut side = self.primary_side();
-        if !from_prepared {
+        if !from_the_cache {
             side.milliseconds = milliseconds(began);
         }
-        let executed = side.executed(block, answer.clone(), fees, from_prepared);
+        let executed = side.executed(block, answer.clone(), fees, from_the_cache);
         side.executed = Some(executed);
         Ok(answer)
     }
@@ -1409,7 +1425,7 @@ impl<'a, C: CoreRPCLike> Shadow<'a, C> {
 
         // The primary's execution of the block: the one it answered `ProcessProposal`
         // with, or the one it makes now where what it holds is not this block's.
-        let from_prepared = handler::answers_from_the_prepared_proposal(primary, &proposal);
+        let from_the_cache = handler::answers_from_a_cached_proposal(primary, &proposal);
         let began = Instant::now();
         let (again, fees) = recorded(&primary.platform().drive, || {
             handler::execute_block_unless_current(primary, &request)
@@ -1418,11 +1434,11 @@ impl<'a, C: CoreRPCLike> Shadow<'a, C> {
         let (of_primary, primary_milliseconds) = {
             let mut side = self.primary_side();
             if let Some(answer) = again {
-                if !from_prepared {
+                if !from_the_cache {
                     side.milliseconds = milliseconds(began);
                 }
                 let block = (request.height, request.round, request.hash.clone());
-                let executed = side.executed(block, answer, fees, from_prepared);
+                let executed = side.executed(block, answer, fees, from_the_cache);
                 side.executed = Some(executed);
             }
             side.prepared = None;

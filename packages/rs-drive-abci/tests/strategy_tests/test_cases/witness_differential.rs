@@ -407,6 +407,32 @@ fn assert_compared_with_its_fees(app: &App, height: u64) {
     );
 }
 
+/// A validator can be asked for its verdict on a block again. The same request is answered
+/// from the verdict it holds, with no fee calculated, and the shadow is held against the
+/// calculations of the execution behind that verdict. A request without the witnesses is
+/// executed again, and has calculations of its own.
+#[tokio::test]
+async fn should_compare_the_fees_of_a_block_that_was_asked_for_twice() {
+    let mut p = platform();
+    let chain = start_with_a_shadow(&mut p).await;
+    let app = &chain.abci_app;
+    let (owner, signer, creation) = create(31).await;
+    let (recipient, _, second_creation) = create(32).await;
+
+    let r = next_block(&chain, vec![creation, second_creation]);
+    let verdict = app.process_proposal(r.clone()).unwrap();
+    let output = execute(app, &r);
+    assert_eq!(output.process, verdict);
+    assert_compared_with_its_fees(app, r.height as u64);
+
+    let pairs = transitions::transfers(&owner, &recipient, &signer).await;
+    let r = next_block(&chain, pairs.into());
+    let verdict = app.process_proposal(r.clone()).unwrap();
+    let output = execute(app, &omitted(&r));
+    assert_eq!(output.process, verdict);
+    assert_compared_with_its_fees(app, r.height as u64);
+}
+
 /// A proposer calculates the fee of a transaction before it finds that nobody can pay it,
 /// and leaves the transaction out. The calculations of that transaction are no part of the
 /// block, which the shadow executes without it.

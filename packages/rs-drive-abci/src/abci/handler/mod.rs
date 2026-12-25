@@ -57,6 +57,6 @@ pub use info::info;
 pub use init_chain::init_chain;
 pub(crate) use init_chain::init_chain_for_network;
 pub use prepare_proposal::prepare_proposal;
-pub(crate) use process_proposal::answers_from_the_prepared_proposal;
+pub(crate) use process_proposal::answers_from_a_cached_proposal;
 pub use process_proposal::process_proposal;
 pub use verify_vote_extension::verify_vote_extension;

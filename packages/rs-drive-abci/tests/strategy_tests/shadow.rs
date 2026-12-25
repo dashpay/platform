@@ -1155,9 +1155,10 @@ mod tests {
     }
 
     /// A node that proposes can be given `FinalizeBlock` for its proposal with no
-    /// `ProcessProposal` before it. Its handler then answers from the proposal it
-    /// prepared and calculates no fee again: the fee calculations of the block are the
-    /// ones of the preparation, and the block is compared as every block is.
+    /// `ProcessProposal` before it. What it prepared is a verdict on the block with its
+    /// witnesses, and a committed block comes without them, so its handler executes the
+    /// block: the fee calculations are the ones of that execution, and the block is
+    /// compared as every block is.
     #[tokio::test]
     async fn a_block_that_is_finalized_right_after_it_was_prepared_is_compared() {
         let strategy = identities_and_documents();
