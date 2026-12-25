@@ -241,7 +241,7 @@ fn should_draw_whatever_a_block_did_to_the_documents_it_created() {
             && done.deleted > 10
             && done.drawn > 50
             && done.found > 20
-            && done.compared > 10,
+            && done.compared == 40,
         "{done:?}"
     );
     for name in [
@@ -340,11 +340,13 @@ fn insert(
 }
 
 /// Adds every element below `path`: a tree by its kind, flags and aggregates, any other whole.
-/// Leaves trees without elements out unless `with_empty_trees`. Returns whether there was one.
+/// Leaves trees without elements out unless `with_empty_trees`, and flags out unless `with_flags`.
+/// Returns whether there was an element.
 fn add_elements_below(
     drive: &Drive,
     path: Vec<Vec<u8>>,
     with_empty_trees: bool,
+    with_flags: bool,
     platform_version: &PlatformVersion,
     elements: &mut BTreeSet<(Vec<Vec<u8>>, String)>,
 ) -> bool {
@@ -364,9 +366,12 @@ fn add_elements_below(
         .expect("the tree reads");
     let mut any = false;
     for element in found.elements {
-        let QueryResultElement::KeyElementPairResultItem((key, element)) = element else {
+        let QueryResultElement::KeyElementPairResultItem((key, mut element)) = element else {
             panic!("expected a key and an element");
         };
+        if !with_flags {
+            element.set_flags(None);
+        }
         let mut path = path.clone();
         path.push(key);
         if element.is_any_tree() {
@@ -374,6 +379,7 @@ fn add_elements_below(
                 drive,
                 path.clone(),
                 with_empty_trees,
+                with_flags,
                 platform_version,
                 elements,
             );
@@ -449,7 +455,6 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             .expect("the values fit");
         document
     };
-    // The draw writes for the last owner alone, where the block may have written for several
     let single_owner = rng.gen_bool(0.6);
     let any_owner = |rng: &mut StdRng| {
         let owner = if single_owner {
@@ -619,9 +624,6 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
     for type_name in TYPES {
         let schema = schemas.get(type_name).expect("a map").expect("a type");
         let hides_pending = note_indexes(schema, done);
-        if !single_owner {
-            continue;
-        }
         let elements_of = |drive: &Drive| {
             let path = vec![
                 vec![RootTree::DataContractDocuments as u8],
@@ -633,7 +635,16 @@ fn run_random_block(seed: u64, platform_version: &PlatformVersion, done: &mut Do
             let mut elements = BTreeSet::new();
             // An index that hides pending documents keeps the branch of one that left it, as it
             // does for any document
-            add_elements_below(drive, path, !hides_pending, platform_version, &mut elements);
+            // The draw writes the bytes of its entries for the last owner alone, where the
+            // block may have shared them out among several
+            add_elements_below(
+                drive,
+                path,
+                !hides_pending,
+                single_owner,
+                platform_version,
+                &mut elements,
+            );
             if updated_at.is_some() {
                 // The draw writes a document again in the form of the updated contract
                 elements.retain(|(path, _)| path[documents_key] != [0]);
