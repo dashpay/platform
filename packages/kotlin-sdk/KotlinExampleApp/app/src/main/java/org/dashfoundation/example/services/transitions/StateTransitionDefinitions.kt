@@ -56,7 +56,7 @@ data class TransitionInput(
     val help: String? = null,
     val defaultValue: String? = null,
     val options: List<SelectOption> = emptyList(),
-    /** The field takes a private key, so its screen blocks screenshots. */
+    /** The field takes a private key, so screenshots are blocked while it is there. */
     val isPrivateKey: Boolean = false,
 )
 
@@ -85,10 +85,7 @@ data class TransitionDefinition(
      * a [DedicatedTransition.TOKEN_ACTION] route opens.
      */
     val tokenActionId: String? = null,
-) {
-    /** Whether the form has a field for a private key. */
-    val takesPrivateKey: Boolean get() = inputs.any { it.isPrivateKey }
-}
+)
 
 /** Executable transitions with a dedicated (non-generic-builder) screen. */
 enum class DedicatedTransition {

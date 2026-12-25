@@ -122,9 +122,6 @@ fun CreateWalletScreen(
     // doing the latter.
     val unrecoverablePhrase = walletViewModel.unrecoverablePhrase
 
-    // The restore form shows the phrase as it is typed.
-    if (importExisting) HoldSecureWindow()
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -192,16 +189,7 @@ fun CreateWalletScreen(
 
             if (importExisting) {
                 FormSection(title = "Recovery Phrase") {
-                    OutlinedTextField(
-                        value = importMnemonic,
-                        onValueChange = { importMnemonic = it },
-                        label = { Text("Enter recovery phrase (12–24 words)") },
-                        minLines = 3,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp)
-                            .testTag("createWallet.importMnemonic"),
-                    )
+                    RestorePhraseField(importMnemonic, onChange = { importMnemonic = it })
                     Text(
                         "Enter your recovery phrase words separated by spaces.",
                         style = MaterialTheme.typography.bodySmall,
@@ -283,6 +271,22 @@ fun CreateWalletScreen(
     unrecoverablePhrase?.let { phrase ->
         UnrecoverablePhraseDialog(phrase, onAcknowledge = { walletViewModel.clearUnrecoverablePhrase() })
     }
+}
+
+/** Takes the phrase to restore and shows it as it is typed. No screenshots while it is there. */
+@Composable
+internal fun RestorePhraseField(phrase: String, onChange: (String) -> Unit) {
+    HoldSecureWindow()
+    OutlinedTextField(
+        value = phrase,
+        onValueChange = onChange,
+        label = { Text("Enter recovery phrase (12–24 words)") },
+        minLines = 3,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+            .testTag("createWallet.importMnemonic"),
+    )
 }
 
 /**

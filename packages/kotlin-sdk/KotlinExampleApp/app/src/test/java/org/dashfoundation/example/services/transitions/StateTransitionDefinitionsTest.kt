@@ -29,12 +29,12 @@ class StateTransitionDefinitionsTest {
         assertEquals(debug.size - 1, release.size)
     }
 
-    /** The screen of such a form blocks screenshots. */
+    /** Screenshots are blocked while such a field is there. */
     @Test
-    fun shouldMarkEveryFormThatTakesAPrivateKey() {
+    fun shouldMarkEveryFieldThatTakesAPrivateKey() {
         val forms = StateTransitionDefinitions.catalog(includeDebugOnly = true)
 
-        assertEquals(listOf("masternodeVote"), forms.filter { it.takesPrivateKey }.map { it.key })
+        assertEquals(listOf("masternodeVote"), forms.filter { form -> form.inputs.any { it.isPrivateKey } }.map { it.key })
         for (input in forms.flatMap { it.inputs }) {
             assertEquals(input.name, input.name.contains("privateKey", ignoreCase = true), input.isPrivateKey)
         }

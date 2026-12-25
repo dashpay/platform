@@ -94,8 +94,6 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
     var showDisableConfirm by remember { mutableStateOf(false) }
     var isDisabling by remember { mutableStateOf(false) }
 
-    if (revealed != null) HoldSecureWindow()
-
     LaunchedEffect(key?.publicKeyData) {
         val row = key
         hasPrivate = row != null &&
@@ -198,12 +196,7 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
                         modifier = Modifier.fillMaxWidth().testTag("keyDetail.reveal"),
                     ) { Text("Reveal Private Key") }
                 } else {
-                    Text(
-                        revealed!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.testTag("keyDetail.privateKey"),
-                    )
+                    RevealedPrivateKey(revealed!!)
                 }
             }
 
@@ -317,6 +310,18 @@ fun KeyDetailScreen(identityIdHex: String, keyId: Int, navController: NavHostCon
     }
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
+}
+
+/** The revealed private key. No screenshots while it is shown. */
+@Composable
+internal fun RevealedPrivateKey(keyHex: String) {
+    HoldSecureWindow()
+    Text(
+        keyHex,
+        style = MaterialTheme.typography.bodySmall,
+        fontFamily = FontFamily.Monospace,
+        modifier = Modifier.testTag("keyDetail.privateKey"),
+    )
 }
 
 /**
