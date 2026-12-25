@@ -28,7 +28,7 @@ pub(crate) fn smart_contract_execution_path_query(
     transition: &SmartContractTransition,
     platform_version: &PlatformVersion,
 ) -> Result<PathQuery, Error> {
-    let query = execution_query(transition)?.construct_path_query(platform_version)?;
+    let query = execution_query(transition)?.construct_path_query();
     let SmartContractAction::Deposit(deposit) = transition.action() else {
         return Ok(query);
     };

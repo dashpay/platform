@@ -96,6 +96,5 @@ pub const SMART_CONTRACT_LIMITS_V1: SmartContractLimits = SmartContractLimits {
         max_counted_per_block: 16,
         max_vote_changes: 5,
     },
-    wipe_elements_per_block: 500,
     expired_receipts_per_block: 100,
 };

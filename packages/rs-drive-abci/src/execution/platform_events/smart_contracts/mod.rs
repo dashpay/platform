@@ -6,7 +6,6 @@ mod invocation_spending;
 mod native_transaction_rules;
 mod process_contract_events;
 mod receipt;
-mod recovery_obstacle;
 mod run_contract_jobs;
 
 use crate::error::execution::ExecutionError;
@@ -19,8 +18,6 @@ use drive::drive::Drive;
 use drive::grovedb::Transaction;
 use drive::util::batch::drive_op_batch::SmartContractOperationType;
 use drive::util::batch::DriveOperation;
-
-pub(in crate::execution) use recovery_obstacle::recovery_obstacle;
 
 /// The error for a transaction whose writes can no longer be undone: the block has to be
 /// processed anew.

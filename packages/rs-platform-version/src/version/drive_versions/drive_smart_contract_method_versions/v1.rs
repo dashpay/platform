@@ -9,5 +9,4 @@ pub const DRIVE_SMART_CONTRACT_METHOD_VERSIONS_V1: DriveSmartContractMethodVersi
         receipts: None,
         jobs: None,
         polls: None,
-        wipe: None,
     };

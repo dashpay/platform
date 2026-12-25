@@ -137,6 +137,6 @@ impl Drive {
             &mut vec![],
             platform_version,
         )?;
-        Ok(state.is_some_and(|state| !state.v0().wiped))
+        Ok(state.is_some())
     }
 }

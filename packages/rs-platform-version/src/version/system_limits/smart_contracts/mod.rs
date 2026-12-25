@@ -15,8 +15,6 @@ pub struct SmartContractLimits {
     pub call: SmartContractCallLimits,
     pub jobs: SmartContractJobLimits,
     pub polls: SmartContractPollLimits,
-    /// Elements of a wiped contract one block removes.
-    pub wipe_elements_per_block: u16,
     /// Receipts past the time their contract keeps them that one block removes.
     pub expired_receipts_per_block: u16,
 }

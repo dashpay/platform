@@ -3,9 +3,9 @@ mod versions;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::platform_events::smart_contracts::{apply_unpaid, missing, undo_unless};
+use crate::execution::platform_events::smart_contracts::{apply_unpaid, missing};
 use crate::execution::platform_events::voting::active_evonodes;
-use crate::platform_types::platform::{Platform, PlatformRef};
+use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
@@ -24,14 +24,13 @@ use drive_contracts::profile::limits;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a block does about contracts before its state transitions.
-struct ContractEvents<'a, 'db: 'a, C> {
-    platform: &'a PlatformRef<'a, C>,
+struct ContractEvents<'a, 'db: 'a> {
     drive: &'a Drive,
     block_info: &'a BlockInfo,
     transaction: &'a Transaction<'db>,
     limits: &'a SmartContractLimits,
     platform_version: &'a PlatformVersion,
-    /// What the fee pools gain, and owe for refunds.
+    /// What the fee pools owe for refunds.
     fees: FeeResult,
 }
 
@@ -46,14 +45,7 @@ where
         transaction: &Transaction,
         platform_version: &PlatformVersion,
     ) -> Result<FeeResult, Error> {
-        let platform = PlatformRef {
-            drive: &self.drive,
-            state: block_platform_state,
-            config: &self.config,
-            core_rpc: &self.core_rpc,
-        };
         let mut events = ContractEvents {
-            platform: &platform,
             drive: &self.drive,
             block_info,
             transaction,
@@ -70,12 +62,11 @@ where
         events.activate_due_versions()?;
         events.count_polls(ContractPollKind::NetworkAction, &evonodes)?;
         events.remove_expired_receipts()?;
-        events.clean_wiped_contract()?;
         Ok(events.fees)
     }
 }
 
-impl<C: CoreRPCLike> ContractEvents<'_, '_, C> {
+impl ContractEvents<'_, '_> {
     fn close_expired_polls(&mut self) -> Result<(), Error> {
         let expired = self.drive.fetch_expired_contract_polls(
             self.block_info.time_ms,
@@ -178,35 +169,6 @@ impl<C: CoreRPCLike> ContractEvents<'_, '_, C> {
             });
         }
         self.apply(operations)
-    }
-
-    /// Removes some of what a wiped contract stored. Types of older protocol versions can hold
-    /// sums that go out of their range on the way, and a step that fails like that fails on every
-    /// node and in every block. So the contract is left as it is then, out of anybody's reach.
-    fn clean_wiped_contract(&mut self) -> Result<(), Error> {
-        let wiped = self.drive.fetch_contracts_to_clean(
-            1,
-            Some(self.transaction),
-            self.platform_version,
-        )?;
-        let (drive, transaction) = (self.drive, self.transaction);
-        let limit = self.limits.wipe_elements_per_block;
-        for contract_id in wiped {
-            let step = SmartContractOperationType::CleanWipedContract { contract_id, limit };
-            let cleaned = undo_unless(drive, transaction, || self.apply(vec![step]), |()| true);
-            match cleaned {
-                Err(Error::Drive(error)) if !error.is_storage_failure() => {
-                    tracing::error!(%contract_id, %error, "a wiped contract cannot be cleaned");
-                    drive.stop_cleaning_wiped_contract(
-                        contract_id,
-                        Some(transaction),
-                        self.platform_version,
-                    )?;
-                }
-                cleaned => cleaned?,
-            }
-        }
-        Ok(())
     }
 
     fn apply(&mut self, operations: Vec<SmartContractOperationType>) -> Result<(), Error> {

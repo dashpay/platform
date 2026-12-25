@@ -102,15 +102,7 @@ describe('SmartContractTransition', () => {
         amounts: [{ asset: { $type: 'credits' }, amount: 1n }],
       },
       { $type: 'proposeNetworkAction', networkAction: { $type: 'freeze' } },
-      {
-        $type: 'proposeNetworkAction',
-        networkAction: {
-          $type: 'recoverTokens',
-          recovery: {
-            bucket: 'main', tokenId: CONTRACT_ID, amount: 9n, recipientId: OWNER_ID,
-          },
-        },
-      },
+      { $type: 'proposeNetworkAction', networkAction: { $type: 'unfreeze' } },
       {
         $type: 'deploy',
         manifest: {

@@ -3,7 +3,6 @@ use crate::drive::smart_contracts::paths::{
     CONTRACT_EXECUTION_STATE_KEY, CONTRACT_JOBS_KEY, CONTRACT_MODULES_KEY, CONTRACT_RECEIPTS_KEY,
     CONTRACT_VERSIONS_KEY, DUE_ACTIVATIONS_KEY, DUE_JOBS_KEY, POLLS_KEY, POLL_DEADLINES_KEY,
     POLL_INFO_KEY, POLL_VOTES_KEY, READINESS_POLLS_BY_VOTES_KEY, RECEIPT_DEADLINES_KEY,
-    WIPED_CREDITS_KEY, WIPES_KEY,
 };
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, FlagsKind, KeyEncoding, KeyMatcher, StructureNode};
@@ -69,7 +68,7 @@ pub(crate) fn contract_nodes() -> Vec<StructureNode> {
         .value("serialized ContractExecutionState")
         .describe(
             "Which version of the contract's code runs, which one waits, and whether the \
-             contract is frozen or wiped. A contract without it has no code.",
+             contract is frozen. A contract without it has no code.",
         ),
         StructureNode::fixed(
             "executable",
@@ -110,7 +109,7 @@ pub(crate) fn contract_nodes() -> Vec<StructureNode> {
                 )
                 .kind(ElementKind::Item)
                 .value("the module")
-                .describe("One module. Nothing deletes it, a wipe included."),
+                .describe("One module. Nothing deletes it."),
             ),
             tree(
                 "receipts",
@@ -205,10 +204,7 @@ pub(crate) fn structure() -> StructureNode {
                     )
                     .kind(ElementKind::SumItem)
                     .value("credits")
-                    .describe(
-                        "The credits in one bucket. Those of a wiped contract are shown until \
-                         they are deleted, though it no longer has them.",
-                    ),
+                    .describe("The credits in one bucket."),
                 ),
         ),
         tree(
@@ -241,24 +237,6 @@ pub(crate) fn structure() -> StructureNode {
                  the job's ids",
                 "One scheduled call.",
             )),
-        tree(
-            "wiped_credits",
-            WIPED_CREDITS_KEY,
-            "WipedCredits",
-            "WIPED_CREDITS_KEY",
-        )
-        .kind(ElementKind::SumTree)
-        .describe(
-            "What the buckets of wiped contracts still show, as negative credits, so that the \
-             sum of the root tree is what contracts really hold.",
-        )
-        .child(
-            StructureNode::identifier("contract", "contract_id", "The contract's id")
-                .kind(ElementKind::SumItem)
-                .value("minus the credits its buckets still show")
-                .until_deleted()
-                .describe("One wiped contract."),
-        ),
         tree("polls", POLLS_KEY, "ContractPolls", "POLLS_KEY")
             .describe("What the evonodes decide about contracts.")
             .child(
@@ -301,14 +279,6 @@ pub(crate) fn structure() -> StructureNode {
         )
         .describe("The open polls about whether a version is ready, by their votes in favour.")
         .child(by_votes("One open poll.")),
-        tree("wipes", WIPES_KEY, "Wipes", "WIPES_KEY")
-            .describe("The wiped contracts that still have something to delete.")
-            .child(
-                StructureNode::identifier("contract", "contract_id", "The contract's id")
-                    .kind(ElementKind::Item)
-                    .value("empty")
-                    .describe("One wiped contract. What it still stores says what is left to do."),
-            ),
         tree(
             "receipt_deadlines",
             RECEIPT_DEADLINES_KEY,

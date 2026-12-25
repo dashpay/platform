@@ -137,13 +137,6 @@ pub enum SmartContractOperationType {
         /// What is kept of the poll, if anything.
         closed: Option<Box<ContractPoll>>,
     },
-    /// Deletes some of what a wiped contract stored. Never part of an estimate.
-    CleanWipedContract {
-        /// The contract.
-        contract_id: Identifier,
-        /// The most elements it deletes.
-        limit: u16,
-    },
 }
 
 impl DriveLowLevelOperationConverter for SmartContractOperationType {
@@ -302,8 +295,6 @@ impl DriveLowLevelOperationConverter for SmartContractOperationType {
                 transaction,
                 platform_version,
             ),
-            SmartContractOperationType::CleanWipedContract { contract_id, limit } => drive
-                .clean_wiped_contract_operations(contract_id, limit, transaction, platform_version),
         }
     }
 }

@@ -14,7 +14,7 @@ use super::action::{
 };
 use super::asset::{ContractAmount, ContractAsset, ContractRight};
 use super::job::{ContractJob, ContractJobV0};
-use super::network_action::{ContractActionObstacle, ContractNetworkAction, ContractTokenRecovery};
+use super::network_action::{ContractActionObstacle, ContractNetworkAction};
 use super::outcome::{ContractBalance, SmartContractActionOutcome};
 use super::poll::{
     ContractPoll, ContractPollOutcome, ContractPollSubject, ContractPollV0, StoredContractVote,
@@ -113,15 +113,6 @@ fn network_actions() -> Vec<ContractNetworkAction> {
     vec![
         ContractNetworkAction::Freeze,
         ContractNetworkAction::Unfreeze,
-        ContractNetworkAction::Wipe,
-        ContractNetworkAction::RecoverTokens {
-            recovery: ContractTokenRecovery {
-                bucket: "pot".to_string(),
-                token_id: id(3),
-                amount: u64::MAX,
-                recipient_id: id(4),
-            },
-        },
     ]
 }
 
@@ -202,7 +193,6 @@ fn states() -> Vec<ContractExecutionState> {
             notice_ms: 3_600_000,
             frozen_by_contract: true,
             frozen_by_network: true,
-            wiped: true,
             approved_manifest: Some(Bytes32::new([6; 32])),
         }
         .into(),
@@ -334,13 +324,10 @@ fn polls() -> Vec<ContractPoll> {
         ContractPollOutcome::NotApplicable {
             obstacle: ContractActionObstacle::AlreadyFrozen,
         },
-        ContractPollOutcome::NotApplicable {
-            obstacle: ContractActionObstacle::Refused { code: 40_500 },
-        },
         ContractPollOutcome::Expired,
     ];
     std::iter::once(ready)
-        .chain(subjects)
+        .chain(subjects.cycle())
         .zip(outcomes)
         .map(|(subject, outcome)| {
             let closes = matches!(subject, ContractPollSubject::NetworkAction { .. });

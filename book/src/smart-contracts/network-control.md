@@ -43,25 +43,6 @@ says otherwise. Only `unfreeze` ends it.
 The contract's own `ctx.freeze()` is something else: the author decides what it means, with
 methods marked `while_frozen`.
 
-### Wipe
-
-Wiping ends a contract:
-
-- Its code never runs again, and no document or token of it can be written, moved or created.
-- The credits in its buckets go to the processing fees of the block.
-- Its receipts, scheduled calls and documents, and the balances of the tokens it issued, are
-  deleted over the next blocks, 500 elements in each.
-- Its data contract, versions and modules stay.
-
-It cannot be undone.
-
-Tokens of other issuers that the contract held stay where they are, and nobody can spend them.
-`recoverTokens` moves them to an identity, by a poll of its own for each token and amount.
-
-What moderators or the owner can claim from the fee pots of the contract stays theirs. Documents in
-private stores, the holdings of shielded pools, and
-contested documents awarded later are not deleted.
-
 ## The emergency switch
 
 `smartContracts` is one of the [emergency switches](../architecture/emergency-switches.md). While

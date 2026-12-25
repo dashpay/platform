@@ -121,17 +121,7 @@ export interface ContractManifest<F extends ContractForm = ContractOutput> {
 /** What the evonodes can do to a contract, when more than two thirds of them back it. */
 export type ContractNetworkAction<F extends ContractForm = ContractOutput> =
     | { $type: "freeze" }
-    | { $type: "unfreeze" }
-    | { $type: "wipe" }
-    | {
-          $type: "recoverTokens";
-          recovery: {
-              bucket: string;
-              tokenId: F["id"];
-              amount: F["long"];
-              recipientId: F["id"];
-          };
-      };
+    | { $type: "unfreeze" };
 
 /** What an identity can do with a contract that has code. */
 export type SmartContractAction<F extends ContractForm = ContractInput> =
@@ -173,7 +163,6 @@ export interface ContractExecutionState<F extends ContractForm = ContractOutput>
     noticeMs: F["long"];
     frozenByContract: boolean;
     frozenByNetwork: boolean;
-    wiped: boolean;
     approvedManifest: F["bytes"] | F["none"];
 }
 
@@ -275,7 +264,7 @@ export interface ContractPoll<F extends ContractForm = ContractOutput> {
         | { $type: "open" }
         | { $type: "applied" }
         /** What was decided was no longer possible, for the reason `$type` names. */
-        | { $type: "notApplicable"; obstacle: { $type: string; code?: number } }
+        | { $type: "notApplicable"; obstacle: { $type: string } }
         | { $type: "expired" };
 }
 

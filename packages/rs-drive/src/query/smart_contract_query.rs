@@ -177,7 +177,7 @@ pub enum SmartContractQueryResult {
     Versions(BTreeMap<u32, ContractVersion>),
     /// The modules, by hash. `None` for one the contract does not store.
     Modules(BTreeMap<Bytes32, Option<BinaryData>>),
-    /// Every bucket asked for. All of them are empty when the contract was wiped.
+    /// Every bucket asked for.
     Credits(
         #[cfg_attr(feature = "serde", serde(serialize_with = "serialize_credits"))]
         BTreeMap<String, Credits>,
@@ -222,21 +222,15 @@ fn serialize_credits<S: Serializer>(
 
 impl SmartContractDriveQuery {
     /// The path query that reads and proves the answer.
-    pub fn construct_path_query(
-        &self,
-        platform_version: &PlatformVersion,
-    ) -> Result<PathQuery, Error> {
+    pub fn construct_path_query(&self) -> PathQuery {
         let part = |contract_id: &Identifier, part| {
             SmartContractTree::contract_part(*contract_id, part).path()
         };
-        let state = |contract_id: &Identifier| {
-            PathQuery::new_single_key(
+        match self {
+            SmartContractDriveQuery::State { contract_id } => PathQuery::new_single_key(
                 SmartContractTree::contract(*contract_id).path(),
                 vec![CONTRACT_EXECUTION_STATE_KEY],
-            )
-        };
-        let path_query = match self {
-            SmartContractDriveQuery::State { contract_id } => state(contract_id),
+            ),
             SmartContractDriveQuery::Versions {
                 contract_id,
                 start_after,
@@ -256,19 +250,13 @@ impl SmartContractDriveQuery {
             SmartContractDriveQuery::Credits {
                 contract_id,
                 buckets,
-            } => {
-                let credits = keys(
-                    SmartContractTree::Credits {
-                        contract_id: *contract_id,
-                    }
-                    .path(),
-                    buckets.iter().map(|bucket| bucket.as_bytes().to_vec()),
-                );
-                PathQuery::merge(
-                    vec![&state(contract_id), &credits],
-                    &platform_version.drive.grove_version,
-                )?
-            }
+            } => keys(
+                SmartContractTree::Credits {
+                    contract_id: *contract_id,
+                }
+                .path(),
+                buckets.iter().map(|bucket| bucket.as_bytes().to_vec()),
+            ),
             SmartContractDriveQuery::Buckets {
                 contract_id,
                 start_after,
@@ -334,8 +322,7 @@ impl SmartContractDriveQuery {
                 SmartContractTree::PollVotes { poll_id: *poll_id }.path(),
                 pro_tx_hash.to_vec(),
             ),
-        };
-        Ok(path_query)
+        }
     }
 
     /// The generation of the records the query reads, which selects how they are read, proved
@@ -419,30 +406,16 @@ impl SmartContractDriveQuery {
                 }
                 SmartContractQueryResult::Modules(modules)
             }
-            SmartContractDriveQuery::Credits {
-                contract_id,
-                buckets,
-            } => {
-                let state_path = SmartContractTree::contract(*contract_id).path();
-                let mut wiped = false;
+            SmartContractDriveQuery::Credits { buckets, .. } => {
                 let mut credits: BTreeMap<_, _> =
                     buckets.iter().map(|bucket| (bucket.clone(), 0)).collect();
-                for (path, key, element) in elements {
-                    if path == state_path {
-                        wiped = decode::<ContractExecutionState>(&element.into_item_bytes()?)?
-                            .v0()
-                            .wiped;
-                        continue;
-                    }
+                for (_, key, element) in elements {
                     let held = element
                         .as_sum_item_value()
                         .ok()
                         .and_then(|held| Credits::try_from(held).ok())
                         .ok_or_else(|| unexpected_key(&key))?;
                     credits.insert(bucket_name(key)?, held);
-                }
-                if wiped {
-                    credits.values_mut().for_each(|held| *held = 0);
                 }
                 SmartContractQueryResult::Credits(credits)
             }
@@ -521,7 +494,7 @@ impl SmartContractDriveQuery {
     ) -> Result<SmartContractQueryResult, Error> {
         self.check_generation("execute_smart_contract_query", platform_version)?;
         let read = drive.grove_get_raw_path_query(
-            &self.construct_path_query(platform_version)?,
+            &self.construct_path_query(),
             transaction,
             QueryResultType::QueryPathKeyElementTrioResultType,
             drive_operations,
@@ -556,7 +529,7 @@ impl SmartContractDriveQuery {
     ) -> Result<Vec<u8>, Error> {
         self.check_generation("prove_smart_contract_query", platform_version)?;
         drive.grove_get_proved_path_query(
-            &self.construct_path_query(platform_version)?,
+            &self.construct_path_query(),
             transaction,
             drive_operations,
             &platform_version.drive,

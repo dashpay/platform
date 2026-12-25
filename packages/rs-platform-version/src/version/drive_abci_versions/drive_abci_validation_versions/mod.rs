@@ -391,9 +391,9 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     ///
     /// Mempool admission only: a block makes the decision and bills what it reads.
     pub permission_reservation: OptionalFeatureVersion,
-    /// What the code of a contract has to say about a write to its documents: a wiped contract
-    /// takes no writes, a stopped one none that a predicate guards, and a predicate of the active
-    /// version may refuse one. `None` before protocol version 17, where no contract has code.
+    /// What the code of a contract has to say about a write to its documents: a stopped contract
+    /// takes none that a predicate guards, and a predicate of the active version may refuse one.
+    /// `None` before protocol version 17, where no contract has code.
     pub contract_code_gate: OptionalFeatureVersion,
     pub token_mint_transition_structure_validation: FeatureVersion,
     pub token_burn_transition_structure_validation: FeatureVersion,

@@ -33,15 +33,14 @@ impl Session<'_, '_> {
         asset: Asset,
     ) -> Result<HostResponse, Interrupt> {
         self.check_bucket(bucket)?;
-        let own_id = self.own_id()?;
-        let contract_id = contract_id.map_or(own_id, Identifier::new);
+        let contract_id = match contract_id {
+            Some(contract_id) => contract_id.into(),
+            None => self.own_id()?,
+        };
         let balance = match asset {
             Asset::Token(token_id) => {
                 self.token_balance(token_id.into(), token_holder_id(contract_id, bucket))?
             }
-            // What a wiped contract held went to the fee pools at once. Its buckets are only
-            // removed little by little.
-            Asset::Credits if contract_id != own_id && self.is_wiped(contract_id)? => 0,
             Asset::Credits => self.bucket_credits(contract_id, bucket)?,
         };
         Ok(HostResponse::Balance(balance))
@@ -228,9 +227,7 @@ impl Session<'_, '_> {
     pub(super) fn move_tokens(&mut self, tokens: TokenMove) -> Result<(), Interrupt> {
         check_amount(tokens.amount)?;
         self.meter.count_write(&self.limits.call)?;
-        let issuer_id = self
-            .living_issuer(tokens.token_id)?
-            .ok_or(Refusal::UnknownToken)?;
+        let issuer_id = self.issuer(tokens.token_id)?;
         // The token rules know no transfer to oneself.
         if tokens.sender_id == tokens.recipient_id {
             return if self.token_balance(tokens.token_id, tokens.sender_id)? < tokens.amount {
@@ -312,15 +309,13 @@ impl Session<'_, '_> {
         self.priced(fetched)
     }
 
-    /// What a holder has of a token, which is nothing once the contract that issued it is wiped.
+    /// What a holder has of a token.
     fn token_balance(
         &mut self,
         token_id: Identifier,
         holder_id: Identifier,
     ) -> Result<u64, Interrupt> {
-        if self.living_issuer(token_id)?.is_none() {
-            return Ok(0);
-        }
+        self.issuer(token_id)?;
         let env = self.env;
         let fetched = env.drive.fetch_identity_token_balance_with_costs(
             token_id.to_buffer(),
@@ -333,12 +328,8 @@ impl Session<'_, '_> {
         Ok(self.priced(fetched)?.unwrap_or(0))
     }
 
-    /// The contract that issued a token, if it still exists. A wipe ends its tokens at once, and
-    /// removes what holders have of them little by little.
-    pub(super) fn living_issuer(
-        &mut self,
-        token_id: Identifier,
-    ) -> Result<Option<Identifier>, Interrupt> {
+    /// The contract that issued a token.
+    pub(super) fn issuer(&mut self, token_id: Identifier) -> Result<Identifier, Interrupt> {
         let env = self.env;
         let fetched = env.drive.fetch_token_contract_info_with_costs(
             token_id.to_buffer(),
@@ -348,14 +339,7 @@ impl Session<'_, '_> {
             env.platform_version,
         );
         let info = self.priced(fetched)?.ok_or(Refusal::UnknownToken)?;
-        let issuer_id = info.contract_id();
-        Ok((!self.is_wiped(issuer_id)?).then_some(issuer_id))
-    }
-
-    pub(super) fn is_wiped(&mut self, contract_id: Identifier) -> Result<bool, Interrupt> {
-        Ok(self
-            .state(contract_id)?
-            .is_some_and(|state| state.v0().wiped))
+        Ok(info.contract_id())
     }
 }
 

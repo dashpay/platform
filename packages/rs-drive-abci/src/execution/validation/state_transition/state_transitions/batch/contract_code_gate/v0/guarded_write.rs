@@ -21,8 +21,6 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use drive::state_transition_action::batch::batched_transition::document_transition::document_transfer_transition_action::DocumentTransferTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_update_price_transition_action::DocumentUpdatePriceTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
-use drive::state_transition_action::batch::batched_transition::token_transition::token_base_transition_action::TokenBaseTransitionActionAccessorsV0;
-use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 
 /// The document before and after a write.
 pub(super) struct Documents {
@@ -45,41 +43,6 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
         DocumentTransitionAction::UpdatePriceAction(_) => Some(DocumentAction::UpdatePrice),
         DocumentTransitionAction::EraseAction(_) => None,
     }
-}
-
-/// What an item of a batch is about.
-pub(in crate::execution::validation::state_transition::state_transitions::batch::contract_code_gate)
-struct Subject
-<'a> {
-    pub contract_id: Identifier,
-    pub document_action: Option<&'a DocumentTransitionAction>,
-    /// The contract whose token a document action costs, if it is another one.
-    pub token_issuer_id: Option<Identifier>,
-}
-
-/// What the gate reads the state of contracts for. Nothing for the mere use of a nonce.
-pub(in crate::execution::validation::state_transition::state_transitions::batch::contract_code_gate) fn subject_of(
-    item: &BatchedTransitionAction,
-) -> Result<Option<Subject<'_>>, Error> {
-    let subject = match item {
-        BatchedTransitionAction::DocumentAction(action) => {
-            let contract_id = action.base().data_contract_id();
-            Subject {
-                contract_id,
-                document_action: Some(action),
-                token_issuer_id: action
-                    .paying_token_issuer()?
-                    .filter(|issuer_id| *issuer_id != contract_id),
-            }
-        }
-        BatchedTransitionAction::TokenAction(action) => Subject {
-            contract_id: action.base().data_contract_id(),
-            document_action: None,
-            token_issuer_id: None,
-        },
-        BatchedTransitionAction::BumpIdentityDataContractNonce(_) => return Ok(None),
-    };
-    Ok(Some(subject))
 }
 
 pub(super) fn documents_of(

@@ -6,8 +6,6 @@ use super::*;
 use dpp::document::{Document, DocumentV0, DocumentV0Getters};
 use dpp::platform_value::Value;
 use dpp::smart_contract::abi::host::JobRequest;
-use dpp::smart_contract::network_action::ContractNetworkAction;
-use dpp::smart_contract::poll::ContractPollOutcome;
 use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
 use drive::query::DriveDocumentQuery;
 use drive::util::object_size_info::DocumentInfo::DocumentRefInfo;
@@ -109,48 +107,26 @@ fn delete_score(id: [u8; 32]) -> HostRequest {
     }
 }
 
-/// Nobody signed a scheduled call or a wipe, so neither can fail for want of somebody to refund.
+/// Nobody signed a scheduled call, so it cannot fail for want of somebody to refund.
 #[tokio::test]
 async fn should_leave_a_refund_nobody_can_be_paid_in_the_pools() {
-    let mut world = World::new().await;
-    let wiped_id = world.add_contract().await;
-    let contract_id = world.id();
-    world.turn_to(wiped_id);
-    assert_eq!(
-        world.carry_out(ContractNetworkAction::Wipe).await,
-        ContractPollOutcome::Applied
-    );
-    world.turn_to(contract_id);
+    let world = World::new().await;
     world.fund(2 * RUN_FEE).await;
 
-    for (index, payer_id) in [UNREGISTERED, wiped_id].into_iter().enumerate() {
-        let index = index as u8 * 10;
-        let [by_call, by_job, by_wipe, by_user] = [1, 2, 3, 4].map(|id| [index + id; 32]);
-        let text = BTreeMap::from([("text".to_string(), Value::Text("old".to_string()))]);
-        world.store_score_paid_by(payer_id, by_call);
-        world.store_score_paid_by(payer_id, by_job);
-        assert_eq!(world.ask(delete_score(by_call)).await, HostResponse::Done);
+    let [by_call, by_job, by_user] = [1, 2, 3].map(|id| [id; 32]);
+    world.store_score_paid_by(UNREGISTERED, by_call);
+    world.store_score_paid_by(UNREGISTERED, by_job);
+    assert_eq!(world.ask(delete_score(by_call)).await, HostResponse::Done);
 
-        world.run_job(&[Step::Ask(delete_score(by_job))]).await;
+    world.run_job(&[Step::Ask(delete_score(by_job))]).await;
 
-        world.store_paid_by(payer_id, NOTE, by_user, world.user.id(), text.clone());
-        let notes = world.stored(NOTE);
-        let note = notes.into_iter().find(|note| note.id() == by_user);
-        let delete = world.delete_note(note.expect("expected the note")).await;
-        world.succeed(vec![delete]);
+    let text = BTreeMap::from([("text".to_string(), Value::Text("old".to_string()))]);
+    world.store_paid_by(UNREGISTERED, NOTE, by_user, world.user.id(), text);
+    let note = world.stored(NOTE).remove(0);
+    let delete = world.delete_note(note).await;
+    world.succeed(vec![delete]);
 
-        world.store_paid_by(payer_id, NOTE, by_wipe, payer_id, text);
-    }
     assert_eq!(world.stored(SCORE), vec![]);
-    assert_eq!(world.stored(NOTE).len(), 2);
-
-    assert_eq!(
-        world.carry_out(ContractNetworkAction::Wipe).await,
-        ContractPollOutcome::Applied
-    );
-    for _ in 0..10 {
-        world.block(vec![]);
-    }
     assert_eq!(world.stored(NOTE), vec![]);
     let balance = world
         .platform
@@ -158,8 +134,6 @@ async fn should_leave_a_refund_nobody_can_be_paid_in_the_pools() {
         .fetch_identity_balance(UNREGISTERED.to_buffer(), None, PlatformVersion::latest())
         .expect("expected to read a balance");
     assert_eq!(balance, None);
-    world.turn_to(wiped_id);
-    assert_eq!(world.bucket(MAIN), 0);
 }
 
 /// A contract pays for what its scheduled calls store, so it is refunded like an identity,

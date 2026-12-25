@@ -5,6 +5,7 @@ use dpp::smart_contract::abi::context::{Amount, Asset};
 use dpp::smart_contract::abi::host::{
     Payment, PowerHolder, Recipient, TokenAction, TokenConfigurationChange, TokenPower, TokenPrice,
 };
+use dpp::smart_contract::action::ContractDeposit;
 use dpp::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
 use dpp::state_transition::batch_transition::BatchTransition;
 
@@ -192,6 +193,30 @@ async fn should_move_tokens_between_its_buckets_and_the_signer() {
         asset: Asset::Token(world.token_id().to_buffer()),
     };
     assert_eq!(world.ask(balance).await, HostResponse::Balance(40));
+}
+
+/// The proof of a gift shows what the bucket holds of each asset given, whether or not the contract
+/// holds any credits.
+#[tokio::test]
+async fn should_prove_a_gift_of_tokens() {
+    let world = World::new().await;
+    world.mint(identity(&world.user), 100).await;
+    let tokens = ContractAmount {
+        asset: ContractAsset::Token {
+            token_id: world.token_id(),
+        },
+        amount: 10,
+    };
+    for amounts in [vec![tokens], vec![credits(3_000), tokens]] {
+        let gift = SmartContractAction::Deposit(ContractDeposit {
+            bucket: MAIN.to_string(),
+            amounts,
+        });
+        let gift = world.act(&world.user, gift).await;
+        world.succeed(vec![gift]);
+    }
+    assert_eq!(world.bucket_tokens(MAIN), Some(20));
+    assert_eq!(world.bucket(MAIN), 3_000);
 }
 
 #[tokio::test]

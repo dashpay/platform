@@ -13,11 +13,9 @@ use super::{
 ///   about a contract is transformed, and held to the rules of such a vote (the voter is an
 ///   evonode that is not banned, the poll is open, the vote changes something, the change limit
 ///   is not passed). A vote of any other kind transforms through version 2, unchanged.
-/// - the batch `contract_code_gate`, `Some(0)` rather than `None`: a write to a document of a
-///   wiped contract and any use of a token it issued are refused, and the predicates of a
-///   contract's active version are asked about the writes they guard, which are refused while the
-///   contract is stopped. A contract without code is charged nothing for finding out that it has
-///   none.
+/// - the batch `contract_code_gate`, `Some(0)` rather than `None`: the predicates of a contract's
+///   active version are asked about the writes they guard, which are refused while the contract is
+///   stopped. A contract without code is charged nothing for finding out that it has none.
 /// - the batch `document_transfer_transition_state_validation`, 2 rather than 1: a document may
 ///   be transferred to the contract it belongs to, once that has code that runs, and not only to
 ///   an identity.

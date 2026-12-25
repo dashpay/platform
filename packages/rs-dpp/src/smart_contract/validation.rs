@@ -1,6 +1,5 @@
 use super::action::{ContractMethodCall, SmartContractAction};
 use super::asset::{is_valid_amount, ContractAmount, ContractRight, MAX_AMOUNT};
-use super::network_action::ContractNetworkAction;
 use crate::consensus::basic::smart_contract::InvalidSmartContractTransitionError;
 use crate::consensus::basic::UnsupportedFeatureError;
 use crate::consensus::ConsensusError;
@@ -45,7 +44,8 @@ impl SmartContractAction {
             SmartContractAction::Deploy(deployment) => modules_rule(&deployment.modules, limits),
             SmartContractAction::CancelPendingVersion { version }
             | SmartContractAction::SetVersionStatus { version, .. } => version_rule(*version),
-            SmartContractAction::CancelJob { .. } => None,
+            SmartContractAction::CancelJob { .. }
+            | SmartContractAction::ProposeNetworkAction { .. } => None,
             SmartContractAction::Deposit(deposit) => {
                 if deposit.amounts.is_empty() {
                     return Some("it gives nothing".to_string());
@@ -53,15 +53,6 @@ impl SmartContractAction {
                 name_rule("bucket", &deposit.bucket, limits)
                     .or_else(|| amounts_rule("deposits", &deposit.amounts, limits))
             }
-            SmartContractAction::ProposeNetworkAction { network_action } => match network_action {
-                ContractNetworkAction::Freeze
-                | ContractNetworkAction::Unfreeze
-                | ContractNetworkAction::Wipe => None,
-                ContractNetworkAction::RecoverTokens { recovery } => {
-                    name_rule("bucket", &recovery.bucket, limits)
-                        .or_else(|| amount_rule(recovery.amount))
-                }
-            },
         }
     }
 }

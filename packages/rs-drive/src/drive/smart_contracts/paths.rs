@@ -35,8 +35,6 @@
 //! |  |- <votes in favour, u32 big endian><poll id>: empty
 //! |- Due jobs [key: "j"]
 //! |  |- <time, u64 big endian><contract id><job id>: empty
-//! |- Wiped credits [key: "o"]
-//! |  |- <contract id>: minus the credits its buckets still show
 //! |- Polls [key: "p"]
 //! |  |- <poll id>
 //! |     |- Poll [key: 0]: serialized ContractPoll
@@ -44,8 +42,6 @@
 //! |        |- <pro tx hash>: serialized StoredContractVote
 //! |- Readiness polls by votes [key: "r"]
 //! |  |- <votes in favour, u32 big endian><poll id>: empty
-//! |- Wipes [key: "w"]
-//! |  |- <contract id>: empty
 //! |- Receipt deadlines [key: "x"]
 //!    |- <time, u64 big endian><contract id><receipt id>: empty
 //! ```
@@ -94,17 +90,11 @@ pub const ACTION_POLLS_BY_VOTES_KEY: u8 = b'g';
 /// In the smart contracts tree, the scheduled calls of every contract by their time.
 pub const DUE_JOBS_KEY: u8 = b'j';
 
-/// In the smart contracts tree, what the buckets of wiped contracts still show.
-pub const WIPED_CREDITS_KEY: u8 = b'o';
-
 /// In the smart contracts tree, the polls about contracts.
 pub const POLLS_KEY: u8 = b'p';
 
 /// In the smart contracts tree, the open polls about versions, by their votes.
 pub const READINESS_POLLS_BY_VOTES_KEY: u8 = b'r';
-
-/// In the smart contracts tree, the wiped contracts that still have something to remove.
-pub const WIPES_KEY: u8 = b'w';
 
 /// In the smart contracts tree, the receipts that are deleted at a time.
 pub const RECEIPT_DEADLINES_KEY: u8 = b'x';
@@ -142,8 +132,6 @@ pub enum SmartContractTree {
     PollsByVotes(ContractPollKind),
     /// When scheduled calls are due.
     DueJobs,
-    /// What wiped contracts still have in their buckets, below zero.
-    WipedCredits,
     /// Every poll.
     Polls,
     /// One poll.
@@ -156,8 +144,6 @@ pub enum SmartContractTree {
         /// The poll.
         poll_id: Identifier,
     },
-    /// The wiped contracts whose storage is being removed.
-    Wipes,
     /// When receipts are deleted.
     ReceiptDeadlines,
 }
@@ -215,7 +201,6 @@ impl SmartContractTree {
             SmartContractTree::PollDeadlines => vec![root, vec![POLL_DEADLINES_KEY]],
             SmartContractTree::PollsByVotes(kind) => vec![root, vec![polls_by_votes_key(*kind)]],
             SmartContractTree::DueJobs => vec![root, vec![DUE_JOBS_KEY]],
-            SmartContractTree::WipedCredits => vec![root, vec![WIPED_CREDITS_KEY]],
             SmartContractTree::Polls => vec![root, vec![POLLS_KEY]],
             SmartContractTree::Poll { poll_id } => {
                 vec![root, vec![POLLS_KEY], poll_id.to_vec()]
@@ -226,7 +211,6 @@ impl SmartContractTree {
                 poll_id.to_vec(),
                 vec![POLL_VOTES_KEY],
             ],
-            SmartContractTree::Wipes => vec![root, vec![WIPES_KEY]],
             SmartContractTree::ReceiptDeadlines => vec![root, vec![RECEIPT_DEADLINES_KEY]],
         }
     }

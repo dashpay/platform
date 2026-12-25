@@ -4088,7 +4088,7 @@
                     "presence": "lazy",
                     "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
                     "book": "smart-contracts/storage.md",
-                    "description": "Which version of the contract's code runs, which one waits, and whether the contract is frozen or wiped. A contract without it has no code.",
+                    "description": "Which version of the contract's code runs, which one waits, and whether the contract is frozen. A contract without it has no code.",
                     "children": []
                   },
                   {
@@ -4189,7 +4189,7 @@
                             "since": 17,
                             "presence": "always",
                             "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-                            "description": "One module. Nothing deletes it, a wipe included.",
+                            "description": "One module. Nothing deletes it.",
                             "children": []
                           }
                         ]
@@ -6283,7 +6283,7 @@
                     "since": 17,
                     "presence": "always",
                     "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-                    "description": "The credits in one bucket. Those of a wiped contract are shown until they are deleted, though it no longer has them.",
+                    "description": "The credits in one bucket.",
                     "children": []
                   }
                 ]
@@ -6409,47 +6409,6 @@
                 "presence": "always",
                 "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
                 "description": "One scheduled call.",
-                "children": []
-              }
-            ]
-          },
-          {
-            "id": "smart_contracts.wiped_credits",
-            "key": {
-              "type": "fixed",
-              "hex": "6f",
-              "label": "WipedCredits",
-              "constant": "WIPED_CREDITS_KEY",
-              "ascii": true
-            },
-            "kinds": [
-              "SumTree"
-            ],
-            "since": 17,
-            "presence": "always",
-            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-            "description": "What the buckets of wiped contracts still show, as negative credits, so that the sum of the root tree is what contracts really hold.",
-            "children": [
-              {
-                "id": "smart_contracts.wiped_credits.contract",
-                "key": {
-                  "type": "dynamic",
-                  "name": "contract_id",
-                  "matcher": {
-                    "type": "len",
-                    "len": 32
-                  },
-                  "encoding": "identifier32",
-                  "description": "The contract's id"
-                },
-                "kinds": [
-                  "SumItem"
-                ],
-                "value": "minus the credits its buckets still show",
-                "since": 17,
-                "presence": "until_deleted",
-                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-                "description": "One wiped contract.",
                 "children": []
               }
             ]
@@ -6590,47 +6549,6 @@
                 "presence": "always",
                 "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
                 "description": "One open poll.",
-                "children": []
-              }
-            ]
-          },
-          {
-            "id": "smart_contracts.wipes",
-            "key": {
-              "type": "fixed",
-              "hex": "77",
-              "label": "Wipes",
-              "constant": "WIPES_KEY",
-              "ascii": true
-            },
-            "kinds": [
-              "Tree"
-            ],
-            "since": 17,
-            "presence": "always",
-            "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-            "description": "The wiped contracts that still have something to delete.",
-            "children": [
-              {
-                "id": "smart_contracts.wipes.contract",
-                "key": {
-                  "type": "dynamic",
-                  "name": "contract_id",
-                  "matcher": {
-                    "type": "len",
-                    "len": 32
-                  },
-                  "encoding": "identifier32",
-                  "description": "The contract's id"
-                },
-                "kinds": [
-                  "Item"
-                ],
-                "value": "empty",
-                "since": 17,
-                "presence": "always",
-                "source": "packages/rs-drive/src/drive/smart_contracts/paths.rs",
-                "description": "One wiped contract. What it still stores says what is left to do.",
                 "children": []
               }
             ]
@@ -7678,16 +7596,10 @@
         "right": {
           "hex": "72",
           "left": {
-            "hex": "70",
-            "left": {
-              "hex": "6f"
-            }
+            "hex": "70"
           },
           "right": {
-            "hex": "77",
-            "right": {
-              "hex": "78"
-            }
+            "hex": "78"
           }
         }
       }

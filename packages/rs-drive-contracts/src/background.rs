@@ -193,8 +193,8 @@ impl BackgroundCompiler<'_> {
     }
 
     /// What a contract has a block run: the versions that can be called, the active one, whose
-    /// predicates outlive its support, and the one that waits. Nothing once it is wiped, or if the
-    /// block that deployed it was not committed.
+    /// predicates outlive its support, and the one that waits. Nothing if the block that deployed
+    /// it was not committed.
     fn tasks(
         &self,
         contract_id: Identifier,
@@ -207,7 +207,7 @@ impl BackgroundCompiler<'_> {
             &mut vec![],
             platform_version,
         )?;
-        let Some(state) = state.filter(|state| !state.v0().wiped) else {
+        let Some(state) = state else {
             return Ok(vec![]);
         };
         let state = state.v0();

@@ -6,7 +6,6 @@ use dpp::consensus::state::smart_contract::{
 use dpp::smart_contract::abi::manifest::Deposits;
 use dpp::smart_contract::action::{ContractDeposit, ContractMethodCall};
 use dpp::smart_contract::asset::{ContractAmount, ContractAsset};
-use dpp::smart_contract::state::ContractStop;
 use drive::state_transition_action::contract::smart_contract::{
     SmartContractEffect, SmartContractInvocation, SmartContractInvocationRequest,
 };
@@ -67,9 +66,6 @@ impl Subject<'_, '_> {
         deposit: &ContractDeposit,
     ) -> Result<SmartContractEffect, Stop> {
         let state = self.code_state()?.clone();
-        if state.v0().wiped {
-            return Err(self.stopped(ContractStop::Wiped));
-        }
         let (_, version) = self.required_active_version()?;
         let policy = &version.manifest().policy().deposits;
         if policy.bucket != deposit.bucket {

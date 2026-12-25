@@ -223,25 +223,6 @@ public enum ContractNetworkAction: Sendable, Equatable {
     /// Its code stops running until it is unfrozen.
     case freeze
     case unfreeze
-    /// Its code never runs again, and what it held and its documents are
-    /// removed.
-    case wipe
-    /// Moves tokens of another issuer out of a wiped contract.
-    case recoverTokens(Recovery)
-
-    public struct Recovery: Codable, Sendable, Equatable {
-        public let bucket: String
-        public let tokenId: String
-        @ContractJSONInteger public private(set) var amount: UInt64
-        public let recipientId: String
-
-        public init(bucket: String, tokenId: String, amount: UInt64, recipientId: String) {
-            self.bucket = bucket
-            self.tokenId = tokenId
-            self.amount = amount
-            self.recipientId = recipientId
-        }
-    }
 }
 
 /// What the owner of a contract says about one of its versions.
@@ -289,7 +270,6 @@ public struct ContractExecutionState: Decodable, Sendable, Equatable {
     @ContractJSONInteger public private(set) var noticeMs: UInt64
     public let frozenByContract: Bool
     public let frozenByNetwork: Bool
-    public let wiped: Bool
     /// The hash of the manifest the contract's code approved as its next
     /// version.
     public let approvedManifest: String?
@@ -297,7 +277,7 @@ public struct ContractExecutionState: Decodable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case formatVersion = "$formatVersion"
         case activeVersion, lastVersion, pending, noticeMs
-        case frozenByContract, frozenByNetwork, wiped, approvedManifest
+        case frozenByContract, frozenByNetwork, approvedManifest
     }
 }
 
@@ -395,15 +375,12 @@ public enum ContractCallFailure: Sendable, Equatable {
     case `internal`
 }
 
-/// Why the network refused something: a name, and the consensus error where
-/// one is the reason.
+/// The name of the reason the network refused something for.
 public struct ContractRefusal: Decodable, Sendable, Equatable {
     public let name: String
-    public let code: UInt32?
 
     private enum CodingKeys: String, CodingKey {
         case name = "$type"
-        case code
     }
 }
 

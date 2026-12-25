@@ -159,24 +159,6 @@
       "networkAction": {
         "$type": "unfreeze"
       }
-    },
-    {
-      "$type": "proposeNetworkAction",
-      "networkAction": {
-        "$type": "wipe"
-      }
-    },
-    {
-      "$type": "proposeNetworkAction",
-      "networkAction": {
-        "$type": "recoverTokens",
-        "recovery": {
-          "bucket": "pot",
-          "tokenId": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
-          "amount": "18446744073709551615",
-          "recipientId": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq"
-        }
-      }
     }
   ],
   "outcomes": [
@@ -233,7 +215,6 @@
         "noticeMs": 0,
         "frozenByContract": false,
         "frozenByNetwork": false,
-        "wiped": false,
         "approvedManifest": null
       }
     },
@@ -369,7 +350,6 @@
       "noticeMs": 0,
       "frozenByContract": false,
       "frozenByNetwork": false,
-      "wiped": false,
       "approvedManifest": null
     },
     {
@@ -385,7 +365,6 @@
       "noticeMs": 3600000,
       "frozenByContract": true,
       "frozenByNetwork": true,
-      "wiped": true,
       "approvedManifest": "BgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgYGBgY="
     }
   ],
@@ -997,35 +976,7 @@
         "proposerId": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
         "nonce": 9,
         "action": {
-          "$type": "wipe"
-        }
-      },
-      "openedAtMs": 1800000000000,
-      "closesAtMs": 1800000000001,
-      "inFavour": 40,
-      "outcome": {
-        "$type": "notApplicable",
-        "obstacle": {
-          "$type": "refused",
-          "code": 40500
-        }
-      }
-    },
-    {
-      "$formatVersion": "0",
-      "contractId": "8qbHbw2BbbTHBW1sbeqakYXVKRQM8Ne7pLK7m6CVfeR",
-      "subject": {
-        "$type": "networkAction",
-        "proposerId": "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi",
-        "nonce": 9,
-        "action": {
-          "$type": "recoverTokens",
-          "recovery": {
-            "bucket": "pot",
-            "tokenId": "CktRuQ2mttgRGkXJtyksdKHjUdc2C4TgDzyB98oEzy8",
-            "amount": "18446744073709551615",
-            "recipientId": "GgBaCs3NCBuZN12kCJgAW63ydqohFkHEdfdEXBPzLHq"
-          }
+          "$type": "freeze"
         }
       },
       "openedAtMs": 1800000000000,

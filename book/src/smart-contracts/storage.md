@@ -26,11 +26,10 @@ DataContractDocuments
 ```
 
 `ContractExecutionState` has what a call has to know before it runs: the active version, the
-pending one, whether the contract is frozen or wiped, the longest notice it promised, and the
+pending one, whether the contract is frozen, the longest notice it promised, and the
 manifest its code approved.
 
-Versions and modules are never deleted, not even with the contract, so everybody can check what
-ran.
+Versions and modules are never deleted, so everybody can check what ran.
 
 ## Across contracts
 
@@ -49,8 +48,6 @@ SmartContracts
 |  |- <votes in favour, u32 big endian><poll id>: empty
 |- Due jobs [key: "j"]
 |  |- <time, u64 big endian><contract id><job id>: empty
-|- Wiped credits [key: "o"]
-|  |- <contract id>: minus the credits its buckets still show
 |- Polls [key: "p"]
 |  |- <poll id>
 |     |- Poll [key: 0]: serialized ContractPoll
@@ -58,8 +55,6 @@ SmartContracts
 |        |- <pro tx hash>: serialized StoredContractVote
 |- Readiness polls by votes [key: "r"]
 |  |- <votes in favour, u32 big endian><poll id>: empty
-|- Wipes [key: "w"]
-|  |- <contract id>: empty
 |- Receipt deadlines [key: "x"]
    |- <time, u64 big endian><contract id><receipt id>: empty
 ```
@@ -81,8 +76,8 @@ of contracts.
 ## Who paid for storage
 
 Storage flags name the payer, as everywhere in Drive: the signer of the call that wrote it, or
-the contract for a scheduled call. A refund to a contract goes to its `main` bucket. If the
-contract was wiped, or the payer is not a registered identity, there is nobody to refund, and the
+the contract for a scheduled call. A refund to a contract goes to its `main` bucket. If the payer
+is neither a contract with code nor a registered identity, there is nobody to refund, and the
 credits stay in the storage pools (`can_receive_fee_refund`).
 
 ## What is written when
@@ -94,7 +89,6 @@ credits stay in the storage pools (`can_receive_fee_refund`).
 | The poll is decided | the poll and its votes go, a due activation comes |
 | The version is due | the state names it as active |
 | A call | what the code did, and the receipt |
-| A wipe | the state at once, the rest [in steps](network-control.md#wipe) |
 
 ## Proofs
 

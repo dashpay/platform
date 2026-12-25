@@ -1,7 +1,7 @@
 use crate::drive::smart_contracts::paths::{
     SmartContractTree, ACTION_POLLS_BY_VOTES_KEY, CONTRACT_CREDITS_KEY, DUE_ACTIVATIONS_KEY,
     DUE_JOBS_KEY, POLLS_KEY, POLL_DEADLINES_KEY, READINESS_POLLS_BY_VOTES_KEY,
-    RECEIPT_DEADLINES_KEY, WIPED_CREDITS_KEY, WIPES_KEY,
+    RECEIPT_DEADLINES_KEY,
 };
 use crate::drive::{Drive, RootTree};
 use crate::error::Error;
@@ -10,16 +10,14 @@ use grovedb::{Element, TransactionArg};
 use grovedb_path::SubtreePath;
 
 /// The trees of the smart contracts tree, in the order they are created.
-const SUBTREES: [u8; 10] = [
+const SUBTREES: [u8; 8] = [
     DUE_JOBS_KEY,
     CONTRACT_CREDITS_KEY,
     READINESS_POLLS_BY_VOTES_KEY,
     DUE_ACTIVATIONS_KEY,
     ACTION_POLLS_BY_VOTES_KEY,
     POLLS_KEY,
-    WIPES_KEY,
     POLL_DEADLINES_KEY,
-    WIPED_CREDITS_KEY,
     RECEIPT_DEADLINES_KEY,
 ];
 
@@ -45,7 +43,7 @@ impl Drive {
         )?;
         let root = SmartContractTree::Root.path();
         for key in SUBTREES {
-            let tree = if key == CONTRACT_CREDITS_KEY || key == WIPED_CREDITS_KEY {
+            let tree = if key == CONTRACT_CREDITS_KEY {
                 Element::empty_sum_tree()
             } else {
                 Element::empty_tree()

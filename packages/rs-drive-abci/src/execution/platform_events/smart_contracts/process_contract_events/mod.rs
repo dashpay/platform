@@ -19,8 +19,7 @@ where
     /// earlier blocks recorded count.
     ///
     /// # Returns
-    /// What the fee pools gain, which are the credits of wiped contracts, and what they owe for
-    /// refunds that were paid out.
+    /// What the fee pools owe for refunds that were paid out.
     pub(crate) fn process_contract_events(
         &self,
         block_platform_state: &PlatformState,

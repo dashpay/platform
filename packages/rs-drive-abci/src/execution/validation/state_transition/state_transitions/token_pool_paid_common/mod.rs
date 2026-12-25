@@ -7,7 +7,6 @@
 //! pool-paid transitions.
 
 use crate::error::Error;
-use crate::execution::validation::state_transition::common::validate_contract_not_wiped::validate_contract_not_wiped_for_flat_fee;
 use crate::execution::validation::state_transition::batch::action_validation::token::token_shielded_pool_common::{
     validate_token_pool_anchor_exists, validate_token_pool_nullifiers,
 };
@@ -41,8 +40,7 @@ pub(crate) type PooledToken = (Arc<DataContractFetchInfo>, TokenConfiguration);
 pub(crate) type PoolPaidRejection = ConsensusValidationResult<StateTransitionAction>;
 
 /// The contract and the token configuration of a token that must own a shielded pool and not
-/// be paused, and whose contract the evonodes must not have wiped (protocol version 17). A
-/// missing contract or token is an invalid transition, not an execution error.
+/// be paused. A missing contract or token is an invalid transition, not an execution error.
 pub(crate) fn resolve_pooled_token(
     drive: &Drive,
     data_contract_id: Identifier,
@@ -81,17 +79,6 @@ pub(crate) fn resolve_pooled_token(
             ConsensusError::StateError(StateError::TokenShieldedPoolNotEnabledError(
                 TokenShieldedPoolNotEnabledError::new(token_id),
             )),
-        )));
-    }
-    let result = validate_contract_not_wiped_for_flat_fee(
-        drive,
-        data_contract_id,
-        transaction,
-        platform_version,
-    )?;
-    if !result.is_valid() {
-        return Ok(Err(ConsensusValidationResult::new_with_errors(
-            result.errors,
         )));
     }
     if let Some(status) =

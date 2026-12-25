@@ -66,8 +66,6 @@ pub struct ContractExecutionStateV0 {
     pub frozen_by_contract: bool,
     /// The evonodes stopped its code.
     pub frozen_by_network: bool,
-    /// The evonodes ended the contract. Nothing undoes it.
-    pub wiped: bool,
     /// The manifest the contract's own code approved as its next version, for a contract whose
     /// policy asks for it.
     pub approved_manifest: Option<Bytes32>,
@@ -97,8 +95,6 @@ pub enum ContractStop {
     FrozenByContract,
     /// The evonodes froze it.
     FrozenByNetwork,
-    /// The evonodes wiped it.
-    Wiped,
     /// No version of it activated yet.
     NotActivated,
 }
@@ -112,8 +108,6 @@ pub enum ContractManagementRefusal {
     NeverReplaced,
     /// The contract's policy asks for its own approval, which this version does not have.
     NotApprovedByContract,
-    /// The evonodes wiped the contract.
-    Wiped,
     /// The contract promised its users not to change, to approve changes or to announce them. A
     /// contract update does none of that, so it leaves the document types as they are.
     DocumentTypesPromised,
@@ -124,7 +118,6 @@ impl fmt::Display for ContractStop {
         f.write_str(match self {
             ContractStop::FrozenByContract => "frozen by its own code",
             ContractStop::FrozenByNetwork => "frozen by the network",
-            ContractStop::Wiped => "wiped",
             ContractStop::NotActivated => "waiting for its first version to activate",
         })
     }
@@ -138,7 +131,6 @@ impl fmt::Display for ContractManagementRefusal {
             ContractManagementRefusal::NotApprovedByContract => {
                 "its policy asks for the contract's own approval, which this version does not have"
             }
-            ContractManagementRefusal::Wiped => "the network wiped it",
             ContractManagementRefusal::DocumentTypesPromised => {
                 "what it promised about changes covers its document types"
             }
@@ -162,9 +154,7 @@ impl ContractExecutionState {
     /// What keeps the contract's code from running, if anything does.
     pub fn stop(&self) -> Option<ContractStop> {
         let state = self.v0();
-        if state.wiped {
-            Some(ContractStop::Wiped)
-        } else if state.frozen_by_network {
+        if state.frozen_by_network {
             Some(ContractStop::FrozenByNetwork)
         } else if state.frozen_by_contract {
             Some(ContractStop::FrozenByContract)

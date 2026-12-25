@@ -574,20 +574,14 @@ impl Session<'_, '_> {
         Ok(HostResponse::Done)
     }
 
-    /// The contract whose documents are read. Those of a wiped one are gone, though they are
-    /// only removed little by little.
+    /// The contract whose documents are read.
     fn readable(
         &mut self,
         contract_id: Option<Id>,
     ) -> Result<Arc<DataContractFetchInfo>, Interrupt> {
         let own_id = self.own_id()?;
         match contract_id.map(Identifier::new) {
-            Some(contract_id) if contract_id != own_id => {
-                if self.is_wiped(contract_id)? {
-                    return Err(Refusal::ContractStopped.into());
-                }
-                self.contract(contract_id)
-            }
+            Some(contract_id) if contract_id != own_id => self.contract(contract_id),
             _ => Ok(self.frame()?.contract.clone()),
         }
     }

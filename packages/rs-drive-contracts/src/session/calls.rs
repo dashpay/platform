@@ -9,7 +9,7 @@ use dashvm::abi::manifest::Manifest;
 use dashvm::Budget;
 use dpp::prelude::Identifier;
 use dpp::smart_contract::refusal::ContractRequestRefusal as Refusal;
-use dpp::smart_contract::state::{ContractExecutionState, ContractStop};
+use dpp::smart_contract::state::ContractExecutionState;
 use drive::drive::contract::DataContractFetchInfo;
 use std::sync::Arc;
 
@@ -105,11 +105,7 @@ impl Session<'_, '_> {
         contract_id: Identifier,
     ) -> Result<ActiveVersion, Interrupt> {
         let state = self.state(contract_id)?.ok_or(Refusal::UnknownContract)?;
-        let number = match state.stop() {
-            Some(ContractStop::Wiped | ContractStop::NotActivated) => None,
-            _ => state.v0().active_version,
-        }
-        .ok_or(Refusal::ContractStopped)?;
+        let number = state.v0().active_version.ok_or(Refusal::ContractStopped)?;
         let stored = self
             .read(|env, operations| {
                 env.drive.fetch_executable_version(
@@ -163,7 +159,7 @@ impl Session<'_, '_> {
         Ok(contract)
     }
 
-    pub(super) fn state(
+    fn state(
         &mut self,
         contract_id: Identifier,
     ) -> Result<Option<ContractExecutionState>, Interrupt> {

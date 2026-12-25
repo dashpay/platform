@@ -1,13 +1,9 @@
-use crate::drive::document::query::QueryDocumentsOutcomeV0Methods;
 use crate::drive::Drive;
 use crate::query::smart_contract_query::{
     OpenContractPoll, SmartContractDriveQuery, SmartContractQueryResult,
 };
-use crate::query::DriveDocumentQuery;
 use crate::util::batch::drive_op_batch::SmartContractOperationType as Operation;
 use crate::util::batch::DriveOperation;
-use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
-use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use crate::util::test_helpers::setup::{
     setup_drive_with_initial_state_structure, setup_system_data_contract,
 };
@@ -19,18 +15,11 @@ use dpp::dashvm_abi::manifest::{
 };
 use dpp::dashvm_abi::{ABI_VERSION, MAIN_BUCKET};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::accessors::v1::{DataContractV1Getters, DataContractV1Setters};
-use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Setters;
-use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
-use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
-use dpp::data_contract::document_type::random_document::CreateRandomDocument;
-use dpp::data_contract::factory::DataContractFactory;
-use dpp::document::{Document, DocumentV0};
 use dpp::fee::fee_result::refunds::FeeRefunds;
 use dpp::fee::fee_result::FeeResult;
-use dpp::fee::{Credits, SignedCredits};
+use dpp::fee::SignedCredits;
 use dpp::identifier::Identifier;
-use dpp::platform_value::{platform_value, BinaryData, Bytes32};
+use dpp::platform_value::{BinaryData, Bytes32};
 use dpp::prelude::TimestampMillis;
 use dpp::smart_contract::job::{ContractJob, ContractJobV0};
 use dpp::smart_contract::module_hash;
@@ -48,7 +37,6 @@ use dpp::smart_contract::state::{
 use dpp::smart_contract::version::{ContractVersion, ContractVersionV0};
 use dpp::tests::fixtures::get_dashpay_contract_fixture;
 use dpp::version::PlatformVersion;
-use grovedb::TransactionArg;
 use std::collections::BTreeMap;
 
 const HOUR_MS: u64 = 3_600_000;
@@ -56,31 +44,18 @@ const HOUR_MS: u64 = 3_600_000;
 /// A Drive with one contract, which has no code yet.
 fn drive_with_contract() -> (Drive, Identifier) {
     let drive = setup_drive_with_initial_state_structure(None);
-    let contract_id = add_contract(&drive, 0);
-    (drive, contract_id)
-}
-
-fn add_contract(drive: &Drive, identity_nonce: u64) -> Identifier {
-    let contract = get_dashpay_contract_fixture(
-        None,
-        identity_nonce,
-        PlatformVersion::latest().protocol_version,
-    )
-    .data_contract_owned();
-    setup_system_data_contract(drive, &contract, None);
-    contract.id()
+    let contract =
+        get_dashpay_contract_fixture(None, 0, PlatformVersion::latest().protocol_version)
+            .data_contract_owned();
+    setup_system_data_contract(&drive, &contract, None);
+    (drive, contract.id())
 }
 
 /// A Drive with one contract that may have code.
 fn drive_with_smart_contract() -> (Drive, Identifier) {
     let (drive, contract_id) = drive_with_contract();
-    let_have_code(&drive, contract_id);
-    (drive, contract_id)
-}
-
-fn let_have_code(drive: &Drive, contract_id: Identifier) {
     write(
-        drive,
+        &drive,
         vec![
             Operation::AddExecutable { contract_id },
             Operation::SetState {
@@ -90,48 +65,7 @@ fn let_have_code(drive: &Drive, contract_id: Identifier) {
             },
         ],
     );
-}
-
-/// Records that the evonodes wiped a contract, and returns the credits it held.
-fn wipe(drive: &Drive, contract_id: Identifier) -> Credits {
-    let taken = drive
-        .take_credits_of_wiped_contract(contract_id, None, PlatformVersion::latest())
-        .expect("should take the credits");
-    write(
-        drive,
-        vec![Operation::SetState {
-            contract_id,
-            previous: Some(Box::default()),
-            state: Box::new(
-                ContractExecutionStateV0 {
-                    wiped: true,
-                    ..Default::default()
-                }
-                .into(),
-            ),
-        }],
-    );
-    taken
-}
-
-/// Cleans a wiped contract this many elements at a time, and returns how many steps it took.
-fn clean(drive: &Drive, contract_id: Identifier, limit: u16, after_step: impl Fn()) -> usize {
-    let mut steps = 0;
-    let to_clean = || {
-        drive
-            .fetch_contracts_to_clean(10, None, PlatformVersion::latest())
-            .expect("should read what is left")
-    };
-    while to_clean() == vec![contract_id] {
-        write(
-            drive,
-            vec![Operation::CleanWipedContract { contract_id, limit }],
-        );
-        after_step();
-        steps += 1;
-        assert!(steps < 1_000, "should end");
-    }
-    steps
+    (drive, contract_id)
 }
 
 fn apply(drive: &Drive, operations: Vec<Operation>, apply: bool) -> FeeResult {
@@ -323,11 +257,9 @@ fn readiness_poll(contract_id: Identifier) -> (Identifier, ContractPoll) {
 }
 
 /// A Drive with one of everything that contracts with code store, and more of what there are
-/// several of: a contract that waits for a version, and one that was wiped and not cleaned yet.
+/// several of: the contract waits for a version.
 pub(crate) fn drive_with_everything_of_smart_contracts() -> Drive {
     let (drive, contract_id) = drive_with_smart_contract();
-    let wiped_id = add_contract(&drive, 1);
-    let_have_code(&drive, wiped_id);
     let mut operations = vec![Operation::SetState {
         contract_id,
         previous: Some(Box::default()),
@@ -363,11 +295,6 @@ pub(crate) fn drive_with_everything_of_smart_contracts() -> Drive {
             amount: 100,
         });
     }
-    operations.push(Operation::AddCredits {
-        contract_id: wiped_id,
-        bucket: MAIN_BUCKET.to_string(),
-        amount: 100,
-    });
     let polls = [
         freeze_poll(contract_id, 1),
         freeze_poll(contract_id, 2),
@@ -385,7 +312,6 @@ pub(crate) fn drive_with_everything_of_smart_contracts() -> Drive {
             vote(&drive, *poll_id, voter, true);
         }
     }
-    wipe(&drive, wiped_id);
     drive
 }
 
@@ -1004,283 +930,4 @@ fn should_keep_the_outcome_of_a_closed_poll_and_none_of_its_votes() {
             .expect("should read what expired")
             .is_empty());
     }
-}
-
-#[test]
-fn should_give_up_the_credits_of_a_wiped_contract_at_once_and_clean_it_in_steps() {
-    let (drive, contract_id) = drive_with_smart_contract();
-    let platform_version = PlatformVersion::latest();
-    let mut operations = vec![];
-    for index in 0..3u8 {
-        operations.push(Operation::AddCredits {
-            contract_id,
-            bucket: format!("bucket{index}"),
-            amount: 100,
-        });
-        operations.push(Operation::AddReceipt {
-            contract_id,
-            receipt_id: Identifier::new([index; 32]),
-            receipt: Box::new(receipt(Some(5_000))),
-            payer_id: contract_id,
-        });
-        operations.push(Operation::SetJob {
-            contract_id,
-            job_id: Identifier::new([index; 32]),
-            previous_due_at_ms: None,
-            job: Box::new(job(contract_id, 1_000)),
-            payer_id: contract_id,
-        });
-    }
-    write(&drive, operations);
-    assert_eq!(contract_credits(&drive), 300);
-
-    assert_eq!(wipe(&drive, contract_id), 300);
-    assert_eq!(contract_credits(&drive), 0);
-    let held = || {
-        ask(
-            &drive,
-            SmartContractDriveQuery::Credits {
-                contract_id,
-                buckets: vec!["bucket2".to_string()],
-            },
-        )
-    };
-    let nothing = SmartContractQueryResult::Credits([("bucket2".to_string(), 0)].into());
-    assert_eq!(held(), nothing);
-
-    let steps = clean(&drive, contract_id, 2, || {
-        assert_eq!(contract_credits(&drive), 0);
-        assert_eq!(held(), nothing);
-    });
-    assert_eq!(steps, 5);
-    assert!(drive
-        .fetch_due_contract_jobs(u64::MAX, 10, None, platform_version)
-        .expect("should read what is due")
-        .is_empty());
-    assert!(drive
-        .fetch_expired_contract_receipts(u64::MAX, 10, None, platform_version)
-        .expect("should read what expired")
-        .is_empty());
-}
-
-/// Documents with every kind of index a contract is likely to have, and the tokens it issued.
-#[test]
-fn should_delete_the_documents_and_the_tokens_of_a_wiped_contract_in_steps() {
-    let platform_version = PlatformVersion::latest();
-    let drive = setup_drive_with_initial_state_structure(None);
-    let class = |name: &str| {
-        platform_value!({
-            "type": "object",
-            "properties": {
-                "class": { "type": "string", "maxLength": 20, "position": 0 },
-                "points": { "type": "u8", "minimum": 0, "maximum": 255, "position": 1 },
-            },
-            "required": ["class", "points", "$createdAt"],
-            "documentsKeepHistory": name == "kept",
-            "indices": [
-                {
-                    "name": "byClass",
-                    "properties": [{ "class": "asc" }],
-                    "averageable": "points",
-                    "rangeAverageable": true,
-                    "rankedCountable": true,
-                    "rankedSummable": true,
-                    "rankedAverageable": true,
-                },
-                {
-                    "name": "byOwner",
-                    "properties": [{ "$ownerId": "asc" }, { "$createdAt": "asc" }],
-                },
-                {
-                    "name": "byHour",
-                    "properties": [{ "$createdAt": "asc" }, { "class": "asc" }],
-                    "timeRange": { "on": "$createdAt", "range": 3600, "step": 900, "ttl": 86400 },
-                    "countable": "countable",
-                },
-                {
-                    "name": "byPoints",
-                    "properties": [{ "points": "asc" }, { "$ownerId": "asc" }],
-                    "unique": true,
-                },
-            ],
-            "additionalProperties": false,
-        })
-    };
-    let documents = platform_value!({ "score": class("score"), "kept": class("kept") });
-    let mut contract = DataContractFactory::new(platform_version.protocol_version)
-        .expect("should make a factory")
-        .create_with_value_config(Identifier::new([1; 32]), 1, documents, None, None)
-        .expect("should make a contract")
-        .data_contract_owned();
-    let mut token = TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive());
-    token.set_base_supply(0);
-    contract.add_token(0, token);
-    setup_system_data_contract(&drive, &contract, None);
-    let contract_id = contract.id();
-    let_have_code(&drive, contract_id);
-    for (index, document_type) in contract.document_types().values().enumerate() {
-        let documents = document_type
-            .random_documents(5, Some(index as u64), platform_version)
-            .expect("should make documents");
-        for document in &documents {
-            drive
-                .add_document_for_contract(
-                    DocumentAndContractInfo {
-                        owned_document_info: OwnedDocumentInfo {
-                            document_info: DocumentRefInfo((document, None)),
-                            owner_id: None,
-                        },
-                        contract: &contract,
-                        document_type: document_type.as_ref(),
-                    },
-                    false,
-                    BlockInfo::default(),
-                    true,
-                    None,
-                    platform_version,
-                )
-                .expect("should store a document");
-        }
-    }
-    let token_id = contract
-        .token_id(0)
-        .expect("should have a token")
-        .to_buffer();
-    for holder in 1..=5u8 {
-        drive
-            .token_mint(
-                token_id,
-                [holder; 32],
-                10,
-                true,
-                false,
-                &BlockInfo::default(),
-                true,
-                None,
-                platform_version,
-            )
-            .expect("should mint");
-    }
-    let count = |document_type: &str| {
-        let document_type = contract
-            .document_type_for_name(document_type)
-            .expect("should have the document type");
-        drive
-            .query_documents(
-                DriveDocumentQuery::all_items_query(&contract, document_type, None),
-                None,
-                false,
-                None,
-                None,
-            )
-            .expect("should query documents")
-            .documents()
-            .len()
-    };
-    let supply = || {
-        drive
-            .fetch_token_total_supply(token_id, None, platform_version)
-            .expect("should read the supply")
-    };
-    let is_sound = || {
-        let issues = drive
-            .grove
-            .verify_grovedb(None, true, false, &platform_version.drive.grove_version)
-            .expect("should check the state");
-        assert!(issues.is_empty(), "{issues:?}");
-    };
-    assert_eq!((count("score"), count("kept")), (5, 5));
-    assert_eq!(supply(), Some(50));
-
-    assert_eq!(wipe(&drive, contract_id), 0);
-    let steps = clean(&drive, contract_id, 7, is_sound);
-    assert!(steps > 10, "{steps} steps were enough");
-    assert_eq!((count("score"), count("kept")), (0, 0));
-    assert_eq!(supply(), Some(0));
-    for holder in 1..=5u8 {
-        assert_eq!(
-            drive
-                .fetch_identity_token_balance(token_id, [holder; 32], None, platform_version)
-                .expect("should read a balance"),
-            None
-        );
-    }
-}
-
-/// Blocks delete what a wiped contract stored a part at a time, so a document may expire when only
-/// some of its index entries are left.
-#[test]
-fn should_remove_the_expired_documents_of_a_wiped_contract_whatever_is_left_of_them() {
-    let platform_version = PlatformVersion::latest();
-    let drive = setup_drive_with_initial_state_structure(None);
-    let ttl_s = 14 * 24 * 3_600u32;
-    let documents = platform_value!({ "note": {
-        "type": "object",
-        "properties": { "text": { "type": "string", "maxLength": 63, "position": 0 } },
-        "required": ["text", "$createdAt"],
-        "ttl": ttl_s,
-        "indices": [{ "name": "byText", "properties": [{ "text": "asc" }] }],
-        "additionalProperties": false,
-    }});
-    let contract = DataContractFactory::new(platform_version.protocol_version)
-        .expect("should make a factory")
-        .create_with_value_config(Identifier::new([1; 32]), 1, documents, None, None)
-        .expect("should make a contract")
-        .data_contract_owned();
-    setup_system_data_contract(&drive, &contract, None);
-    let contract_id = contract.id();
-    let_have_code(&drive, contract_id);
-    let created_at = 1_700_000_000_000;
-    for index in 1..=5u8 {
-        let document = Document::V0(DocumentV0 {
-            id: Identifier::new([index; 32]),
-            owner_id: Identifier::new([7; 32]),
-            properties: [("text".to_string(), format!("note {index}").into())].into(),
-            revision: Some(1),
-            created_at: Some(created_at),
-            ..Default::default()
-        });
-        drive
-            .add_document_for_contract(
-                DocumentAndContractInfo {
-                    owned_document_info: OwnedDocumentInfo {
-                        document_info: DocumentRefInfo((&document, None)),
-                        owner_id: Some([7; 32]),
-                    },
-                    contract: &contract,
-                    document_type: contract
-                        .document_type_for_name("note")
-                        .expect("should have the document type"),
-                },
-                false,
-                BlockInfo::default_with_time(created_at),
-                true,
-                None,
-                platform_version,
-            )
-            .expect("should store a document");
-    }
-    let expire = |transaction: TransactionArg| {
-        let removed = drive
-            .remove_expired_documents(
-                &BlockInfo::default_with_time(created_at + u64::from(ttl_s) * 1_000),
-                128,
-                10_000,
-                transaction,
-                platform_version,
-            )
-            .expect("should remove what expired");
-        (removed.deleted_documents, removed.orphaned_entries)
-    };
-    let expire_and_undo = || expire(Some(&drive.grove.start_transaction()));
-    assert_eq!(expire_and_undo(), (5, 0));
-
-    wipe(&drive, contract_id);
-    assert_eq!(expire_and_undo(), (0, 5));
-    let steps = clean(&drive, contract_id, 3, || {
-        assert_eq!(expire_and_undo(), (0, 5));
-    });
-    assert!(steps > 5, "{steps} steps were enough");
-    assert_eq!(expire(None), (0, 5));
-    assert_eq!(expire(None), (0, 0));
 }

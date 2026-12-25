@@ -1,11 +1,11 @@
-use super::v0::{action_of, subject_of, Subject};
+use super::v0::action_of;
 use crate::error::Error;
 use crate::execution::types::check_tx_reservation::CheckTxReservation;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
-use crate::execution::validation::state_transition::common::validate_contract_not_wiped::fetch_execution_state_of_contract;
+use crate::execution::validation::state_transition::common::contract_execution_state::fetch_execution_state_of_contract;
 use dpp::block::block_info::BlockInfo;
 use dpp::fee::fee_result::FeeResult;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
@@ -14,6 +14,7 @@ use drive::drive::Drive;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_transfer_transition_action::DocumentTransferTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
+use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use drive::state_transition_action::StateTransitionAction;
 
 /// What check tx reserves, on top of the estimated fee of a batch, for the predicates a block
@@ -22,8 +23,8 @@ use drive::state_transition_action::StateTransitionAction;
 /// Nothing for a contract without code, and nothing before protocol version 17.
 ///
 /// A gas sponsor pays for no refusal, and the code of a contract may be a reason for one. So for a
-/// sponsored batch about a contract with code this also has the signer judged by whether they
-/// could pay for it (`validate_state_unless_signer_covers_a_refusal`).
+/// sponsored batch that writes documents of a contract with code this also has the signer judged by
+/// whether they could pay for it (`validate_state_unless_signer_covers_a_refusal`).
 ///
 /// Mempool admission only: a block asks the predicates and bills what they used.
 pub(in crate::execution) fn predicate_reservation(
@@ -48,15 +49,14 @@ pub(in crate::execution) fn predicate_reservation(
     let mut state_reads =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
     for item in batch.transitions() {
-        let Some(Subject {
-            contract_id,
-            document_action,
-            token_issuer_id,
-        }) = subject_of(item)?
-        else {
+        let BatchedTransitionAction::DocumentAction(document_action) = item else {
             continue;
         };
-        let mut state_of = |contract_id| {
+        let Some(kind) = action_of(document_action) else {
+            continue;
+        };
+        let contract_id = document_action.base().data_contract_id();
+        let mut state_of_code = || {
             fetch_execution_state_of_contract(
                 drive,
                 contract_id,
@@ -66,28 +66,19 @@ pub(in crate::execution) fn predicate_reservation(
                 platform_version,
             )
         };
-        let issuer_has_code = match token_issuer_id {
-            Some(issuer_id) => state_of(issuer_id)?.is_some(),
-            None => false,
-        };
-        let state = state_of(contract_id)?;
-        if batch.gas_sponsor().is_some() && (issuer_has_code || state.is_some()) {
-            reservation.unreserved_reads = Some(0);
-        }
-        let (Some(state), Some(document_action)) = (state, document_action) else {
+        let Some(state) = state_of_code()? else {
             continue;
         };
-        let (Some(active), Some(kind), false) = (
-            state.v0().active_version,
-            action_of(document_action),
-            state.v0().wiped,
-        ) else {
+        if batch.gas_sponsor().is_some() {
+            reservation.unreserved_reads = Some(0);
+        }
+        let Some(active) = state.v0().active_version else {
             continue;
         };
         if let DocumentTransitionAction::TransferAction(transfer) = document_action {
             if transfer.document().owner_id() == contract_id {
                 // Read again, to find out that the contract can be the recipient.
-                state_of(contract_id)?;
+                state_of_code()?;
             }
         }
         let mut reads = vec![];

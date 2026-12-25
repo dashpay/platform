@@ -93,7 +93,7 @@ answers are proved.
 
 | Question | Answer |
 |---|---|
-| `state` | the active and the pending version, whether the contract is frozen or wiped, the notice it promised |
+| `state` | the active and the pending version, whether the contract is frozen, the notice it promised |
 | `versions` | the versions with their manifests |
 | `modules` | the code, by hash |
 | `credits`, `buckets` | what the buckets hold, and which there are |

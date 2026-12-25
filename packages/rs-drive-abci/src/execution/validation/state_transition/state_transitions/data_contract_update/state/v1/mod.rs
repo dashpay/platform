@@ -9,7 +9,6 @@ use dpp::identifier::Identifier;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::smart_contract::abi::manifest::UpdatePolicy;
 use dpp::smart_contract::state::{ContractExecutionState, ContractManagementRefusal};
-use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::TransactionArg;
@@ -22,9 +21,7 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
-use crate::execution::validation::state_transition::common::validate_contract_not_wiped::{
-    fetch_execution_state_of_contract, refuse_if_wiped,
-};
+use crate::execution::validation::state_transition::common::contract_execution_state::fetch_execution_state_of_contract;
 use crate::execution::validation::state_transition::common::validate_identity_exists::validate_identity_exists;
 use crate::execution::validation::state_transition::data_contract_common::data_contract_reference_validation::validate_data_contract_references;
 use crate::execution::validation::state_transition::state_transitions::data_contract_update::state::v0::DataContractUpdateStateTransitionStateValidationV0;
@@ -55,28 +52,6 @@ impl DataContractUpdateStateTransitionStateValidationV1 for DataContractUpdateTr
         tx: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
-        // Before protocol version 17 there is no such contract, and nothing is read.
-        let state_of_code = fetch_execution_state_of_contract(
-            platform.drive,
-            self.data_contract().id(),
-            block_info,
-            execution_context,
-            tx,
-            platform_version,
-        )?;
-        let is_wiped = state_of_code.as_ref().is_some_and(|state| state.v0().wiped);
-        let wiped = refuse_if_wiped(self.data_contract().id(), is_wiped);
-        if !wiped.is_valid() {
-            return Ok(ConsensusValidationResult::new_with_data_and_errors(
-                StateTransitionAction::BumpIdentityDataContractNonceAction(
-                    BumpIdentityDataContractNonceAction::from_borrowed_data_contract_update_transition(
-                        self,
-                    ),
-                ),
-                wiped.errors,
-            ));
-        }
-
         let action = self.validate_state_v0::<C>(
             platform,
             block_info,
@@ -101,6 +76,15 @@ impl DataContractUpdateStateTransitionStateValidationV1 for DataContractUpdateTr
         };
         let contract = update_action.data_contract_ref();
 
+        // Before protocol version 17 there is no such contract, and nothing is read.
+        let state_of_code = fetch_execution_state_of_contract(
+            platform.drive,
+            contract.id(),
+            block_info,
+            execution_context,
+            tx,
+            platform_version,
+        )?;
         if let Some(state_of_code) = &state_of_code {
             if breaks_a_promise_of_the_code(
                 contract,

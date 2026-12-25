@@ -137,10 +137,6 @@ impl<C: CoreRPCLike> JobRunner<'_, '_, C> {
         let scheduler = self
             .fetch_state(contract_id, &mut reads)?
             .ok_or_else(|| missing("the state of a contract that scheduled a call"))?;
-        if scheduler.v0().wiped {
-            self.remove(contract_id, job_id, job)?;
-            return Ok(true);
-        }
         let max_fee = job.v0().max_fee;
         let held = self.drive.fetch_contract_bucket_credits(
             contract_id,
@@ -217,7 +213,7 @@ impl<C: CoreRPCLike> JobRunner<'_, '_, C> {
         } else {
             self.fetch_state(target_id, reads)?
         };
-        let Some(state) = state.filter(|state| !state.v0().wiped) else {
+        let Some(state) = state else {
             return Ok(None);
         };
         let Some(number) = state.v0().active_version else {

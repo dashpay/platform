@@ -1,13 +1,12 @@
 use super::{close, ContractEvents};
 use crate::error::Error;
 use crate::execution::platform_events::smart_contracts::missing;
-use crate::rpc::core::CoreRPCLike;
 use dpp::platform_value::Bytes32;
 use dpp::prelude::Identifier;
 use dpp::smart_contract::poll::ContractPoll;
 use drive::util::batch::drive_op_batch::SmartContractOperationType;
 
-impl<C: CoreRPCLike> ContractEvents<'_, '_, C> {
+impl ContractEvents<'_, '_> {
     /// Sets the time a version activates, now that enough evonodes have compiled it. Nothing
     /// that happens to the evonodes later takes it back.
     pub(super) fn version_is_ready(

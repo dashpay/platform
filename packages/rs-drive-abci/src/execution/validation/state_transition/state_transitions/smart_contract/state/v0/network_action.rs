@@ -1,6 +1,5 @@
 use super::code::open_poll;
 use super::subject::{refused, Stop, Subject};
-use crate::execution::platform_events::smart_contracts::recovery_obstacle;
 use dpp::consensus::state::smart_contract::ContractNetworkActionNotApplicableError;
 use dpp::smart_contract::network_action::{ContractActionObstacle, ContractNetworkAction};
 use dpp::smart_contract::poll::ContractPollSubject;
@@ -17,21 +16,6 @@ impl Subject<'_, '_> {
         let obstacle = match &self.state {
             None => Some(ContractActionObstacle::NoCode),
             Some(state) => action.obstacle(state),
-        };
-        let obstacle = match (obstacle, action) {
-            (None, ContractNetworkAction::RecoverTokens { recovery }) => {
-                let (obstacle, fee) = recovery_obstacle(
-                    self.drive,
-                    self.id(),
-                    recovery,
-                    self.block_info,
-                    self.transaction,
-                    self.platform_version,
-                )?;
-                self.fees.push(fee);
-                obstacle
-            }
-            (obstacle, _) => obstacle,
         };
         if let Some(obstacle) = obstacle {
             return Err(refused(ContractNetworkActionNotApplicableError::new(

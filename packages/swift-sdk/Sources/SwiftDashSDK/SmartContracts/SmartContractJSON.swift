@@ -145,8 +145,6 @@ extension ContractNetworkAction: Codable {
         switch json.type {
         case "freeze": self = .freeze
         case "unfreeze": self = .unfreeze
-        case "wipe": self = .wipe
-        case "recoverTokens": self = .recoverTokens(try json.value("recovery"))
         default: throw json.unknown
         }
     }
@@ -155,10 +153,6 @@ extension ContractNetworkAction: Codable {
         switch self {
         case .freeze: _ = try encoder.contractVariant("freeze")
         case .unfreeze: _ = try encoder.contractVariant("unfreeze")
-        case .wipe: _ = try encoder.contractVariant("wipe")
-        case .recoverTokens(let recovery):
-            var fields = try encoder.contractVariant("recoverTokens")
-            try fields.encode(recovery, forKey: "recovery")
         }
     }
 }

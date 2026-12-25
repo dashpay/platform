@@ -463,7 +463,7 @@ impl Drive {
                         poll_id: contract_vote.poll_id(),
                         pro_tx_hash,
                     }
-                    .construct_path_query(platform_version)?,
+                    .construct_path_query(),
                 };
                 path_query.query.limit = None;
                 path_query

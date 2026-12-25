@@ -12,9 +12,6 @@ use grovedb::TransactionArg;
 
 impl Drive {
     /// The credits a bucket of a contract holds. A bucket nothing was ever put in holds none.
-    ///
-    /// The buckets of a wiped contract still show what they held, which it no longer has: ask
-    /// for its state first.
     pub fn fetch_contract_bucket_credits(
         &self,
         contract_id: Identifier,

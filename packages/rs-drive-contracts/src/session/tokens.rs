@@ -226,9 +226,7 @@ impl Session<'_, '_> {
     }
 
     pub(super) fn token_supply(&mut self, token_id: Id) -> Result<HostResponse, Interrupt> {
-        if self.living_issuer(token_id.into())?.is_none() {
-            return Ok(HostResponse::Supply(0));
-        }
+        self.issuer(token_id.into())?;
         let env = self.env;
         let fetched = env.drive.fetch_token_total_supply_with_cost(
             token_id,

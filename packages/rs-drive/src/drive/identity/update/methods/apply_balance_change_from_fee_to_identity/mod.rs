@@ -76,8 +76,8 @@ impl Drive {
     }
 
     /// Whether a storage refund can be paid to `owner_id`: to a registered identity, and from
-    /// protocol version 17 to a contract with code that was not wiped. What nobody can be paid
-    /// stays in the storage pools, and no fee may name it when it is applied.
+    /// protocol version 17 to a contract with code. What nobody can be paid stays in the storage
+    /// pools, and no fee may name it when it is applied.
     pub fn can_receive_fee_refund(
         &self,
         owner_id: [u8; 32],

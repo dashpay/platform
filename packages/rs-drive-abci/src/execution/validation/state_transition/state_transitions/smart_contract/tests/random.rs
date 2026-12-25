@@ -24,7 +24,7 @@ use dpp::smart_contract::abi::predicate::DocumentAction;
 use dpp::smart_contract::abi::value::{Properties, Value};
 use dpp::smart_contract::abi::Id;
 use dpp::smart_contract::action::ContractDeposit;
-use dpp::smart_contract::network_action::{ContractNetworkAction, ContractTokenRecovery};
+use dpp::smart_contract::network_action::ContractNetworkAction;
 use dpp::smart_contract::poll::ContractPollOutcome;
 use dpp::smart_contract::version::ContractVersionStatus;
 use dpp::state_transition::split_form::{slot_message, split_signed_part, RawStateTransition};
@@ -534,18 +534,10 @@ impl Dice {
     }
 
     fn network_action(&mut self) -> ContractNetworkAction {
-        match self.below(10) {
-            0 | 1 => ContractNetworkAction::Freeze,
-            2..=7 => ContractNetworkAction::Unfreeze,
-            8 => ContractNetworkAction::Wipe,
-            _ => ContractNetworkAction::RecoverTokens {
-                recovery: ContractTokenRecovery {
-                    bucket: self.bucket(),
-                    token_id: self.one(&self.tokens.clone()).into(),
-                    amount: self.amount(),
-                    recipient_id: self.identity().into(),
-                },
-            },
+        if self.percent(25) {
+            ContractNetworkAction::Freeze
+        } else {
+            ContractNetworkAction::Unfreeze
         }
     }
 

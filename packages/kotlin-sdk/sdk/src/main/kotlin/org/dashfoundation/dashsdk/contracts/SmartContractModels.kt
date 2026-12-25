@@ -219,24 +219,6 @@ sealed interface ContractNetworkAction {
     @Serializable
     @SerialName("unfreeze")
     data object Unfreeze : ContractNetworkAction
-
-    /** Its code never runs again, and what it held and its documents are removed. */
-    @Serializable
-    @SerialName("wipe")
-    data object Wipe : ContractNetworkAction
-
-    /** Moves tokens of another issuer out of a wiped contract. */
-    @Serializable
-    @SerialName("recoverTokens")
-    data class RecoverTokens(val recovery: Recovery) : ContractNetworkAction
-
-    @Serializable
-    data class Recovery(
-        val bucket: String,
-        val tokenId: String,
-        val amount: ULong,
-        val recipientId: String,
-    )
 }
 
 /** What the owner of a contract says about one of its versions. */
@@ -304,7 +286,6 @@ data class ContractExecutionState(
     val noticeMs: ULong,
     val frozenByContract: Boolean,
     val frozenByNetwork: Boolean,
-    val wiped: Boolean,
     /** The hash of the manifest the contract's code approved as its next version. */
     val approvedManifest: String?,
 )
@@ -443,9 +424,9 @@ sealed interface ContractCallFailure {
     data object Internal : ContractCallFailure
 }
 
-/** Why the network refused something: a name, and the consensus error where one is the reason. */
+/** The name of the reason the network refused something for. */
 @Serializable
-data class ContractRefusal(@SerialName("\$type") val name: String, val code: UInt? = null)
+data class ContractRefusal(@SerialName("\$type") val name: String)
 
 /** A call a contract scheduled. */
 @Serializable

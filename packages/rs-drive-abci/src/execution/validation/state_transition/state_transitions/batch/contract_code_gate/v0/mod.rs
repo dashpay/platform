@@ -9,9 +9,7 @@ use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
 use crate::execution::validation::state_transition::batch::holds_contract_role;
-use crate::execution::validation::state_transition::common::validate_contract_not_wiped::{
-    fetch_execution_state_of_contract, validate_contract_not_wiped,
-};
+use crate::execution::validation::state_transition::common::contract_execution_state::fetch_execution_state_of_contract;
 use crate::platform_types::platform::PlatformStateRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use dpp::block::block_info::BlockInfo;
@@ -26,7 +24,6 @@ use dpp::prelude::{ConsensusValidationResult, DataContract};
 use dpp::smart_contract::abi::manifest::Predicate;
 use dpp::smart_contract::abi::predicate::PredicateOutput;
 use dpp::smart_contract::receipt::ContractInvocation;
-use dpp::smart_contract::state::ContractStop;
 use dpp::smart_contract::version::ContractVersion;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::version::PlatformVersion;
@@ -44,7 +41,7 @@ use drive_contracts::predicate::{ask, Question};
 use guarded_write::documents_of;
 use std::sync::Arc;
 
-pub(super) use guarded_write::{action_of, subject_of, Subject};
+pub(super) use guarded_write::action_of;
 
 /// Judges the items of one batch.
 struct Gate<'a, 'db: 'a> {
@@ -57,10 +54,9 @@ struct Gate<'a, 'db: 'a> {
     platform_version: &'a PlatformVersion,
 }
 
-/// Version 0. A contract the evonodes wiped takes no writes and its tokens are worth nothing.
-/// The active version of any other contract with code may guard an action on a document type with
-/// a predicate, which is asked about the write. A guarded write is refused while the code of the
-/// contract is stopped, as nobody can be asked.
+/// Version 0. The active version of a contract with code may guard an action on a document type
+/// with a predicate, which is asked about the write. A guarded write is refused while the code of
+/// the contract is stopped, as nobody can be asked.
 ///
 /// The items are judged one by one in the state before the batch, as the native rules judge
 /// them. What a contract writes itself is not up to its own predicates: its code decided already,
@@ -114,28 +110,13 @@ pub(super) fn contract_code_gate_v0(
 
 impl Gate<'_, '_> {
     fn refusal(&mut self, item: &BatchedTransitionAction) -> Result<Option<ConsensusError>, Error> {
-        let Some(Subject {
-            contract_id,
-            document_action,
-            token_issuer_id,
-        }) = subject_of(item)?
-        else {
+        let BatchedTransitionAction::DocumentAction(action) = item else {
             return Ok(None);
         };
-        if let Some(issuer_id) = token_issuer_id {
-            let result = validate_contract_not_wiped(
-                self.platform.drive,
-                issuer_id,
-                self.block_info,
-                self.execution_context,
-                self.transaction,
-                self.platform_version,
-            )?;
-            if let Some(error) = result.errors.into_iter().next() {
-                return Ok(Some(error));
-            }
-        }
-
+        let contract_id = action.base().data_contract_id();
+        let Some(kind) = action_of(action).filter(|_| contract_id != self.owner_id) else {
+            return Ok(None);
+        };
         let state = fetch_execution_state_of_contract(
             self.platform.drive,
             contract_id,
@@ -147,15 +128,7 @@ impl Gate<'_, '_> {
         let Some(state) = state else {
             return Ok(None);
         };
-        if state.v0().wiped {
-            return Ok(Some(
-                SmartContractStoppedError::new(contract_id, ContractStop::Wiped).into(),
-            ));
-        }
-        let guarded = document_action
-            .filter(|_| contract_id != self.owner_id)
-            .and_then(|action| Some((action, action_of(action)?)));
-        let (Some(number), Some((action, kind))) = (state.v0().active_version, guarded) else {
+        let Some(number) = state.v0().active_version else {
             return Ok(None);
         };
         let ContractVersion::V0(version) = self.active_version(contract_id, number)?;

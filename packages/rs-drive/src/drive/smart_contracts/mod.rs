@@ -34,8 +34,6 @@ mod storage_payer;
 pub(crate) mod structure;
 #[cfg(all(feature = "server", test))]
 pub(crate) mod tests;
-#[cfg(feature = "server")]
-mod wipe;
 
 #[cfg(feature = "server")]
 pub use jobs::DueContractJob;

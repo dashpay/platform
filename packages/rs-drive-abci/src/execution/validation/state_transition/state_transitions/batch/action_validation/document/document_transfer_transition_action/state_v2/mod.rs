@@ -1,7 +1,7 @@
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_transfer_transition_action::state_v1::validate_state_but_the_recipient;
-use crate::execution::validation::state_transition::common::validate_contract_not_wiped::fetch_execution_state_of_contract;
+use crate::execution::validation::state_transition::common::contract_execution_state::fetch_execution_state_of_contract;
 use crate::execution::validation::state_transition::common::validate_identity_exists::validate_identity_exists;
 use crate::platform_types::platform::PlatformStateRef;
 use dpp::block::block_info::BlockInfo;

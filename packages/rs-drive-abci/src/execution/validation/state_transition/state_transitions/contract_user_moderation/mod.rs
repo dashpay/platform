@@ -9,11 +9,9 @@ use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
 use dpp::fee::Credits;
 use dpp::prelude::AddressNonce;
-use dpp::state_transition::contract_user_moderation_transition::accessors::ContractUserModerationTransitionAccessorsV0;
 use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationTransition;
 use dpp::validation::{ConsensusValidationResult, SimpleConsensusValidationResult};
 use dpp::version::PlatformVersion;
-use drive::state_transition_action::system::bump_identity_data_contract_nonce_action::BumpIdentityDataContractNonceAction;
 use drive::state_transition_action::StateTransitionAction;
 use std::collections::BTreeMap;
 
@@ -26,7 +24,6 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
-use crate::execution::validation::state_transition::common::validate_contract_not_wiped::validate_contract_not_wiped;
 use crate::execution::validation::state_transition::contract_user_moderation::basic_structure::v0::ContractUserModerationStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::contract_user_moderation::state::v0::ContractUserModerationStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::contract_user_moderation::state::v1::ContractUserModerationStateTransitionStateValidationV1;
@@ -49,26 +46,6 @@ impl StateTransitionActionTransformer for ContractUserModerationTransition {
         tx: TransactionArg,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
         let platform_version = platform.state.current_platform_version()?;
-
-        // Before protocol version 17 there is no such contract, and nothing is read.
-        let result = validate_contract_not_wiped(
-            platform.drive,
-            self.data_contract_id(),
-            block_info,
-            execution_context,
-            tx,
-            platform_version,
-        )?;
-        if !result.is_valid() {
-            return Ok(ConsensusValidationResult::new_with_data_and_errors(
-                StateTransitionAction::BumpIdentityDataContractNonceAction(
-                    BumpIdentityDataContractNonceAction::from_borrowed_contract_user_moderation_transition(
-                        self,
-                    ),
-                ),
-                result.errors,
-            ));
-        }
 
         match platform_version
             .drive_abci

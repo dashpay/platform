@@ -180,7 +180,7 @@ impl Sdk {
     }
 
     /// The state of a contract's code: its active and waiting versions, and whether it is
-    /// frozen or wiped. `None` for a contract without code, and for one that does not exist.
+    /// frozen. `None` for a contract without code, and for one that does not exist.
     pub async fn contract_execution_state(
         &self,
         contract_id: Identifier,

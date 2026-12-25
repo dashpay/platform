@@ -188,13 +188,10 @@ impl<'a, 'db: 'a> Subject<'a, 'db> {
         refused(ContractManagementNotAllowedError::new(self.id(), refusal))
     }
 
-    /// Only the owner of a contract that was not wiped manages its code.
+    /// Only the owner of a contract manages its code.
     pub(super) fn require_owner(&self) -> Result<(), Stop> {
         if self.contract.contract.owner_id() != self.signer_id {
             return Err(self.management_refused(ContractManagementRefusal::NotOwner));
-        }
-        if self.state.as_ref().is_some_and(|state| state.v0().wiped) {
-            return Err(self.management_refused(ContractManagementRefusal::Wiped));
         }
         Ok(())
     }

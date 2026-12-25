@@ -254,13 +254,13 @@ ctx.schedule(
 ```
 
 The call runs in the first block from that time on that has room for it, never before. How late that
-is depends on what others scheduled. Its arguments take up to 16 KiB. The bucket
-pays for it then. If the bucket cannot pay the most the call may cost, or the called contract is
-wiped, or the method no longer takes scheduled calls, the job is removed, and the bucket pays for
-finding that out as far as it can. While either contract is frozen the job waits, and then goes on
-with the next run that is due. A contract that froze itself still gets the calls it scheduled of
-its own `while_frozen` methods, so one of them can end the freeze. `every` repeats the call.
-`cancellable_by` names an identity that may cancel it, beside the contract.
+is depends on what others scheduled. Its arguments take up to 16 KiB. The bucket pays for it then.
+If the bucket cannot pay the most the call may cost, or the method no longer takes scheduled calls,
+the job is removed, and the bucket pays for finding that out as far as it can. While either contract
+is frozen the job waits, and then goes on with the next run that is due. A contract that froze
+itself still gets the calls it scheduled of its own `while_frozen` methods, so one of them can end
+the freeze. `every` repeats the call. `cancellable_by` names an identity that may cancel it, beside
+the contract.
 
 A job that is not due yet and one that failed are ordinary states, so make the called method
 check that it still has something to do.

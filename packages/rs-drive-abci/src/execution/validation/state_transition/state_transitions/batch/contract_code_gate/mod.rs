@@ -22,8 +22,8 @@ pub(in crate::execution::validation::state_transition) enum GuardedWrites {
     Refuse(Box<ConsensusError>),
 }
 
-/// Holds the items of a batch that every native rule let through against the contracts they are
-/// about: whether their code is stopped, and what it says to a write it guards. A refused item
+/// Holds the document writes of a batch that every native rule let through against the code of
+/// their contracts: whether it is stopped, and what it says to a write it guards. A refused item
 /// becomes the use of its nonce, as one a native rule refuses does.
 ///
 /// Before protocol version 17 no contract has code, and `validated` comes back as it is.

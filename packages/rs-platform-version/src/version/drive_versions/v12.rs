@@ -20,7 +20,7 @@ use crate::version::drive_versions::{
 ///
 /// `apply_balance_change_from_fee_to_identity` 2 knows that storage may be paid for by a contract.
 /// Its refund goes to the contract's main bucket, where generation 1 asks for the balance of an
-/// identity. A contract that was wiped is refunded no more than somebody who is not registered.
+/// identity.
 ///
 /// `add_contract_to_storage` 2 keeps the last revision of a block time, where generation 1 fails if
 /// a contract that keeps its history is changed twice in one block. Its code may do that, and so may

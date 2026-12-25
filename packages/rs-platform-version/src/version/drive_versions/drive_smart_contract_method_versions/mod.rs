@@ -8,7 +8,7 @@ pub mod v2;
 /// before protocol version 17.
 #[derive(Clone, Debug, Default)]
 pub struct DriveSmartContractMethodVersions {
-    /// Whether a contract has code, which version runs, and whether it is frozen or wiped.
+    /// Whether a contract has code, which version runs, and whether it is frozen.
     pub state: OptionalFeatureVersion,
     /// Manifests and modules.
     pub code: OptionalFeatureVersion,
@@ -20,6 +20,4 @@ pub struct DriveSmartContractMethodVersions {
     pub jobs: OptionalFeatureVersion,
     /// What the evonodes vote on, and their votes.
     pub polls: OptionalFeatureVersion,
-    /// The removal of what a wiped contract stored.
-    pub wipe: OptionalFeatureVersion,
 }

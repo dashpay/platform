@@ -199,8 +199,7 @@ order:
 3. Versions that are due activate.
 4. The votes about actions of the network are counted, and what was decided is done.
 5. Receipts that expired are deleted, up to 100 a block.
-6. One wiped contract loses up to 500 elements.
-7. Scheduled calls that are due run, up to 64, in the order of their time. Up to 256 are looked at,
+6. Scheduled calls that are due run, up to 64, in the order of their time. Up to 256 are looked at,
    so that those nobody pays for do not take the place of others.
 
 So a transaction always sees the contract its block decided on, and a version never changes

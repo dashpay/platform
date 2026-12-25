@@ -113,7 +113,6 @@ impl Drive {
         )? {
             None => Ok(None),
             Some(Element::SumItem(sum, _)) => Ok(Some(sum)),
-            Some(Element::SumTree(_, sum, _)) => Ok(Some(sum)),
             Some(_) => Err(Error::Drive(DriveError::CorruptedDriveState(format!(
                 "{tree:?} holds something that is not a sum under 0x{}",
                 hex::encode(key)
@@ -332,8 +331,7 @@ impl SmartContractTree {
         match self {
             SmartContractTree::Root
             | SmartContractTree::AllCredits
-            | SmartContractTree::Credits { .. }
-            | SmartContractTree::WipedCredits => TreeType::SumTree,
+            | SmartContractTree::Credits { .. } => TreeType::SumTree,
             _ => TreeType::NormalTree,
         }
     }
@@ -359,9 +357,7 @@ impl SmartContractTree {
             | SmartContractTree::PollDeadlines
             | SmartContractTree::PollsByVotes(_)
             | SmartContractTree::DueJobs
-            | SmartContractTree::WipedCredits
             | SmartContractTree::Polls
-            | SmartContractTree::Wipes
             | SmartContractTree::ReceiptDeadlines => Some(SmartContractTree::Root),
         }
     }
@@ -394,11 +390,11 @@ impl SmartContractTree {
                 AllSubtrees(
                     1,
                     SomeSumTrees {
-                        sum_trees_weight: 2,
+                        sum_trees_weight: 1,
                         big_sum_trees_weight: 0,
                         count_trees_weight: 0,
                         count_sum_trees_weight: 0,
-                        non_sum_trees_weight: 8,
+                        non_sum_trees_weight: 7,
                         provable_sum_trees_weight: 0,
                         provable_count_trees_weight: 0,
                         provable_count_sum_trees_weight: 0,
@@ -414,7 +410,6 @@ impl SmartContractTree {
                 (PotentiallyAtMaxElements, AllSubtrees(32, AllSumTrees, None))
             }
             SmartContractTree::Credits { .. } => (EstimatedLevel(4, false), AllItems(32, 9, None)),
-            SmartContractTree::WipedCredits => (EstimatedLevel(4, false), AllItems(32, 9, None)),
             SmartContractTree::Polls => {
                 (PotentiallyAtMaxElements, AllSubtrees(32, NoSumTrees, None))
             }
@@ -439,10 +434,6 @@ impl SmartContractTree {
             SmartContractTree::PollsByVotes(_) => (
                 EstimatedLevel(10, false),
                 AllItems(36, ESTIMATED_QUEUE_ENTRY_BYTES, None),
-            ),
-            SmartContractTree::Wipes => (
-                EstimatedLevel(4, false),
-                AllItems(32, ESTIMATED_QUEUE_ENTRY_BYTES, None),
             ),
             SmartContractTree::DueJobs | SmartContractTree::ReceiptDeadlines => (
                 PotentiallyAtMaxElements,

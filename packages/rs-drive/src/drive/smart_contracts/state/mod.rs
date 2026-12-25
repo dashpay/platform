@@ -37,32 +37,6 @@ impl Drive {
         )
     }
 
-    /// Whether the evonodes wiped a contract, whose documents and tokens blocks may still be
-    /// deleting. Reads nothing before contracts can have code. Nobody is billed for the read.
-    pub fn is_contract_wiped(
-        &self,
-        contract_id: Identifier,
-        transaction: TransactionArg,
-        platform_version: &PlatformVersion,
-    ) -> Result<bool, Error> {
-        if platform_version
-            .drive
-            .methods
-            .smart_contract
-            .state
-            .is_none()
-        {
-            return Ok(false);
-        }
-        let state = self.fetch_contract_execution_state(
-            contract_id,
-            transaction,
-            &mut vec![],
-            platform_version,
-        )?;
-        Ok(state.is_some_and(|state| state.v0().wiped))
-    }
-
     /// The contracts that have code, in the order of their ids: the first `limit` of those after
     /// `after`.
     pub fn fetch_contracts_with_code(
