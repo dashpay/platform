@@ -537,6 +537,10 @@ pub(super) struct ReplayChecks {
     summary: ChecksSummary,
 }
 
+/// Said where the replay accepts a proposal the logged node rejected. Not passed over by
+/// itself: a build that lost a check of a proposal looks the same.
+const REJECTED_BY_THE_LOGGED_NODE_ONLY: &str = "a node also rejects a proposal when its own Core has not reached the proposed chain lock or fails to answer. If the log says that of this proposal, go on past it with `--skip` and the number of the request's line";
+
 fn status_name(status: i32) -> &'static str {
     match ProposalStatus::try_from(status) {
         Ok(ProposalStatus::Accept) => "Accepted",
@@ -797,11 +801,16 @@ impl ReplayChecks {
             LoggedAnswer::Proposal(logged) => {
                 let found = log_differences(response, &tx, logged);
                 if !found.is_empty() {
-                    return Err(found
+                    let mut lines: Vec<String> = found
                         .iter()
                         .map(|difference| format!("CHAIN DIFFERS height={height} {difference}"))
-                        .collect::<Vec<_>>()
-                        .join("\n"));
+                        .collect();
+                    if response.status == ProposalStatus::Accept as i32
+                        && logged.status == status_name(ProposalStatus::Reject as i32)
+                    {
+                        lines.push(REJECTED_BY_THE_LOGGED_NODE_ONLY.to_owned());
+                    }
+                    return Err(lines.join("\n"));
                 }
                 self.summary.proposals_held_against_log += 1;
                 true
@@ -1186,6 +1195,29 @@ mod tests {
 
         assert_eq!(status_name(0), "Unknown");
         assert_eq!(status_name(77), "Unknown");
+    }
+
+    #[test]
+    fn should_name_the_way_past_a_proposal_only_the_logged_node_rejected() {
+        let hash = block_hash(7);
+        let logged = LoggedAnswer::Proposal(ChainProposalAnswer {
+            status: "Rejected".to_owned(),
+            app_hash: "00".repeat(32),
+            tx: vec![],
+        });
+        let error = ReplayChecks::default()
+            .proposal_answered(proposed(7, 0, &hash), &proposal_answer(&[]), &logged)
+            .unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "CHAIN DIFFERS height=7 field=status this=Accepted chain=Rejected\n\
+                 CHAIN DIFFERS height=7 field=app_hash this={} chain={}\n\
+                 {REJECTED_BY_THE_LOGGED_NODE_ONLY}",
+                "26".repeat(32),
+                "00".repeat(32)
+            )
+        );
     }
 
     #[test]

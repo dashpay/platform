@@ -50,6 +50,10 @@ pub struct ReplayArgs {
     /// committed ends with an error, since its database is not at that block: mainnet's
     /// block 32326 is one, as on the chain. A replay that is cancelled there says so in a
     /// warning.
+    ///
+    /// On mainnet do not stop at a height from 32327 to 32342 a replay that is to be gone on
+    /// with. The node of that time went on from state it held in memory after the failed
+    /// commit, so a second start from there differs from the chain at block 32343.
     #[arg(long, value_name = "HEIGHT")]
     pub stop_height: Option<u64>,
 
