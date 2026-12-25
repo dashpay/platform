@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::balance::{ShieldedBalanceUpdate, ShieldedLocalBalanceState};
@@ -13,18 +12,9 @@ use crate::wallet::platform_wallet::WalletId;
 
 pub(crate) type ShieldedBalanceSink = Arc<dyn Fn(&ShieldedBalanceUpdate) + Send + Sync>;
 
-/// Spawn the emitter for `coordinator` on the current tokio runtime. It runs
-/// until `cancel` fires; the returned handle joins it. Cancelling requests the
-/// stop, and a sink call may still start right after it; once the join has
-/// completed the sink is never called again (see the module docs).
-pub(crate) fn spawn_balance_emitter(
-    coordinator: Arc<NetworkShieldedCoordinator>,
-    sink: ShieldedBalanceSink,
-    cancel: CancellationToken,
-) -> JoinHandle<()> {
-    tokio::spawn(run_balance_emitter(coordinator, sink, cancel))
-}
-
+/// The emitter for `coordinator`, to be spawned. It runs until `cancel` fires. Cancelling requests
+/// the stop, and a sink call may still start right after it; once the task has been joined the sink
+/// is never called again (see the module docs).
 pub(crate) async fn run_balance_emitter(
     coordinator: Arc<NetworkShieldedCoordinator>,
     sink: ShieldedBalanceSink,
