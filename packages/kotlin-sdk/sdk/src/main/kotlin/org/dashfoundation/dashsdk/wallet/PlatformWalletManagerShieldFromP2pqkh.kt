@@ -55,6 +55,9 @@ data class ShieldedShieldPreflight(
  * its protocol version. Below protocol version 16, which has no P2PQKH
  * addresses, only the P2PKH ones count. Port of Swift's
  * `shieldedShieldPreflightWithP2pqkh(walletId:paymentAccount:)`.
+ *
+ * Only meaningful on a shielded build ([org.dashfoundation.dashsdk.Sdk.hasShielded]);
+ * the native entry point is absent otherwise.
  */
 suspend fun PlatformWalletManager.shieldedShieldPreflightWithP2pqkh(
     walletId: ByteArray,
@@ -83,10 +86,13 @@ suspend fun PlatformWalletManager.shieldedShieldPreflightWithP2pqkh(
  *
  * Throws what [PlatformWalletManager.shieldedShield] throws, the unconfirmed
  * outcome included (do NOT retry). The balances of the addresses spent from
- * are not written back: run a Platform address sync, or
- * [refreshP2pqkhAddresses], before the next preflight. A shield that completed
- * after its caller was cancelled returns normally. Blocks for the ~30s Halo 2
- * proof.
+ * are not written back: complete a Platform address sync before the next
+ * preflight. [refreshP2pqkhAddresses] alone does not update P2PKH balances. A
+ * shield that completed after its caller was cancelled returns normally.
+ * Blocks for the ~30s Halo 2 proof.
+ *
+ * Only meaningful on a shielded build ([org.dashfoundation.dashsdk.Sdk.hasShielded]);
+ * the native entry point is absent otherwise.
  */
 suspend fun PlatformWalletManager.shieldedShieldWithP2pqkh(
     walletId: ByteArray,

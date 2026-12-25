@@ -256,6 +256,14 @@ class IdentityCredits internal constructor(
         DestinationTransferNativeCall(CreditsNative::transferCreditsToAddressesTyped),
     private val accountAddressTopUpNative: AccountAddressTopUpNativeCall =
         AccountAddressTopUpNativeCall(P2pqkhFundingNative::topUpIdentity),
+    /**
+     * The owning manager's signer handle, read inside [gate]: the manager
+     * closes that signer only after the gate has drained, so a call holding
+     * the gate can never borrow a freed one. Null for a facade without a manager.
+     */
+    private val managerSignerHandle: (() -> Long)? = null,
+    /** The owning manager's mnemonic resolver handle, read as [managerSignerHandle] is. */
+    private val managerMnemonicResolverHandle: (() -> Long)? = null,
     /** Rust's handback failure for a paid call's output ([handbackFailure]); tests replace it. */
     private val handback: (String, Throwable) -> DashSdkError = ::handbackFailure,
 ) {
@@ -459,10 +467,11 @@ class IdentityCredits internal constructor(
      * from, never less than the protocol's minimum, so 0 leaves the reserve to
      * Rust. What is kept and not charged stays on the address.
      *
-     * [signerHandle] signs for the P2PKH addresses. The P2PQKH ones are signed
-     * for in Rust, which reads the mnemonic through [resolverHandle] only when
-     * one of them may be spent from. Below protocol version 16, which has no
-     * P2PQKH addresses, it is not read and the P2PKH addresses alone pay.
+     * The manager's own signer signs for the P2PKH addresses. The P2PQKH ones
+     * are signed for in Rust, which reads the mnemonic through the manager's
+     * resolver only when one of them may be spent from. Below protocol version
+     * 16, which has no P2PQKH addresses, it is not read and the P2PKH
+     * addresses alone pay.
      *
      * An account that cannot fund the top-up is refused before anything is
      * signed. The other outcomes, and what a cancelled caller receives, are as
@@ -474,8 +483,6 @@ class IdentityCredits internal constructor(
         identityId: ByteArray,
         accountIndex: Int,
         amountCredits: Long,
-        signerHandle: Long,
-        resolverHandle: Long,
         feeReserveCredits: Long = 0L,
     ): Long = gate.opReturningCompletedResult {
         mapNativeErrors {
@@ -485,8 +492,8 @@ class IdentityCredits internal constructor(
                 accountIndex,
                 amountCredits,
                 feeReserveCredits,
-                signerHandle,
-                resolverHandle,
+                checkNotNull(managerSignerHandle) { "this IdentityCredits has no manager signer" }(),
+                checkNotNull(managerMnemonicResolverHandle) { "this IdentityCredits has no manager resolver" }(),
             )
         }
     }

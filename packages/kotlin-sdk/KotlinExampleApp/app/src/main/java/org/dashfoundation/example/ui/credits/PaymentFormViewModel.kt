@@ -12,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.example.ui.wallet.feeAboveLimitText
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.PaymentRecovery
 
@@ -77,7 +79,10 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
                     throw e
                 } catch (e: Exception) {
                     failure = PaymentFailure.keptAfter(failure, e)
-                    error = PaymentFailure.ofPayment(e)?.message ?: e.message ?: "The payment failed"
+                    error = (e as? DashSdkError.PlatformWallet.AddressFeeAboveLimit)?.let(::feeAboveLimitText)
+                        ?: PaymentFailure.ofPayment(e)?.message
+                        ?: e.message
+                        ?: "The payment failed"
                 }
                 saved[OUTSTANDING] = failure?.holdsSlot == true
             } finally {

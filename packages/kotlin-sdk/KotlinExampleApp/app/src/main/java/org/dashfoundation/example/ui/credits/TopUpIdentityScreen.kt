@@ -69,7 +69,6 @@ import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
 import org.dashfoundation.example.services.shielded.ShieldedIdentityPaymentCoordinator
 import org.dashfoundation.example.util.PaymentFailure
-import org.dashfoundation.example.util.PaymentRecovery
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.parseDashToCredits
@@ -136,11 +135,12 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
     var shieldedAmountText by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
-    var done by remember { mutableStateOf(false) }
-    // The last failed top-up, presented by its payment class; the button
-    // stays off for either source while it holds its slot
-    // (topUpPermittedAfter).
-    var failure by remember { mutableStateOf<PaymentFailure?>(null) }
+    // The top-up from Platform addresses, kept over a rotation, a tab switch
+    // and a restart. While its last failure holds its slot the button stays
+    // off for either source (topUpPermittedAfter).
+    val payment = paymentFormViewModel()
+    val failure = payment.failure
+    val done = payment.isDone
     // The top-up may have been broadcast and its outcome is not confirmed
     // (Rust classes it MAYBE_SENT, or gave it no class): shown as pending
     // for as long as it holds its slot, so the disabled button keeps its
@@ -204,7 +204,7 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
     LaunchedEffect(topUpRunning) {
         if (topUpRunning) funding = TopUpFunding.SHIELDED
     }
-    val isBusy = isSubmitting || topUpRunning
+    val isBusy = isSubmitting || payment.isSubmitting || topUpRunning
 
     // A shielded selection the wallet cannot fund right now stays selected
     // with submission off; the user switches source explicitly, so an amount
@@ -466,29 +466,13 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
                         val w = wallet ?: return@SubmitButton
                         val amt = amount ?: return@SubmitButton
                         val account = platformAccount ?: return@SubmitButton
-                        isSubmitting = true
-                        scope.launch {
-                            try {
-                                mgr.identityCredits.topUpIdentityFromAccountAddresses(
-                                    walletHandle = w.handle,
-                                    identityId = idBytes,
-                                    accountIndex = account.accountIndex,
-                                    amountCredits = amt,
-                                    signerHandle = mgr.signerHandle,
-                                    resolverHandle = mgr.mnemonicResolverHandle,
-                                )
-                                done = true
-                            } catch (e: Exception) {
-                                // A top-up that may have left (MAYBE_SENT) is pending,
-                                // not a failure: no alert, and the button stays off.
-                                val paymentFailure = PaymentFailure.ofPayment(e)
-                                failure = PaymentFailure.keptAfter(failure, e)
-                                if (paymentFailure?.recovery != PaymentRecovery.Reconcile) {
-                                    error = paymentFailure?.message ?: e.message ?: "Top up failed"
-                                }
-                            } finally {
-                                isSubmitting = false
-                            }
+                        payment.submit {
+                            mgr.identityCredits.topUpIdentityFromAccountAddresses(
+                                walletHandle = w.handle,
+                                identityId = idBytes,
+                                accountIndex = account.accountIndex,
+                                amountCredits = amt,
+                            )
                         }
                     }
                     TopUpFunding.SHIELDED -> {
@@ -543,9 +527,12 @@ fun TopUpIdentityScreen(identityIdHex: String, navController: NavHostController)
     }
 
     ErrorAlertDialog(
-        message = error,
+        message = error ?: payment.error,
         title = "Could not top up identity",
-        onDismiss = { error = null },
+        onDismiss = {
+            error = null
+            payment.dismissError()
+        },
     )
     // A refused or failed shielded top-up, held by the coordinator until shown.
     val failed = (paymentState as? ShieldedIdentityPaymentCoordinator.State.Done)

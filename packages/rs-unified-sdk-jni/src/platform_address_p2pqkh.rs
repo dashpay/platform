@@ -641,6 +641,58 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_withdraw
     })
 }
 
+/// `P2pqkhNative.withdrawWithinFeeLimit(walletHandle, accountIndex,
+/// coreAddress, coreFeePerByte, maxFeeCredits, signerHandle,
+/// resolverHandle): ByteArray`: [`withdraw`] with no inputs, refused before
+/// anything is signed when it would keep more than `maxFeeCredits` for the
+/// transition fee. Returns the changeset blob (P2PKH addresses only).
+///
+/// [`withdraw`]: Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_withdraw
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_P2pqkhNative_withdrawWithinFeeLimit(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    account_index: jint,
+    core_address: JString,
+    core_fee_per_byte: jint,
+    max_fee_credits: jlong,
+    signer_handle: jlong,
+    resolver_handle: jlong,
+) -> jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(account) = non_negative_u32(env, account_index, "accountIndex") else {
+            return ptr::null_mut();
+        };
+        let Some(address) = read_cstring(env, &core_address, "coreAddress") else {
+            return ptr::null_mut();
+        };
+        let Some(fee) = non_negative_u32(env, core_fee_per_byte, "coreFeePerByte") else {
+            return ptr::null_mut();
+        };
+        // A negative limit is refused, never read as a huge one.
+        let Some(max_fee) = non_negative_u64(env, max_fee_credits, "maxFeeCredits") else {
+            return ptr::null_mut();
+        };
+        if !signers(env, signer_handle, resolver_handle) {
+            return ptr::null_mut();
+        }
+        run_address_funding(env, wallet_handle, |handle, changeset| unsafe {
+            platform_wallet_ffi::platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver(
+                handle,
+                account,
+                address.as_ptr(),
+                fee,
+                max_fee,
+                signer_handle as *mut SignerHandle,
+                resolver_handle as *mut MnemonicResolverHandle,
+                changeset,
+            )
+        })
+    })
+}
+
 /// `P2pqkhNative.withdrawAmount(walletHandle, accountIndex, amountCredits,
 /// coreAddress, coreFeePerByte, signerHandle, resolverHandle): ByteArray`:
 /// withdraw exactly `amountCredits`, Rust choosing among P2PQKH and P2PKH

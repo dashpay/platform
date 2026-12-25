@@ -440,8 +440,6 @@ fun CreateIdentityScreen(navController: NavHostController) {
                                             walletHandle = wallet.handle,
                                             identityIndex = identityIndex,
                                             keys = keys,
-                                            signerHandle = mgr.signerHandle,
-                                            resolverHandle = mgr.mnemonicResolverHandle,
                                             accountIndex = PLATFORM_FUNDING_ACCOUNT,
                                             amountCredits = amountCredits,
                                         )

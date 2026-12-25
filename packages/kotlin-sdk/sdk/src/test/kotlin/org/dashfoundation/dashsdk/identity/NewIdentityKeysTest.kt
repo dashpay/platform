@@ -552,6 +552,8 @@ class NewIdentityKeysTest {
                 forwarded = listOf(wallet, identityIndex, pubkeysBlob.toList(), signer, resolver, account, amount)
                 identityId
             },
+            managerSignerHandle = { 33 },
+            managerMnemonicResolverHandle = { 44 },
         )
         val rows = NewIdentityKeySet.decode(2, blob(postQuantumRows())).use { it.registrationRows() }
 
@@ -559,8 +561,6 @@ class NewIdentityKeysTest {
             walletHandle = 11,
             identityIndex = 2,
             keys = rows,
-            signerHandle = 33,
-            resolverHandle = 44,
             accountIndex = 1,
             amountCredits = 30_000_000L,
         )

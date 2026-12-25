@@ -272,6 +272,8 @@ fun WithdrawPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                         accountIndex = acct,
                         coreAddress = trimmedAddr,
                         coreFeePerByte = fee,
+                        // Rust plans again when it runs: never above the fee shown.
+                        maxFeeCredits = shown.estimatedFee,
                         signerHandle = mgr.signerHandle,
                         resolverHandle = mgr.mnemonicResolverHandle,
                     )

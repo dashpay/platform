@@ -69,11 +69,13 @@ class IdentityAddressTopUpTest {
                 calls += listOf(wallet, identity.toList(), account, amount, reserve, signer, resolver)
                 777L
             },
+            managerSignerHandle = { 5 },
+            managerMnemonicResolverHandle = { 6 },
         )
         val identityId = ByteArray(32) { 9 }
 
-        val balance = credits.topUpIdentityFromAccountAddresses(42, identityId, 1, 5_000, 5, 6)
-        credits.topUpIdentityFromAccountAddresses(42, identityId, 1, 5_000, 5, 6, feeReserveCredits = 300)
+        val balance = credits.topUpIdentityFromAccountAddresses(42, identityId, 1, 5_000)
+        credits.topUpIdentityFromAccountAddresses(42, identityId, 1, 5_000, feeReserveCredits = 300)
 
         assertEquals(777L, balance)
         assertEquals(
@@ -118,6 +120,8 @@ class IdentityAddressTopUpTest {
                     accountAddressTopUpNative = AccountAddressTopUpNativeCall { wallet, identity, _, _, _, signer, _ ->
                         native.call(wallet, identity, ByteArray(0), signer)
                     },
+                    managerSignerHandle = { 5 },
+                    managerMnemonicResolverHandle = { 6 },
                 )
             }
             val identityId = ByteArray(32) { 9 }
@@ -130,7 +134,7 @@ class IdentityAddressTopUpTest {
                     TopUpRoute.MANAGED_DEPRECATED ->
                         credits.topUpFromAddresses(42, identityId, inputs, 5)
                     TopUpRoute.ACCOUNT_ADDRESSES ->
-                        credits.topUpIdentityFromAccountAddresses(42, identityId, 0, 1_000, 5, 6)
+                        credits.topUpIdentityFromAccountAddresses(42, identityId, 0, 1_000)
                 }
                 received.complete(balance)
             }

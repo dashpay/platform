@@ -167,6 +167,14 @@ class IdentityRegistration internal constructor(
         RegisterFromAddressesAutoNativeCall(IdentityNative::registerIdentityFromAddressesAuto),
     private val registerFromAccountAddressesNative: RegisterFromAccountAddressesNativeCall =
         RegisterFromAccountAddressesNativeCall(P2pqkhFundingNative::registerIdentity),
+    /**
+     * The owning manager's signer handle, read inside [gate]: the manager
+     * closes that signer only after the gate has drained, so a call holding
+     * the gate can never borrow a freed one. Null for a facade without a manager.
+     */
+    private val managerSignerHandle: (() -> Long)? = null,
+    /** The owning manager's mnemonic resolver handle, read as [managerSignerHandle] is. */
+    private val managerMnemonicResolverHandle: (() -> Long)? = null,
     private val provisionNewIdentityNative: ProvisionNewIdentityNativeCall =
         ProvisionNewIdentityNativeCall(IdentityNative::provisionNewIdentity),
     private val releaseProvisionedIdentitySlotNative: ReleaseProvisionedIdentitySlotNativeCall =
@@ -942,10 +950,10 @@ class IdentityRegistration internal constructor(
      * its P2PKH ones. Port of Swift's
      * `registerIdentityFromAccountAddresses(accountIndex:amountCredits:identityIndex:identityPubkeys:signer:storage:)`.
      *
-     * [signerHandle] signs for the identity keys and the P2PKH addresses. The
-     * P2PQKH ones are signed for in Rust, which reads the mnemonic through
-     * [resolverHandle] only when one of them may be spent from. Below protocol
-     * version 16, which has no P2PQKH addresses, it is not read and this is
+     * The manager's own signer signs for the identity keys and the P2PKH
+     * addresses. The P2PQKH ones are signed for in Rust, which reads the
+     * mnemonic through the manager's resolver only when one of them may be
+     * spent from. Below protocol version 16, which has no P2PQKH addresses, it is not read and this is
      * [registerFromAddressesAuto].
      *
      * The keys, the refusals before anything is signed and what a cancelled
@@ -958,8 +966,6 @@ class IdentityRegistration internal constructor(
         walletHandle: Long,
         identityIndex: Int,
         keys: List<IdentityPubkey>,
-        signerHandle: Long,
-        resolverHandle: Long,
         accountIndex: Int,
         amountCredits: Long,
     ): ByteArray = gate.opReturningCompletedResult {
@@ -968,8 +974,8 @@ class IdentityRegistration internal constructor(
                 walletHandle,
                 identityIndex,
                 IdentityPubkeyCodec.encode(keys),
-                signerHandle,
-                resolverHandle,
+                checkNotNull(managerSignerHandle) { "this IdentityRegistration has no manager signer" }(),
+                checkNotNull(managerMnemonicResolverHandle) { "this IdentityRegistration has no manager resolver" }(),
                 accountIndex,
                 amountCredits,
             )
