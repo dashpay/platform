@@ -3,6 +3,7 @@ import { PassThrough } from 'node:stream';
 import HomeDir from '../../../src/config/HomeDir.js';
 import AutoUpdateCommand from '../../../src/commands/auto-update.js';
 import { DASHMATE_VERSION } from '../../../src/constants.js';
+import { AUTO_UPDATE_STATE, readState, writeState } from '../../../src/update/autoUpdateState.js';
 import { packageFailure } from '../../../src/update/installVerifiedPackage.js';
 
 describe('host auto-update', () => {
@@ -357,6 +358,10 @@ describe('host auto-update', () => {
   });
 
   it('should defer a changed daemon before any container operation', async function it() {
+    command.homeDir = dir;
+    command.stateFile = dir.joinPath(AUTO_UPDATE_STATE);
+    const previous = { package: { outcome: 'failed' }, configs: { node: { outcome: 'interrupted-restart' } } };
+    writeState(command.stateFile, previous);
     command.environment.DASHMATE_AUTO_UPDATE_DAEMON = 'system';
     const listContainers = this.sinon.stub();
     this.sinon.stub(command, 'readConfigs').resolves({
@@ -365,5 +370,28 @@ describe('host auto-update', () => {
     await command.apply();
     expect(listContainers.called).to.equal(false);
     expect(JSON.parse(command.log.firstCall.firstArg).outcome).to.equal('deferred');
+    const saved = readState(command.stateFile);
+    expect(saved.outcome).to.equal('deferred');
+    expect(saved.message).to.include('Docker daemon');
+    expect(saved.package).to.deep.equal(previous.package);
+    expect(saved.configs).to.deep.equal(previous.configs);
+  });
+
+  it('should record an upgrade with a deferred apply when the supervisor omitted the daemon ID', async function it() {
+    command.homeDir = dir;
+    command.stateFile = dir.joinPath(AUTO_UPDATE_STATE);
+    const packageResult = { outcome: 'upgraded', version: DASHMATE_VERSION };
+    this.sinon.stub(command, 'readConfigs').resolves({
+      configs: [{}], docker: { info: async () => ({ ID: 'system' }) },
+    });
+    command.dryRun = true;
+    await command.apply({ packageResult });
+    expect(fs.existsSync(command.stateFile)).to.equal(false);
+    command.dryRun = false;
+    await command.apply({ packageResult });
+    const saved = readState(command.stateFile);
+    expect(saved.outcome).to.equal('deferred');
+    expect(saved.package).to.deep.equal(packageResult);
+    expect(process.exitCode).to.equal(0);
   });
 });

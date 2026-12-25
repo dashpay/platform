@@ -455,12 +455,9 @@ export default class AutoUpdateCommand extends BaseCommand {
     try {
       services = await this.readConfigs(budget.signal);
       if (services.configs.length && !await sameDaemon(services.docker, this.environment, budget.signal)) {
-        this.report({
-          mode: 'off',
-          outcome: 'deferred',
+        await this.deferTick({
           message: 'Could not verify the system Docker daemon.',
-          package: packageResult,
-          configs: {},
+          packageResult: packageResult.outcome === 'off' ? undefined : packageResult,
         });
         return;
       }
