@@ -48,7 +48,7 @@ export default function setupRegularPresetTaskFactory(
    * @return {Listr}
    */
   function setupRegularPresetTask({ autoUpdateMode, activation } = {}) {
-    let mode = autoUpdateMode ?? 'off';
+    let mode = autoUpdateMode;
     return new Listr([
       {
         title: 'Automatic updates',
@@ -56,14 +56,12 @@ export default function setupRegularPresetTaskFactory(
         task: async (ctx, task) => {
           mode = await promptOrThrow(task, {
             type: 'select',
-            message: 'Which Dashmate updates should be installed automatically?',
+            message: 'Install a new Dashmate automatically when the network requires it?',
             choices: [
-              { name: 'off', message: 'Off (default)' },
-              { name: 'patch', message: 'Patch releases (recommended for bug and security fixes)' },
-              { name: 'minor', message: 'Minor and patch releases (can change the protocol and upgrade Core)' },
-              { name: 'major', message: 'All releases (may introduce breaking changes)' },
+              { name: 'on-lock-in', message: 'When the network locks in a protocol version this node cannot run (recommended)' },
+              { name: 'off', message: 'Never. The node stops at the next protocol upgrade unless you update it yourself' },
             ],
-            initial: 'off',
+            initial: 'on-lock-in',
           }, ctx);
           // eslint-disable-next-line no-param-reassign
           task.output = mode;
@@ -104,7 +102,7 @@ export default function setupRegularPresetTaskFactory(
           }
 
           ctx.config = defaultConfigs.get(ctx.preset);
-          ctx.config.set('dashmate.autoUpdate.mode', mode);
+          if (mode !== undefined) { ctx.config.set('dashmate.autoUpdate.mode', mode); }
 
           ctx.config.set('platform.enable', ctx.isHP);
           ctx.config.set('core.masternode.enable', ctx.nodeType === NODE_TYPE_MASTERNODE);
@@ -226,7 +224,7 @@ export default function setupRegularPresetTaskFactory(
           task.output = chalk`Node configuration completed successfully!
 
             ${startInstructions}
-            ${mode === 'off' ? '' : `\n            Activate automatic updates with the following command or crontab entry.\n\n            ${activation}\n`}
+            ${!activation || !mode || mode === 'off' ? '' : `\n            Activate automatic updates with the following command.\n\n            ${activation}\n`}
             Run {bold.cyanBright dashmate --help} or {bold.cyanBright dashmate <command> --help} for quick help on how
             to use dashmate to manage your node.\n`;
         },

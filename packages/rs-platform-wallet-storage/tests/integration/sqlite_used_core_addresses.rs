@@ -14,6 +14,7 @@ use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoIn
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::ChildIndex;
+use key_wallet::Seed;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
     WalletMetadataEntry,
@@ -31,8 +32,8 @@ fn spent_utxo_address_is_marked_used() {
     let (persister, _tmp, path) = fresh_persister();
     let w = wid(0xDD);
 
-    let wallet = Wallet::from_seed_bytes(
-        [0x42; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x42; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -161,8 +162,8 @@ fn should_restore_an_asset_lock_funding_pool_beyond_its_initial_window() {
 
     let (persister, _tmp, path) = fresh_persister();
     let w = wid(0xDE);
-    let wallet = Wallet::from_seed_bytes(
-        [0x43; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x43; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -264,8 +265,8 @@ fn should_not_extend_a_restored_funding_pool_whose_every_address_is_used() {
 
     let (persister, _tmp, path) = fresh_persister();
     let w = wid(0xDF);
-    let wallet = Wallet::from_seed_bytes(
-        [0x44; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x44; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -355,8 +356,8 @@ fn should_clear_the_stored_used_mark_of_a_released_unsent_funding_address() {
 
     let (persister, _tmp, path) = common::fresh_persister();
     let w = wid(0xE0);
-    let wallet = Wallet::from_seed_bytes(
-        [0x45; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x45; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -474,8 +475,8 @@ fn should_restore_the_window_a_funding_account_derived_on_chain() {
 
     let (persister, _tmp, path) = fresh_persister();
     let w = wid(0xE1);
-    let wallet = Wallet::from_seed_bytes(
-        [0x46; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x46; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -615,8 +616,8 @@ fn should_restore_the_window_a_funding_account_derived_on_chain() {
 
 /// A test wallet, its managed info, and the manifest that registers it.
 fn funding_test_wallet(seed: u8) -> (Wallet, ManagedWalletInfo, Vec<AccountRegistrationEntry>) {
-    let wallet = Wallet::from_seed_bytes(
-        [seed; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([seed; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -918,8 +919,8 @@ fn should_refuse_a_funding_snapshot_that_replaces_a_stored_address_and_key() {
 
     let (persister, _tmp, path) = fresh_persister();
     let w = wid(0xE7);
-    let wallet = Wallet::from_seed_bytes(
-        [0x47; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x47; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

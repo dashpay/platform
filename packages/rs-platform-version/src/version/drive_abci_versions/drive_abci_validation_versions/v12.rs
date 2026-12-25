@@ -125,7 +125,6 @@ use super::{
 /// - the private document create from shielded pool `transform_into_action`, 1 rather than 0:
 ///   an append to a private type that declares `creationRestrictionMode` 2 (nobody creates,
 ///   which a private type may declare from this protocol version) is refused without a fee.
-///   DashPay v4 closes `privateContactRequest` this way.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         process_state_transition: 1,

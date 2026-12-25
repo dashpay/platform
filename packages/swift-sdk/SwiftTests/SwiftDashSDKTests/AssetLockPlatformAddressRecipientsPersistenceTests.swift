@@ -219,7 +219,7 @@ final class AssetLockPlatformAddressRecipientsPersistenceTests: XCTestCase {
     /// recipients is stale and skipped whole, as the SQLite store skips it. A
     /// round that itself consumes a live row is not that case and is refused.
     func testShouldSkipAConflictingSnapshotOnlyOnARowAlreadyConsumed() throws {
-        for terminal in [4, 6] {
+        for terminal in [4, 6, 7] {
             let handler = handler(try DashModelContainer.createInMemory())
             try round(handler, status: 1, recipients: recipients)
             try round(handler, status: terminal, proof: Data([1, 1, 1]))
@@ -236,6 +236,63 @@ final class AssetLockPlatformAddressRecipientsPersistenceTests: XCTestCase {
             XCTAssertFalse(live.endChangeset(walletId: walletId, success: false))
             XCTAssertEqual(try live.loadCachedAssetLocks(walletId: walletId).first?.statusRaw, 1)
         }
+    }
+
+    /// A refunded lock (7) ends like a drained one (6): it loads, nothing
+    /// replaces its status, generic Consumed (4) included, and it keeps the
+    /// recipients that were not paid. Read as consumed, its row would say that
+    /// they were. All of it survives a store reopen.
+    func testShouldKeepARefundedLockAndItsUnpaidRecipientsForGood() throws {
+        for before in [1, 4] {
+            try withStoreURL { url in
+                try autoreleasepool {
+                    let handler = handler(try DashModelContainer.create(url: url))
+                    try round(handler, status: 1, recipients: recipients)
+                    if before == 4 { try round(handler, status: 4) }
+                    try round(handler, status: 7)
+                    for stale in [0, 1, 2, 3, 4, 5, 6] {
+                        try round(handler, status: stale, recipients: recipients, proof: Data([9]))
+                        let row = try XCTUnwrap(handler.loadCachedAssetLocks(walletId: walletId).first)
+                        XCTAssertEqual(row.statusRaw, 7, "\(stale) after a refund")
+                        XCTAssertNil(row.proofBytes, "the whole snapshot is skipped")
+                    }
+                    handler.beginChangeset(walletId: walletId)
+                    XCTAssertTrue(handler.persistAssetLocks(walletId: walletId, upserts: [], removed: [rawOutPoint]))
+                    XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+                }
+                let reopened = handler(try DashModelContainer.create(url: url))
+                let row = try XCTUnwrap(reopened.loadCachedAssetLocks(walletId: walletId).first)
+                XCTAssertEqual(row.statusRaw, 7)
+                XCTAssertEqual(row.platformAddressRecipients, recipients)
+                XCTAssertEqual(try loadedRecord(reopened), recipients)
+            }
+        }
+    }
+
+    /// Both receipts are final, so neither replaces the other.
+    func testShouldNotReplaceADrainReceiptWithARefund() throws {
+        let handler = handler(try DashModelContainer.createInMemory())
+        try round(handler, status: 6)
+        try round(handler, status: 7)
+        XCTAssertEqual(try handler.loadCachedAssetLocks(walletId: walletId).first?.statusRaw, 6)
+    }
+
+    /// A status this SDK does not know fails the load: read as another one, a
+    /// lock that is used up could be offered again.
+    func testShouldFailTheLoadOfAStatusItDoesNotKnow() throws {
+        let handler = handler(try DashModelContainer.createInMemory())
+        try round(handler, status: 8)
+        XCTAssertThrowsError(try handler.loadCachedAssetLocks(walletId: walletId))
+    }
+
+    /// The raw values are Rust's (`status_to_u8`).
+    func testShouldNameEveryStatusRustReports() {
+        let expected: [ManagedAssetLockManager.AssetLockStatus] = [
+            .built, .broadcast, .instantSendLocked, .chainLocked, .consumed, .recoveredFromChain,
+            .drainCompleted, .refunded,
+        ]
+        XCTAssertEqual((0...7).map { ManagedAssetLockManager.AssetLockStatus(rawValue: $0) }, expected)
+        XCTAssertNil(ManagedAssetLockManager.AssetLockStatus(rawValue: 8))
     }
 
     /// A stored record that cannot be handed over fails the load instead of
@@ -287,7 +344,8 @@ final class AssetLockPlatformAddressRecipientsPersistenceTests: XCTestCase {
     /// The whole way round with a native wallet: Rust honours the declared
     /// bit, restores the locks from SwiftData after a restart, lists the one
     /// with a record as someone else's payment with its payees, and resumes
-    /// to recorded recipients only a lock that has them.
+    /// to recorded recipients only a lock that has them. A refunded lock comes
+    /// back as refunded and can be neither checked nor refunded again.
     func testShouldRestoreTheRecipientsIntoTheNativeWallet() async throws {
         let sdk = try SDK(mockVectorsDirectory: nil)
         let container = try DashModelContainer.createInMemory()
@@ -301,14 +359,16 @@ final class AssetLockPlatformAddressRecipientsPersistenceTests: XCTestCase {
             mnemonic: try Mnemonic.generate(wordCount: 12), network: sdk.network)
         let context = ModelContext(container)
         var txids: [Data] = []
-        for (input, record) in [(UInt8(0x21), recipients), (UInt8(0x22), nil)] {
+        for (input, record, status) in [
+            (UInt8(0x21), recipients, 1), (UInt8(0x22), nil, 1), (UInt8(0x23), recipients, 7),
+        ] {
             let transaction = assetLockTransaction(spending: input)
             let txid = Data(SHA256.hash(data: Data(SHA256.hash(data: transaction))))
             txids.append(txid)
             context.insert(PersistentAssetLock(
                 outPointHex: PersistentAssetLock.encodeOutPoint(rawBytes: txid + Data(count: 4)),
                 walletId: created.walletId, transactionBytes: transaction,
-                fundingTypeRaw: 4, identityIndexRaw: 0, amountDuffs: 100_000, statusRaw: 1,
+                fundingTypeRaw: 4, identityIndexRaw: 0, amountDuffs: 100_000, statusRaw: status,
                 identityRecipient: nil, platformAddressRecipients: record))
         }
         try context.save()
@@ -318,11 +378,14 @@ final class AssetLockPlatformAddressRecipientsPersistenceTests: XCTestCase {
         try second.configure(sdk: sdk, modelContainer: container)
         let restored: [ManagedPlatformWallet] = try await second.loadFromPersistor()
         let wallet = try XCTUnwrap(restored.first)
-        let expected = [txids[0]: true, txids[1]: false]
+        let expected = [txids[0]: true, txids[1]: false, txids[2]: true]
+        let tracked = try wallet.assetLockManager().listTrackedLocks()
         XCTAssertEqual(
-            Dictionary(uniqueKeysWithValues: try wallet.assetLockManager().listTrackedLocks()
-                .map { ($0.txid, $0.hasPlatformAddressRecipients) }),
+            Dictionary(uniqueKeysWithValues: tracked.map { ($0.txid, $0.hasPlatformAddressRecipients) }),
             expected)
+        XCTAssertEqual(
+            Dictionary(uniqueKeysWithValues: tracked.map { ($0.txid, $0.status) }),
+            [txids[0]: .broadcast, txids[1]: .broadcast, txids[2]: .refunded])
         XCTAssertEqual(
             Dictionary(uniqueKeysWithValues: try second.trackedAssetLocks(for: wallet.walletId)
                 .map { ($0.outpointTxid, $0.hasPlatformAddressRecipients) }),
@@ -341,7 +404,7 @@ final class AssetLockPlatformAddressRecipientsPersistenceTests: XCTestCase {
         // recipients to pay.
         let addresses = try wallet.platformAddressWallet()
         let signer = KeychainSigner(modelContainer: container, network: sdk.network)
-        for (txid, records) in expected {
+        for (txid, records) in expected where txid != txids[2] {
             do {
                 try await addresses.resumeFundFromAssetLockToRecordedRecipients(
                     outPointTxid: txid, outPointVout: 0, signer: signer)
@@ -362,6 +425,29 @@ final class AssetLockPlatformAddressRecipientsPersistenceTests: XCTestCase {
                     continue
                 }
                 XCTAssertEqual(outPoint, held)
+            }
+        }
+
+        // Rust answers these two locks from their rows, before it asks the
+        // network: one records nobody to leave unpaid, the other is used up.
+        let calls: [(name: String, run: (Data) async throws -> Void)] = [
+            ("check", { _ = try await addresses.externalFundingIsUnpayable(outPointTxid: $0, outPointVout: 0) }),
+            ("refund", {
+                try await addresses.refundUnpayableExternalFunding(
+                    outPointTxid: $0, outPointVout: 0, confirmedRecipients: payees, signer: signer)
+            }),
+        ]
+        for (name, run) in calls {
+            do {
+                try await run(txids[1])
+                XCTFail("\(name): the lock records no recipients")
+            } catch PlatformWalletError.invalidParameter(let message, _) {
+                XCTAssertTrue(message.contains("records no recipients"), message)
+            }
+            do {
+                try await run(txids[2])
+                XCTFail("\(name): the lock was refunded already")
+            } catch PlatformWalletError.assetLockAlreadyConsumed {
             }
         }
         _ = await second.shutdown()

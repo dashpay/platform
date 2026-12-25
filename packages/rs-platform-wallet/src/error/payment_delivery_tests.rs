@@ -759,6 +759,7 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::ShieldedBroadcastUnconfirmed {
                 identity_id: id(),
                 reason: s(),
+                refusal: None,
             },
             MaybeSent,
         ),
@@ -794,6 +795,7 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::ShieldedSpendUnconfirmed {
                 operation: "transfer",
                 reason: s(),
+                refusal: None,
             },
             MaybeSent,
         ),

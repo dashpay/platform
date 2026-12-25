@@ -222,7 +222,9 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
     ///
     /// Show them before
     /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`,
-    /// which pays what the lock records when that call runs. Bridges
+    /// which pays what the lock records when that call runs, and before
+    /// `ManagedPlatformAddressWallet.refundUnpayableExternalFunding`, which
+    /// takes this list as the one the user confirmed. Bridges
     /// `platform_wallet_get_asset_lock_platform_address_recipients`; it waits
     /// for the wallet's in-memory state, so call it off the main actor.
     ///
@@ -5595,6 +5597,73 @@ extension ManagedPlatformWallet {
                 return TemporaryClassicalKeyBounds(ffi: out)
             }
         }.value
+    }
+
+    /// A key type an identity update may add, as
+    /// `addableIdentityKeyTypes(purpose:securityLevel:)` reports it.
+    public struct AddableKeyType: Equatable, Sendable {
+        public let keyType: KeyType
+        /// The network takes such a key without an expiry and without a
+        /// budget.
+        public let lasting: Bool
+        /// The network takes such a key with an expiry and a total budget,
+        /// within `temporaryClassicalKeyBounds()` where they apply.
+        public let temporary: Bool
+
+        public init(keyType: KeyType, lasting: Bool, temporary: Bool) {
+            self.keyType = keyType
+            self.lasting = lasting
+            self.temporary = temporary
+        }
+
+        init(ffi: AddableKeyTypeFFI) throws {
+            guard let keyType = KeyType(rawValue: ffi.key_type) else {
+                throw PlatformWalletError.deserialization(
+                    "Unknown addable key type \(ffi.key_type)")
+            }
+            self.init(keyType: keyType, lasting: ffi.lasting, temporary: ffi.temporary)
+        }
+    }
+
+    /// The key types an identity update may add for `purpose` at
+    /// `securityLevel`, among those the wallet derives and signs with, for a
+    /// screen to offer. The first one is the type to preselect. Empty when no
+    /// key of the wallet's may be added there.
+    ///
+    /// Bridges `platform_wallet_addable_identity_key_types`: Rust judges each
+    /// type at the protocol version the network proves now and orders them
+    /// (`IdentityWallet::addable_key_types`, which also lists what it does not
+    /// judge). Nothing is signed or sent, and the wallet and the network still
+    /// judge the key itself.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor.
+    ///
+    /// - Throws: `PlatformWalletError`, as `temporaryClassicalKeyBounds()`
+    ///   does. The types are then not known.
+    public func addableIdentityKeyTypes(
+        purpose: KeyPurpose,
+        securityLevel: SecurityLevel
+    ) async throws -> [AddableKeyType] {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var types: UnsafeMutablePointer<AddableKeyTypeFFI>?
+                var count: UInt = 0
+                try platform_wallet_addable_identity_key_types(
+                    handle, purpose.rawValue, securityLevel.rawValue, &types, &count
+                ).check()
+                defer { platform_wallet_free_addable_identity_key_types(types, count) }
+                return try Self.addableKeyTypes(types, count: count)
+            }
+        }.value
+    }
+
+    static func addableKeyTypes(
+        _ types: UnsafeMutablePointer<AddableKeyTypeFFI>?, count: UInt
+    ) throws -> [AddableKeyType] {
+        try UnsafeBufferPointer(start: types, count: Int(count)).map(AddableKeyType.init(ffi:))
     }
 
     /// Parse a raw `IdentityUpdateTransition` from DPP bytes without

@@ -10,8 +10,10 @@ pub(crate) const DPNS_USERNAMES_PAGE_LIMIT: u32 = DEFAULT_MAX_QUERY_LIMIT as u32
 /// and is merged, never used to drop names — see `ManagedIdentity::apply_fetched_dpns_names`.
 pub(crate) const DPNS_USERNAMES_MAX_PAGES: usize = 10;
 
+mod addable_key_types;
 mod app_transition;
 mod balance;
+pub use addable_key_types::AddableKeyType;
 pub use app_transition::{
     AppTransitionError, AppTransitionOutcome, AppTransitionReview, AppTransitionSigningKey,
     SignedAppTransition,
@@ -73,9 +75,9 @@ pub(crate) use new_identity_keys::seed_verified_key_ids;
 pub use new_identity_keys::{
     classical_new_identity_keys, key_exchange_key, key_exchange_signing_key,
     new_identity_funding_minimum, new_identity_funding_minimum_now, new_identity_keys,
-    new_identity_keys_now, new_identity_takes_classical_dashpay_keys, IdentityKeySeedResolver,
-    KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
-    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    new_identity_keys_now, new_identity_takes_classical_dashpay_keys, ClassicalDashPayKeySlot,
+    IdentityKeySeedResolver, KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys,
+    PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 mod register_from_addresses;
 pub use register_from_addresses::IdentityFundingInputs;

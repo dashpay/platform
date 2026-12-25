@@ -93,16 +93,17 @@ function callsOf(name: string): unknown[][] {
   return nativeCalls()[name] ?? [];
 }
 
-function sdkError(delivery: string | null, message = 'refused') {
+function sdkError(delivery: string | null, message = 'refused', platformRefusal = false) {
   return Object.assign(new Error(message), {
     code: NATIVE_ERROR_CODE,
     userInfo: {
       domain: 'wallet',
       code: 1,
-      consensusCode: null,
-      consensusKind: null,
+      consensusCode: platformRefusal ? 40706 : null,
+      consensusKind: platformRefusal ? 'state' : null,
       delivery,
       retryable: false,
+      platformRefusal,
       message,
     },
   });
@@ -827,6 +828,21 @@ describe('top-up inputs', () => {
     expect(topUpInputs(balances, 0n)).toBeNull();
   });
 
+  test('should leave the choice of the addresses to Rust, and an empty fee reserve out', async () => {
+    await open('identity-top-up');
+    await type('topUpIdentityFromAccountAddresses-amountCredits-input', '1000');
+    await press('topUpIdentityFromAccountAddresses-button');
+    await type('topUpIdentityFromAccountAddresses-accountIndex-input', '1');
+    await type('topUpIdentityFromAccountAddresses-feeReserveCredits-input', '50');
+    await press('topUpIdentityFromAccountAddresses-button');
+
+    expect(callsOf('topUpIdentityFromAccountAddresses')).toStrictEqual([
+      ['m', W, I, { accountIndex: 0, amountCredits: '1000' }],
+      ['m', W, I, { accountIndex: 1, amountCredits: '1000', feeReserveCredits: '50' }],
+    ]);
+    expect(callsOf('platformAddressBalances')).toStrictEqual([]);
+  });
+
   test('should fill the inputs the top-up sends, and keep them when the balances do not cover the amount', async () => {
     nativeModule.platformAddressBalances.mockResolvedValue(balances);
     await open('identity-top-up');
@@ -983,6 +999,23 @@ describe('sync cards', () => {
 
     await type('masternodeDetail-proTxHash-input', '12'.repeat(32));
     expect(text('masternodeDetail-claimable')).toBe('-');
+  });
+
+  test('should say Platform refused a withdrawal the package marked, and keep its warning', async () => {
+    await open('masternodeDetail');
+    nativeModule.masternodeWithdraw.mockRejectedValueOnce(
+      sdkError('maybeSent', 'refused', true),
+    );
+    await press('masternodeWithdraw-button');
+    expect(shown('masternodeDetail-unconfirmed')).toBe(true);
+    expect(text('masternodeDetail-unconfirmed')).toContain(
+      'Platform refused this (consensus error code 40706). Check before trying again.',
+    );
+    expect(text('masternodeDetail-unconfirmed')).not.toContain('may have gone through');
+
+    nativeModule.masternodeWithdraw.mockRejectedValueOnce(sdkError('maybeSent'));
+    await press('masternodeWithdraw-button');
+    expect(text('masternodeDetail-unconfirmed')).toContain('may have gone through');
   });
 
   test('should keep the warning of a withdrawal that ended while the balance was being read', async () => {

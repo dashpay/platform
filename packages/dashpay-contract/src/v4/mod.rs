@@ -2,9 +2,8 @@ use crate::error::Error;
 use serde_json::Value;
 
 // Document-type name and property constants live in `crate::v1::document_types`;
-// v4 is v3 with three changes: the Platform address a profile publishes is a
-// post-quantum one, `privateContactRequestV2` is a new private type, and it is the
-// only kind of contact request that can still be created.
+// v4 is v3 with two changes: the Platform address a profile publishes is a
+// post-quantum one, and `privateContactRequestV2` is a new private type.
 //
 // From protocol version 16 no state transition credits a `P2pkh` or a `P2sh`
 // Platform address, the two types v3's `platformPaymentAddress` holds, so a v3
@@ -31,12 +30,13 @@ use serde_json::Value;
 // `privateContactRequest`'s extended public key. 784 bytes is the largest valid
 // request exactly, every optional field at its longest, plus the envelope's 51.
 //
-// `contactRequest` and `privateContactRequest` take no new document or entry:
-// both declare `creationRestrictionMode` 2 (nobody creates). A public
-// `contactRequest` names both identities on chain, and both types exchange keys
-// over secp256k1 alone, which identities registered from protocol version 16 hold
-// no key for. Their properties, indices and stores are as v3 has them, so every
-// request sent before the upgrade still reads, proves and decrypts as before.
+// `contactRequest` and `privateContactRequest` are as v3 has them, to the byte, and
+// both still take new requests. They are the only contact requests that carry a key
+// Core can pay while Core has no post-quantum addresses: a `privateContactRequestV2`
+// carries only the 16 roots, which Core does not pay yet. Both exchange keys over
+// secp256k1 alone, and a public `contactRequest` names both identities on chain, so
+// a later version of this contract is expected to close them to new requests
+// (`creationRestrictionMode` 2) once Core pays the roots.
 //
 // `corePaymentAddress` and `shieldedAddress` are as v3 has them, and so is every
 // other document type.

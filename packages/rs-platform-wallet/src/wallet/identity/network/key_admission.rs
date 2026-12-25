@@ -3,12 +3,14 @@
 //!
 //! One rule here is the wallet's own, not Platform's: where the network has the key exchange
 //! contract, a new identity does not register the classical DashPay pair
-//! ([`refuse_classical_dashpay_keys`]). Platform still admits the pair; DashPay contacts move to
-//! key exchanges there.
+//! ([`refuse_classical_dashpay_keys`]). Platform still admits the pair; there the keys of a new
+//! identity fill its create, and it adds the pair afterwards by identity update
+//! (`IdentityWallet::classical_dashpay_key_slot`).
 
 use crate::WalletResult;
 use dash_sdk::platform::identity_keys::{
-    check_identity_create_keys, has_key_exchange_contract, IdentityCreateKeysError,
+    check_identity_create_keys, check_identity_create_keys_and_version_now,
+    has_key_exchange_contract, IdentityCreateKeysError,
 };
 use dash_sdk::Sdk;
 use dpp::data_contracts::SystemDataContract;
@@ -63,9 +65,10 @@ pub(crate) fn is_classical_dashpay_key(key: &IdentityPublicKey) -> bool {
 /// ([`network_has_key_exchanges_at`]): as
 /// [`PlatformWalletError::NewIdentityClassicalDashPayKeys`], naming those keys, marked as made
 /// before anything was dispatched. The wallet's rule, not Platform's, which still admits the
-/// pair: there a new identity's DashPay contacts are key exchanges, and its keys stay out of a
-/// pair no new contact is made with. Below that version the pair passes, as it is how DashPay
-/// works there.
+/// pair: there a new identity registers the keys for key exchanges, which fill its create
+/// (`max_public_keys_in_creation`), and adds the pair afterwards by identity update
+/// (`IdentityWallet::classical_dashpay_key_slot`). Below that version the pair passes, as a
+/// create has room for it there.
 ///
 /// For a new identity only: an identity update is not checked, and an identity that already
 /// holds the pair keeps it.
@@ -181,10 +184,9 @@ pub(crate) async fn refuse_keys_the_network_refuses_now<'a>(
     sdk: &Sdk,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,
 ) -> WalletResult<u32> {
-    let network_version = sdk.network_protocol_version_now().await.map_err(|error| {
-        identity_create_keys_refusal(IdentityCreateKeysError::NetworkVersion(Box::new(error)))
-    })?;
-    refuse_keys_the_network_refuses(network_version, keys.clone())?;
+    let network_version = check_identity_create_keys_and_version_now(sdk, keys.clone())
+        .await
+        .map_err(identity_create_keys_refusal)?;
     refuse_classical_dashpay_keys(network_version, keys.clone())?;
     refuse_keys_the_sdk_cannot_build(sdk.version().protocol_version, network_version, keys)?;
     Ok(network_version)

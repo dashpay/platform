@@ -29,6 +29,8 @@ export const NATIVE_ERROR_CODE = 'DASH_SDK_ERROR';
  * Branch on `domain` and `code`, never on `message`. `delivery` and
  * `retryable` are Rust's classification: a `maybeSent` payment must not be
  * sent again, and a `lockHeld` one names its lock in `heldAssetLock`.
+ * `platformRefusal` is Rust's too: show such a `maybeSent` rejection as
+ * Platform's refusal, with its `consensusCode`, and keep its hold.
  */
 export class DashSdkError extends Error implements DashSdkErrorInfo {
   readonly domain: DashSdkErrorDomain;
@@ -44,6 +46,8 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
   readonly heldAssetLock: HeldAssetLock | null;
 
   readonly retryable: boolean;
+
+  readonly platformRefusal: boolean;
 
   readonly batchIntent: BatchIntent | null;
 
@@ -62,6 +66,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
     this.delivery = info.delivery;
     this.heldAssetLock = info.heldAssetLock ?? null;
     this.retryable = info.retryable;
+    this.platformRefusal = info.platformRefusal ?? false;
     this.batchIntent = info.batchIntent ?? null;
     this.batchMayStillExecute = info.batchMayStillExecute ?? null;
     this.cause = cause;
@@ -91,6 +96,7 @@ export class DashSdkError extends Error implements DashSdkErrorInfo {
         delivery: info.delivery,
         heldAssetLock: info.heldAssetLock,
         retryable: info.retryable,
+        platformRefusal: info.platformRefusal,
         batchIntent: info.batchIntent,
         batchMayStillExecute: info.batchMayStillExecute,
         message: info.message,

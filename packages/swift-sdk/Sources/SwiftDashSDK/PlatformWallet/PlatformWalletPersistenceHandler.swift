@@ -718,8 +718,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     if inChangeset, assetLockRowBeforeRound[outPointHex] == nil {
                         assetLockRowBeforeRound[outPointHex] = AssetLockRowBeforeRound(existing)
                     }
-                    // Consumed (4) is the terminal lifecycle state — never
-                    // let a non-Consumed snapshot regress it. Writers race:
+                    // Consumed (4), DrainCompleted (6) and Refunded (7) are
+                    // final: never let a stale snapshot regress them
+                    // (`isStaleAssetLockStatus`). Writers race:
                     // the wallet-event adapter's batched drain can deliver a
                     // stale reconstruction/enrichment snapshot AFTER the
                     // live flow's synchronous consumption write, and this
@@ -728,8 +729,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     // rs-platform-wallet-storage sqlite upsert; all other
                     // transitions stay last-write-wins because non-terminal
                     // statuses legitimately move both ways.
-                    if (existing.statusRaw == 6 && entry.statusRaw != 6)
-                        || (existing.statusRaw == 4 && entry.statusRaw != 4 && entry.statusRaw != 6) {
+                    if Self.isStaleAssetLockStatus(entry.statusRaw, over: existing.statusRaw) {
                         if inChangeset, assetLockUpsertsInRound[outPointHex] == nil {
                             assetLockUpsertsInRound[outPointHex] = false
                         }
@@ -814,7 +814,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 }
                 if let existing = existingRecord {
                     // Same terminal rule as the upsert guard above: a
-                    // Consumed (4) row is deliberately retained for
+                    // consumed row is deliberately retained for
                     // historical lookup, and neither removal producer can
                     // legitimately name one — a Built row rejected at
                     // broadcast (`untrack_asset_lock`) never got that far,
@@ -826,7 +826,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     // carries an upsert and a removal for the same
                     // outpoint, so the upserts-then-removals order above is
                     // layout, not load-bearing sequencing.
-                    if existing.statusRaw == 4 || existing.statusRaw == 6 {
+                    if Self.isTerminalAssetLockStatus(existing.statusRaw) {
                         continue
                     }
                     backgroundContext.delete(existing)
@@ -1066,9 +1066,26 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         return nil
     }
 
-    /// Consumed (4) and DrainCompleted (6) are the terminal lock statuses.
+    /// Consumed (4), DrainCompleted (6) and Refunded (7) are the terminal lock
+    /// statuses (Rust's `AssetLockStatus::is_consumed`).
     private static func isTerminalAssetLockStatus(_ statusRaw: Int) -> Bool {
-        statusRaw == 4 || statusRaw == 6
+        statusRaw == 4 || isAssetLockReceiptStatus(statusRaw)
+    }
+
+    /// DrainCompleted (6) and Refunded (7) also say how the lock was used
+    /// (Rust's `AssetLockStatus::is_completion_receipt`).
+    private static func isAssetLockReceiptStatus(_ statusRaw: Int) -> Bool {
+        statusRaw == 6 || statusRaw == 7
+    }
+
+    /// Whether a snapshot at `incoming` is too old for a row stored at
+    /// `stored`, by the rule of Rust's `AssetLockChangeSet::merge`: nothing
+    /// replaces a receipt, and only another terminal status, which may be a
+    /// receipt, replaces Consumed. If a refund's receipt were overwritten, the
+    /// row would say that the recipients it records were paid.
+    private static func isStaleAssetLockStatus(_ incoming: Int, over stored: Int) -> Bool {
+        if isAssetLockReceiptStatus(stored) { return incoming != stored }
+        return isTerminalAssetLockStatus(stored) && !isTerminalAssetLockStatus(incoming)
     }
 
     /// A missing base row is a failed read, not evidence of a legacy nil UUID.
@@ -1410,7 +1427,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             guard decodeOutPointHex(record.outPointHex) != nil,
                   !record.transactionBytes.isEmpty,
                   (0...5).contains(record.fundingTypeRaw),
-                  (0...6).contains(record.statusRaw) else {
+                  (0...7).contains(record.statusRaw) else {
                 throw AssetLockPersistenceError.malformedRecord
             }
             if let operationId = record.operationId {
@@ -4932,15 +4949,18 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// Token metadata (name, symbol, decimals) is owned by
     /// `PersistentToken` and joined at read time — we don't replicate
     /// it here. The `PersistentTokenBalance.token` relationship is
-    /// linked when the matching `PersistentToken` row exists; rows
-    /// inserted before the contract has been parsed locally simply
-    /// link later when SwiftUI re-queries.
+    /// linked when the matching `PersistentToken` row exists; a row
+    /// stored before its contract links on a later sync round.
     func persistTokenBalances(
         walletId: Data,
         upserts: [TokenBalanceUpsertSnapshot],
         removals: [TokenBalanceRemovalSnapshot]
     ) {
         onQueue {
+        // Filled by the first row that lacks the link, so a round looks up
+        // the saved tokens of a network, and each identity, once at most.
+        var savedTokens: [UInt32: [String: PersistentToken]] = [:]
+        var identities: [Data: PersistentIdentity?] = [:]
         for entry in upserts {
             let tokenIdBase58 = entry.tokenId.toBase58String()
             let identityIdData = entry.identityId
@@ -4962,8 +4982,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 // Repair a row stamped before the network was resolved
                 // this way; the periodic sync re-upserts every watched
                 // balance, so wrongly stamped rows correct themselves.
+                // Its token may be another network's, whose contract would
+                // take this row with it when deleted: link it again below.
                 if let knownNetwork, row.network != knownNetwork {
                     row.network = knownNetwork
+                    row.token = nil
                 }
             } else {
                 row = PersistentTokenBalance(
@@ -4973,24 +4996,26 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     network: knownNetwork ?? walletNetwork(walletId: walletId) ?? .testnet
                 )
                 backgroundContext.insert(row)
-                linkTokenBalanceRelations(
-                    row: row,
-                    identityId: entry.identityId,
-                    tokenIdData: entry.tokenId
-                )
             }
             row.updateUnsignedBalance(entry.balance)
             row.markAsSynced()
-            // Re-link on every upsert too so a balance row that
-            // pre-existed before its parent identity / token row
-            // landed gets stitched into the relationship graph on the
-            // next sync round.
-            if row.identity == nil || row.token == nil {
-                linkTokenBalanceRelations(
-                    row: row,
-                    identityId: entry.identityId,
-                    tokenIdData: entry.tokenId
-                )
+            // Checked on every upsert, not only for a new row: a row stored
+            // before its identity or token row links on the next round.
+            if row.identity == nil {
+                let parent = identities[identityIdData] ?? PersistentIdentity.fetch(
+                    in: backgroundContext, identityId: identityIdData)
+                identities.updateValue(parent, forKey: identityIdData)
+                if let parent {
+                    row.identity = parent
+                }
+            }
+            if row.token == nil {
+                let tokens = savedTokens[row.networkRaw]
+                    ?? savedTokensByCanonicalId(networkRaw: row.networkRaw)
+                savedTokens[row.networkRaw] = tokens
+                if let token = tokens[tokenIdBase58] {
+                    row.token = token
+                }
             }
         }
 
@@ -5012,31 +5037,28 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         }  // onQueue
     }
 
-    /// Stitch a freshly-inserted `PersistentTokenBalance` into the
-    /// relationship graph: link the owning `PersistentIdentity` (when
-    /// present locally) and the matching `PersistentToken` (looked up
-    /// by its 32-byte canonical id, which `PersistentToken.id`
-    /// stores). Either side may legitimately be missing if the row
-    /// is being inserted before the contract has been parsed locally
-    /// — the next sync round re-links via the upsert-path nil-check.
-    private func linkTokenBalanceRelations(
-        row: PersistentTokenBalance,
-        identityId: Data,
-        tokenIdData: Data
-    ) {
-        let identityDescriptor = FetchDescriptor<PersistentIdentity>(
-            predicate: #Predicate { $0.identityId == identityId }
+    /// The tokens saved on `networkRaw`, by the canonical base58 id Platform
+    /// knows them under. `PersistentToken.id` is a local row key (contract id
+    /// and position), so the canonical id is computed; it is a pure function
+    /// of that key and kept in `canonicalTokenIds`. Call on the queue.
+    private func savedTokensByCanonicalId(networkRaw: UInt32) -> [String: PersistentToken] {
+        let descriptor = FetchDescriptor<PersistentToken>(
+            predicate: #Predicate { $0.dataContract?.networkRaw == networkRaw }
         )
-        if let parent = try? backgroundContext.fetch(identityDescriptor).first {
-            row.identity = parent
+        var tokens: [String: PersistentToken] = [:]
+        for token in (try? backgroundContext.fetch(descriptor)) ?? [] {
+            guard let position = UInt16(exactly: token.position),
+                  let canonicalId = canonicalTokenIds[token.id] ?? (try? SDK.canonicalTokenId(
+                    contractId: token.contractId.toBase58String(), position: position))
+            else { continue }
+            canonicalTokenIds[token.id] = canonicalId
+            tokens[canonicalId] = token
         }
-        let tokenDescriptor = FetchDescriptor<PersistentToken>(
-            predicate: #Predicate { $0.id == tokenIdData }
-        )
-        if let token = try? backgroundContext.fetch(tokenDescriptor).first {
-            row.token = token
-        }
+        return tokens
     }
+
+    /// Canonical token id per `PersistentToken.id`. Only used on the queue.
+    private var canonicalTokenIds: [Data: String] = [:]
 
     /// Owned snapshot of a `TokenBalanceUpsertFFI` row. Same
     /// rationale as `IdentityEntrySnapshot`: callbacks copy out the

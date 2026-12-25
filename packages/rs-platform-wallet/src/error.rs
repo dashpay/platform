@@ -1182,9 +1182,11 @@ pub enum PlatformWalletError {
 
     /// The data contract the network holds closes this document type to new documents (its
     /// `creationRestrictionMode` is "no creation allowed"), so the network would refuse the
-    /// create: DashPay's `contactRequest` and `privateContactRequest` from protocol version
-    /// 16, where a `contactRequest` create is a refusal the network charges for. The wallet
-    /// reads the rule from the contract and refuses before anything is signed, paid or sent.
+    /// create, and a create of a public type is a refusal the network charges for. DashPay
+    /// keeps `contactRequest` and `privateContactRequest` open at protocol version 16 and is
+    /// expected to close them in a later version, once Core pays post-quantum addresses. The
+    /// wallet reads the rule from the contract and refuses before anything is signed, paid or
+    /// sent.
     /// A retry meets the same refusal for as long as the contract closes the type.
     #[error(
         "document type {document_type_name} of data contract {contract_id} takes no new \
@@ -1211,11 +1213,13 @@ pub enum PlatformWalletError {
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
-    /// exchange contract (from protocol version 16). There its DashPay contacts are key
-    /// exchanges. Platform still admits the pair; the wallet refuses it, before anything is
-    /// funded or sent, on every way it creates an identity. A retry of the same keys meets the
-    /// same refusal: the host registers the identity without them. An identity that already
-    /// holds the pair keeps it, and an identity update is not checked.
+    /// exchange contract (from protocol version 16). There the keys for key exchanges fill its
+    /// create, and it adds the pair afterwards by identity update
+    /// (`IdentityWallet::classical_dashpay_key_slot`). Platform still admits the pair; the
+    /// wallet refuses it, before anything is funded or sent, on every way it creates an
+    /// identity. A retry of the same keys meets the same refusal: the host registers the
+    /// identity without them. An identity that already holds the pair keeps it, and an identity
+    /// update is not checked.
     #[error(
         "A new identity no longer registers the classical DashPay keys {key_ids:?} (secp256k1 \
          ENCRYPTION or DECRYPTION keys bound to DashPay's contactRequest) on a network with key \
@@ -1387,7 +1391,8 @@ pub enum PlatformWalletError {
     /// already exist on chain, so the caller must NOT treat it as unregistered: the slot stays held
     /// against re-submission and the spent notes' reservations are left in place, with the
     /// recovery record saved before the broadcast (kept until a scan sees them spent or
-    /// the spend is proved never to execute). `reason` carries the underlying SDK error for diagnostics.
+    /// the spend is proved never to execute). `reason` carries the underlying SDK error for
+    /// diagnostics, `refusal` a node's refusal as for [`Self::ShieldedSpendUnconfirmed`].
     #[error(
         "Shielded broadcast succeeded but its execution result could not be confirmed; \
          identity {identity_id} may already exist on chain — do not re-submit \
@@ -1396,6 +1401,7 @@ pub enum PlatformWalletError {
     ShieldedBroadcastUnconfirmed {
         identity_id: Identifier,
         reason: String,
+        refusal: Option<Box<ConsensusError>>,
     },
 
     /// The shielded identity create (Type 20) did not create its identity and can never execute,
@@ -1530,6 +1536,11 @@ pub enum PlatformWalletError {
     /// shield from an identity keeps its record until its output is seen. A shield from Platform addresses spends no notes and
     /// keeps no record: its activity row stays pending until the scan sees its note. `reason`
     /// carries the underlying SDK error for diagnostics.
+    ///
+    /// `refusal` is set when the only node the transition was sent to refused it: the reason to
+    /// show the user, read through [`Self::consensus_error`]. It is that node's word and not a
+    /// proof, so the payment stays `MaybeSent` and its notes stay reserved. A refusal the result
+    /// wait reported is in `reason` alone: that transition was admitted and may still execute.
     #[error(
         "Shielded {operation} was submitted but its execution result could not be \
          confirmed; it may already be executed on chain — do not re-submit \
@@ -1538,6 +1549,7 @@ pub enum PlatformWalletError {
     ShieldedSpendUnconfirmed {
         operation: &'static str,
         reason: String,
+        refusal: Option<Box<ConsensusError>>,
     },
 
     /// A shielded spend (`operation` names it: an identity top-up, a private document create)
@@ -2115,6 +2127,9 @@ impl PlatformWalletError {
 
     /// The typed consensus error carried by this error or by the source of its delivery wrapper
     /// ([`Self::PaymentAlreadyDispatched`], [`Self::RefusedBeforeDispatch`]).
+    ///
+    /// It says why, not whether the payment was sent: under [`PaymentDelivery::MaybeSent`] it can
+    /// be one node's unproved refusal. Read [`Self::payment_delivery`] for that.
     pub fn consensus_error(&self) -> Option<&ConsensusError> {
         match self {
             Self::Sdk(source) | Self::TokenOperationFailed { source, .. } => {
@@ -2127,6 +2142,8 @@ impl PlatformWalletError {
                 ..
             } => source.consensus_error(),
             Self::InvitationVoucherTooSmall { rejection, .. } => claim_verdict(rejection),
+            Self::ShieldedSpendUnconfirmed { refusal, .. }
+            | Self::ShieldedBroadcastUnconfirmed { refusal, .. } => refusal.as_deref(),
             _ => None,
         }
     }
@@ -2169,6 +2186,11 @@ impl PlatformWalletError {
     /// crate-private `class`: a new variant does not compile until it is given a class there.
     pub fn payment_delivery(&self) -> PaymentDelivery {
         self.class().delivery()
+    }
+
+    /// Whether hosts show this error as Platform's refusal: see [`is_platform_refusal`].
+    pub fn is_platform_refusal(&self) -> bool {
+        is_platform_refusal(self.payment_delivery(), self.consensus_error().is_some())
     }
 
     /// This error as a refusal proven before the payment's first dispatch: a variant classed as
@@ -2283,6 +2305,26 @@ pub enum PaymentDelivery {
     /// never by funding a new one, so the failed operation is not retryable: the resume is the way
     /// on.
     LockHeld(dashcore::OutPoint),
+}
+
+/// Whether a failed payment of class `delivery` is one hosts show as Platform's refusal: Platform's
+/// consensus rules refused it (`refused_by_consensus`: the failure carries a consensus error, which
+/// hosts read as its consensus code), and its delivery is [`PaymentDelivery::MaybeSent`].
+///
+/// The delivery stays `MaybeSent`, so every hold a host keeps for a possibly sent payment still
+/// applies: nothing proves the signed transition never reached the network. Either a node refused
+/// it as it was sent, which is that node's word only, or Platform refused it in a block, which a
+/// proved receipt confirmed and which charged its fee. The SDK's own checks of the same rules before
+/// sending (an oversized transition, for example) reach the wallet in the same shape, so they read
+/// as a refusal too until the SDK tells them apart; they then become
+/// [`PaymentDelivery::NotSent`] and this answer drops for them. An outcome nothing settled
+/// carries no consensus error, so it is never a refusal. Hosts show "Platform refused this" with
+/// the consensus code, and ask the user to check before trying again.
+///
+/// The one rule behind [`PlatformWalletError::is_platform_refusal`] and the FFI result's
+/// `platform_refusal`: hosts read that value and never derive it.
+pub fn is_platform_refusal(delivery: PaymentDelivery, refused_by_consensus: bool) -> bool {
+    matches!(delivery, PaymentDelivery::MaybeSent) && refused_by_consensus
 }
 
 /// The class of a payment call — a note spend, or an asset-lock funding —
@@ -2692,6 +2734,57 @@ mod platform_verdict_tests {
 
         std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(message)
             if message == "Failed to put document: SDK error: no node answered");
+    }
+
+    fn proved_block_refusal() -> dash_sdk::Error {
+        let cause = missing_destination();
+        dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
+            code: cause.code(),
+            message: cause.to_string(),
+            cause: Some(cause),
+        })
+    }
+
+    /// A node's refusal as the transition was sent, and a refusal Platform made in a block that a
+    /// receipt proved, are Platform's refusals: possibly sent, with a consensus verdict.
+    #[test]
+    fn should_mark_a_possibly_sent_payment_platform_refused_as_platform_s_refusal() {
+        let refusals = [
+            PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+                dpp::ProtocolError::ConsensusError(Box::new(missing_destination())),
+            )),
+            PlatformWalletError::token_operation_failed("config update", proved_block_refusal()),
+            PlatformWalletError::Sdk(proved_block_refusal()).after_dispatch(),
+        ];
+
+        for refusal in refusals {
+            assert_eq!(
+                refusal.payment_delivery(),
+                PaymentDelivery::MaybeSent,
+                "{refusal:?}"
+            );
+            assert!(refusal.is_platform_refusal(), "{refusal:?}");
+        }
+    }
+
+    /// An outcome nothing settled, a refusal before anything was sent, and a failure with no
+    /// consensus verdict are not Platform's refusals.
+    #[test]
+    fn should_not_mark_an_unsettled_unsent_or_verdictless_failure_as_platform_s_refusal() {
+        let others = [
+            PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                proved_block_refusal(),
+            ))),
+            PlatformWalletError::Sdk(proved_block_refusal()).before_dispatch(),
+            PlatformWalletError::InvalidIdentityData("Failed to put document".to_string()),
+            PlatformWalletError::Sdk(dash_sdk::Error::Generic("no node answered".to_string())),
+        ];
+
+        for other in others {
+            assert!(!other.is_platform_refusal(), "{other:?}");
+        }
+        assert!(!is_platform_refusal(PaymentDelivery::NotSent, true));
+        assert!(!is_platform_refusal(PaymentDelivery::MaybeSent, false));
     }
 }
 

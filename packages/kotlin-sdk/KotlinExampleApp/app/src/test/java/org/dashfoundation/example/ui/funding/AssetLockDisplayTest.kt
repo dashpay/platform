@@ -42,6 +42,18 @@ class AssetLockDisplayTest {
         assertTrue(lock(5).isVisibleAsResumable) // RecoveredFromChain
     }
 
+    /** Given back to this wallet: final, and told apart from a used lock. */
+    @Test
+    fun `a refunded lock is final and never resumable`() {
+        for (recipients in listOf(null, byteArrayOf(1))) {
+            val refunded = lock(7).copy(platformAddressRecipients = recipients)
+            assertFalse(refunded.isVisibleAsResumable)
+            assertFalse(refunded.canFundIdentity)
+            assertTrue(refunded.isRefunded)
+        }
+        for (status in 0..6) assertFalse("$status", lock(status).isRefunded)
+    }
+
     /**
      * The exclusion of `4` is by NAME, not by an upper bound — `5` sits
      * above it numerically and is resumable. A `statusRaw <= 3` bound reads
@@ -80,7 +92,9 @@ class AssetLockDisplayTest {
         assertEquals("Consumed", lock(4).statusLabel)
         // Regression: rendered as "Unknown(5)" before the branch existed.
         assertEquals("RecoveredFromChain", lock(5).statusLabel)
-        assertEquals("Unknown(7)", lock(7).statusLabel)
+        assertEquals("DrainCompleted", lock(6).statusLabel)
+        assertEquals("Refunded", lock(7).statusLabel)
+        assertEquals("Unknown(8)", lock(8).statusLabel)
     }
 
     @Test

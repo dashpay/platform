@@ -466,6 +466,56 @@ fn register_contract(platform: &TempPlatform<MockCoreRPCLike>) -> DataContract {
     contract
 }
 
+/// The contract of [`register_closed_contract`].
+const CLOSED_CONTRACT_ID: [u8; 32] = [6; 32];
+
+/// Registers a contract whose private `retired` type of `ENTRY_SIZE`-byte entries is closed
+/// to new entries (`creationRestrictionMode` 2, nobody creates), as a private type may declare
+/// from protocol version 16.
+fn register_closed_contract(platform: &TempPlatform<MockCoreRPCLike>) -> DataContract {
+    let platform_version = PlatformVersion::latest();
+    let contract = DataContract::from_value(
+        dpp::platform_value::to_value(json!({
+            "$formatVersion": "1",
+            "id": Identifier::from(CLOSED_CONTRACT_ID).to_string(Encoding::Base58),
+            "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
+            "version": 1,
+            "documentSchemas": {
+                "retired": {
+                    "type": "object",
+                    "private": { "entrySize": ENTRY_SIZE },
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "creationRestrictionMode": 2,
+                    "properties": {
+                        "accountReference": {
+                            "type": "integer", "minimum": 0, "maximum": 4294967295u64,
+                            "position": 0
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }))
+        .expect("the contract converts"),
+        true,
+        platform_version,
+    )
+    .expect("the contract registers");
+    platform
+        .drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            None,
+            None,
+            platform_version,
+        )
+        .expect("expected to register the contract");
+    contract
+}
+
 /// Seeds the pool the spend needs: enough notes for the minimum-notes floor, the bundle's
 /// anchor and the pool's total balance, booked into system credits.
 fn seed_pool(platform: &TempPlatform<MockCoreRPCLike>, anchor: &[u8; 32]) {
@@ -677,10 +727,22 @@ fn should_refuse_a_short_private_key_exchange() {
 /// them in the store.
 #[test]
 fn should_append_private_contact_requests_to_dashpay_at_protocol_version_15() {
-    let platform_version = PlatformVersion::get(15).expect("protocol version 15");
-    let platform = setup_platform_at_protocol_version(15);
-    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
-        .expect("DashPay v3");
+    append_private_contact_requests_to_dashpay(15);
+}
+
+/// DashPay v4 keeps `privateContactRequest` as v3 has it and still takes new entries of it
+/// from protocol version 16, beside `privateContactRequestV2`: it carries the key Core pays
+/// while Core has no post-quantum addresses.
+#[test]
+fn should_append_private_contact_requests_to_dashpay_from_protocol_version_16() {
+    append_private_contact_requests_to_dashpay(PlatformVersion::latest().protocol_version);
+}
+
+fn append_private_contact_requests_to_dashpay(protocol_version: u32) {
+    let platform_version = PlatformVersion::get(protocol_version).expect("the protocol version");
+    let platform = setup_platform_at_protocol_version(protocol_version);
+    let dashpay =
+        load_system_data_contract(SystemDataContract::Dashpay, platform_version).expect("DashPay");
     let private_contact_request = dashpay
         .document_type_for_name("privateContactRequest")
         .expect("the privateContactRequest type");
@@ -739,48 +801,37 @@ fn should_append_private_contact_requests_to_dashpay_at_protocol_version_15() {
     );
 }
 
-/// From protocol version 16 DashPay v4 keeps `privateContactRequest` for the entries already
-/// in its store and takes no new one (`creationRestrictionMode` 2): the same append, valid
-/// in every other respect, is refused without a fee and the store stays empty. A contact
-/// request is a `privateContactRequestV2` from then on.
+/// A private type that declares `creationRestrictionMode` 2 (nobody creates) keeps the entries
+/// already in its store and takes no new one: an append, valid in every other respect, is
+/// refused without a fee and the store stays empty.
 #[test]
-fn should_refuse_a_private_contact_request_to_dashpay_from_protocol_version_16() {
+fn should_refuse_an_append_to_a_private_type_closed_to_new_entries() {
     let platform_version = PlatformVersion::latest();
     let platform = setup_platform();
-    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
-        .expect("DashPay v4");
-    let private_contact_request = dashpay
-        .document_type_for_name("privateContactRequest")
-        .expect("the privateContactRequest type");
-    let entry_size = private_contact_request
-        .private_document()
-        .expect("privateContactRequest is private")
-        .entry_size();
-    assert_eq!(entry_size, 589);
+    let contract = register_closed_contract(&platform);
+    let retired = contract
+        .document_type_for_name("retired")
+        .expect("the retired type");
 
-    let (st, anchor) = proven_transition(
-        dashpay.id(),
-        "privateContactRequest",
-        entries(2, entry_size),
-    );
+    let (st, anchor) = proven_transition(contract.id(), "retired", entries(2, ENTRY_SIZE));
     seed_pool(&platform, &anchor);
     assert_matches!(
         single_unpaid_error(&platform, st),
         ConsensusError::BasicError(BasicError::DocumentCreationNotAllowedError(error))
-            if error.to_string().contains("privateContactRequest")
+            if error.to_string().contains("retired")
     );
 
     let page = platform
         .drive
         .fetch_private_document_entries(
-            dashpay.id().to_buffer(),
-            private_contact_request,
+            contract.id().to_buffer(),
+            retired,
             0,
             0,
             None,
             platform_version,
         )
-        .expect("expected to read DashPay's store");
+        .expect("expected to read the closed type's store");
     assert_eq!(page.total_count, 0);
 }
 
@@ -1444,40 +1495,30 @@ fn should_append_nothing_when_one_target_is_refused() {
     // A type closed to new entries is refused behind an open one too, not only as the one
     // target of a transition
     let platform_version = PlatformVersion::latest();
-    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
-        .expect("DashPay v4");
-    let closed = dashpay
-        .document_type_for_name("privateContactRequest")
-        .expect("the privateContactRequest type");
-    let closed_entry_size = closed
-        .private_document()
-        .expect("privateContactRequest is private")
-        .entry_size();
+    let closed_contract = register_closed_contract(&platform);
+    let closed = closed_contract
+        .document_type_for_name("retired")
+        .expect("the retired type");
     let (st, _) = proven_transition_for_targets(vec![
         good(),
-        target(
-            dashpay.id(),
-            "privateContactRequest",
-            0,
-            entries(1, closed_entry_size),
-        ),
+        target(closed_contract.id(), "retired", 0, entries(1, ENTRY_SIZE)),
     ]);
     assert_matches!(
         single_unpaid_error(&platform, st),
         ConsensusError::BasicError(BasicError::DocumentCreationNotAllowedError(error))
-            if error.to_string().contains("privateContactRequest")
+            if error.to_string().contains("retired")
     );
     let page = platform
         .drive
         .fetch_private_document_entries(
-            dashpay.id().to_buffer(),
+            closed_contract.id().to_buffer(),
             closed,
             0,
             0,
             None,
             platform_version,
         )
-        .expect("expected to read DashPay's store");
+        .expect("expected to read the closed type's store");
     assert_eq!(page.total_count, 0);
 
     for bucket in [3, 4] {
@@ -1495,12 +1536,9 @@ fn should_append_nothing_when_one_target_is_refused() {
 /// first. With the two targets the other way round, the missing contract is reported.
 #[test]
 fn should_report_the_first_target_that_is_refused() {
-    let platform_version = PlatformVersion::latest();
     let platform = setup_platform();
-    let dashpay = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
-        .expect("DashPay v4");
-    // DashPay v4 keeps `privateContactRequest` and takes no new entry of it
-    let closed = || target(dashpay.id(), "privateContactRequest", 0, entries(1, 589));
+    let closed_contract = register_closed_contract(&platform);
+    let closed = || target(closed_contract.id(), "retired", 0, entries(1, ENTRY_SIZE));
     let missing = || {
         target(
             Identifier::from([9u8; 32]),
@@ -1515,7 +1553,7 @@ fn should_report_the_first_target_that_is_refused() {
     assert_matches!(
         single_unpaid_error(&platform, st),
         ConsensusError::BasicError(BasicError::DocumentCreationNotAllowedError(error))
-            if error.to_string().contains("privateContactRequest")
+            if error.to_string().contains("retired")
     );
 
     let (st, _) = proven_transition_for_targets(vec![missing(), closed()]);

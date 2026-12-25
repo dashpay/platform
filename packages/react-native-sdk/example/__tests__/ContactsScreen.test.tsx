@@ -176,6 +176,7 @@ test('accepting a request the wallet does not hold shows the bridge error raw', 
       consensusKind: null,
       delivery: null,
       retryable: false,
+      platformRefusal: false,
       message: 'no incoming contact request from s',
     },
   });

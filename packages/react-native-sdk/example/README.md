@@ -229,6 +229,7 @@ the last call to end. A failure shows every field of the `DashSdkError`:
     "delivery": null,
     "heldAssetLock": null,
     "retryable": false,
+    "platformRefusal": false,
     "message": "…"
   }
 }

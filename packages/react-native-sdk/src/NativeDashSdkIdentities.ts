@@ -254,6 +254,12 @@ export interface Spec extends TurboModule {
     identityId: string,
     inputs: Array<CodegenTypes.UnsafeObject>,
   ): Promise<string>;
+  topUpIdentityFromAccountAddresses(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+    args: CodegenTypes.UnsafeObject,
+  ): Promise<string>;
   topUpIdentityFromCore(
     managerId: string,
     walletId: string,

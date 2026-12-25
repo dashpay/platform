@@ -39,26 +39,39 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.deriveP2pqkhAddresses
+import org.dashfoundation.dashsdk.wallet.p2pqkhAddresses
+import org.dashfoundation.dashsdk.wallet.p2pqkhAddressesToDerive
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.AddressFundProgress
 import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController
+import org.dashfoundation.example.services.assetlock.FundingPurpose
+import org.dashfoundation.example.services.assetlock.RefundNotStartedException
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.credits.OwnRecipientActions
+import org.dashfoundation.example.ui.credits.OwnRecipientAsking
+import org.dashfoundation.example.ui.credits.OwnRecipientState
 import org.dashfoundation.example.ui.credits.rememberManagedWalletFor
+import org.dashfoundation.example.ui.credits.rememberOwnRecipient
+import org.dashfoundation.example.util.OwnFundingRecipient
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
+import org.dashfoundation.example.util.truncateMiddle
 
 /**
  * Fund a Platform address from an asset lock — port of
- * `FundFromAssetLockPlatformAddressView.swift`. On submit it picks a fresh
- * unused (zero-balance) Platform-payment address as the fee-absorbing
- * remainder recipient, then drives the funding through the dismissal-safe
+ * `FundFromAssetLockPlatformAddressView.swift`. It asks Rust which of the
+ * wallet's own addresses the network credits ([OwnFundingTarget]): from
+ * protocol version 16 the next unused post-quantum one, below it a fresh
+ * unused (zero-balance) P2PKH one. That address is the fee-absorbing
+ * remainder recipient of a funding driven through the dismissal-safe
  * [org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockCoordinator],
  * whose body invokes the now-bridged
- * `platform_address_wallet_fund_from_asset_lock_signer`
- * ([ManagedPlatformWallet.fundFromAssetLock]) with the manager's
+ * `platform_address_wallet_fund_from_asset_lock_signer_typed`
+ * ([ManagedPlatformWallet.fundFromAssetLockToDestinations]) with the manager's
  * platform-address signer + core mnemonic resolver. After start it navigates
  * to the live progress screen.
  *
@@ -71,11 +84,14 @@ import org.dashfoundation.example.util.toHex
  * - A lock that records its recipients is a payment to someone else. The
  *   screen shows them and completes the payment through
  *   [ManagedPlatformWallet.resumeFundFromAssetLockToRecordedRecipients]. It
- *   picks no address of this wallet.
+ *   picks no address of this wallet. When the network can no longer make that
+ *   payment, the form offers to take the money back instead
+ *   ([ManagedPlatformWallet.refundUnpayableExternalFunding]), once the user
+ *   confirmed that the payees will not be paid.
  * - Any other lock may still be such a payment, one tracked before recipients
  *   were recorded. Only once the user confirmed it was not does the screen
  *   pick a fresh recipient and route Submit to
- *   [ManagedPlatformWallet.resumeFundFromAssetLock], seeded with the parsed
+ *   [ManagedPlatformWallet.resumeFundFromAssetLockToDestinations], seeded with the parsed
  *   outpoint.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,12 +108,13 @@ fun FundFromAssetLockScreen(
     val isResume = resumeOutPointHex != null
 
     // An attempt of this session to complete the payment to someone else that
-    // the lock records. While it runs, and when its outcome is unknown, the
-    // payment may not run again.
+    // the lock records, or to take it back. While it runs, and when its
+    // outcome is unknown, the payment may not run again.
     val fundings by container.addressFundCoordinator.controllers.collectAsStateWithLifecycle()
-    val recordedPhase = remember(fundings, resumeOutPointHex) {
+    val recordedAttempt = remember(fundings, resumeOutPointHex) {
         resumeOutPointHex?.let { container.addressFundCoordinator.recordedPayment(walletId, it) }
-    }?.phase?.collectAsStateWithLifecycle()?.value
+    }
+    val recordedPhase = recordedAttempt?.phase?.collectAsStateWithLifecycle()?.value
 
     // In resume mode, load the tracked lock so we can show its amount +
     // status. The row is keyed by `outPointHex` (primary key); a null result
@@ -126,37 +143,57 @@ fun FundFromAssetLockScreen(
         )
     }
 
+    // Whether that payment can still be made, asked once its payees are shown.
+    val payeesLoaded = recordedPayees is RecordedPayeesLoad.Loaded
+    val isOpenPayment = isRecordedPayment && resumeLock?.isVisibleAsResumable == true
+    var paymentCheck by remember(resumeOutPointHex) { mutableStateOf<PaymentCheck>(PaymentCheck.Checking) }
+    var checkAttempt by remember(resumeOutPointHex) { mutableIntStateOf(0) }
+    LaunchedEffect(isOpenPayment, payeesLoaded, wallet, checkAttempt) {
+        if (!isOpenPayment || !payeesLoaded || resumeOutPointHex == null || wallet == null) return@LaunchedEffect
+        paymentCheck = PaymentCheck.Checking
+        paymentCheck = checkRecordedPayment(resumeOutPointHex, wallet::externalFundingIsUnpayable)
+    }
+    val offersRefund = offersRefund(
+        resumeLock, recordedPayees, paymentCheck, recordedAttempt?.purpose, recordedPhase,
+    )
+    // Not saved: each opened form asks again.
+    var refundConfirmation by remember(resumeOutPointHex) { mutableStateOf<RefundConfirmation?>(null) }
+
     // The lock the user confirmed was not a payment to someone else. Not
     // saved: each opened form asks again (← Swift `confirmedOwnOutPoint`).
     var confirmedOwnOutPoint by remember(resumeOutPointHex) { mutableStateOf<String?>(null) }
 
-    // Fresh unused, zero-balance Platform-payment addresses are the fund
-    // recipient candidates (matching Swift's `recipientCandidates`). Sorted
-    // by (account, index); the first is auto-selected. Crediting an orphan
-    // lock to this wallet reuses the exact same recipient logic; a payment to
-    // someone else uses none of it.
+    // The address of this wallet to credit. Crediting an orphan lock to this
+    // wallet reuses the exact same recipient logic; a payment to someone else
+    // uses none of it.
     val platformAddresses by container.database.platformAddressDao()
         .observeByWallet(walletId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val recipient = remember(platformAddresses) {
-        platformAddresses
-            .filter { !it.isUsed && it.balance == 0L }
-            .minWithOrNull(compareBy({ it.accountIndex }, { it.addressIndex }))
+    val lockToConfirm = resumeLock?.takeUnless { it.paysRecordedRecipients }
+    // Never for a lock that pays, or may pay, someone else.
+    val creditsThisWallet = !isResume || lockToConfirm?.allowsOwnedResume(confirmedOwnOutPoint) == true
+    val ownRecipient = rememberOwnRecipient(walletId, enabled = creditsThisWallet)
+    val recipient = remember(ownRecipient.recipient, platformAddresses) {
+        OwnFundingTarget.of(ownRecipient.recipient, platformAddresses)
     }
 
     var amountText by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
 
     val amount = amountText.toLongOrNull()
-    val canSubmit = wallet != null && manager != null && canSubmitFunding(
-        isResume = isResume,
-        lock = resumeLock,
-        payees = recordedPayees,
-        confirmedOutPointHex = confirmedOwnOutPoint,
-        hasOwnAddress = recipient != null,
-        amountDuffs = amount,
-        recordedPhase = recordedPhase,
-    )
+    val canSubmit = wallet != null && manager != null && if (offersRefund) {
+        canSubmitRefund(resumeLock, recordedPayees, refundConfirmation, recordedPhase)
+    } else {
+        canSubmitFunding(
+            isResume = isResume,
+            lock = resumeLock,
+            payees = recordedPayees,
+            confirmedOutPointHex = confirmedOwnOutPoint,
+            hasOwnAddress = recipient != null,
+            amountDuffs = amount,
+            recordedPhase = recordedPhase,
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -164,6 +201,8 @@ fun FundFromAssetLockScreen(
                 title = {
                     Text(
                         when {
+                            offersRefund -> "Take Back Payment"
+                            resumeLock?.isRefunded == true -> "Payment Taken Back"
                             isRecordedPayment -> "Complete External Payment"
                             isResume -> "Resume Asset Lock"
                             else -> "Fund from Asset Lock"
@@ -229,6 +268,9 @@ fun FundFromAssetLockScreen(
                                 lock.isVisibleAsResumable ->
                                     "The asset lock is broadcast and still awaiting InstantSend / " +
                                         "ChainLock finality. Resuming waits for finality first."
+                                lock.isRefunded ->
+                                    "The payment could not be made and was taken back: the money was " +
+                                        "returned to this wallet."
                                 else -> "This asset lock is already used, so there is nothing to resume."
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -238,10 +280,40 @@ fun FundFromAssetLockScreen(
                 }
             }
 
-            val lockToConfirm = resumeLock?.takeUnless { it.paysRecordedRecipients }
             if (isRecordedPayment) {
-                RecordedPayeesSection(recordedPayees, network, onRetry = { payeesAttempt++ })
-                if (!permitsCompletion(resumeLock?.outPointHex, recordedPhase)) CompletionHeldNote()
+                RecordedPayeesSection(
+                    recordedPayees,
+                    payeesIntro(resumeLock, offersRefund),
+                    network,
+                    onRetry = { payeesAttempt++ },
+                )
+                val check = paymentCheck
+                if (offersRefund) {
+                    val mayRefund = recordedPhase?.permitsSubmit(resuming = null, FundingPurpose.Refund) != false
+                    if (!mayRefund) CompletionHeldNote(recordedAttempt?.purpose, recordedPhase)
+                    RefundSection(
+                        lastFailure = (recordedPhase as? AddressFundFromAssetLockController.Phase.Failed)
+                            ?.refund?.message,
+                        confirmed = refundConfirmation?.covers(resumeLock?.outPointHex, recordedPayees) == true,
+                        enabled = mayRefund,
+                        onConfirmedChange = { confirmed ->
+                            val shown = recordedPayees as? RecordedPayeesLoad.Loaded
+                            val lock = resumeLock
+                            refundConfirmation = if (confirmed && shown != null && lock != null) {
+                                RefundConfirmation(lock.outPointHex, shown.payees)
+                            } else {
+                                null
+                            }
+                        },
+                    )
+                } else {
+                    if (!permitsCompletion(resumeLock?.outPointHex, recordedPhase)) {
+                        CompletionHeldNote(recordedAttempt?.purpose, recordedPhase)
+                    }
+                    if (isOpenPayment && check is PaymentCheck.Failed) {
+                        PaymentCheckFailedSection(check.message, onRetry = { checkAttempt++ })
+                    }
+                }
             } else if (lockToConfirm != null) {
                 UnknownPayeeSection(
                     confirmed = lockToConfirm.allowsOwnedResume(confirmedOwnOutPoint),
@@ -251,30 +323,7 @@ fun FundFromAssetLockScreen(
                 )
             }
 
-            // The address of this wallet to credit: never offered for a lock
-            // that pays, or may pay, someone else.
-            val creditsThisWallet = !isResume || lockToConfirm?.allowsOwnedResume(confirmedOwnOutPoint) == true
-            if (creditsThisWallet) FormSection(title = "Recipient") {
-                if (recipient == null) {
-                    Text(
-                        "No unused Platform-payment address available. Sync " +
-                            "platform addresses first.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                } else {
-                    Text(
-                        "Account ${recipient.accountIndex}, address " +
-                            "#${recipient.addressIndex}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        recipient.addressHash.toHex().take(24) + "…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            if (creditsThisWallet) OwnTargetSection(recipient, ownRecipient)
 
             if (!isResume) {
                 FormSection(title = "Amount") {
@@ -295,15 +344,19 @@ fun FundFromAssetLockScreen(
                 }
             }
 
-            SubmitButton(
+            // Nothing is left to do with a payment that was taken back.
+            if (resumeLock?.isRefunded != true) SubmitButton(
                 text = when {
+                    offersRefund -> "Take Back the Money"
                     isRecordedPayment -> "Complete External Payment"
                     isResume -> "Resume Top Up"
                     else -> "Fund Platform Address"
                 },
                 isLoading = false,
                 enabled = canSubmit,
-                modifier = Modifier.fillMaxWidth().testTag("fundFromAssetLock.submit"),
+                modifier = Modifier.fillMaxWidth().testTag(
+                    if (offersRefund) "fundFromAssetLock.refund.submit" else "fundFromAssetLock.submit",
+                ),
             ) {
                 val mgr = manager ?: return@SubmitButton
                 val w = wallet ?: return@SubmitButton
@@ -320,6 +373,37 @@ fun FundFromAssetLockScreen(
                     // the SDK reads the payees shown above from the lock.
                     val (txid, vout) = resumed ?: return@SubmitButton
                     val lock = PaymentFailure.outPoint(txid, vout)
+                    if (offersRefund) {
+                        val confirmation = refundConfirmation ?: return@SubmitButton
+                        container.addressFundCoordinator.refundRecordedPayment(walletId, lock) {
+                            // Looked up on every run: Try Again can come after
+                            // the manager was replaced.
+                            val loaded = container.walletManagerStore.activeManager.value
+                            val own = loaded?.wallet(walletId)
+                                ?: throw RefundNotStartedException("The wallet is not loaded.")
+                            refundConfirmedPayment(
+                                confirmation,
+                                missingAddresses = { own.p2pqkhAddressesToDerive() },
+                                deriveAddresses = { own.deriveP2pqkhAddresses(loaded.mnemonicResolverHandle) },
+                            ) { payees ->
+                                own.refundUnpayableExternalFunding(
+                                    outPointTxid = txid,
+                                    outPointVout = vout,
+                                    confirmedRecipients = payees,
+                                    signerHandle = loaded.signerHandle,
+                                    coreSignerHandle = loaded.mnemonicResolverHandle,
+                                )
+                            }
+                        }
+                        navController.navigate(
+                            AddressFundProgress(
+                                walletIdHex,
+                                recordedLockOutPointHex = lock.outPointHex,
+                                isRefund = true,
+                            ),
+                        )
+                        return@SubmitButton
+                    }
                     container.addressFundCoordinator.completeRecordedPayment(walletId, lock) {
                         w.resumeFundFromAssetLockToRecordedRecipients(
                             outPointTxid = txid,
@@ -334,9 +418,9 @@ fun FundFromAssetLockScreen(
                     return@SubmitButton
                 }
                 val rcpt = recipient ?: return@SubmitButton
-                val recipientHash = rcpt.addressHash
+                val recipientHash = rcpt.hash
                 val platformAccountIndex = rcpt.accountIndex
-                val recipientType = rcpt.addressType
+                val recipientType = rcpt.type
 
                 if (isResume) {
                     val (txid, vout) = resumed ?: return@SubmitButton
@@ -350,21 +434,15 @@ fun FundFromAssetLockScreen(
                         // failure holds that lock may restart through it.
                         resuming = PaymentFailure.outPoint(txid, vout),
                     ) {
-                        val updates = w.resumeFundFromAssetLock(
+                        val updates = w.resumeFundFromAssetLockToDestinations(
                             outPointTxid = txid,
                             outPointVout = vout,
                             platformAccountIndex = platformAccountIndex,
-                            recipients = listOf(
-                                ManagedPlatformWallet.FundRecipient(
-                                    addressType = recipientType,
-                                    hash = recipientHash,
-                                    credits = null,
-                                ),
-                            ),
+                            destinations = rcpt.fundings,
                             signerHandle = mgr.signerHandle,
                             coreSignerHandle = mgr.mnemonicResolverHandle,
                         )
-                        AddressFundFromAssetLockController.reportedBalance(recipientHash, updates)
+                        rcpt.balanceAfter(updates) { w.p2pqkhAddresses() }
                     }
                 } else {
                     val amt = amount ?: return@SubmitButton
@@ -376,21 +454,15 @@ fun FundFromAssetLockScreen(
                     ) {
                         // Single remainder recipient (credits = null) absorbs the
                         // whole asset-lock value, matching Swift's submit body.
-                        val updates = w.fundFromAssetLock(
+                        val updates = w.fundFromAssetLockToDestinations(
                             amountDuffs = amt,
                             fundingAccountIndex = 0,
                             platformAccountIndex = platformAccountIndex,
-                            recipients = listOf(
-                                ManagedPlatformWallet.FundRecipient(
-                                    addressType = recipientType,
-                                    hash = recipientHash,
-                                    credits = null,
-                                ),
-                            ),
+                            destinations = rcpt.fundings,
                             signerHandle = mgr.signerHandle,
                             coreSignerHandle = mgr.mnemonicResolverHandle,
                         )
-                        AddressFundFromAssetLockController.reportedBalance(recipientHash, updates)
+                        rcpt.balanceAfter(updates) { w.p2pqkhAddresses() }
                     }
                 }
 
@@ -406,6 +478,48 @@ fun FundFromAssetLockScreen(
     }
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
+}
+
+/**
+ * The address of this wallet the funding credits, or why there is none.
+ * ← Swift `recipientSection`.
+ */
+@Composable
+private fun OwnTargetSection(target: OwnFundingTarget?, ownRecipient: OwnRecipientState) {
+    FormSection(title = "Recipient") {
+        val answer = ownRecipient.recipient
+        if (target != null) {
+            val kind = if (target.isPostQuantum) "post-quantum address" else "address"
+            Text(
+                "Your next unused $kind, account ${target.accountIndex}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                truncateMiddle(target.text, 18, 10),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag(
+                    if (target.isPostQuantum) {
+                        "fundPlatformAddress.postQuantumRecipient"
+                    } else {
+                        "fundPlatformAddress.recipient"
+                    },
+                ),
+            )
+        } else if (answer == OwnFundingRecipient.Asking) {
+            OwnRecipientAsking("fundPlatformAddress")
+        } else {
+            Text(
+                (answer as? OwnFundingRecipient.Unavailable)
+                    ?.let { "The wallet has no post-quantum Platform address to fund: ${it.message}" }
+                    ?: "No unused Platform-payment address available. Sync platform addresses first.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("fundPlatformAddress.recipientError"),
+            )
+            OwnRecipientActions(ownRecipient, "fundPlatformAddress")
+        }
+    }
 }
 
 /**

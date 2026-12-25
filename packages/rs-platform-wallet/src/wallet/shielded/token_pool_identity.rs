@@ -14,10 +14,12 @@ use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
 use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Getters;
 use dpp::data_contract::{DataContract, TokenContractPosition};
+use dpp::fee::archive_fee::archive_fee;
 use dpp::fee::Credits;
 use dpp::group::action_taker::{ActionGoal, ActionTaker};
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::IdentityPublicKey;
+use dpp::identity::{IdentityPublicKey, KeyType};
 use dpp::prelude::{Identifier, IdentityNonce};
 use dpp::shielded::builder::{
     build_token_direct_purchase_to_pool_transition, build_token_mint_to_pool_transition,
@@ -25,19 +27,27 @@ use dpp::shielded::builder::{
 };
 use dpp::shielded::compute_shielded_verification_fee;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::batched_transition::token_shielded_transfer_transition::{
+    TokenShieldedTransferTransition, TokenShieldedTransferTransitionV0,
+};
 use dpp::state_transition::batch_transition::batched_transition::token_transition::TokenTransitionV0Methods;
-use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
+use dpp::state_transition::batch_transition::batched_transition::{
+    BatchedTransition, BatchedTransitionRef, TokenTransition,
+};
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::calculate_token_id;
 use dpp::version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use rusqlite::{params, Connection, OptionalExtension};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
 use super::keys::AccountViewingKeys;
+use super::note_selection::largest_action;
 use super::operations::{
     broadcast_shielded_spend_classified, default_orchard_address,
     fetch_shielded_pool_token_contract, identity_nonce_proves_unused,
@@ -88,19 +98,47 @@ impl TokenPoolDepositor {
     }
 }
 
+/// The credits an identity needs for any batch that carries one token pool bundle of
+/// `num_actions` actions and is signed with a key of `key_type`: the batch rule's flat minimum
+/// and compute fee, and the archive fee of the batch's bytes.
+///
+/// Never more than Platform asks for, so no batch it would take is refused here. It asks for more:
+/// the fee of what the batch writes, which only Drive meters. An identity between the two is
+/// refused by the node the batch is sent to.
 pub(super) fn token_pool_batch_credit_floor(
     num_actions: usize,
+    key_type: KeyType,
     platform_version: &PlatformVersion,
 ) -> Result<Credits, PlatformWalletError> {
+    let fee_error = |e: ProtocolError| {
+        PlatformWalletError::ShieldedBuildError(format!("compute token pool batch fee: {e}"))
+    };
     let compute_fee =
-        compute_shielded_verification_fee(num_actions, platform_version).map_err(|e| {
-            PlatformWalletError::ShieldedBuildError(format!("compute token pool batch fee: {e}"))
-        })?;
+        compute_shielded_verification_fee(num_actions, platform_version).map_err(fee_error)?;
+    let archive_fee = smallest_token_pool_batch(num_actions)
+        .legacy_archive_bytes(key_type)
+        .and_then(|bytes| archive_fee(bytes, platform_version))
+        .map_err(fee_error)?;
     Ok(platform_version
         .fee_version
         .state_transition_min_fees
         .document_batch_sub_transition
-        .saturating_add(compute_fee))
+        .saturating_add(compute_fee)
+        .saturating_add(archive_fee))
+}
+
+/// A transfer inside the pool with every number zero: the other kinds of token pool batch carry
+/// the same fields and more, so none is smaller for the same number of actions.
+fn smallest_token_pool_batch(num_actions: usize) -> BatchTransition {
+    BatchTransition::V1(BatchTransitionV1 {
+        transitions: vec![BatchedTransition::Token(TokenTransition::ShieldedTransfer(
+            TokenShieldedTransferTransition::V0(TokenShieldedTransferTransitionV0 {
+                actions: vec![largest_action(); num_actions],
+                ..Default::default()
+            }),
+        ))],
+        ..Default::default()
+    })
 }
 
 /// The nonce the next deposit is built on.
@@ -480,6 +518,7 @@ async fn prepare_deposit<S, A>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     depositor: &TokenPoolDepositor,
+    signing_key_type: KeyType,
     principal: Credits,
     admit: A,
 ) -> Result<IdentityNonce, PlatformWalletError>
@@ -507,8 +546,9 @@ where
         .with_token_pool_conn(|conn| insert_watch(conn, depositor.wallet_id, &watch))?;
     let nonce = settle_pending_deposits(sdk, store, depositor).await?;
 
-    let required = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, sdk.version())?
-        .saturating_add(principal);
+    let required =
+        token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, signing_key_type, sdk.version())?
+            .saturating_add(principal);
     let available = IdentityBalance::fetch(sdk, depositor.identity_id)
         .await?
         .ok_or(PlatformWalletError::IdentityBalanceUnavailable(
@@ -592,10 +632,12 @@ async fn dispatch_recorded_deposit<S: TokenPoolConnection>(
     Err(failure.error)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn submit_identity_signed_token_pool_deposit<S, A, B, Fut>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     depositor: &TokenPoolDepositor,
+    signing_key_type: KeyType,
     principal: Credits,
     operation: &'static str,
     admit: A,
@@ -607,7 +649,7 @@ where
     B: FnOnce(IdentityNonce) -> Fut,
     Fut: Future<Output = Result<StateTransition, PlatformWalletError>>,
 {
-    let nonce = prepare_deposit(sdk, store, depositor, principal, admit)
+    let nonce = prepare_deposit(sdk, store, depositor, signing_key_type, principal, admit)
         .await
         .map_err(PlatformWalletError::before_dispatch)?;
     info!(
@@ -644,6 +686,7 @@ where
         sdk,
         store,
         depositor,
+        signing_key.key_type(),
         0, // a shield pays its fee only
         TOKEN_SHIELD_OPERATION,
         any_pool_token,
@@ -680,6 +723,7 @@ where
             reason: format!(
                 "the token balance of identity {identity_id} was expected, received {other:?}"
             ),
+            refusal: None,
         }),
     }
 }
@@ -700,6 +744,7 @@ fn expect_pool_balance_proof(
             reason: format!(
                 "the shielded pool balance of token {token_id} was expected, received {other:?}"
             ),
+            refusal: None,
         }),
     }
 }
@@ -726,6 +771,7 @@ where
         sdk,
         store,
         depositor,
+        signing_key.key_type(),
         total_agreed_price,
         TOKEN_PURCHASE_TO_POOL_OPERATION,
         any_pool_token,
@@ -823,6 +869,7 @@ where
         sdk,
         store,
         depositor,
+        signing_key.key_type(),
         0, // a mint pays its fee only
         TOKEN_MINT_TO_POOL_OPERATION,
         |contract| ensure_identity_may_mint_to_pool(contract, depositor),

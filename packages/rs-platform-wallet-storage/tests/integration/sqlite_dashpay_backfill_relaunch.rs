@@ -30,6 +30,7 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet::Seed;
 use platform_wallet::changeset::{
     ContactChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence, SentContactRequestKey,
 };
@@ -130,8 +131,8 @@ fn seed_wallet() -> key_wallet::wallet::Wallet {
     let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
         .expect("mnemonic")
         .to_seed("");
-    key_wallet::wallet::Wallet::from_seed_bytes(
-        *seed,
+    key_wallet::wallet::Wallet::from_seed(
+        Seed::new(*seed),
         Network::Testnet,
         WalletAccountCreationOptions::None,
     )

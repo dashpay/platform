@@ -39,6 +39,10 @@ class ManagedPlatformWallet internal constructor(
     // teardown must await them through this gate before freeing the boxes.
     // Null only for bare test construction (no fence, old behavior).
     internal val gate: TeardownGate? = null,
+    // The owning manager's signer and mnemonic resolver handles, read inside
+    // [gate], so a call cannot borrow handles that another manager may free.
+    internal val managerSignerHandle: (() -> Long)? = null,
+    internal val managerMnemonicResolverHandle: (() -> Long)? = null,
 ) : AutoCloseable {
 
     private val handleRef = AtomicLong(handle)
@@ -1051,13 +1055,12 @@ class ManagedPlatformWallet internal constructor(
      * where [FundRecipient] holds a 20-byte hash. Port of Swift's
      * `ManagedPlatformAddressWallet.fundFromAssetLock(destinations:)`.
      *
-     * Which recipients can be funded is `platform-wallet`'s decision, and
-     * today its address funding accepts P2PKH recipients only: a P2PQKH or
-     * P2PQSH destination is refused by its pre-flight before any lock is
-     * built, and protocol version 16 refuses P2PKH recipients, so funding a
-     * post-quantum address waits on the wallet work tracked in
-     * dashpay/platform#6394. Until then these methods fund what
-     * [fundFromAssetLock] funds.
+     * Which recipients can be funded is `platform-wallet`'s decision, made
+     * before any lock is built. It accepts P2PKH and P2PQKH recipients and no
+     * script address (P2SH, P2PQSH): up to protocol version 15 fund a P2PKH
+     * address, from 16 a P2PQKH one, such as [p2pqkhReceiveAddress] offers.
+     * The updated balances returned list P2PKH addresses only: read
+     * [p2pqkhAddresses] for the new balance of a P2PQKH one.
      *
      * Rust decodes every destination and refuses a malformed or repeated one
      * before anything is built; the recipient rules (exactly one `null`
@@ -1280,6 +1283,9 @@ class ManagedPlatformWallet internal constructor(
      * with [resumeFundFromAssetLockExternal], and use
      * [resumeFundFromAssetLock] only for a lock known to fund this wallet.
      *
+     * A payment the network can no longer make will be refused, by the wallet
+     * or, once submitted, by Platform: see [externalFundingIsUnpayable].
+     *
      * Cancellation as for [fundFromAssetLockToDestinations]: a payment that
      * completed after the caller was cancelled still returns its result.
      *
@@ -1312,6 +1318,117 @@ class ManagedPlatformWallet internal constructor(
             )
         }
         decodeChangeset(blob)
+    }
+
+    /**
+     * Whether the interrupted payment to someone else's Platform address at
+     * the outpoint can no longer be made: at the protocol version the network
+     * is proved to run now, Platform no longer credits the type of a recorded
+     * address. Port of Swift's
+     * `ManagedPlatformAddressWallet.externalFundingIsUnpayable`.
+     *
+     * Only on true, show the user the recorded recipients
+     * ([assetLockPlatformAddressRecipients]), have them confirm that these
+     * will not be paid, and call [refundUnpayableExternalFunding]. On false
+     * the payment can still be made, now or once the network has the address
+     * type: finish it with [resumeFundFromAssetLockToRecordedRecipients].
+     *
+     * Asks the network for its protocol version and submits nothing. A lock
+     * that is not tracked, of another funding type, consumed or recording no
+     * recipients is refused with the errors of that resume. The answer is
+     * about the payment only: it does not promise that a refund goes through.
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     * @param outPointVout funding output index.
+     * @throws IllegalArgumentException for a txid that is not 32 bytes or a
+     *   negative vout.
+     */
+    suspend fun externalFundingIsUnpayable(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+    ): Boolean = gate.op {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        mapNativeErrors {
+            WalletManagerNative.walletExternalFundingIsUnpayable(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+            )
+        }
+    }
+
+    /**
+     * Take back an interrupted payment to someone else's Platform address that
+     * the network can no longer make ([externalFundingIsUnpayable]): the whole
+     * value of its lock, less the fee, is credited to an unused post-quantum
+     * address of this wallet, which Rust picks. **The recorded recipients are
+     * not paid**, so have the user confirm that first. Port of Swift's
+     * `ManagedPlatformAddressWallet.refundUnpayableExternalFunding`.
+     *
+     * Refused before anything is submitted, as a
+     * [org.dashfoundation.dashsdk.errors.DashSdkError]:
+     * - [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch]
+     *   while the payment can still be made, and for other recipients than the
+     *   lock recorded;
+     * - a generic wallet error (native code 99) when the wallet holds no unused
+     *   post-quantum address in the account of the recorded remainder: call
+     *   [deriveP2pqkhAddresses], then this again;
+     * - native code 107 on a manager that does not store those addresses
+     *   ([PlatformWalletManager]'s `storesP2pqkhAddresses`);
+     * - the refusals of [resumeFundFromAssetLockToRecordedRecipients].
+     *
+     * [AssetLockAlreadyConsumed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockAlreadyConsumed]
+     * says that the lock was reported as already used, as when the recipients
+     * were paid after all: nothing was credited twice. A node's report is not
+     * a proof, so the wallet may keep the lock tracked and calling again is
+     * allowed.
+     *
+     * The refunded lock keeps its recorded recipients and ends at status 7
+     * (Refunded), which a paid one never has. When the outcome is not known
+     * (`MAYBE_SENT`), calling again is safe, unlike for a payment: it gives
+     * the money back, stores the record of a refund that went through, or
+     * throws `AssetLockAlreadyConsumed`.
+     *
+     * Cancellation as for [fundFromAssetLockToDestinations]: a refund that
+     * completed after the caller was cancelled returns normally. It returns no
+     * balance: read the credited one with [p2pqkhAddresses] or
+     * [p2pqkhBalance].
+     *
+     * @param outPointTxid 32-byte raw txid (little-endian wire order).
+     * @param outPointVout funding output index.
+     * @param confirmedRecipients the recipients the user confirmed will not be
+     *   paid, as [assetLockPlatformAddressRecipients] returned them, the
+     *   remainder (`credits == null`) included. Rust checks them against the
+     *   lock.
+     * @throws IllegalArgumentException for a txid that is not 32 bytes or a
+     *   negative vout; nothing is submitted then.
+     */
+    suspend fun refundUnpayableExternalFunding(
+        outPointTxid: ByteArray,
+        outPointVout: Int,
+        confirmedRecipients: List<PlatformAddressDestinationFunding>,
+        signerHandle: Long,
+        coreSignerHandle: Long,
+    ): Unit = gate.opReturningCompletedResult {
+        require(outPointTxid.size == 32) {
+            "outPointTxid must be exactly 32 bytes, got ${outPointTxid.size}"
+        }
+        require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
+        // The changeset lists P2PKH addresses only, so a refund's is empty.
+        mapNativeErrors {
+            WalletManagerNative.walletRefundUnpayableExternalFunding(
+                walletHandle = handle,
+                outPointTxid = outPointTxid,
+                outPointVout = outPointVout,
+                confirmedRecipientsBlob = encodeDestinationFundings(confirmedRecipients),
+                signerHandle = signerHandle,
+                coreSignerHandle = coreSignerHandle,
+            )
+        }
+        Unit
     }
 
     // ── Wallet-signed Platform-address credit movement (ADDR-02/04) ───

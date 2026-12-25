@@ -812,6 +812,7 @@ impl PlatformWallet {
                     reason: format!(
                         "the tip was sent, but its recipient could not be recorded: {error}"
                     ),
+                    refusal: None,
                 }
             })
     }

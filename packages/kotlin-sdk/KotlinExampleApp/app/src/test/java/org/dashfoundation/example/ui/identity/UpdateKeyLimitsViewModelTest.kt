@@ -60,6 +60,7 @@ class UpdateKeyLimitsViewModelTest {
         override val walletHandle: Long = 1L,
         val refreshError: Exception? = null,
         val previewError: ((ULong?) -> Exception?) = { null },
+        val latest: () -> ULong? = { null },
         val answer: (ULong?) -> IdentityKeyLimitsUpdatePreview,
     ) : KeyLimitsWallet {
         val calls = mutableListOf<String>()
@@ -76,6 +77,8 @@ class UpdateKeyLimitsViewModelTest {
             previewError(addBudget)?.let { throw it }
             return answer(addBudget)
         }
+
+        override suspend fun latestExpiry(): ULong? = latest()
 
         override suspend fun update(reviewed: IdentityKeyLimitsUpdatePreview) {
             calls += "update"
@@ -291,6 +294,38 @@ class UpdateKeyLimitsViewModelTest {
         assertTrue(reopened.submitted.isEmpty())
     }
 
+    /**
+     * From protocol version 16 the network bounds the expiry of a temporary classical key, so
+     * the picker starts at what Rust says it takes. Without a bound, or when it cannot be
+     * read, the form works as before.
+     */
+    @Test
+    fun shouldStartTheExpiryPickerNoLaterThanTheNetworkTakes() = runTest(dispatcher) {
+        val day = 24L * 60 * 60 * 1000
+        val now = System.currentTimeMillis()
+        val expiresAt = now + 5 * day
+        val latest = now + 14 * day
+        suspend fun opened(latestExpiry: () -> ULong?): UpdateKeyLimitsViewModel {
+            val opening = IdentityKeyLimitsUpdatePreview(identityId, 2, 0, null, expiresAt.toULong(), null, null)
+            val state = UpdateKeyLimitsViewModel(SavedStateHandle())
+            state.load { Result.success(FakeWallet(latest = latestExpiry, answer = { opening })) }
+            advanceUntilIdle()
+            assertTrue(state.gate is Gate.Ready)
+            assertTrue(state.expiryPickable)
+            return state
+        }
+
+        val bounded = opened { latest.toULong() }
+        assertEquals(latest.toULong(), bounded.latestExpiry)
+        assertEquals(latest / 60_000 * 60_000, bounded.pickedExpiryMillis)
+
+        assertEquals(expiresAt + 30 * day, opened { null }.pickedExpiryMillis)
+
+        val unread = opened { throw IllegalStateException("no block time was proved") }
+        assertNull(unread.latestExpiry)
+        assertEquals(expiresAt + 30 * day, unread.pickedExpiryMillis)
+    }
+
     @Test
     fun shouldNotOfferTheDatePickerForAnExpiryPastItsRange() = runTest(dispatcher) {
         fun opening(expiresAt: ULong) = IdentityKeyLimitsUpdatePreview(identityId, 2, 0, null, expiresAt, null, null)
@@ -384,6 +419,36 @@ class UpdateKeyLimitsViewModelTest {
         advanceUntilIdle()
         assertFalse(kept.restoredExpiryReset)
         assertEquals(1_900_000_000_000L, kept.pickedExpiryMillis)
+    }
+
+    /** A draft may hold a pick made while the network's bound was not known. */
+    @Test
+    fun shouldResetARestoredPickPastTheLatestExpiryTheNetworkTakes() = runTest(dispatcher) {
+        val day = 24L * 60 * 60 * 1000
+        val now = System.currentTimeMillis()
+        suspend fun restored(pick: Long, current: Long, latest: Long): UpdateKeyLimitsViewModel {
+            val opening = IdentityKeyLimitsUpdatePreview(identityId, 2, 0, null, current.toULong(), null, null)
+            val state = UpdateKeyLimitsViewModel(
+                SavedStateHandle(mapOf("keyLimits.extendExpiry" to true, "keyLimits.pickedExpiry" to pick)),
+            )
+            state.load { Result.success(FakeWallet(latest = { latest.toULong() }, answer = { opening })) }
+            advanceUntilIdle()
+            return state
+        }
+
+        val latest = now + 14 * day
+        val past = restored(pick = now + 35 * day, current = now + 5 * day, latest = latest)
+        assertTrue(past.restoredExpiryReset)
+        assertEquals(latest / 60_000 * 60_000, past.pickedExpiryMillis)
+
+        val within = restored(pick = latest, current = now + 5 * day, latest = latest)
+        assertFalse(within.restoredExpiryReset)
+        assertEquals(latest, within.pickedExpiryMillis)
+
+        // A key that already expires later than the bound: the picker starts at its expiry.
+        val beyond = restored(pick = now + 20 * day, current = now + 20 * day, latest = latest)
+        assertFalse(beyond.restoredExpiryReset)
+        assertEquals(now + 20 * day, beyond.pickedExpiryMillis)
     }
 
     @Test

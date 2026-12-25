@@ -126,7 +126,8 @@ impl PlatformAddressWallet {
     }
 
     /// [`Self::balance_history`] of the wallet's `P2pkh` addresses alone: the history a caller
-    /// takes that can only hold an address as a 20 byte hash, as the C ABI's history entries do.
+    /// takes that can only hold an address as a 20 byte hash, as the C ABI's untyped history
+    /// entries do.
     pub async fn p2pkh_balance_history(
         &self,
         include_compacted: bool,

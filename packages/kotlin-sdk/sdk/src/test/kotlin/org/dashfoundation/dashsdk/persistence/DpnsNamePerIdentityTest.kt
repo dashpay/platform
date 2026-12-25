@@ -174,6 +174,28 @@ class DpnsNamePerIdentityTest {
         assertEquals("Alice", mainName(bob))
     }
 
+    /** What a screen shows for an identity whose user picked no main name. */
+    @Test
+    fun shouldKeepADisplayNameTheIdentityOwns() = runTest {
+        handler.onPersistWalletMetadata(wallet, TESTNET, wallet, 0)
+        suspend fun shown() = db.identityDao().getByIdentityId(alice)!!.dpnsName
+        identity(wallet, alice)
+        assertNull(shown())
+
+        identity(wallet, alice, "Alice", "Carol")
+        assertEquals("Alice", shown())
+
+        identity(wallet, alice, "Carol", "Alice")
+        assertEquals("kept while it is owned", "Alice", shown())
+
+        identity(wallet, alice, "Carol")
+        assertEquals("the first name left", "Carol", shown())
+
+        identity(wallet, alice)
+        assertNull(shown())
+        assertNull("the user's pick is not touched", db.identityDao().getByIdentityId(alice)!!.mainDpnsName)
+    }
+
     /** Rust finds a sale by comparing these labels with Platform's list. */
     @Test
     fun shouldRestoreANameOnlyForTheIdentityThatOwnsIt() = runTest {

@@ -15906,6 +15906,7 @@ mod tests {
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use key_wallet::wallet::Wallet;
+    use key_wallet::Seed;
 
     /// Regression: restored pool addresses must be tagged with the
     /// WALLET's network, not the network the base58 string parses as.
@@ -16879,8 +16880,8 @@ mod tests {
         )
         .expect("static BIP-39 vector must parse");
         let seed = mnemonic.to_seed("");
-        let wallet = Wallet::from_seed_bytes(
-            *seed,
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
             Network::Testnet,
             key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
         )
@@ -16929,8 +16930,8 @@ mod tests {
     /// platform-node-key accounts watch-only from their bincode-encoded specs.
     #[test]
     fn provider_key_accounts_survive_restore_round_trip() {
-        let wallet = Wallet::from_seed_bytes(
-            [0x42; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0x42; 64]),
             Network::Testnet,
             key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
         )
@@ -16998,8 +16999,8 @@ mod tests {
     /// block beyond this wallet's processed height is restored as stored.
     #[test]
     fn should_restore_a_coin_as_final_as_its_stored_transaction() {
-        let wallet = Wallet::from_seed_bytes(
-            [0x42; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([0x42; 64]),
             Network::Testnet,
             key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
         )
@@ -18585,6 +18586,7 @@ mod outpoint_lock_tests {
 
     use super::*;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::Seed;
     use platform_wallet::changeset::CoreChangeSet;
 
     #[derive(Default)]
@@ -18698,8 +18700,8 @@ mod outpoint_lock_tests {
 
     #[test]
     fn should_restore_the_hosts_locks_into_the_wallet_on_load() {
-        let wallet = key_wallet::Wallet::from_seed_bytes(
-            [0x21; 64],
+        let wallet = key_wallet::Wallet::from_seed(
+            Seed::new([0x21; 64]),
             dashcore::Network::Testnet,
             WalletAccountCreationOptions::Default,
         )
@@ -18748,8 +18750,8 @@ mod outpoint_lock_tests {
 
     #[test]
     fn should_fail_the_load_when_the_host_reports_locks_without_a_buffer() {
-        let wallet = key_wallet::Wallet::from_seed_bytes(
-            [0x42; 64],
+        let wallet = key_wallet::Wallet::from_seed(
+            Seed::new([0x42; 64]),
             dashcore::Network::Testnet,
             WalletAccountCreationOptions::Default,
         )

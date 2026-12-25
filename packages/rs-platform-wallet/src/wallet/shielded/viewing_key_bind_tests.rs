@@ -1142,6 +1142,40 @@ pub(super) fn seed_master_key(
     )])
 }
 
+/// The MASTER key of the post-quantum `key_type` the seed derives at `identity_index`, from its
+/// hardened trees: what an identity registered from protocol version 16 carries instead of
+/// [`seed_master_key`]'s secp256k1 key.
+pub(super) fn seed_post_quantum_master_key(
+    seed: &[u8],
+    key_type: dpp::identity::KeyType,
+    identity_index: u32,
+) -> BTreeMap<dpp::identity::KeyID, IdentityPublicKey> {
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
+    let seed: &[u8; 64] = seed.try_into().expect("a 64-byte BIP39 seed");
+    let derived = dash_sdk::platform::identity_keys::derive_identity_key(
+        seed,
+        Network::Testnet,
+        key_type,
+        identity_index,
+        crate::wallet::identity::network::MASTER_KEY_INDEX,
+    )
+    .unwrap();
+    BTreeMap::from([(
+        0,
+        IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            contract_bounds: None,
+            key_type,
+            read_only: false,
+            data: BinaryData::new(derived.public_key_data),
+            disabled_at: None,
+        }),
+    )])
+}
+
 #[tokio::test]
 async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified() {
     let phrase = crate::test_support::MESSAGE_SIGNING_TEST_MNEMONIC;
@@ -1764,6 +1798,88 @@ async fn should_refuse_tip_preparation_when_the_derived_key_is_not_the_master_ke
         assert_matches!(refused, Err(crate::PlatformWalletError::InvalidIdentityData(ref msg)) if msg.contains("not verified"),
             "index {index}: {refused:?}");
         assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
+    }
+}
+
+/// An identity registered from protocol version 16 has a post-quantum MASTER key
+/// (`ML_DSA_65_ECDSA_P384` in the key set the apps register, or `ML_DSA_65`), which the seed
+/// derives from its hardened trees. The seed proves the identity's slot by that key, and its tip
+/// account is prepared as an older identity's is. The same key derived at another slot, or held
+/// below MASTER, proves nothing.
+#[tokio::test]
+async fn should_prepare_a_tip_account_for_an_identity_with_a_post_quantum_master_key() {
+    use dpp::identity::{IdentityPublicKey, KeyType, SecurityLevel};
+    let (wallet, seed, _, coordinator) = tip_race_fixture("tips_post_quantum_master").await;
+
+    let mut below_master = seed_post_quantum_master_key(&seed, KeyType::ML_DSA_65_ECDSA_P384, 6);
+    let Some(IdentityPublicKey::V0(key)) = below_master.get_mut(&0) else {
+        panic!("the helper builds a V0 key");
+    };
+    key.security_level = SecurityLevel::HIGH;
+    let cases = [
+        (
+            identifier(0x81),
+            3,
+            seed_post_quantum_master_key(&seed, KeyType::ML_DSA_65_ECDSA_P384, 3),
+            true,
+        ),
+        (
+            identifier(0x82),
+            4,
+            seed_post_quantum_master_key(&seed, KeyType::ML_DSA_65, 4),
+            true,
+        ),
+        (
+            identifier(0x83),
+            5,
+            seed_post_quantum_master_key(&seed, KeyType::ML_DSA_65_ECDSA_P384, 7),
+            false,
+        ),
+        (identifier(0x84), 6, below_master, false),
+    ];
+    for (id, slot, public_keys, proved) in cases {
+        {
+            let mut wm = wallet.wallet_manager().write().await;
+            wm.info_mut(&wallet.wallet_id())
+                .identity_manager
+                .add_identity(
+                    fixtures::identity(id, public_keys),
+                    slot,
+                    wallet.wallet_id(),
+                    wallet.persister(),
+                )
+                .unwrap();
+        }
+        let prepared = wallet
+            .prepare_shielded_identity_address(&seed, &id, &coordinator)
+            .await;
+        let account = shielded_identity_account_index(slot).unwrap();
+        if proved {
+            let address = prepared.unwrap_or_else(|e| panic!("slot {slot}: {e}"));
+            assert_eq!(
+                wallet.shielded_default_address(account).await,
+                Some(address),
+                "slot {slot}"
+            );
+            assert_eq!(
+                wallet.prepared_shielded_identity_account(&id).await,
+                Some(account),
+                "slot {slot}"
+            );
+            assert_eq!(
+                wallet.verified_identity_account(&seed, &id).await.unwrap(),
+                account,
+                "slot {slot}"
+            );
+        } else {
+            assert_matches!(prepared, Err(crate::PlatformWalletError::InvalidIdentityData(ref msg)) if msg.contains("not verified"),
+                "slot {slot}: {prepared:?}");
+            assert_eq!(
+                wallet.prepared_shielded_identity_account(&id).await,
+                None,
+                "slot {slot}"
+            );
+        }
     }
 }
 

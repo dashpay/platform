@@ -876,6 +876,7 @@ struct ShieldedFundFromAssetLockView: View {
     // MARK: - Submit
 
     private func submit() {
+        Keyboard.close()
         // Platform branch: a single awaited `shieldedShieldWithP2pqkh(...)`
         // that moves `credits` from the chosen Platform Payment account
         // (its addresses of both types) into this wallet's own shielded

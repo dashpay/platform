@@ -318,6 +318,20 @@ export interface AddressDestinationCredits {
   credits: Credits;
 }
 
+/** What {@link topUpIdentityFromAccountAddresses} takes. */
+export interface TopUpIdentityFromAccountAddressesArgs {
+  /** The Platform payment account Rust picks the input addresses from. */
+  accountIndex: number;
+  /** The credits the identity receives; the fee is paid on top. */
+  amountCredits: Credits;
+  /**
+   * What the address that pays the fee keeps for it. Omitted: the minimum
+   * Rust requires, which it also applies to a smaller value. What is kept and
+   * not charged stays on the address.
+   */
+  feeReserveCredits?: Credits;
+}
+
 /** What {@link topUpIdentityFromCore} takes. */
 export interface TopUpIdentityFromCoreArgs {
   amountDuffs: UInt64String;
@@ -649,11 +663,18 @@ export function registerIdentityWithFunding(
 
 /**
  * Registers a new identity funded by the wallet's Platform-address balances,
- * Rust choosing the input addresses of `accountIndex`, and returns its id.
+ * Rust choosing the input addresses of `accountIndex` among its P2PKH and
+ * post-quantum ones, and returns its id. The wallet has post-quantum addresses
+ * only on a manager opened with `storesPostQuantumAddresses: true`; on any
+ * other, credits received at one are not found. Rust reads the wallet's mnemonic
+ * when a post-quantum address may pay: without it (a `hostHeld` wallet before
+ * `unlockWalletWithMnemonic`) the call rejects with `domain` `wallet`, `code`
+ * 6, and nothing is sent. `postQuantumAddresses` has the new balances of the
+ * post-quantum addresses.
  *
- * iOS: `ManagedPlatformWallet.registerIdentityFromAddresses(accountIndex:amountCredits:identityIndex:identityPubkeys:signer:)`.
- * Android: `identityRegistration.registerFromAddressesAuto(walletHandle, identityIndex,
- * keys, signerHandle, accountIndex, amountCredits)`.
+ * iOS: `ManagedPlatformWallet.registerIdentityFromAccountAddresses(accountIndex:amountCredits:identityIndex:identityPubkeys:signer:)`.
+ * Android: `identityRegistration.registerFromAccountAddresses(walletHandle, identityIndex,
+ * keys, accountIndex, amountCredits)`.
  */
 export function registerIdentityFromAddresses(
   managerId: ManagerId,
@@ -851,9 +872,11 @@ export function removeIdentityFromDevice(
 // ---------------------------------------------------------------------------
 
 /**
- * Tops the identity up from the given Platform addresses of the wallet and
- * returns its new balance. The caller picks the inputs, as the reference
- * apps do (largest balances first, up to the amount).
+ * Tops the identity up from the given P2PKH addresses of the wallet and
+ * returns its new balance. The caller picks the inputs. An input holds a
+ * 20-byte hash, so it cannot name a post-quantum address, the only kind that
+ * receives credits from protocol version 16:
+ * {@link topUpIdentityFromAccountAddresses} spends from both.
  *
  * iOS: `ManagedPlatformWallet.topUpIdentityFromAddresses(identityId:inputs:addressSigner:)`.
  * Android: `identityCredits.topUpIdentityFromAddresses(walletHandle, identityId, inputs, signerHandle)`.
@@ -869,6 +892,36 @@ export function topUpIdentityFromAddresses(
       walletId,
       identityId,
       inputs,
+    ));
+}
+
+/**
+ * Tops the identity up by exactly `amountCredits` from the Platform addresses
+ * of `accountIndex`, and returns its new balance. The identity may be anyone's:
+ * Rust fetches it from Platform and never adds it to the wallet. Rust chooses
+ * the inputs among the account's P2PKH and post-quantum addresses, pays the
+ * fee on top, and refuses an account that cannot fund the top-up before
+ * anything is signed. As for {@link registerIdentityFromAddresses}, the
+ * manager must be opened with `storesPostQuantumAddresses: true` to spend from
+ * post-quantum addresses, and what it says of the mnemonic and of the new
+ * balances holds here. A `maybeSent` failure may still
+ * execute: do not send the top-up again.
+ *
+ * iOS: `ManagedPlatformWallet.topUpIdentityFromAccountAddresses(identityId:accountIndex:amountCredits:feeReserveCredits:signer:)`.
+ * Android: `identityCredits.topUpIdentityFromAccountAddresses(walletHandle, identityId,
+ * accountIndex, amountCredits, feeReserveCredits)`.
+ */
+export function topUpIdentityFromAccountAddresses(
+  managerId: ManagerId,
+  walletId: WalletId,
+  identityId: IdentityId,
+  args: TopUpIdentityFromAccountAddressesArgs,
+): Promise<Credits> {
+  return call(() => NativeDashSdkIdentities.topUpIdentityFromAccountAddresses(
+      managerId,
+      walletId,
+      identityId,
+      args,
     ));
 }
 

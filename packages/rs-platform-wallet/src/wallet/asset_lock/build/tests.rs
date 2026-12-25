@@ -2,6 +2,7 @@ use crate::{test_support::prelude::*, WalletResult};
 use dpp::prelude::AssetLockProof;
 use futures::FutureExt;
 use key_wallet::signer::ExtendedPubKeySigner;
+use key_wallet::Seed;
 use std::sync::{atomic::Ordering, Mutex};
 
 use dashcore::{consensus::serialize, OutPoint};
@@ -124,8 +125,8 @@ impl<B: TransactionBroadcaster> AssetLockManager<B> {
 
 #[test]
 fn should_refuse_a_funding_key_below_a_row_the_restore_could_not_reach() {
-    let wallet = Wallet::from_seed_bytes(
-        [5u8; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([5u8; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

@@ -30,6 +30,7 @@ import {
   isResumableTopUp,
   outPointOf,
   SPV_FIRST,
+  statusLabel,
   storageBytesOf,
   SYNC_FIRST,
   topUpStage,
@@ -69,8 +70,8 @@ describe('the app logic of the address screens', () => {
     expect(outPointOf(`${display}`)).toBeNull();
   });
 
-  test('should list as resumable every address top-up but a consumed or drain-completed one, a built one included', () => {
-    const resumable = [0, 1, 2, 3, 4, 5, 6].map(statusRaw =>
+  test('should list as resumable every address top-up but a consumed, drain-completed or refunded one, a built one included', () => {
+    const resumable = [0, 1, 2, 3, 4, 5, 6, 7].map(statusRaw =>
       isResumableTopUp({ fundingTypeRaw: 4, statusRaw }),
     );
     expect(resumable).toStrictEqual([
@@ -81,11 +82,14 @@ describe('the app logic of the address screens', () => {
       false,
       true,
       false,
+      false,
     ]);
     expect(isResumableTopUp({ fundingTypeRaw: 0, statusRaw: 2 })).toBe(false);
     expect(isResumableTopUp({ fundingTypeRaw: 5, statusRaw: 2 })).toBe(false);
     expect(topUpStage(1)).toContain('waiting');
     expect(topUpStage(4)).toContain('Done');
+    expect(statusLabel(7)).toBe('Refunded');
+    expect(topUpStage(7)).toContain('back to this wallet');
   });
 
   test('should build the storage bytes of a hash address, and read the form helpers', () => {

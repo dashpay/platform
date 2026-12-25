@@ -8,6 +8,7 @@ use std::sync::Arc;
 use dashcore::Network;
 use dpp::identity::core_script::CoreScript;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::Seed;
 use key_wallet::Wallet;
 
 use crate::changeset::traits::PersistenceErrorKind;
@@ -98,8 +99,8 @@ struct FixtureWallet {
 
 impl FixtureWallet {
     fn new(seed: u8) -> Self {
-        let wallet = Wallet::from_seed_bytes(
-            [seed; 64],
+        let wallet = Wallet::from_seed(
+            Seed::new([seed; 64]),
             Network::Testnet,
             WalletAccountCreationOptions::Default,
         )

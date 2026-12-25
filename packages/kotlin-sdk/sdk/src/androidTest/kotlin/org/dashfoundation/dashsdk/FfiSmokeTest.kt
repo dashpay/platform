@@ -392,6 +392,7 @@ class FfiSmokeTest {
         assertEquals("the output: unreadable", failure.message)
         assertEquals(PaymentDelivery.MAYBE_SENT, failure.paymentDelivery)
         assertFalse(failure.retryable)
+        assertFalse("a handback failure carries no consensus code", failure.platformRefusal)
     }
 
     /**
@@ -406,6 +407,7 @@ class FfiSmokeTest {
         assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 4, handback.native?.code)
         assertEquals(PaymentDelivery.MAYBE_SENT, handback.delivery)
         assertFalse(handback.isRetryable)
+        assertFalse(handback.isPlatformRefusal)
         // One slot per `PlatformWalletFFIPaymentDelivery` class, at its
         // discriminant (None 0 … Unknown 4).
         assertEquals(5, DashSdkError.preparedFallbackSlots)
@@ -419,6 +421,7 @@ class FfiSmokeTest {
         assertEquals(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 99, unclassified.native?.code)
         assertNull(unclassified.delivery)
         assertFalse(unclassified.isRetryable)
+        assertFalse(unclassified.isPlatformRefusal)
         assertNull(DashSdkError.preparedFallback(DashSDKException(3, "network")))
     }
 
@@ -774,7 +777,7 @@ class FfiSmokeTest {
     }
 
     /**
-     * The three `IdentityKeyLimitsNative` exports bind with their descriptors and their
+     * The four `IdentityKeyLimitsNative` exports bind with their descriptors and their
      * arguments arrive in order, without touching the network: an identity id that is not
      * 32 bytes, a 0 signer handle and a reviewed preview of the wrong shape are refused in
      * the JNI layer (code 1); a well-formed call on a wallet handle Rust does not know
@@ -813,6 +816,9 @@ class FfiSmokeTest {
 
         assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33)) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id) })
+
+        assertEquals(1, code { IdentityKeyLimitsNative.latestKeyExpiry(1L, ByteArray(31), 2) })
+        assertEquals(1000 + 98, code { IdentityKeyLimitsNative.latestKeyExpiry(unknownWallet, id, 2) })
     }
 
     /**
@@ -1114,13 +1120,15 @@ class FfiSmokeTest {
             WalletManagerNative.syncFaultDetected(0L)
         }
         // A platform-wallet failure is built through the
-        // `(ILjava/lang/String;IIIZ[B)V` constructor `throw_pwffi_result`
+        // `(ILjava/lang/String;IIIZ[BZ)V` constructor `throw_pwffi_result`
         // names; had the descriptor not resolved, the JNI would have fallen
         // back to a plain RuntimeException. An invalid handle has no wallet
-        // error behind it, so it carries no class and no retry.
+        // error behind it, so it carries no class, no retry and no refusal
+        // marker.
         assertNull(thrown.paymentDelivery)
         assertNull(thrown.heldAssetLock)
         assertFalse(thrown.retryable)
+        assertFalse(thrown.platformRefusal)
     }
 
     /**

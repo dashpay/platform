@@ -8,6 +8,7 @@ use dpp::identity::{IdentityPublicKey, SecurityLevel};
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
 
+use super::contact_requests::select_contact_info_root_key;
 use super::signing_key::SigningAttempts;
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
@@ -451,12 +452,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
             let established_count = managed.dashpay().established_contacts().len();
             let identity_index = managed.identity_index;
-            let root_key_id =
-                crate::wallet::identity::network::contact_requests::select_own_encryption_key(
-                    &managed.identity,
-                )
-                .ok()
-                .map(|k| k.id());
+            let root_key_id = select_contact_info_root_key(&managed.identity).map(|key| key.id());
             (established_count, identity_index, root_key_id)
         };
 

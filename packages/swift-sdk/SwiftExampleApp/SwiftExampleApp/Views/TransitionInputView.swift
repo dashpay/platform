@@ -128,7 +128,7 @@ struct TransitionInputView: View {
             case "textarea":
                 // Every textarea input holds machine text (seed phrase,
                 // asset lock proof, public keys).
-                PlainTextEditor(text: $value, monospaced: false)
+                PlainTextEditor(text: $value, monospaced: false, isSecret: input.name == "seedPhrase")
                     .frame(minHeight: 100)
                     .overlay(
                         RoundedRectangle(cornerRadius: 8)
