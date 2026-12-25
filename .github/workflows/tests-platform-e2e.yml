@@ -30,25 +30,25 @@ jobs:
           image_org: ${{ steps.registry.outputs.image_org }}
 
       - name: Run Platform E2E
+        id: runner
         env:
           TIER: ${{ inputs.tier }}
+          # Leave time for network setup, JUnit upload and failure logs within the job timeout.
+          DEADLINE: ${{ inputs.tier == 'smoke' && 600 || 4200 }}
           IMAGE_ORG: ${{ steps.registry.outputs.image_org }}
         run: |
-          deadline=()
-          if [[ "$TIER" == smoke ]]; then
-            deadline=(--deadline 600)
-          fi
           docker run --rm --network host \
             --env-file packages/rs-platform-e2e/.env -v "$PWD/logs:/logs" \
             "$IMAGE_ORG/platform-e2e:sha-$GITHUB_SHA" \
-            --tier "$TIER" --strict --junit /logs/platform-e2e.xml "${deadline[@]}"
+            --tier "$TIER" --strict --junit /logs/platform-e2e.xml --deadline "$DEADLINE"
 
       - name: Upload JUnit report
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.runner.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: platform-e2e-${{ inputs.tier }}
           path: logs/platform-e2e.xml
+          overwrite: true
           if-no-files-found: error
 
       - name: Show Docker logs

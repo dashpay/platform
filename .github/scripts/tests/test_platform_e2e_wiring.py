@@ -6,6 +6,8 @@ import unittest
 
 GITHUB = Path(__file__).resolve().parents[2]
 WORKFLOW = (GITHUB / "workflows/tests.yml").read_text()
+RUNNER = (GITHUB / "workflows/tests-platform-e2e.yml").read_text()
+STEPS = dict(step.split("\n", 1) for step in RUNNER.split("\n      - name: ")[1:])
 TIER = "needs.changes.outputs.platform-e2e"
 
 
@@ -20,6 +22,13 @@ def block(text, key, indent):
 
 def job(name):
     return block(WORKFLOW.split("\njobs:", 1)[1], name, 2)
+
+
+def tier_values(expression):
+    match = re.fullmatch(r"\$\{\{ inputs\.tier == 'smoke' && (\d+) \|\| (\d+) \}\}", expression)
+    if not match:
+        raise AssertionError(f"Expected smoke and full values in {expression}")
+    return tuple(map(int, match.groups()))
 
 
 class PlatformE2eWiringTest(unittest.TestCase):
@@ -47,22 +56,42 @@ class PlatformE2eWiringTest(unittest.TestCase):
         )
         condition = block(runner, "if", 4)
         self.assertIn("needs.check-secrets.outputs.can_build_images == 'true'", condition)
+        self.assertIn("needs.build-js.result == 'success'", condition)
+        self.assertIn("needs.build-images.result == 'success'", condition)
         self.assertIn(f"{TIER} != ''", condition)
         self.assertEqual(block(runner, "uses", 4), "./.github/workflows/tests-platform-e2e.yml")
         self.assertEqual(block(runner, "tier", 6), "${{ needs.changes.outputs.platform-e2e }}")
         self.assertIn("- platform-e2e", block(job("report-nightly-failure"), "needs", 4))
 
-    def test_should_run_strictly_with_a_deadline_only_for_smoke(self):
-        workflow = (GITHUB / "workflows/tests-platform-e2e.yml").read_text()
-        self.assertIn("TIER: ${{ inputs.tier }}", workflow)
-        self.assertIn("timeout-minutes: ${{ inputs.tier == 'smoke' && 45 || 90 }}", workflow)
-        command = block(workflow, "run", 8)
+    def test_should_leave_twenty_minutes_for_setup_and_reporting_in_each_tier(self):
+        limits = tier_values(block(RUNNER, "timeout-minutes", 4))
+        deadlines = tier_values(block(STEPS["Run Platform E2E"], "DEADLINE", 10))
+        for tier, minutes, seconds in zip(("smoke", "full"), limits, deadlines):
+            with self.subTest(tier=tier):
+                self.assertGreaterEqual(minutes * 60 - seconds, 20 * 60)
+        self.assertEqual(limits, (45, 90))
+        self.assertEqual(deadlines, (600, 4200))
+
+    def test_should_run_strictly_with_the_selected_deadline(self):
+        run = STEPS["Run Platform E2E"]
+        self.assertIn("TIER: ${{ inputs.tier }}", run)
+        command = block(run, "run", 8)
         self.assertIn('"$IMAGE_ORG/platform-e2e:sha-$GITHUB_SHA"', command)
         self.assertIn("--env-file packages/rs-platform-e2e/.env", command)
-        self.assertIn("deadline=()", command)
-        self.assertRegex(command, r'if \[\[ "\$TIER" == smoke \]\]; then\s+deadline=\(--deadline 600\)\s+fi')
-        self.assertIn('--tier "$TIER" --strict --junit /logs/platform-e2e.xml "${deadline[@]}"', command)
-        self.assertIn("path: logs/platform-e2e.xml", workflow)
+        self.assertIn('--tier "$TIER" --strict --junit /logs/platform-e2e.xml --deadline "$DEADLINE"', command)
+
+    def test_should_propagate_runner_failures(self):
+        self.assertNotIn("continue-on-error:", STEPS["Run Platform E2E"])
+        self.assertNotRegex(block(STEPS["Run Platform E2E"], "run", 8), r"\|\|\s*true\b")
+
+    def test_should_upload_after_success_or_failure_but_skip_after_setup_failure(self):
+        self.assertIn("id: runner", STEPS["Run Platform E2E"])
+        self.assertIn("if: ${{ !cancelled() && steps.runner.outcome != 'skipped' }}", STEPS["Upload JUnit report"])
+
+    def test_should_replace_the_junit_report_on_rerun(self):
+        upload = STEPS["Upload JUnit report"]
+        self.assertIn("path: logs/platform-e2e.xml", upload)
+        self.assertIn("overwrite: true", upload)
 
     def test_should_mint_on_cache_miss_and_refresh_after_either_path(self):
         action = (GITHUB / "actions/local-network/action.yaml").read_text()
