@@ -1,7 +1,7 @@
 use crate::types::SDKHandle;
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType, FFIError};
 use dash_sdk::dpp::dashcore::ProTxHash;
-use dash_sdk::platform::FetchMany;
+use dash_sdk::platform::{FetchMany, LimitQuery};
 use dash_sdk::query_types::MasternodeProtocolVote;
 use std::ffi::{c_char, c_void, CStr, CString};
 
@@ -10,7 +10,8 @@ use std::ffi::{c_char, c_void, CStr, CString};
 /// # Parameters
 /// * `sdk_handle` - Handle to the SDK instance
 /// * `start_pro_tx_hash` - Starting masternode pro_tx_hash (hex-encoded, optional)
-/// * `count` - Number of vote entries to retrieve
+/// * `count` - Number of vote entries to retrieve; 0 asks for the SDK's default page of
+///   100 entries, as in the other FFI reads
 ///
 /// # Returns
 /// * JSON array of masternode protocol version votes or null if not found
@@ -103,11 +104,7 @@ fn get_protocol_version_upgrade_vote_status(
             Some(ProTxHash::from(hash_bytes))
         };
 
-        let query = dash_sdk::platform::LimitQuery {
-            query: start_hash,
-            limit: Some(count),
-            start_info: None,
-        };
+        let query = vote_status_query(start_hash, count);
 
         // Propagate the `dash_sdk::Error` unchanged via `?` so the FFI error
         // converter classifies it (NetworkError, Timeout, ...). Returning a
@@ -135,10 +132,53 @@ fn get_protocol_version_upgrade_vote_status(
     })
 }
 
+/// The SDK query for `count` vote entries from `start`. A `count` of 0 means no count was
+/// given, so the SDK sends its default page: the node refuses an explicit count of 0.
+fn vote_status_query(start: Option<ProTxHash>, count: u32) -> LimitQuery<Option<ProTxHash>> {
+    LimitQuery {
+        query: start,
+        limit: if count == 0 { None } else { Some(count) },
+        start_info: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_utils::test_utils::create_mock_sdk_handle;
+    use dash_sdk::dapi_grpc::platform::v0::get_protocol_version_upgrade_vote_status_request::Version;
+    use dash_sdk::dapi_grpc::platform::v0::GetProtocolVersionUpgradeVoteStatusRequest;
+    use dash_sdk::dpp::version::PlatformVersion;
+    use dash_sdk::platform::query::DEFAULT_NODES_VOTING_LIMIT;
+    use dash_sdk::platform::{Query, QuerySettings};
+
+    /// The count the gRPC request built from `count` carries.
+    fn requested_count(count: u32) -> u32 {
+        let request_settings = Default::default();
+        let settings = QuerySettings {
+            request_settings: &request_settings,
+            protocol_version: PlatformVersion::latest(),
+            verified_protocol_version: 0,
+            prove: true,
+        };
+        let request: GetProtocolVersionUpgradeVoteStatusRequest = vote_status_query(None, count)
+            .query(&settings)
+            .expect("encode the vote status request");
+        match request.version {
+            Some(Version::V0(v0)) => v0.count,
+            None => panic!("the vote status request has no version"),
+        }
+    }
+
+    #[test]
+    fn should_request_the_sdk_default_page_when_count_is_zero() {
+        assert_eq!(requested_count(0), DEFAULT_NODES_VOTING_LIMIT);
+    }
+
+    #[test]
+    fn should_request_a_nonzero_count_unchanged() {
+        assert_eq!(requested_count(7), 7);
+    }
 
     #[test]
     fn test_get_protocol_version_upgrade_vote_status_null_handle() {

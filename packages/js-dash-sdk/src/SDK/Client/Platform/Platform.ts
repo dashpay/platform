@@ -24,6 +24,7 @@ import creditTransferIdentity from './methods/identities/creditTransfer';
 import creditWithdrawal from './methods/identities/creditWithdrawal';
 import updateIdentity from './methods/identities/update';
 import createIdentityCreateTransition from './methods/identities/internal/createIdentityCreateTransition';
+import createIdentityKeys from './methods/identities/internal/createIdentityKeys';
 import createIdentityTopUpTransition from './methods/identities/internal/createIdentityTopUpTransition';
 import createAssetLockProof from './methods/identities/internal/createAssetLockProof';
 import waitForCoreChainLockedHeight from './methods/identities/internal/waitForCoreChainLockedHeight';
@@ -85,6 +86,7 @@ interface Identities {
     createAssetLockTransaction: Function
     createAssetLockProof: Function
     createIdentityCreateTransition: Function
+    createIdentityKeys: Function
     createIdentityTopUpTransition: Function
     waitForCoreChainLockedHeight: Function
   }
@@ -115,6 +117,18 @@ export class Platform {
   dpp: DashPlatformProtocol;
 
   protocolVersion?: number;
+
+  /**
+   * Whether `protocolVersion` was given through `driveProtocolVersion`, so every transition is
+   * built at it.
+   */
+  private protocolVersionIsGiven = false;
+
+  /**
+   * The DPP instances contract writes are built with, by the protocol version of the network
+   * they were built for ({@link Platform.getContractWriteDpp}).
+   */
+  private contractWriteDpps: Map<number, DashPlatformProtocol> = new Map();
 
   public documents: Records;
 
@@ -189,6 +203,7 @@ export class Platform {
         createAssetLockProof: createAssetLockProof.bind(this),
         createAssetLockTransaction: createAssetLockTransaction.bind(this),
         createIdentityCreateTransition: createIdentityCreateTransition.bind(this),
+        createIdentityKeys: createIdentityKeys.bind(this),
         createIdentityTopUpTransition: createIdentityTopUpTransition.bind(this),
         waitForCoreChainLockedHeight: waitForCoreChainLockedHeight.bind(this),
       },
@@ -201,6 +216,7 @@ export class Platform {
     // use protocol version from options if set
     if (options.driveProtocolVersion !== undefined) {
       this.protocolVersion = options.driveProtocolVersion;
+      this.protocolVersionIsGiven = true;
     }
 
     this.fetcher = new Fetcher(this.client.getDAPIClient());
@@ -228,6 +244,85 @@ export class Platform {
         this.protocolVersion,
       );
     }
+  }
+
+  /**
+   * The protocol version the network runs, which decides what a transition may carry: the
+   * format a contract is sent in, and the types of the keys an identity registers. With
+   * `driveProtocolVersion` given, that version, as for every transition. Without it, the version
+   * the connected network runs now (`getStatus`). Throws when the network's version cannot be
+   * learned: a guess would send what the network may refuse.
+   */
+  async getNetworkProtocolVersion(): Promise<number> {
+    await this.initialize();
+
+    if (this.protocolVersionIsGiven) {
+      return this.protocolVersion!;
+    }
+
+    let networkProtocolVersion: number | undefined;
+    let cause: unknown;
+    try {
+      const status = await this.client.getDAPIClient().platform.getStatus();
+      networkProtocolVersion = status.getVersionStatus().getDriveCurrentProtocol();
+    } catch (e) {
+      cause = e;
+    }
+
+    if (!networkProtocolVersion) {
+      this.logger.debug(`[Platform#getNetworkProtocolVersion] network protocol version unknown: ${cause}`);
+      const reason = cause ? ` Cause: ${cause}` : '';
+      throw new Error(
+        'Could not learn the protocol version the network runs, which decides the format a '
+        + 'contract is sent in and the keys an identity registers. Try again, or set the '
+        + `driveProtocolVersion option.${reason}`,
+      );
+    }
+
+    return networkProtocolVersion;
+  }
+
+  /**
+   * The DPP to build a contract create or update transition with. The format a transition
+   * carries its contract in follows the protocol version: JSON schemas through protocol version
+   * 15, typed definitions from 16, and a network takes only the format of the version it runs.
+   * With `driveProtocolVersion` given, that version is used, as for every transition. Without
+   * it, the version the connected network runs now (`getStatus`), not the latest version of the
+   * bundled DPP, which `this.dpp` keeps for reading what the network returns. Throws when the
+   * network's version cannot be learned: a guess would send a format the network may refuse.
+   * Falls back to `this.dpp` only for a network running a version the bundled DPP does not
+   * know, where its latest version is the nearest it can build.
+   */
+  async getContractWriteDpp(): Promise<DashPlatformProtocol> {
+    await this.initialize();
+
+    if (this.protocolVersionIsGiven) {
+      return this.dpp;
+    }
+
+    const networkProtocolVersion = await this.getNetworkProtocolVersion();
+
+    if (networkProtocolVersion === this.protocolVersion) {
+      return this.dpp;
+    }
+
+    let dpp = this.contractWriteDpps.get(networkProtocolVersion);
+    if (!dpp) {
+      try {
+        dpp = new DashPlatformProtocol(
+          {
+            generate: () => crypto.randomBytes(32),
+          },
+          networkProtocolVersion,
+        );
+      } catch (e) {
+        this.logger.debug(`[Platform#getContractWriteDpp] protocol version ${networkProtocolVersion} is not known to the bundled DPP: ${e}`);
+        return this.dpp;
+      }
+      this.contractWriteDpps.set(networkProtocolVersion, dpp);
+    }
+
+    return dpp;
   }
 
   // Explicitly provide DPPModule as return type.

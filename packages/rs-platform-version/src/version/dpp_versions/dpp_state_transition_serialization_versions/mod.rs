@@ -4,9 +4,12 @@ pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
+pub mod v5;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPStateTransitionSerializationVersions {
+    /// Split-form body versions accepted by this protocol.
+    pub split_form: Option<FeatureVersionBounds>,
     pub identity_public_key_in_creation: FeatureVersionBounds,
     pub identity_create_from_addresses_state_transition: FeatureVersionBounds,
     pub identity_create_state_transition: FeatureVersionBounds,
@@ -60,6 +63,9 @@ pub struct DPPStateTransitionSerializationVersions {
     pub token_shielded_transfer_with_shielded_fee_state_transition: FeatureVersionBounds,
     pub token_unshield_with_shielded_fee_state_transition: FeatureVersionBounds,
     pub token_purchase_from_shielded_pool_state_transition: FeatureVersionBounds,
+    /// The client builds version 0 without a signed amount or version 1 with it.
+    /// The batch's active version range separately gates the claim on the network.
+    pub token_claim_to_pool_state_transition: FeatureVersionBounds,
     pub private_document_create_from_shielded_pool_state_transition: FeatureVersionBounds,
 }
 

@@ -63,10 +63,11 @@ impl<C> Platform<C> {
                     get_identity_by_non_unique_public_key_hash_response_v0::Result::Proof(
                         IdentityProvedResponse {
                             grovedb_identity_public_key_hash_proof: Some(
-                                self.response_proof_v0(
+                                self.response_proof(
                                     platform_state,
                                     proof.identity_id_public_key_hash_proof,
                                     GroveDBToUse::Current,
+                                    platform_version,
                                 )
                                 .map(|(_, proof)| proof)?,
                             ),
@@ -74,7 +75,11 @@ impl<C> Platform<C> {
                         },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let maybe_identity = self
@@ -95,7 +100,11 @@ impl<C> Platform<C> {
                 .transpose()?;
 
             GetIdentityByNonUniquePublicKeyHashResponseV0 {
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
                 result: Some(
                     get_identity_by_non_unique_public_key_hash_response_v0::Result::Identity(
                         IdentityResponse {

@@ -3,10 +3,11 @@
 //! format prefix recording the data contract version the bytes conform to
 //! (0 = unstamped: a pre-format-3 document re-serialized in the new
 //! envelope). Introduced so contract updates can add required properties
-//! via `requiredSince`: the stamp selects each annotated property's byte
-//! layout (raw once the stamp reaches the annotation, presence-flagged
+//! via `requiredSince`: the stamp selects each annotated top-level property's
+//! byte layout (raw once the stamp reaches the annotation, presence-flagged
 //! before it), letting the latest contract alone decode every stored
-//! document.
+//! document. An annotated member of an object is presence-flagged at every
+//! stamp.
 //!
 //! The timestamp flags also mark `$moderatedAt` (512) and `$moderatedBy` (1024), the block
 //! time and the identity of the last moderator to write the fields a document type keeps
@@ -14,8 +15,13 @@
 //! `moderation` config (config version 2, protocol version 14), whose documents are always
 //! written in this format; a document without the stamp sets neither bit, so its bytes are
 //! as they were before the bits were given a meaning.
+//!
+//! Bit 2048 marks `$editorId`, the identity that wrote the revision when it is not the
+//! document's owner, which only a document type with `permissions` (protocol version 16)
+//! records. Only such a type writes or reads it: every other type's bytes, whatever they hold,
+//! are read as they were before the bit was given a meaning.
 
-use crate::data_contract::document_type::DocumentTypeRef;
+use crate::data_contract::document_type::{DecodedValueBudget, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
 
 use crate::document::property_names::{
@@ -30,6 +36,7 @@ use crate::ProtocolError;
 
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::document::v0::DocumentV0;
 use crate::version::PlatformVersion;
 use byteorder::{BigEndian, ReadBytesExt};
@@ -227,6 +234,20 @@ impl DocumentV0 {
             time_fields_data_buffer.extend(moderated_by.as_slice());
         }
 
+        // $editorId, which only a document type with permissions records, and only its
+        // reader reads
+        if let Some(editor_id) = &self.editor_id {
+            if document_type.permissions().is_none() {
+                return Err(ProtocolError::NotSupported(format!(
+                    "a document of type {} can not record $editorId: only a document type with \
+                     permissions records one",
+                    document_type.name()
+                )));
+            }
+            bitwise_exists_flag |= 2048;
+            time_fields_data_buffer.extend(editor_id.as_slice());
+        }
+
         buffer.extend(bitwise_exists_flag.to_be_bytes().as_slice());
         buffer.append(&mut time_fields_data_buffer);
 
@@ -296,8 +317,56 @@ impl DocumentV0 {
     pub(super) fn from_bytes_v3(
         serialized_document: &[u8],
         document_type: DocumentTypeRef,
-        _platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
     ) -> Result<Self, DataContractError> {
+        let (document, read_whole) =
+            Self::read_v3(serialized_document, document_type, None, platform_version)?;
+        if !read_whole {
+            return Err(DataContractError::CorruptedSerialization(format!(
+                "serialized document has trailing bytes: it was serialized under contract version {} with properties this document type does not know; refetch the contract",
+                document.contract_version.unwrap_or_default()
+            )));
+        }
+        Ok(document)
+    }
+
+    /// [`Self::from_bytes_v3`] for a client, under its [`DecodedValueBudget`].
+    ///
+    /// Bytes left unread are [`ProtocolError::DocumentHoldsUnknownProperties`], so that a
+    /// client can tell its own out-of-date contract from a corrupted document. The contract
+    /// version stamp does not decide it: a transfer stores a document with every property of
+    /// the contract's current version and keeps the older stamp. [`Self::from_bytes_v3`], which
+    /// consensus runs, keeps the consensus error it has always given for them.
+    pub(super) fn from_bytes_v3_with_budget(
+        serialized_document: &[u8],
+        document_type: DocumentTypeRef,
+        budget: &mut DecodedValueBudget,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        let (document, read_whole) = Self::read_v3(
+            serialized_document,
+            document_type,
+            Some(budget),
+            platform_version,
+        )?;
+        if !read_whole {
+            return Err(ProtocolError::DocumentHoldsUnknownProperties {
+                contract_id: document_type.data_contract_id(),
+            });
+        }
+        Ok(document)
+    }
+
+    /// Format-3 reader parameterized by an optional client-side [`DecodedValueBudget`]:
+    /// the document, and whether `document_type` read every byte of it. Consensus calls
+    /// [`Self::from_bytes_v3`], which passes `None` and is output-identical at every protocol
+    /// version.
+    fn read_v3(
+        serialized_document: &[u8],
+        document_type: DocumentTypeRef,
+        mut budget: Option<&mut DecodedValueBudget>,
+        _platform_version: &PlatformVersion,
+    ) -> Result<(Self, bool), DataContractError> {
         let mut buf = BufReader::new(serialized_document);
         if serialized_document.len() < 65 {
             return Err(DataContractError::DecodingDocumentError(
@@ -497,6 +566,20 @@ impl DocumentV0 {
             None
         };
 
+        // Read on a document type with permissions alone, which exists from protocol version 16:
+        // every other reads the bytes as before, the bit unread
+        let editor_id = if timestamp_flags & 2048 > 0 && document_type.permissions().is_some() {
+            let mut editor_id = [0; 32];
+            buf.read_exact(&mut editor_id).map_err(|_| {
+                DataContractError::CorruptedSerialization(
+                    "error reading editor_id from serialized document".to_string(),
+                )
+            })?;
+            Some(Identifier::new(editor_id))
+        } else {
+            None
+        };
+
         // Now we deserialize the price which might not be necessary unless called for by the document type
 
         let price = if document_type.trade_mode().seller_sets_price() {
@@ -535,9 +618,11 @@ impl DocumentV0 {
                         None
                     };
                 }
-                let read_value = property
-                    .property_type
-                    .read_optionally_from(&mut buf, required & !property.transient);
+                let read_value = property.property_type.read_optionally_from_with_budget(
+                    &mut buf,
+                    required & !property.transient,
+                    budget.as_deref_mut(),
+                );
 
                 match read_value {
                     Ok(read_value) => {
@@ -557,22 +642,17 @@ impl DocumentV0 {
         // consumed. Trailing bytes mean the document was written under a
         // newer contract version than the document type used to read it — a
         // stale reader would otherwise silently drop the fields it does not
-        // know about. The stamp makes this detectable: callers should
-        // refetch the contract and retry.
+        // know about. Both callers refuse the document, which should be read
+        // again with a refetched contract.
         let mut trailing_probe = [0u8; 1];
         let trailing = buf.read(&mut trailing_probe).map_err(|_| {
             DataContractError::CorruptedSerialization(
                 "error probing for trailing bytes in serialized document".to_string(),
             )
         })?;
-        if trailing > 0 {
-            return Err(DataContractError::CorruptedSerialization(format!(
-                "serialized document has trailing bytes: it was serialized under contract version {} with properties this document type does not know; refetch the contract",
-                stamp
-            )));
-        }
+        let read_whole = trailing == 0;
 
-        Ok(DocumentV0 {
+        let document = DocumentV0 {
             contract_version,
             id: Identifier::new(id),
             properties,
@@ -590,6 +670,8 @@ impl DocumentV0 {
             creator_id,
             moderated_at,
             moderated_by,
-        })
+            editor_id,
+        };
+        Ok((document, read_whole))
     }
 }

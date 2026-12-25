@@ -19,6 +19,8 @@ impl Drive {
     /// * `proof`: The GroveDB proof of the page.
     /// * `contract_id`: The contract declaring the type.
     /// * `document_type`: The private document type whose store the proof is of.
+    /// * `bucket`: The bucket of the type whose store the proof is of, as requested: 0 for a
+    ///   type without buckets. A bucket the type does not have is refused.
     /// * `start_position`: The page's first position in the store, as requested.
     /// * `platform_version`: The protocol version selecting the method's generation.
     ///
@@ -32,6 +34,7 @@ impl Drive {
         proof: &[u8],
         contract_id: [u8; 32],
         document_type: DocumentTypeRef,
+        bucket: u16,
         start_position: u64,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, PrivateDocumentEntries), Error> {
@@ -46,6 +49,7 @@ impl Drive {
                 proof,
                 contract_id,
                 document_type,
+                bucket,
                 start_position,
                 platform_version,
             ),

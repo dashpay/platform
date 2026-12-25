@@ -1,3 +1,4 @@
+use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::platform_events::voting::masternode_vote_strength;
 use crate::execution::validation::state_transition::state_transitions::masternode_vote::transform_into_action::v0::{
@@ -53,6 +54,15 @@ impl MasternodeVoteStateTransitionTransformIntoActionValidationV1 for Masternode
     ) -> Result<ConsensusValidationResult<MasternodeVoteTransitionAction>, Error> {
         let yes_no_vote = match self.vote() {
             Vote::YesNoVote(yes_no_vote) => yes_no_vote,
+            // Unreachable: a vote on an emergency switch does not decode at protocol version
+            // 15, the only one that selects this generation directly
+            // (`StateTransition::active_version_range`), and version 2 transforms one without
+            // coming here.
+            Vote::EmergencySwitchVote(_) => {
+                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "votes on emergency switches need transform_into_action version 2",
+                )))
+            }
             Vote::ResourceVote(resource_vote) => {
                 // A resource vote choice (towards an identity, abstain, lock) answers a
                 // contested document resource poll. No such poll is named by a resource vote

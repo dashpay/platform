@@ -1,4 +1,5 @@
 pub mod getters;
+pub mod setters;
 
 use crate::fee::Credits;
 use crate::prelude::{BlockHeight, BlockHeightInterval, CoreBlockHeight, TimestampMillis};

@@ -1,11 +1,17 @@
+pub(crate) mod choose_first_reservation;
+pub(crate) mod reference_lookup_reservation;
 pub mod v0;
 pub mod v1;
+pub mod v2;
+
+pub(crate) use v2::RoleLeafReads;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
-use dpp::data_contract::document_type::DocumentPropertyReferenceTarget;
+use dpp::data_contract::document_type::{DocumentPropertyReferenceTarget, DocumentTypeRef};
+use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
 use dpp::platform_value::Value;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -19,6 +25,7 @@ use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::v0::DocumentReferenceValidationV0;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::v1::DocumentReferenceValidationV1;
+use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::v2::DocumentReferenceValidationV2;
 use crate::platform_types::platform::PlatformStateRef;
 
 /// A document a create consumes: the commitment a `refersTo` lookup with a computed key
@@ -87,7 +94,10 @@ pub(crate) trait DocumentReferenceValidation {
     /// reference on a key id property with `identityProperty: $ownerId` names
     /// its key, and the document type's `ownerRefersTo` declaration is checked
     /// with it as the value (under the replace rules of its target), since it
-    /// lives on the transition rather than in `document_data`.
+    /// lives on the transition rather than in `document_data`. `actor_id` is the
+    /// identity signing the transition, which a reference naming `$actorId`
+    /// reads (`apply_property_reference` 2): generation 2 reads it, generations
+    /// 0 and 1, which no such reference reaches, are not handed it.
     /// `creator_id` is the document's creator for the `$creatorId` form and
     /// the value of the document type's `creatorRefersTo`: the writer on a
     /// create, the stored creator on a replace. It is `None` on a replace of a
@@ -101,6 +111,12 @@ pub(crate) trait DocumentReferenceValidation {
     /// `minimumAgeBlocks`, and when the reference declares `consume` the document is pushed onto
     /// `consumed_documents` for the caller to delete with the create once it accepts it. A
     /// replace leaves it alone, since nothing it reads can have changed.
+    /// `opens_or_joins_contest` is whether the write is a create that opens or joins a contest
+    /// (it states the contest's fund): from protocol version 15 such a create reads no
+    /// `chooseFirst` competitors when its contest decides the `chooseFirst` (commitments to the
+    /// contest's values alone, ranked by creation height alone, at least a block old), the
+    /// contest deciding between its contenders.
+    /// Generation 0 does not take it, and holds every create to `chooseFirst`.
     ///
     /// When `derived_index_values` is given (a create, protocol version 14), an accepted write
     /// records there the value of each derived index property of the document type, read from
@@ -121,10 +137,12 @@ pub(crate) trait DocumentReferenceValidation {
         &self,
         document_data: &BTreeMap<String, Value>,
         owner_id: Identifier,
+        actor_id: Identifier,
         creator_id: Option<Identifier>,
         referring_system: &DocumentSystemValues,
         changed_fields: Option<&BTreeSet<String>>,
         stored_values: Option<&BTreeMap<String, Value>>,
+        opens_or_joins_contest: bool,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
@@ -154,8 +172,11 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
             .batch_state_transition
             .document_reference_validation
         {
-            // Generation 1 changes what a lookup keeps of a consumed document only
-            0 | 1 => self.deletable_document_reference_target_is_gone_v0(
+            // Generations 1 and 2 change nothing this check reads: what a consume keeps, a
+            // contested create's `chooseFirst` and the actor belong to a create's lookup or
+            // to a lookup's key, and a dynamic reference, which it resolves, is never
+            // deletable
+            0..=2 => self.deletable_document_reference_target_is_gone_v0(
                 property,
                 referenced_id,
                 platform,
@@ -167,7 +188,7 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "DocumentBaseTransitionAction::deletable_document_reference_target_is_gone"
                     .to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -177,10 +198,12 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
         &self,
         document_data: &BTreeMap<String, Value>,
         owner_id: Identifier,
+        actor_id: Identifier,
         creator_id: Option<Identifier>,
         referring_system: &DocumentSystemValues,
         changed_fields: Option<&BTreeSet<String>>,
         stored_values: Option<&BTreeMap<String, Value>>,
+        opens_or_joins_contest: bool,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
@@ -220,6 +243,25 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
                 referring_system,
                 changed_fields,
                 stored_values,
+                opens_or_joins_contest,
+                platform,
+                block_info,
+                consumed_documents,
+                derived_index_values,
+                referenced_documents,
+                transaction,
+                execution_context,
+                platform_version,
+            ),
+            2 => self.validate_document_references_v2(
+                document_data,
+                owner_id,
+                actor_id,
+                creator_id,
+                referring_system,
+                changed_fields,
+                stored_values,
+                opens_or_joins_contest,
                 platform,
                 block_info,
                 consumed_documents,
@@ -231,9 +273,62 @@ impl DocumentReferenceValidation for DocumentBaseTransitionAction {
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "DocumentBaseTransitionAction::validate_document_references".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
+    }
+}
+
+/// Whether `actor_id` holds the role leaf `reference_target`, resolved by the document reference
+/// validation generation `platform_version` selects (`document_reference_validation`): only
+/// generation 2, which reads the actor, resolves a role.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn role_leaf_holds(
+    contract: &DataContract,
+    document_type: DocumentTypeRef<'_>,
+    acted_on: &BTreeMap<String, Value>,
+    owner_id: Identifier,
+    actor_id: Identifier,
+    acted_on_system: &DocumentSystemValues,
+    reference_target: &DocumentPropertyReferenceTarget,
+    referenced_id: [u8; 32],
+    role_name: &str,
+    reads: &mut RoleLeafReads,
+    platform: &PlatformStateRef,
+    block_info: &BlockInfo,
+    transaction: TransactionArg,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .document_reference_validation
+    {
+        2 => v2::role_leaf_holds(
+            contract,
+            document_type,
+            acted_on,
+            owner_id,
+            actor_id,
+            acted_on_system,
+            reference_target,
+            referenced_id,
+            role_name,
+            reads,
+            platform,
+            block_info,
+            transaction,
+            execution_context,
+            platform_version,
+        ),
+        version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: "role_leaf_holds".to_string(),
+            known_versions: vec![2],
+            received: version,
+        })),
     }
 }

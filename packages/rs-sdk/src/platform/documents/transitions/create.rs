@@ -1,9 +1,8 @@
 use crate::platform::documents::contest_fund::with_contest_fund_to_join;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
 use dpp::data_contract::DataContract;
 use dpp::document::{Document, DocumentV0Getters};
@@ -177,6 +176,10 @@ impl DocumentCreateTransitionBuilder {
 
     /// Signs the document create transition
     ///
+    /// Only the document's owner signs a create: creation options naming another signer, the
+    /// builder's own or those the put settings carry, are refused before anything is read or a
+    /// nonce is reserved.
+    ///
     /// # Arguments
     ///
     /// * `sdk` - The SDK instance
@@ -205,6 +208,19 @@ impl DocumentCreateTransitionBuilder {
             .document_type_for_name(&self.document_type_name)
             .map_err(|e| Error::Protocol(e.into()))?;
 
+        // Each is asked: the fee agreement and contest fund setters keep what they are given in
+        // options of the builder's own, which name no signer, beside settings that may
+        let owner_id = self.document.owner_id();
+        let settings_options = self
+            .settings
+            .and_then(|settings| settings.state_transition_creation_options);
+        for options in [self.state_transition_creation_options, settings_options]
+            .into_iter()
+            .flatten()
+        {
+            options.create_batch_owner_id(owner_id)?;
+        }
+
         // A contested create states the most it pays to join its contest
         let state_transition_creation_options = with_contest_fund_to_join(
             sdk,
@@ -214,30 +230,31 @@ impl DocumentCreateTransitionBuilder {
         )
         .await?;
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(
-                self.document.owner_id(),
-                self.data_contract.id(),
-                true,
-                self.settings,
-            )
-            .await?;
+        let contract_id = self.data_contract.id();
+        sdk.sign_with_identity_contract_nonce(
+            owner_id,
+            contract_id,
+            self.settings,
+            |identity_contract_nonce| async move {
+                let state_transition =
+                    BatchTransition::new_document_creation_transition_from_document(
+                        self.document.clone(),
+                        document_type,
+                        self.document_state_transition_entropy,
+                        identity_public_key,
+                        identity_contract_nonce,
+                        self.user_fee_increase.unwrap_or_default(),
+                        self.token_payment_info.clone(),
+                        signer,
+                        platform_version,
+                        state_transition_creation_options,
+                    )
+                    .await?;
 
-        let state_transition = BatchTransition::new_document_creation_transition_from_document(
-            self.document.clone(),
-            document_type,
-            self.document_state_transition_entropy,
-            identity_public_key,
-            identity_contract_nonce,
-            self.user_fee_increase.unwrap_or_default(),
-            self.token_payment_info.clone(),
-            signer,
-            platform_version,
-            state_transition_creation_options,
+                Ok(state_transition)
+            },
         )
-        .await?;
-
-        Ok(state_transition)
+        .await
     }
 }
 
@@ -253,9 +270,9 @@ impl Sdk {
     ///
     /// This method broadcasts a document creation transition to add a new document
     /// to the specified data contract. The result contains the created document.
-    /// For an indexOnly document type the proof shows the document's entry at the
-    /// proof's block, not that this create wrote it: no stronger proof exists for
-    /// such a document.
+    /// For an indexOnly document type, or a create whose token cost is paid from a
+    /// shielded pool, the proof shows the document at the proof's block, not that
+    /// this create wrote it: no stronger proof exists for such a write.
     ///
     /// # Arguments
     ///
@@ -280,15 +297,27 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DocumentCreateResult, Error> {
+        self.document_create_with_wait_result(
+            create_document_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::document_create`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn document_create_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        create_document_transition_builder: DocumentCreateTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DocumentCreateResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = create_document_transition_builder.settings;
-        let index_only = create_document_transition_builder
-            .data_contract
-            .document_type_for_name(&create_document_transition_builder.document_type_name)
-            .map_err(|e| Error::Protocol(e.into()))?
-            .index_only();
-
         let state_transition = create_document_transition_builder
             .sign(self, signing_key, signer, platform_version)
             .await?;
@@ -298,45 +327,37 @@ impl Sdk {
         trace!(hex = %hex::encode(state_transition.serialize_to_bytes()?), "document_create: transition bytes");
         trace!(transition = ?state_transition, "document_create: transition details");
 
-        // An indexOnly document keeps no row: its proof shows the entry the create leaves,
-        // which an earlier create with the same values would show too, so it cannot prove that
-        // this create executed. That is the strongest proof such a document has, so it is
-        // accepted rather than failing a create that landed.
-        let proof_result = if index_only {
-            state_transition
-                .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(
-                    self,
-                    put_settings,
-                )
-                .await?
-        } else {
-            state_transition
-                .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
-                .await?
-        };
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedDocuments(documents) => {
-                if let Some((_, Some(document))) = documents.into_iter().next() {
-                    Ok(DocumentCreateResult::Document(document))
-                } else {
-                    Err(Error::DriveProofError(
-                        drive::error::proof::ProofError::UnexpectedResultProof(
-                            "Expected document in VerifiedDocuments result for create transition"
-                                .to_string(),
-                        ),
-                        vec![],
-                        Default::default(),
-                    ))
+        // The verifier tags the outcome with the guarantee the proof gives this write
+        // (`waitable::wait_for_document_and_owner_balance` explains the rule), and it is accepted
+        // as tagged
+        state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedDocuments(documents) => {
+                    if let Some((_, Some(document))) = documents.into_iter().next() {
+                        Ok(DocumentCreateResult::Document(document))
+                    } else {
+                        Err(Error::DriveProofError(
+                            drive::error::proof::ProofError::UnexpectedResultProof(
+                                "Expected document in VerifiedDocuments result for create transition"
+                                    .to_string(),
+                            ),
+                            vec![],
+                            Default::default(),
+                        ))
+                    }
                 }
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedDocuments for document create transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedDocuments for document create transition".to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
     }
 }

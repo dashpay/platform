@@ -1,6 +1,8 @@
 use crate::error::Error;
 use crate::execution::types::execution_event::ExecutionEvent;
-use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::types::state_transition_execution_context::{
+    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+};
 use crate::execution::validation::state_transition::processor::address_balances_and_nonces::StateTransitionAddressBalancesAndNoncesValidation;
 use crate::execution::validation::state_transition::processor::address_witnesses::{
     StateTransitionAddressWitnessValidationV0, StateTransitionHasAddressWitnessValidationV0,
@@ -9,6 +11,7 @@ use crate::execution::validation::state_transition::processor::addresses_minimum
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
 use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
+use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
 use crate::execution::validation::state_transition::processor::identity_balance::StateTransitionIdentityBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::identity_based_signature::StateTransitionIdentityBasedSignatureValidationV0;
 use crate::execution::validation::state_transition::processor::identity_nonces::{
@@ -27,6 +30,7 @@ use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
+use dpp::fee::archive_fee::ArchiveBytes;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::StateTransition;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
@@ -37,11 +41,13 @@ pub(super) fn process_state_transition_v0<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
     state_transition: StateTransition,
+    archive_bytes: ArchiveBytes,
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
     let mut state_transition_execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)?;
+    state_transition_execution_context.set_archive_bytes(archive_bytes);
 
     if state_transition.has_is_allowed_validation()? {
         let result = state_transition.validate_is_allowed(platform_version)?;
@@ -87,8 +93,29 @@ pub(super) fn process_state_transition_v0<'a, C: CoreRPCLike>(
         None
     };
 
+    // An emergency switch that is paused or off refuses what it gates, without a fee: a
+    // withdrawal to Core, a spend from a platform address, a transition signed with or adding
+    // an identity key of a gated type. After the signature, whose verification loaded the
+    // signing key this reads the type of. Added in place in this shipped generation:
+    // `validate_emergency_switches` is `None` in the validation tables of every protocol
+    // version before 16, where the call returns without reading anything.
+    let result = state_transition.validate_emergency_switches(
+        maybe_identity.as_ref(),
+        platform.state,
+        block_info.time_ms,
+        platform_version,
+    )?;
+    if !result.is_valid() {
+        return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
+    }
+
     if state_transition.has_address_witness_validation(platform_version)? {
+        // The drive and the transaction are read only from protocol version 16, by generation
+        // 1 of the check, for a witness that leaves its public key out; generation 0 ignores
+        // them, so handing them in changes nothing where it is selected.
         let result = state_transition.validate_address_witnesses(
+            platform.drive,
+            transaction,
             &mut state_transition_execution_context,
             platform_version,
         )?;
@@ -176,8 +203,12 @@ pub(super) fn process_state_transition_v0<'a, C: CoreRPCLike>(
             .ok_or(ProtocolError::CorruptedCodeExecution(
                 "identity must be known to validate the balance".to_string(),
             ))?;
-        let result = state_transition
-            .validate_identity_minimum_balance_pre_check(identity, platform_version)?;
+        // Generations 0 and 1 ignore envelope lengths.
+        let result = state_transition.validate_identity_minimum_balance_pre_check(
+            identity,
+            archive_bytes,
+            platform_version,
+        )?;
 
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
@@ -229,7 +260,11 @@ pub(super) fn process_state_transition_v0<'a, C: CoreRPCLike>(
     // Only applies to ShieldedTransfer/Unshield/ShieldedWithdrawal — Shield pays from address
     // inputs and ShieldFromAssetLock pays from the asset lock.
     if state_transition.has_shielded_minimum_fee_validation() {
-        let result = state_transition.validate_minimum_shielded_fee(platform_version)?;
+        // Shipped generations discard the byte charge, which is zero there.
+        let result = state_transition.validate_minimum_shielded_fee(
+            state_transition_execution_context.archive_fee(platform_version)?,
+            platform_version,
+        )?;
         if !result.is_valid() {
             return Ok(ConsensusValidationResult::<ExecutionEvent>::new_with_errors(result.errors));
         }

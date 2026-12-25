@@ -15,7 +15,7 @@ const RETAINED_REVISION: &str =
     "contracts.contract.documents.document_type.history.document.revision";
 const INDEX_PROPERTY: &str = "contracts.contract.documents.document_type.index_property";
 
-const PRIMARY_KEY_TREES: [ElementKind; 9] = [
+const PRIMARY_KEY_TREES: [ElementKind; 13] = [
     ElementKind::Tree,
     ElementKind::CountTree,
     ElementKind::ProvableCountTree,
@@ -25,9 +25,14 @@ const PRIMARY_KEY_TREES: [ElementKind; 9] = [
     ElementKind::ProvableCountSumTree,
     ElementKind::ProvableCountProvableSumTree,
     ElementKind::PrivateDocumentStore,
+    // A type that keeps its sums in 128 bits (protocol version 15)
+    ElementKind::BigSumTree,
+    ElementKind::ProvableBigSumTree,
+    ElementKind::CountBigSumTree,
+    ElementKind::ProvableCountProvableBigSumTree,
 ];
 
-const INDEX_PROPERTY_TREES: [ElementKind; 10] = [
+const INDEX_PROPERTY_TREES: [ElementKind; 14] = [
     ElementKind::Tree,
     ElementKind::CountTree,
     ElementKind::ProvableCountTree,
@@ -38,6 +43,11 @@ const INDEX_PROPERTY_TREES: [ElementKind; 10] = [
     ElementKind::ProvableCountIndexedTree,
     ElementKind::ProvableSumIndexedTree,
     ElementKind::ProvableCountProvableSumIndexedTree,
+    // A type that keeps its sums in 128 bits (protocol version 15)
+    ElementKind::ProvableBigSumTree,
+    ElementKind::ProvableCountProvableBigSumTree,
+    ElementKind::ProvableBigSumIndexedTree,
+    ElementKind::ProvableCountProvableBigSumIndexedTree,
 ];
 const INDEX_PROPERTY_NOTE: &str = "A plain tree unless the index is range \
                                    countable, range summable or ranked, or the \
@@ -81,7 +91,11 @@ pub(crate) fn document_type() -> StructureNode {
                            private document type (protocol version 15), its \
                            fixed-size encrypted entries in append order, each \
                            behind a 16-byte header of the block height and time; \
-                           such a type has no index levels.",
+                           such a type has no index levels. A private type that \
+                           declares buckets (protocol version 16) has this store \
+                           for bucket 0 and, beside it, the store of each other \
+                           bucket b at the one-byte key [b], up to 256 stores \
+                           of the same entry size and chunk power.",
             )
             .child(
                 StructureNode::identifier("document", "document_id", "The document id")
@@ -137,7 +151,17 @@ pub(crate) fn document_type() -> StructureNode {
             "Lifecycle",
             "DOCUMENT_LIFECYCLE_TREE_KEY",
         )
-        .kind(ElementKind::Tree)
+        .kinds(
+            &[ElementKind::Tree, ElementKind::PrivateDocumentStore],
+            "A tree of lifecycle records; for a private type of more than one \
+             bucket (protocol version 16), the store of bucket 1 instead, as a \
+             private type keeps no lifecycle records.",
+        )
+        .flags(
+            &[FlagsKind::None, FlagsKind::EpochOwned],
+            "Unflagged as lifecycle records; the store of bucket 1 of a private \
+             type carries the contract's flags.",
+        )
         .since(15)
         .lazy()
         .describe(
@@ -162,7 +186,12 @@ pub(crate) fn document_type() -> StructureNode {
                 ),
         ),
         StructureNode::fixed("history", &[2], "History", "DOCUMENT_HISTORY_TREE_KEY")
-            .kind(ElementKind::Tree)
+            .kinds(
+                &[ElementKind::Tree, ElementKind::PrivateDocumentStore],
+                "A tree of retained revisions; for a private type of more than two \
+                 buckets (protocol version 16), the store of bucket 2 instead, as a \
+                 private type keeps no history.",
+            )
             .flags(&[FlagsKind::EpochOwned, FlagsKind::None], CONTRACT_FLAGS)
             .since(15)
             .lazy()
@@ -198,6 +227,27 @@ pub(crate) fn document_type() -> StructureNode {
                            prefix share these levels.",
         )
         .child(index_value()),
+        StructureNode::dynamic(
+            "private_bucket",
+            "bucket",
+            KeyMatcher::Len(1),
+            KeyEncoding::U8,
+            "The bucket's number, from 3 to 255; buckets 0, 1 and 2 are at the \
+             primary key, lifecycle and history keys",
+        )
+        .kind(ElementKind::PrivateDocumentStore)
+        .opaque(
+            "Fixed-size encrypted entries in append order, each behind a 16-byte header \
+             of the block height and time, in a bulk append tree.",
+        )
+        .flags(&[FlagsKind::EpochOwned, FlagsKind::None], CONTRACT_FLAGS)
+        .since(16)
+        .source("packages/rs-drive/src/drive/document/private_document_store/mod.rs")
+        .describe(
+            "The store of one bucket of a private type that declares buckets, created with \
+             the type, of the same entry size and chunk power as the store of bucket 0. \
+             Such a type has no index levels, so no index property shares this layer.",
+        ),
     ])
 }
 
@@ -222,6 +272,10 @@ fn index_value() -> StructureNode {
             ElementKind::ProvableCountSumTree,
             ElementKind::ProvableCountProvableSumTree,
             ElementKind::SumItem,
+            // A type that keeps its sums in 128 bits (protocol version 15)
+            ElementKind::BigSumTree,
+            ElementKind::CountBigSumTree,
+            ElementKind::ProvableCountProvableBigSumTree,
         ],
         "A plain tree unless the index is countable or \
          summable, so each value carries its count or \
@@ -249,6 +303,11 @@ fn index_value() -> StructureNode {
                     ElementKind::ProvableCountProvableSumTree,
                     ElementKind::Reference,
                     ElementKind::ReferenceWithSumItem,
+                    // A type that keeps its sums in 128 bits (protocol version 15)
+                    ElementKind::BigSumTree,
+                    ElementKind::ProvableBigSumTree,
+                    ElementKind::CountBigSumTree,
+                    ElementKind::ProvableCountProvableBigSumTree,
                 ],
                 "The end of an index: a tree of members, or for a \
                  unique index the one reference itself.",

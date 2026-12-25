@@ -28,9 +28,9 @@ import SwiftDashSDK
 ///    `PersistentDataContract` rows, sorted by recency. Tapping a
 ///    row drills into `DataContractDetailsView`.
 ///
-/// All network work is delegated through `ContractDownloader` so the
-/// search-bar tap-to-add path and the manual-paste sheet share the
-/// exact same fetch + parse + persist pipeline.
+/// The search bar and the manual-paste sheet both save through
+/// `SDK.saveDataContract`; a tapped search result is previewed first
+/// (`ContractDownloader.previewContractInMemory`).
 struct ContractsTabView: View {
     @EnvironmentObject var platformState: AppState
     @EnvironmentObject var transitionState: TransitionState
@@ -238,14 +238,22 @@ struct ContractsTabView: View {
             // types + indexes, and groups all surface via the
             // existing drill-down screens. The container lives on
             // `preview` and is dropped when the sheet dismisses.
+            // The moderation hub holds no preview rows: it runs on the
+            // app's store, where the wallets' identities and keys are.
+            // The environment objects are forwarded like the sibling
+            // sheets do; the hub needs the wallet manager.
             DataContractDetailsView(
                 contract: preview.contract,
                 onSave: isAlreadySaved(preview.contractIdBase58)
                     ? nil
                     : { Task { await savePreview(preview) } },
-                isSaving: isSavingPreview
+                isSaving: isSavingPreview,
+                appModelContainer: modelContext.container,
+                moderationGeneration: preview.sdkGeneration
             )
             .environmentObject(platformState)
+            .environmentObject(walletManager)
+            .environmentObject(transitionState)
             .modelContainer(preview.container)
         }
         .alert("Error", isPresented: $showError) {
@@ -541,25 +549,21 @@ struct ContractsTabView: View {
 
         // Attempt 1: treat the input as a contract id.
         do {
-            let result = try await ContractDownloader.downloadAndPersistContract(
-                contractId: contractIdBase58,
-                suggestedName: nil,
-                sdk: sdk,
-                modelContext: modelContext,
-                network: platformState.currentNetwork,
-                existingContracts: dataContracts
-            )
+            let saved = try await sdk.saveDataContract(id: contractIdBase58, in: modelContext)
+            let note = switch saved.change {
+            case .added: "Saved \(saved.contract.name)"
+            case .updated: "Updated \(saved.contract.name)"
+            case .unchanged, .keptNewer: "Already saved"
+            }
             await MainActor.run {
                 guard generation == searchGeneration else { return }
                 searchInFlight = false
                 searchError = nil
                 searchResults = [
                     SearchResult(
-                        contractIdBase58: result.contract.idBase58,
+                        contractIdBase58: contractIdBase58,
                         keywords: [],
-                        contextNote: result.alreadyExisted
-                            ? "Already saved"
-                            : "Saved \(result.contract.name)"
+                        contextNote: note
                     )
                 ]
                 // Don't clear `searchQuery` here. Earlier revisions
@@ -570,15 +574,8 @@ struct ContractsTabView: View {
                 // button is the documented clear path.
             }
             return
-        } catch ContractDownloadError.notFound {
+        } catch SDKError.notFound {
             // Fall through to the token-id fallback.
-        } catch let err as ContractDownloadError {
-            await MainActor.run {
-                guard generation == searchGeneration else { return }
-                searchInFlight = false
-                searchError = err.errorDescription
-            }
-            return
         } catch {
             await MainActor.run {
                 guard generation == searchGeneration else { return }
@@ -590,46 +587,40 @@ struct ContractsTabView: View {
 
         // Attempt 2: maybe the input was a token id. Resolve the
         // owning contract id via `getTokenContractInfo` and retry the
-        // contract fetch.
-        do {
-            let info = try await sdk.getTokenContractInfo(tokenId: contractIdBase58)
-            guard let resolvedContractId = info["contract_id"] as? String,
-                  !resolvedContractId.isEmpty else {
-                await MainActor.run {
-                    guard generation == searchGeneration else { return }
-                    searchInFlight = false
-                    searchError = "Not found on \(platformState.currentNetwork.displayName)."
-                }
-                return
+        // contract fetch. Anything other than a successful resolution,
+        // a failed call included, is treated as "nothing here".
+        guard let info = try? await sdk.getTokenContractInfo(tokenId: contractIdBase58),
+              let resolvedContractId = info["contract_id"] as? String,
+              !resolvedContractId.isEmpty else {
+            await MainActor.run {
+                guard generation == searchGeneration else { return }
+                searchInFlight = false
+                searchError = "Not found on \(platformState.currentNetwork.displayName)."
             }
-            let position: Int = {
-                if let v = info["token_contract_position"] as? Int { return v }
-                if let v = info["token_contract_position"] as? NSNumber { return v.intValue }
-                return 0
-            }()
+            return
+        }
+        let position: Int = {
+            if let v = info["token_contract_position"] as? Int { return v }
+            if let v = info["token_contract_position"] as? NSNumber { return v.intValue }
+            return 0
+        }()
 
-            let result = try await ContractDownloader.downloadAndPersistContract(
-                contractId: resolvedContractId,
-                suggestedName: nil,
-                sdk: sdk,
-                modelContext: modelContext,
-                network: platformState.currentNetwork,
-                existingContracts: dataContracts
-            )
-            let truncated = truncateMiddle(resolvedContractId)
-            let note: String
-            if result.alreadyExisted {
-                note = "Token at position \(position) in contract \(truncated) (already saved)"
-            } else {
-                note = "Token at position \(position) in contract \(truncated) (saved)"
+        do {
+            let saved = try await sdk.saveDataContract(id: resolvedContractId, in: modelContext)
+            let outcome = switch saved.change {
+            case .added: "saved"
+            case .updated: "updated"
+            case .unchanged, .keptNewer: "already saved"
             }
+            let note = "Token at position \(position) in contract "
+                + "\(truncateMiddle(resolvedContractId)) (\(outcome))"
             await MainActor.run {
                 guard generation == searchGeneration else { return }
                 searchInFlight = false
                 searchError = nil
                 searchResults = [
                     SearchResult(
-                        contractIdBase58: result.contract.idBase58,
+                        contractIdBase58: resolvedContractId,
                         keywords: [],
                         contextNote: note
                     )
@@ -637,26 +628,17 @@ struct ContractsTabView: View {
                 // Don't clear `searchQuery` here — see the matching
                 // comment in the contract-id success branch above.
             }
-        } catch ContractDownloadError.notFound {
+        } catch SDKError.notFound {
             await MainActor.run {
                 guard generation == searchGeneration else { return }
                 searchInFlight = false
                 searchError = "Not found on \(platformState.currentNetwork.displayName)."
-            }
-        } catch let err as ContractDownloadError {
-            await MainActor.run {
-                guard generation == searchGeneration else { return }
-                searchInFlight = false
-                searchError = err.errorDescription
             }
         } catch {
-            // The token-info call itself may have errored. Treat
-            // anything other than a successful resolution as
-            // "nothing here".
             await MainActor.run {
                 guard generation == searchGeneration else { return }
                 searchInFlight = false
-                searchError = "Not found on \(platformState.currentNetwork.displayName)."
+                searchError = error.localizedDescription
             }
         }
     }
@@ -694,10 +676,7 @@ struct ContractsTabView: View {
                 "value": rawQuery
             ]]
             let whereData = try JSONSerialization.data(withJSONObject: wherePayload)
-            guard let whereStr = String(data: whereData, encoding: .utf8) else {
-                throw ContractDownloadError.fetchFailed("Failed to encode where clause")
-            }
-            whereClause = whereStr
+            whereClause = String(decoding: whereData, as: UTF8.self)
 
             // Drive requires an `orderBy` for every range element in
             // the where clause (`startsWith` desugars to a range), and
@@ -708,10 +687,7 @@ struct ContractsTabView: View {
                 "ascending": true
             ]]
             let orderByData = try JSONSerialization.data(withJSONObject: orderByPayload)
-            guard let orderByStr = String(data: orderByData, encoding: .utf8) else {
-                throw ContractDownloadError.fetchFailed("Failed to encode order by clause")
-            }
-            orderByClause = orderByStr
+            orderByClause = String(decoding: orderByData, as: UTF8.self)
         } catch {
             await MainActor.run {
                 guard generation == searchGeneration else { return }
@@ -795,24 +771,21 @@ struct ContractsTabView: View {
             await MainActor.run { searchError = "SDK not initialized" }
             return
         }
+        // The connection of the SDK the fetch goes through, read with it
+        let sdkGeneration = platformState.sdkGeneration
 
         await MainActor.run { searchInFlight = true }
         do {
             let preview = try await ContractDownloader.previewContractInMemory(
                 contractId: result.contractIdBase58,
                 sdk: sdk,
-                network: platformState.currentNetwork
+                sdkGeneration: sdkGeneration
             )
             await MainActor.run {
                 searchInFlight = false
                 searchError = nil
                 previewSaveError = nil
                 pendingPreview = preview
-            }
-        } catch let err as ContractDownloadError {
-            await MainActor.run {
-                searchInFlight = false
-                searchError = err.errorDescription
             }
         } catch {
             await MainActor.run {
@@ -822,11 +795,11 @@ struct ContractsTabView: View {
         }
     }
 
-    /// "Save to Device" handler invoked from the preview sheet. Runs
-    /// the standard persist pipeline against this view's
-    /// `modelContext` (NOT the preview's in-memory container) so the
-    /// new row lands in the on-disk store. Dismisses the sheet on
-    /// success; surfaces failures inline under the search bar.
+    /// "Save to Device" handler invoked from the preview sheet. Saves
+    /// into this view's `modelContext` (NOT the preview's in-memory
+    /// container) so the new row lands in the on-disk store. Dismisses
+    /// the sheet on success; surfaces failures inline under the search
+    /// bar.
     @MainActor
     private func savePreview(_ preview: ContractPreviewState) async {
         guard let sdk = platformState.sdk else {
@@ -836,20 +809,9 @@ struct ContractsTabView: View {
         isSavingPreview = true
         previewSaveError = nil
         do {
-            _ = try await ContractDownloader.downloadAndPersistContract(
-                contractId: preview.contractIdBase58,
-                suggestedName: preview.contract.name,
-                sdk: sdk,
-                modelContext: modelContext,
-                network: platformState.currentNetwork,
-                existingContracts: dataContracts
-            )
+            _ = try await sdk.saveDataContract(id: preview.contractIdBase58, in: modelContext)
             isSavingPreview = false
             pendingPreview = nil
-        } catch let err as ContractDownloadError {
-            isSavingPreview = false
-            previewSaveError = err.errorDescription
-            searchError = err.errorDescription
         } catch {
             isSavingPreview = false
             previewSaveError = error.localizedDescription
@@ -968,8 +930,7 @@ struct SearchResult: Identifiable, Hashable {
 }
 
 /// Renderer for one search result row. Tapping the row triggers the
-/// caller-supplied `onTap` closure (which routes through
-/// `ContractDownloader` to fetch + persist the contract).
+/// caller-supplied `onTap` closure (which previews the contract).
 struct SearchResultRow: View {
     let result: SearchResult
     let alreadySaved: Bool

@@ -52,6 +52,7 @@ where
                 operations,
                 execution_operations,
                 user_fee_increase,
+                ..
             } => {
                 let previous_balance = identity.balance.ok_or(Error::Execution(
                     ExecutionError::CorruptedCodeExecution("partial identity info with no balance in paid from asset lock execution event"),
@@ -166,6 +167,7 @@ where
                 execution_operations,
                 additional_fixed_fee_cost,
                 user_fee_increase,
+                ..
             } => {
                 let mut estimated_fee_result = self
                     .drive
@@ -259,6 +261,7 @@ where
                     fee_refunds: Default::default(),
                     removed_bytes_from_system: 0,
                     lifetime_storage_fees: Default::default(),
+                    archive_fee: 0,
                 };
                 if *fees_to_add_to_pool >= required_fee {
                     Ok(ConsensusValidationResult::new_with_data(
@@ -283,6 +286,7 @@ where
                 execution_operations,
                 denomination,
                 additional_fixed_fee_cost,
+                ..
             } => {
                 // Affordability gate mirroring `PaidFromAssetLock`: the new identity is created
                 // holding `denomination`, and the metered fee + the flat compute fee must not exceed
@@ -376,6 +380,7 @@ mod tests {
         let block_info = dpp::block::block_info::BlockInfo::default();
 
         let event = ExecutionEvent::Paid {
+            archive_fee: 0,
             identity: build_partial_identity_with_balance(None),
             removed_balance: None,
             added_to_balance_outputs: None,
@@ -415,6 +420,7 @@ mod tests {
         let block_info = dpp::block::block_info::BlockInfo::default();
 
         let event = ExecutionEvent::PaidFromAssetLock {
+            archive_fee: 0,
             identity: build_partial_identity_with_balance(None),
             added_balance: 0,
             operations: vec![],
@@ -455,6 +461,7 @@ mod tests {
                 fees_to_add_to_pool: 0,
             },
             ExecutionEvent::PaidFromShieldedPool {
+                archive_fee: 0,
                 operations: vec![],
                 fees_to_add_to_pool: 0,
                 added_to_balance_outputs: None,
@@ -462,6 +469,10 @@ mod tests {
             },
             ExecutionEvent::Free { operations: vec![] },
             ExecutionEvent::PaidFromAssetLockWithoutIdentity {
+                outpoint: Default::default(),
+                initial_credit_value: 0,
+                archive_fee: 0,
+                archive_fee_taken: 0,
                 processing_fees: 0,
                 operations: vec![],
             },
@@ -506,6 +517,7 @@ mod tests {
 
         let fees_to_add_to_pool = 1_000_000u64;
         let event = ExecutionEvent::PaidFromAssetLockToPool {
+            archive_fee: 0,
             fees_to_add_to_pool,
             added_to_balance_outputs: None,
             operations: vec![],
@@ -560,6 +572,7 @@ mod tests {
         input_current_balances.insert(address, (1u32, fixed_cost + 1_000_000));
 
         let event = ExecutionEvent::PaidFromAddressInputs {
+            archive_fee: 0,
             input_current_balances,
             added_to_balance_outputs: BTreeMap::new(),
             fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
@@ -608,6 +621,7 @@ mod tests {
         let block_info = dpp::block::block_info::BlockInfo::default();
 
         let event = ExecutionEvent::Paid {
+            archive_fee: 0,
             identity: build_partial_identity_with_balance(Some(0)),
             removed_balance: None,
             added_to_balance_outputs: None,
@@ -653,6 +667,7 @@ mod tests {
         let block_info = dpp::block::block_info::BlockInfo::default();
 
         let event = ExecutionEvent::PaidFromAssetLock {
+            archive_fee: 0,
             identity: build_partial_identity_with_balance(Some(10_000)),
             added_balance: 5_000,
             operations: vec![],
@@ -687,6 +702,7 @@ mod tests {
 
         // previous_balance + added_balance would overflow without saturation.
         let event = ExecutionEvent::PaidFromAssetLock {
+            archive_fee: 0,
             identity: build_partial_identity_with_balance(Some(u64::MAX)),
             added_balance: u64::MAX,
             operations: vec![],

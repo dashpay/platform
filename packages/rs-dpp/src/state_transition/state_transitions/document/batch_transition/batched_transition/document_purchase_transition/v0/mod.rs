@@ -2,6 +2,8 @@ mod from_document;
 pub mod v0_methods;
 
 use crate::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
+use crate::state_transition::batch_transition::document_base_transition::DocumentBaseTransitionSplitContent;
+use platform_serialization_derive::PlatformSplitContent;
 
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::Display;
@@ -21,8 +23,10 @@ pub use super::super::document_base_transition::IDENTIFIER_FIELDS;
     serde(rename_all = "camelCase")
 )]
 #[display("Base: {}", "base")]
+#[derive(PlatformSplitContent)]
 pub struct DocumentPurchaseTransitionV0 {
     #[cfg_attr(feature = "serde-conversion", serde(flatten))]
+    #[platform_split(nested)]
     pub base: DocumentBaseTransition,
     #[cfg_attr(feature = "serde-conversion", serde(rename = "$revision"))]
     pub revision: Revision,

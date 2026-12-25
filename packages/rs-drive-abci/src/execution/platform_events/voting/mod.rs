@@ -6,6 +6,7 @@ mod check_for_ended_vote_polls;
 mod clean_up_after_contested_resources_vote_polls_end;
 mod clean_up_after_vote_polls_end;
 mod clean_up_after_yes_no_vote_polls_end;
+mod evaluate_emergency_switches;
 mod keep_record_of_finished_yes_no_vote_poll;
 mod keep_record_of_vote_poll;
 mod on_yes_no_vote_poll_finished;

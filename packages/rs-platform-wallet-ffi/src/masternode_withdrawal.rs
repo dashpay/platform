@@ -68,7 +68,7 @@ impl MasternodeWithdrawalKeysFFI {
 /// (`PlatformWalletManager::wallet_masternodes_blocking`). Clones the
 /// `Arc<PlatformWallet>` out so callers can do network work after the
 /// handle-storage guard is released.
-unsafe fn resolve_masternode(
+pub(crate) unsafe fn resolve_masternode(
     manager_handle: Handle,
     wallet_id: *const u8,
     pro_tx_hash: *const u8,

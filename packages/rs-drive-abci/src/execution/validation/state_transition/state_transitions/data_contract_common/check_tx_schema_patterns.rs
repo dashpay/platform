@@ -1,6 +1,5 @@
 //! The pattern bound `check_tx` holds a contract to before anything compiles its patterns.
 
-use dpp::data_contract::DataContract;
 use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
@@ -27,9 +26,7 @@ pub(in crate::execution) fn validate_contract_schema_patterns_for_check_tx(
         StateTransition::DataContractUpdate(update) => update.data_contract(),
         _ => return Ok(SimpleConsensusValidationResult::new()),
     };
-    DataContract::validate_schema_patterns_for_mempool(
-        contract.document_schemas(),
-        contract.schema_defs(),
-        platform_version,
-    )
+    // The raw schemas and `$defs` of format versions 0 and 1, as always, or the typed
+    // definitions of format version 3, held to the same bound
+    contract.validate_schema_patterns_for_mempool(platform_version)
 }

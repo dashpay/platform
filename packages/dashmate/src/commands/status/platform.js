@@ -5,6 +5,7 @@ import { OUTPUT_FORMATS } from '../../constants.js';
 import colors from '../../status/colors.js';
 import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import printObject from '../../printers/printObject.js';
+import { emergencySwitchStatusRows } from '../../status/emergencySwitches.js';
 
 export default class PlatformStatusCommand extends ConfigBaseCommand {
   static description = 'Show Platform status details';
@@ -110,6 +111,15 @@ export default class PlatformStatusCommand extends ConfigBaseCommand {
         plain['Peer count'] = platformPeers || 'n/a';
         plain['App hash'] = platformLatestAppHash || 'n/a';
       }
+
+      if (tenderdash.witnessBase !== null) {
+        plain['Witness base'] = tenderdash.witnessBase;
+      }
+      if (tenderdash.validatedBase !== null) {
+        plain['Validated base'] = tenderdash.validatedBase;
+      }
+
+      Object.assign(plain, emergencySwitchStatusRows(scope.emergencySwitches));
 
       return printObject(plain, flags.format);
     }

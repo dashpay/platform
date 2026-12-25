@@ -23,6 +23,9 @@ use crate::voting::votes::Vote;
 use platform_value::Identifier;
 use std::collections::BTreeMap;
 
+mod batch;
+pub use batch::*;
+
 #[derive(Debug, PartialEq, strum::Display, derive_more::TryInto)]
 #[cfg_attr(
     feature = "serde-conversion",
@@ -30,6 +33,10 @@ use std::collections::BTreeMap;
 )]
 pub enum StateTransitionProofResult {
     VerifiedDataContract(DataContract),
+    /// Returned by an `IdentityCreate` from a producer that proves every key the identity
+    /// holds (before protocol version 16): the identity, whose keys the verifier checks are
+    /// exactly the transition's. A producer whose proof names the keys the transition creates
+    /// returns `VerifiedCreatedIdentity`.
     VerifiedIdentity(Identity),
     VerifiedTokenBalanceAbsence(Identifier),
     // `TokenAmount`/`Credits` (u64) live in tuple variants / nested containers
@@ -90,6 +97,10 @@ pub enum StateTransitionProofResult {
         )]
         BTreeMap<PlatformAddress, Option<(AddressNonce, Credits)>>,
     ),
+    /// Returned by an `IdentityCreateFromAddresses` from a producer that proves every key the
+    /// identity holds: the identity, as for `VerifiedIdentity`, and what its addresses hold. A
+    /// producer whose proof names the keys the transition creates returns
+    /// `VerifiedCreatedIdentityWithAddressInfos`.
     VerifiedIdentityFullWithAddressInfos(
         Identity,
         #[cfg_attr(
@@ -149,7 +160,12 @@ pub enum StateTransitionProofResult {
     /// Returned by `IdentityCreateFromShieldedPool`. Carries the newly-created [`Identity`] AND the
     /// presence of each spent nullifier (`(nullifier_bytes, present)`), proven together in a single
     /// STRICT merged multi-root GroveDB proof. A light/SDK client can cryptographically confirm both
-    /// that the identity was created and that the funding nullifiers were consumed.
+    /// that the identity was created and that the funding nullifiers were consumed. Returned by a
+    /// producer that proves every key the identity holds; one whose proof names the keys the
+    /// transition creates (protocol version 16) returns
+    /// `VerifiedCreatedIdentityWithShieldedNullifiers`. A top-up from the shielded pool
+    /// returns this from an older producer, and
+    /// `VerifiedPartialIdentityWithShieldedNullifiers` from one that names its keys.
     VerifiedIdentityWithShieldedNullifiers(Identity, Vec<(Vec<u8>, bool)>),
     /// Returned by `ContractUserModeration`: the target identity's status on the lists the
     /// moderation touched (contract id, identity id, one status per list proved) after the
@@ -218,6 +234,52 @@ pub enum StateTransitionProofResult {
     /// so the proof holds while the approval stands: one deleted because its member left the
     /// team no longer proves.
     VerifiedContractTeamActionSignature(Identifier, Identifier, GroupActionStatus),
+    /// Final state of the keys named by a multi-item batch, in wire order.
+    VerifiedBatchFinalState(VerifiedBatchFinalState),
+    /// The state of the keys a state transition's proof names, each as a value or as absent,
+    /// in the order the proof's query lists them. It is what the proof held at its block, with
+    /// nothing compared with what the transition writes: the state before a state transition's
+    /// block is read as this for the kinds that have no narrower result of their own.
+    VerifiedStateEntries(Vec<StateEntry>),
+    /// Returned by an `IdentityTopUpFromShieldedPool` whose proof names the keys it changes
+    /// (generation 2 of the prover): the topped-up identity's balance and revision, with none
+    /// of its keys, and the nullifiers the top-up spent, each with whether it is spent. An
+    /// older producer proves the whole identity, returned as
+    /// `VerifiedIdentityWithShieldedNullifiers`.
+    VerifiedPartialIdentityWithShieldedNullifiers(PartialIdentity, Vec<(Vec<u8>, bool)>),
+    /// Returned by an `IdentityCreate` whose proof names the keys the transition creates
+    /// (generation 2 of the prover, protocol version 16): the identity's balance and revision,
+    /// and those keys, which the verifier checks are exactly the transition's. The proof shows
+    /// nothing of any other key, such as one an update added later, so this is not the
+    /// identity's whole key set: a caller that keeps the identity merges these keys into what
+    /// it holds, or fetches the identity, rather than replacing it with them. An older
+    /// producer proves every key, returned as `VerifiedIdentity`.
+    // Kept out of the `TryInto` derive: this shares a field-type list with a variant that
+    // predates it, and `derive_more` writes one `TryFrom` per distinct list. Including it
+    // would make that conversion accept either variant, so a caller using the tuple type to
+    // tell them apart would silently stop doing so. Match on the variant instead.
+    #[try_into(ignore)]
+    VerifiedCreatedIdentity(PartialIdentity),
+    /// Returned by an `IdentityCreateFromAddresses` whose proof names the keys the transition
+    /// creates: the identity as for `VerifiedCreatedIdentity`, and what its addresses hold. An
+    /// older producer proves every key, returned as `VerifiedIdentityFullWithAddressInfos`.
+    // Kept out of the `TryInto` derive for the reason `VerifiedCreatedIdentity` is.
+    #[try_into(ignore)]
+    VerifiedCreatedIdentityWithAddressInfos(
+        PartialIdentity,
+        #[cfg_attr(
+            feature = "json-conversion",
+            serde(with = "json_safe_address_info_map")
+        )]
+        BTreeMap<PlatformAddress, Option<(AddressNonce, Credits)>>,
+    ),
+    /// Returned by an `IdentityCreateFromShieldedPool` whose proof names the keys the
+    /// transition creates: the identity as for `VerifiedCreatedIdentity`, and each funding
+    /// nullifier with whether it is spent. An older producer proves every key, returned as
+    /// `VerifiedIdentityWithShieldedNullifiers`.
+    // Kept out of the `TryInto` derive for the reason `VerifiedCreatedIdentity` is.
+    #[try_into(ignore)]
+    VerifiedCreatedIdentityWithShieldedNullifiers(PartialIdentity, Vec<(Vec<u8>, bool)>),
 }
 
 /// The guarantee a verified state-transition proof establishes.
@@ -272,6 +334,13 @@ pub struct StateTransitionProofOutcome {
 impl StateTransitionProofOutcome {
     /// An outcome whose proof binds the execution of the transition.
     pub fn execution_proved(result: StateTransitionProofResult) -> Self {
+        if matches!(
+            result,
+            StateTransitionProofResult::VerifiedBatchFinalState(_)
+                | StateTransitionProofResult::VerifiedStateEntries(_)
+        ) {
+            return Self::affected_state(result);
+        }
         Self {
             guarantee: StateTransitionProofGuarantee::ExecutionProved,
             result,
@@ -314,8 +383,10 @@ impl StateTransitionProofOutcome {
         self.result
     }
 
-    /// The credit balance of the transition's owner after it executed, when
-    /// the proof carried it: a snapshot at the proof's block.
+    /// The credit balance of the transition's owner at the proof's block,
+    /// when the proof carried it: after the transition executed for the proof
+    /// of its execution, and before it for the proof of the state before its
+    /// block.
     pub fn owner_balance(&self) -> Option<Credits> {
         self.owner_balance
     }
@@ -594,6 +665,47 @@ mod json_convertible_tests {
         let recovered = StateTransitionProofResult::from_object(value).expect("from_object");
         assert_eq!(original, recovered);
     }
+    /// The keys an identity create names, with the identity's balance and revision, and the
+    /// credits its addresses hold, round-trip, credits past `Number.MAX_SAFE_INTEGER` as
+    /// strings. They are not a whole identity, so they do not convert into one.
+    #[test]
+    fn verified_created_identity_with_address_infos_round_trips_as_the_created_keys() {
+        use crate::identity::PartialIdentity;
+        use crate::serialization::JsonConvertible;
+        use crate::state_transition::proof_result::StateTransitionProofResult as Result;
+
+        let created = PartialIdentity {
+            id: Identifier::from([3u8; 32]),
+            loaded_public_keys: Default::default(),
+            balance: Some(9_007_199_254_740_993),
+            revision: Some(0),
+            not_found_public_keys: Default::default(),
+        };
+        let original = Result::VerifiedCreatedIdentityWithAddressInfos(
+            created.clone(),
+            BTreeMap::from([(
+                PlatformAddress::P2pkh([0x11; 20]),
+                Some((1, 9_007_199_254_740_993)),
+            )]),
+        );
+        let json = original.to_json().expect("to_json");
+        let infos = json["VerifiedCreatedIdentityWithAddressInfos"][1]
+            .as_object()
+            .expect("address infos");
+        assert_eq!(
+            infos.values().next().expect("an entry")[1],
+            json!("9007199254740993")
+        );
+        assert_eq!(Result::from_json(json).expect("from_json"), original);
+
+        let refused: std::result::Result<crate::identity::Identity, _> =
+            Result::VerifiedCreatedIdentity(created).try_into();
+        assert!(
+            refused.is_err(),
+            "the created keys are not a whole identity"
+        );
+    }
+
     /// A pool balance must not convert through a pre-existing variant's `TryInto` impl.
     ///
     /// `derive_more::TryInto` writes one `TryFrom` per distinct field-type list and ORs every

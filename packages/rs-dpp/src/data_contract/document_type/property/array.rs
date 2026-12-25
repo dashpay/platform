@@ -1,4 +1,6 @@
-use crate::data_contract::document_type::property::DocumentPropertyType;
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::property::DocumentProperty;
+use crate::data_contract::document_type::property::{DecodedValueBudget, DocumentPropertyType};
 use crate::data_contract::errors::DataContractError;
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
 use crate::serialization::JsonConvertible;
@@ -125,6 +127,52 @@ fn integer_value_of_kind(kind: &DocumentPropertyType, n: i128) -> Value {
     }
 }
 
+#[cfg(feature = "json-conversion")]
+impl ArrayItemConstraints {
+    /// Writes every integer among the constraints, the `minimum`, the `maximum` and the
+    /// members of the `enum`, in one kind.
+    ///
+    /// A constraint is kept as the value it was declared with, and the same number can be
+    /// declared in more than one kind of integer: a schema may hold the `minimum` of
+    /// unsigned elements as a signed 1, where a typed definition holds a number of zero or
+    /// more as unsigned. Nothing reads the kind. The parser admits a constraint by its
+    /// number, random documents are drawn within the numbers, and a document's elements are
+    /// checked against the type's validation schema, which is built apart from these.
+    fn write_integers_in_one_kind(&mut self) {
+        for value in self
+            .minimum
+            .iter_mut()
+            .chain(self.maximum.iter_mut())
+            .chain(self.allowed_values.iter_mut().flatten())
+        {
+            if let Ok(integer) = value.to_integer::<i128>() {
+                *value = Value::I128(integer);
+            }
+        }
+    }
+}
+
+/// Writes every integer among the constraints of the elements of the typed arrays in
+/// `properties`, at any depth, in one kind
+/// ([`ArrayItemConstraints::write_integers_in_one_kind`]): the form two document types are
+/// compared in where one was built from a schema and the other from a definition.
+#[cfg(feature = "json-conversion")]
+pub(in crate::data_contract) fn write_element_constraint_integers_in_one_kind<'a>(
+    properties: impl IntoIterator<Item = &'a mut DocumentProperty>,
+) {
+    for property in properties {
+        match &mut property.property_type {
+            DocumentPropertyType::Object(members) => {
+                write_element_constraint_integers_in_one_kind(members.values_mut())
+            }
+            DocumentPropertyType::TypedArray(typed_array) => {
+                typed_array.item_constraints.write_integers_in_one_kind()
+            }
+            _ => {}
+        }
+    }
+}
+
 impl TypedArrayProperty {
     /// Whether an element's encoding is a varint length followed by the bytes:
     /// a string, and a byte array whose bounds do not pin one size. Every
@@ -155,6 +203,13 @@ impl TypedArrayProperty {
             }
             _ => None,
         }
+    }
+
+    /// Whether one element encodes to zero bytes: a fixed-size byte array
+    /// pinned to zero bytes (`minItems == maxItems == 0`), the one element
+    /// type that writes neither a length prefix nor any payload bytes.
+    pub fn has_zero_encoded_width_element(&self) -> bool {
+        self.element_raw_width() == Some(0)
     }
 
     /// An element's encoded size for its scalar byte bound: the bound, plus
@@ -274,7 +329,15 @@ impl TypedArrayProperty {
     /// a count above `maxItems` is refused before anything is read: that
     /// bounds the loop even for elements of zero width (a byte array pinned
     /// to zero bytes).
-    pub(super) fn read_from(&self, buf: &mut BufReader<&[u8]>) -> Result<Value, DataContractError> {
+    ///
+    /// When `budget` is `Some`, each decoded element consumes one unit from
+    /// it; for zero-width elements the check runs before allocating so a
+    /// crafted count cannot expand beyond the remaining budget.
+    pub(super) fn read_from_with_budget(
+        &self,
+        buf: &mut BufReader<&[u8]>,
+        mut budget: Option<&mut DecodedValueBudget>,
+    ) -> Result<Value, DataContractError> {
         let count: usize = buf.read_varint().map_err(|_| {
             DataContractError::CorruptedSerialization(
                 "error reading varint of typed array element count".to_string(),
@@ -286,9 +349,26 @@ impl TypedArrayProperty {
                 self.max_items
             )));
         }
+        // Fail before allocating when a zero-width element would exhaust the
+        // budget (zero-width elements consume no bytes and never hit EOF).
+        if self.has_zero_encoded_width_element() {
+            if let Some(budget) = budget.as_deref() {
+                if count > budget.remaining_array_elements() {
+                    return Err(DataContractError::DecodedValueBudgetExceeded(format!(
+                        "typed array claims {count} element(s), {} remaining",
+                        budget.remaining_array_elements()
+                    )));
+                }
+            }
+        }
         let mut elements = Vec::new();
         for _ in 0..count {
-            let (element, _) = self.item_type.read_optionally_from(buf, true)?;
+            let (element, _) = self.item_type.read_optionally_from_inner(
+                buf,
+                true,
+                budget.as_deref_mut(),
+                true,
+            )?;
             let Some(element) = element else {
                 return Err(DataContractError::CorruptedSerialization(
                     "a typed array element read back as absent".to_string(),

@@ -4,19 +4,29 @@ import DashSDKFFI
 let NULL_HANDLE: Handle = 0
 
 extension Identifier {
-    /// Run `body` with a `*const u8` to this identifier's 32-byte
-    /// payload.
+    /// Run `body` with a `*const u8` to this identifier's 32 bytes, the
+    /// length every Rust function that takes an identifier reads.
     ///
-    /// Preconditions: `count == 32`. Identifiers on Platform are
-    /// always exactly 32 bytes; a precondition here surfaces the
-    /// drift loudly rather than letting Rust read garbage on
-    /// dereference.
+    /// `Identifier` is `Data`, so a caller can pass any length. Any length
+    /// other than 32 throws `PlatformWalletError.invalidParameter` before
+    /// `body` runs, so Rust never reads past the end of a shorter value and
+    /// a malformed value from a host does not end the app.
     @inline(__always)
-    func withFFIBytes<R>(_ body: (UnsafePointer<UInt8>) throws -> R) rethrows -> R {
-        precondition(count == 32, "identifier must be 32 bytes, got \(count)")
+    func withFFIBytes<R>(_ body: (UnsafePointer<UInt8>) throws -> R) throws -> R {
+        guard count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identifier must be 32 bytes, got \(count)"
+            )
+        }
         return try withUnsafeBytes { raw in
             try body(raw.bindMemory(to: UInt8.self).baseAddress!)
         }
+    }
+
+    /// This identifier's 32 bytes as an array, for a Rust call that takes
+    /// them through `withUnsafeBufferPointer`. Throws as `withFFIBytes` does.
+    func toFFIByteArray() throws -> [UInt8] {
+        try withFFIBytes { Array(UnsafeBufferPointer(start: $0, count: 32)) }
     }
 }
 
@@ -98,19 +108,35 @@ public func generateRandomIdentifier() throws -> Identifier {
 }
 
 extension Data {
+    /// The bytes `hexString` spells, two hex digits (`0-9`, `a-f`, `A-F`) per
+    /// byte; an empty string is no bytes. `nil` for an odd number of
+    /// characters or any character that is not a hex digit, a sign or
+    /// whitespace included: such text is not bytes, and reading part of it
+    /// would yield different bytes than the ones written. Trim user input
+    /// first.
     public init?(hexString: String) {
-        let len = hexString.count / 2
-        var data = Data(capacity: len)
-        var index = hexString.startIndex
-        for _ in 0..<len {
-            let nextIndex = hexString.index(index, offsetBy: 2)
-            if let b = UInt8(hexString[index..<nextIndex], radix: 16) {
-                data.append(b)
-            } else {
+        let digits = Array(hexString.utf8)
+        guard digits.count % 2 == 0 else { return nil }
+        var data = Data(capacity: digits.count / 2)
+        var index = 0
+        while index < digits.count {
+            guard let high = Self.hexDigitValue(digits[index]),
+                  let low = Self.hexDigitValue(digits[index + 1]) else {
                 return nil
             }
-            index = nextIndex
+            data.append(high << 4 | low)
+            index += 2
         }
         self = data
+    }
+
+    /// The value of the ASCII hex digit `byte`, or `nil` for any other byte.
+    private static func hexDigitValue(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): return byte - UInt8(ascii: "0")
+        case UInt8(ascii: "a")...UInt8(ascii: "f"): return byte - UInt8(ascii: "a") + 10
+        case UInt8(ascii: "A")...UInt8(ascii: "F"): return byte - UInt8(ascii: "A") + 10
+        default: return nil
+        }
     }
 }

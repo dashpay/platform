@@ -1,6 +1,6 @@
 use crate::error::Error;
 use dpp::consensus::signature::ContractBoundedKeyOutOfBoundsError;
-use dpp::contract_group::{ContractGroupMember, ContractGroupMembership};
+use dpp::contract_group::ContractGroupMember;
 use dpp::identity::contract_bounds::{BatchedTransitionBoundsCheck, ContractBounds};
 use dpp::identity::Purpose;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -188,17 +188,9 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                                     ),
                                 );
                             }
-                            let memberships = &resolved.memberships;
-                            let whole_contract = ContractGroupMembership {
-                                contract_group_id,
-                                member: ContractGroupMember::Contract,
-                            };
-                            let exact = ContractGroupMembership {
-                                contract_group_id,
-                                member,
-                            };
-                            if !memberships.contains(&whole_contract)
-                                && !memberships.contains(&exact)
+                            if !resolved
+                                .memberships
+                                .group_covers(&contract_group_id, &member)
                             {
                                 out_of_bounds = true;
                                 break;
@@ -237,19 +229,12 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                                                 "the create's own bounds check resolved its contract's group memberships",
                                             ),
                                         ))?;
-                                    [
-                                        ContractGroupMember::Contract,
-                                        ContractGroupMember::DocumentType(
+                                    resolved.memberships.group_covers(
+                                        id,
+                                        &ContractGroupMember::DocumentType(
                                             consumed_type.to_string(),
                                         ),
-                                    ]
-                                    .into_iter()
-                                    .any(|member| {
-                                        resolved.memberships.contains(&ContractGroupMembership {
-                                            contract_group_id: *id,
-                                            member,
-                                        })
-                                    })
+                                    )
                                 }
                             };
                             if !allowed {
@@ -398,7 +383,9 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                         }
                     }
                     DocumentTransitionAction::TransferAction(transfer_action) => {
-                        let result = transfer_action.validate_structure(platform_version)?;
+                        // The signer, which a rule reads as `$actorId`: only `parse_property_constraints` 2 (protocol version 16) reads it, so handing it is inert for every earlier version this generation serves
+                        let result =
+                            transfer_action.validate_structure(identity.id, platform_version)?;
                         if !result.is_valid() {
                             let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
                                     BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(transfer_action.base(), self.owner_id(), self.user_fee_increase()),
@@ -411,7 +398,9 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                         }
                     }
                     DocumentTransitionAction::UpdatePriceAction(update_price_action) => {
-                        let result = update_price_action.validate_structure(platform_version)?;
+                        // The signer, which a rule reads as `$actorId`: only `parse_property_constraints` 2 (protocol version 16) reads it, so handing it is inert for every earlier version this generation serves
+                        let result = update_price_action
+                            .validate_structure(identity.id, platform_version)?;
                         if !result.is_valid() {
                             let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
                                     BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(update_price_action.base(), self.owner_id(), self.user_fee_increase()),
@@ -424,7 +413,9 @@ impl DocumentsBatchStateTransitionStructureValidationV1 for BatchTransition {
                         }
                     }
                     DocumentTransitionAction::PurchaseAction(purchase_action) => {
-                        let result = purchase_action.validate_structure(platform_version)?;
+                        // The signer, which a rule reads as `$actorId`: only `parse_property_constraints` 2 (protocol version 16) reads it, so handing it is inert for every earlier version this generation serves
+                        let result =
+                            purchase_action.validate_structure(identity.id, platform_version)?;
                         if !result.is_valid() {
                             let bump_action = StateTransitionAction::BumpIdentityDataContractNonceAction(
                                     BumpIdentityDataContractNonceAction::from_borrowed_document_base_transition_action(purchase_action.base(), self.owner_id(), self.user_fee_increase()),

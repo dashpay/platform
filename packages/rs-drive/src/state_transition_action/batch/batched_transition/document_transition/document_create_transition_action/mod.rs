@@ -1,3 +1,4 @@
+use dpp::data_contract::document_type::permissions::ChangeSet;
 /// transformer
 pub mod transformer;
 mod v0;
@@ -31,6 +32,18 @@ pub enum DocumentCreateTransitionAction {
 }
 
 impl DocumentCreateTransitionActionAccessorsV0 for DocumentCreateTransitionAction {
+    fn change_set(&self) -> Option<&ChangeSet> {
+        match self {
+            DocumentCreateTransitionAction::V0(v0) => v0.change_set.as_deref(),
+        }
+    }
+
+    fn set_change_set(&mut self, change_set: ChangeSet) {
+        match self {
+            DocumentCreateTransitionAction::V0(v0) => v0.change_set = Some(Box::new(change_set)),
+        }
+    }
+
     fn base(&self) -> &DocumentBaseTransitionAction {
         match self {
             DocumentCreateTransitionAction::V0(v0) => &v0.base,

@@ -350,7 +350,7 @@ struct CreateMultipleChoiceProposalView: View {
         )
         let ownerId = owner.identityId
         // Fresh `KeychainSigner` per submit, as `CreateDocumentView` does.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
 
         isSubmitting = true
         Task {
@@ -364,7 +364,7 @@ struct CreateMultipleChoiceProposalView: View {
                 createdProposalId = proposalIdBase58
                 onCreated(proposalIdBase58)
             } catch {
-                submitError = error.localizedDescription
+                submitError = PlatformRefusalText.describe(error)
             }
             isSubmitting = false
         }
@@ -534,7 +534,7 @@ struct EditMultipleChoiceProposalView: View {
             url: urlChange
         )
         let ownerId = owner.identityId
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
 
         isSubmitting = true
         Task {
@@ -550,7 +550,7 @@ struct EditMultipleChoiceProposalView: View {
                 dismiss()
             } catch {
                 let reloadNote = await reloadAfterFailure()
-                submitError = [error.localizedDescription, reloadNote]
+                submitError = [PlatformRefusalText.describe(error), reloadNote]
                     .compactMap { $0 }
                     .joined(separator: "\n\n")
                 isSubmitting = false
@@ -771,7 +771,7 @@ struct EnterProposalChoiceView: View {
             description: trimmedDescription.isEmpty ? nil : description
         )
         let ownerId = owner.identityId
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
 
         isSubmitting = true
         Task {
@@ -786,7 +786,7 @@ struct EnterProposalChoiceView: View {
                 isSubmitting = false
                 dismiss()
             } catch {
-                submitError = error.localizedDescription
+                submitError = PlatformRefusalText.describe(error)
                 isSubmitting = false
             }
         }

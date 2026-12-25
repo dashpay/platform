@@ -1,3 +1,4 @@
+use crate::address_funds::{validate_credited_address_types, PlatformAddress};
 use crate::consensus::basic::state_transition::ShieldedInvalidValueBalanceError;
 use crate::consensus::basic::BasicError;
 use crate::shielded::SerializedAction;
@@ -20,6 +21,7 @@ impl StateTransitionStructureValidation for ShieldFromAssetLockTransitionV0 {
             self.value_balance,
             &self.proof,
             &self.anchor,
+            self.surplus_output.as_ref(),
             platform_version,
         )
     }
@@ -32,11 +34,16 @@ impl StateTransitionStructureValidation for ShieldFromAssetLockTransitionV0 {
 /// protocol versions that admit a version 0 transition: the six checks keep their order, so the
 /// same first failure wins, and each returns the same error with the same message. Those versions
 /// admit version 0 alone, and the version that admits version 1 refuses version 0 outright.
+///
+/// `surplus_output` is the address the asset lock's surplus is paid to, checked last against
+/// the address types a transition may credit, so every transition version, and every caller,
+/// concrete or through the `ShieldFromAssetLockTransition` dispatcher, applies that rule once.
 pub(in crate::state_transition::state_transitions::shielded::shield_from_asset_lock_transition) fn validate_shield_from_asset_lock_structure(
     actions: &[SerializedAction],
     value_balance: u64,
     proof: &[u8],
     anchor: &[u8; 32],
+    surplus_output: Option<&PlatformAddress>,
     platform_version: &PlatformVersion,
 ) -> SimpleConsensusValidationResult {
     // Actions count must be in [1, max]
@@ -88,7 +95,12 @@ pub(in crate::state_transition::state_transitions::shielded::shield_from_asset_l
         return result;
     }
 
-    SimpleConsensusValidationResult::new()
+    // The surplus output, of either transition version, may not be a P2PKH or a P2SH address from
+    // protocol version 16, types that may no longer receive credits; checked last, so a rule of
+    // the bundle is reported first. Added in place: `deprecated_output_address_types` is `None`
+    // in the tables of every earlier protocol version, where this refuses nothing and the result
+    // is what it was.
+    validate_credited_address_types(surplus_output, platform_version)
 }
 
 #[cfg(test)]

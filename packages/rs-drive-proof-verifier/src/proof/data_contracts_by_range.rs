@@ -99,7 +99,8 @@ impl FromProof<GetDataContractsByRangeRequest> for DataContractsByRange {
             .clone();
         let proof = response.proof_owned().or(Err(Error::NoProofInResult))?;
 
-        let (root_hash, page) = Drive::verify_contracts_by_range(
+        // Verify the Drive/GroveDB proof, which gives each contract's bytes, not read
+        let (root_hash, page_bytes) = Drive::verify_contracts_by_range_bytes(
             supported_grovedb_proof_bytes(&proof)?,
             start_at,
             limit,
@@ -110,9 +111,21 @@ impl FromProof<GetDataContractsByRangeRequest> for DataContractsByRange {
 
         verify_tenderdash_proof(&proof, &metadata, &root_hash, provider)?;
 
+        // The root is the signed one: each contract is built from bytes a node stored, and
+        // held to the id of the subtree it was proved under.
+        //
         // An empty page is a proved result in its own right: no contract exists at or after
         // the cursor. It is never `None`.
-        let page: DataContractsByRange = page.into_iter().collect();
+        let page = page_bytes
+            .into_iter()
+            .map(|(contract_id, maybe_bytes)| {
+                let maybe_contract = maybe_bytes
+                    .map(|bytes| bytes.into_contract_proved_under(contract_id, platform_version))
+                    .transpose()?;
+                Ok((contract_id, maybe_contract))
+            })
+            .collect::<Result<DataContractsByRange, drive::error::Error>>()
+            .map_drive_error(&proof, &metadata)?;
 
         Ok((Some(page), metadata, proof))
     }

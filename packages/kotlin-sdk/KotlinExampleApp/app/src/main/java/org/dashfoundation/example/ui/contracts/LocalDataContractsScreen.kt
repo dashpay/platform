@@ -36,13 +36,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.persistence.DataContractSaveChange
+import org.dashfoundation.dashsdk.persistence.saveDataContract
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.ContractDetail
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.toHex
 import org.dashfoundation.example.util.truncateMiddle
@@ -67,7 +72,7 @@ fun LocalDataContractsScreen(navController: NavHostController) {
     val contractsFlow = remember(network) {
         container.database.dataContractDao().observeByNetwork(network.ffiValue)
     }
-    val contracts by contractsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val contracts by contractsFlow.collectEachAsStateWithLifecycle(initialValue = emptyList())
 
     var inputId by rememberSaveable { mutableStateOf("") }
     var contractName by rememberSaveable { mutableStateOf("") }
@@ -85,19 +90,15 @@ fun LocalDataContractsScreen(navController: NavHostController) {
             isLoading = true
             fetchedSummary = null
             try {
-                val result = ContractDownloader.downloadAndPersistContract(
-                    contractIdBase58 = id,
-                    suggestedName = name,
-                    sdk = currentSdk,
-                    database = container.database,
-                    network = network,
-                )
-                if (result.alreadyExisted) {
-                    errorMessage = "This contract is already saved locally"
-                } else {
-                    fetchedSummary = "Saved ${result.contract.name}"
+                val saved = currentSdk.saveDataContract(container.database, id.trim(), name)
+                when (saved.change) {
+                    DataContractSaveChange.ADDED -> fetchedSummary = "Saved ${saved.contract.name}"
+                    DataContractSaveChange.UPDATED ->
+                        fetchedSummary = "Updated ${saved.contract.name} to version ${saved.contract.version}"
+                    DataContractSaveChange.UNCHANGED, DataContractSaveChange.KEPT_NEWER ->
+                        errorMessage = "This contract is already saved locally"
                 }
-            } catch (e: ContractDownloader.ContractNotFoundException) {
+            } catch (e: DashSdkError.NotFound) {
                 errorMessage = "Contract not found on ${network.displayName}. This contract " +
                     "may exist on a different network or the ID may be incorrect."
             } catch (e: Exception) {
@@ -238,8 +239,15 @@ fun LocalDataContractsScreen(navController: NavHostController) {
                                     IconButton(onClick = {
                                         scope.launch {
                                             try {
-                                                container.database.dataContractDao()
-                                                    .delete(contract)
+                                                val deleted = container.unwatchTokensThenDelete {
+                                                    container.database.dataContractDao()
+                                                        .delete(contract)
+                                                }
+                                                check(deleted) {
+                                                    "its tokens' balance watches could not be cleared; try again"
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
                                             } catch (e: Exception) {
                                                 errorMessage =
                                                     "Failed to delete contract: ${e.message}"

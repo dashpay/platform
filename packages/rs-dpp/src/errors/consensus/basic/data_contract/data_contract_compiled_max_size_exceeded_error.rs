@@ -12,7 +12,8 @@ use bincode::{Decode, DecodeUntrusted, Encode};
 /// A contract whose compiled form, the bytes a node stores it as from protocol version 15,
 /// would be over `max_compiled_contract_size`: compiling inlines every `$ref` into each
 /// property that uses it, so a contract within the size transitions carry can compile much
-/// larger.
+/// larger. From protocol version 16 a contract held as typed definitions is stored without
+/// its compiled document types, and the size is that of its stored bytes with them.
 #[derive(
     Error,
     Debug,
@@ -27,7 +28,7 @@ use bincode::{Decode, DecodeUntrusted, Encode};
     DecodeUntrusted,
 )]
 #[error(
-    "Data contract compiles to {compiled_size} bytes, over the maximum of {max_compiled_size} bytes a contract stored compiled may take"
+    "Data contract compiles to at least {compiled_size} bytes, over the maximum of {max_compiled_size} bytes a contract stored compiled may take"
 )]
 #[platform_serialize(unversioned)]
 pub struct DataContractCompiledMaxSizeExceededError {
@@ -48,6 +49,10 @@ impl DataContractCompiledMaxSizeExceededError {
         }
     }
 
+    /// The bytes the contract compiles to as a block measures them, or, where a mempool
+    /// stopped building the contract once it was past the cap
+    /// (`DataContract::try_from_carried_format_for_mempool`), a lower bound of them: the
+    /// contract compiles to at least this many bytes.
     pub fn compiled_size(&self) -> u64 {
         self.compiled_size
     }

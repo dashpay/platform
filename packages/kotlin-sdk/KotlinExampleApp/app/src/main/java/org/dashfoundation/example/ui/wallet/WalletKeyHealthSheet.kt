@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -19,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -31,13 +33,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.services.IdentityKeys
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.errorMessageWithCode
+import org.dashfoundation.example.util.toHex
 
 /**
  * Wallet key-health diagnostic — port of `WalletKeyHealthSheet.swift`,
@@ -48,13 +56,18 @@ import org.dashfoundation.example.util.Base58
  * Keychain lookup) opens the stored blob, so a present-but-stranded/
  * undecryptable key reads as unrecoverable, not just an absent one.
  *
- * Unrecoverable rows offer a Repair action: it re-derives the canonical private
- * key at `(identityIndex, keyId)` from the wallet mnemonic via the
- * resolver-keyed derive FFI (`dash_sdk_derive_identity_key_at_slot`,
- * surfaced as `PlatformWalletManager.repairIdentityKey`) and re-encrypts it
+ * An unrecoverable row whose derivation slot the wallet knows offers a Repair
+ * action. A row without one is an external key (imported, or added outside
+ * this wallet): nothing can re-derive it, so nothing is offered. The repair
+ * re-derives the private key of the row's key type at its slot from the
+ * mnemonic of the slot's wallet via the resolver-keyed derive FFI
+ * (`dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`, which hands
+ * the key back only when it is the row's key; surfaced as
+ * `PlatformWalletManager.repairIdentityKey`) and re-encrypts it
  * into `WalletStorage` — the Android realization of the iOS re-derive path
  * in `WalletKeyHealthSheet.swift` (`deriveIdentityAuthKeyAtSlot`). A
- * successful repair flips the row to Healthy on the next check pass.
+ * successful repair flips the row to Healthy on the next check pass; the row
+ * says how the last repair ended either way.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,30 +81,42 @@ fun WalletKeyHealthSheet(
 
     val identities by remember {
         container.database.identityDao().observeByWallet(walletId)
-    }.collectAsStateWithLifecycle(initialValue = null)
+    }.collectEachAsStateWithLifecycle(initialValue = null)
 
     // Bumping this re-runs the key check after a repair writes new material.
     var refreshTick by remember { mutableStateOf(0) }
+    // How the last repair of a key stands.
+    val repairs = remember { mutableStateMapOf<RepairedKey, KeyRepair>() }
 
     // identityId(base58) → list of (keyId, purpose, pubkeyHexShort, healthy).
+    // Rebuilt when an identity joins or leaves the wallet or changes index
+    // (what the report shows of it; the rows compare by id alone, so a
+    // balance write does not restart the probes), and whenever any of their
+    // public-key rows is written: key writes do not touch the identity rows.
     val reports by produceState<List<IdentityKeyReport>?>(
         initialValue = null,
-        identities,
+        identities?.map { it.identityId.toHex() to it.identityIndex },
         refreshTick,
     ) {
         val ids = identities ?: return@produceState
-        // The recoverability probe opens each Keystore blob (a decrypt), so it
-        // MUST run off the composition/Main thread — do the whole report build
-        // on IO (the Room reads suspend, the probes are blocking Keystore work).
-        value = withContext(Dispatchers.IO) {
-            ids.map { identity ->
-                val base58Id = Base58.encode(identity.identityId)
-                val keys = container.database.publicKeyDao()
-                    .observeByIdentityId(base58Id).first()
-                    .map { row ->
+        if (ids.isEmpty()) {
+            value = emptyList()
+            return@produceState
+        }
+        val keyRows = ids.map { identity ->
+            container.database.publicKeyDao().observeByIdentityId(Base58.encode(identity.identityId))
+        }
+        combine(keyRows) { it.toList() }.collectLatest { rowsPerIdentity ->
+            // The recoverability probe opens each Keystore blob (a decrypt), so it
+            // MUST run off the composition/Main thread — build the report on IO
+            // (the probes are blocking Keystore work).
+            value = withContext(Dispatchers.IO) {
+                ids.zip(rowsPerIdentity).map { (identity, rows) ->
+                    val keys = rows.map { row ->
                         val pubkeyHex = row.publicKeyData.joinToString("") { "%02x".format(it) }
                         KeyHealthRow(
                             keyId = row.keyId,
+                            keyType = row.keyType,
                             purpose = row.purpose,
                             securityLevel = row.securityLevel,
                             pubkeyHex = pubkeyHex,
@@ -102,16 +127,32 @@ fun WalletKeyHealthSheet(
                             // reported unrecoverable and gets the same repair as a
                             // truly-absent one (the cheap isPrivateKeyDecryptable
                             // is reserved for the signer's capability callback).
-                            isRecoverable = runCatching {
-                                container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex)
+                            // Asked for the row's key type: a refusal recorded
+                            // for another key type with the same data does not
+                            // make this key unrecoverable. The key's own row
+                            // says first whether Rust refused its copy (at
+                            // persist time nothing is marked next to the copy).
+                            hasDerivationSlot = row.derivationIdentityIndex != null &&
+                                row.derivationKeyIndex != null,
+                            derivationWalletId = row.derivationWalletId,
+                            hasStoredCopy = row.privateKeyKeychainIdentifier != null,
+                            isRecoverable = !row.privateKeyRefused && runCatching {
+                                val keyType = row.keyType.toIntOrNull()
+                                if (keyType != null) {
+                                    container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex, keyType)
+                                } else {
+                                    container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex)
+                                }
                             }.getOrDefault(false),
                         )
                     }
-                IdentityKeyReport(
-                    identityIdBase58 = base58Id,
-                    identityIndex = identity.identityIndex,
-                    keys = keys,
-                )
+                    IdentityKeyReport(
+                        identityId = identity.identityId,
+                        identityIdBase58 = Base58.encode(identity.identityId),
+                        identityIndex = identity.identityIndex,
+                        keys = keys,
+                    )
+                }
             }
         }
     }
@@ -145,11 +186,13 @@ fun WalletKeyHealthSheet(
 
                 else -> {
                     // Summary (← summarySection).
-                    val healthy = current.count { report -> report.keys.all { it.isRecoverable } }
+                    // An external key does not count against its identity, as in Swift.
+                    val healthy = current.count { report -> report.keys.none { it.status == KeyStatus.NEEDS_REPAIR } }
                     FormSection(title = "Summary") {
                         SummaryRow("Identities checked", current.size)
                         SummaryRow("Healthy", healthy)
                         SummaryRow("Unrecoverable key material", current.size - healthy)
+                        SummaryRow("External keys", current.sumOf { r -> r.keys.count { it.status == KeyStatus.EXTERNAL } })
                     }
 
                     current.forEach { report ->
@@ -167,14 +210,17 @@ fun WalletKeyHealthSheet(
                             }
                             report.keys.forEach { key ->
                                 val activeManager = manager
+                                val repairKey = RepairedKey(report.identityId.toHex(), key)
                                 KeyRow(
                                     key = key,
+                                    repair = repairs[repairKey],
                                     // Repair is available only when a manager
                                     // is live (holds the resolver + storage).
-                                    onRepair = if (!key.isRecoverable && activeManager != null) {
+                                    onRepair = if (activeManager != null) {
                                         {
+                                            repairs[repairKey] = KeyRepair.Running
                                             scope.launch {
-                                                runCatching {
+                                                repairs[repairKey] = runKeyRepair {
                                                     withContext(Dispatchers.IO) {
                                                         // The repair reads the derivation slot
                                                         // from the persisted breadcrumbs on the
@@ -184,9 +230,15 @@ fun WalletKeyHealthSheet(
                                                         // scalar that round-trips fine and
                                                         // persists an unusable key
                                                         // (dashpay/platform#4060 blocker 1).
+                                                        // The key is named by its identity and
+                                                        // key id: another key may hold the same
+                                                        // data and has its own repair state. The
+                                                        // slot is one of the key's own wallet,
+                                                        // which need not be the one shown.
                                                         activeManager.repairIdentityKey(
-                                                            walletId = walletId,
-                                                            publicKeyData = key.publicKeyData,
+                                                            walletId = key.derivationWalletId ?: walletId,
+                                                            identityId = report.identityId,
+                                                            keyId = key.keyId,
                                                         )
                                                     }
                                                 }
@@ -208,8 +260,53 @@ fun WalletKeyHealthSheet(
     }
 }
 
-private data class KeyHealthRow(
+/** What the sheet says about one key. */
+internal enum class KeyStatus {
+    HEALTHY,
+
+    /** Unreadable, and the wallet knows the slot it was derived at. */
+    NEEDS_REPAIR,
+
+    /** Unreadable, and no slot is known: this wallet cannot derive it. ← Swift `external`. */
+    EXTERNAL,
+}
+
+/** How the last repair of a key stands. */
+internal sealed interface KeyRepair {
+    data object Running : KeyRepair
+    data object Done : KeyRepair
+
+    /** Nothing was repaired; [reason] says why. */
+    data class Failed(val reason: String) : KeyRepair
+}
+
+/** Run [repair], which returns where the key was stored, or null when nothing was. */
+internal suspend fun runKeyRepair(repair: suspend () -> String?): KeyRepair = try {
+    if (repair() != null) KeyRepair.Done else KeyRepair.Failed("The wallet stored no key.")
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    KeyRepair.Failed(errorMessageWithCode(e) ?: e.javaClass.simpleName)
+}
+
+/**
+ * The key a repair was for. Its type and data belong to it: a stored row can
+ * become another key under the same key id, which has had no repair.
+ */
+internal data class RepairedKey(
+    val identityIdHex: String,
     val keyId: Int,
+    val keyType: String,
+    val pubkeyHex: String,
+) {
+    constructor(identityIdHex: String, key: KeyHealthRow) :
+        this(identityIdHex, key.keyId, key.keyType, key.pubkeyHex)
+}
+
+internal data class KeyHealthRow(
+    val keyId: Int,
+    /** `KeyType.rawValue` stringified, as stored. */
+    val keyType: String,
     val purpose: String,
     val securityLevel: String,
     val pubkeyHex: String,
@@ -223,9 +320,24 @@ private data class KeyHealthRow(
      * repair (dashpay/platform#4183 review).
      */
     val isRecoverable: Boolean,
-)
+    /** Whether the row names the wallet slot the key is derived at; a repair needs it. */
+    val hasDerivationSlot: Boolean,
+    /** The wallet of that slot; null on a row written before it was recorded. */
+    val derivationWalletId: ByteArray? = null,
+    /** Whether a private key was stored for the row, usable or not. */
+    val hasStoredCopy: Boolean = false,
+) {
+    val status: KeyStatus
+        get() = when {
+            isRecoverable -> KeyStatus.HEALTHY
+            hasDerivationSlot -> KeyStatus.NEEDS_REPAIR
+            else -> KeyStatus.EXTERNAL
+        }
+}
 
 private data class IdentityKeyReport(
+    /** The identity's 32-byte id, which names its keys for a repair. */
+    val identityId: ByteArray,
     val identityIdBase58: String,
     val identityIndex: Int,
     val keys: List<KeyHealthRow>,
@@ -249,19 +361,29 @@ private fun SummaryRow(label: String, count: Int) {
 }
 
 @Composable
-private fun KeyRow(key: KeyHealthRow, onRepair: (() -> Unit)? = null) {
+internal fun KeyRow(key: KeyHealthRow, repair: KeyRepair? = null, onRepair: (() -> Unit)? = null) {
     Column(modifier = Modifier.padding(vertical = 6.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = if (key.isRecoverable) Icons.Default.CheckCircle else Icons.Default.Cancel,
+                imageVector = when (key.status) {
+                    KeyStatus.HEALTHY -> Icons.Default.CheckCircle
+                    KeyStatus.NEEDS_REPAIR -> Icons.Default.Cancel
+                    KeyStatus.EXTERNAL -> Icons.Default.Key
+                },
                 contentDescription = null,
-                tint = if (key.isRecoverable) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error,
+                tint = when (key.status) {
+                    KeyStatus.HEALTHY -> Color(0xFF2E7D32)
+                    KeyStatus.NEEDS_REPAIR -> MaterialTheme.colorScheme.error
+                    KeyStatus.EXTERNAL -> MaterialTheme.colorScheme.primary
+                },
             )
             Text(
-                "Key #${key.keyId} — purpose ${key.purpose}, level ${key.securityLevel}",
+                // ← WalletKeyHealthSheet.swift: "Key #N — Purpose, Level" by name.
+                "Key #${key.keyId} — ${IdentityKeys.purposeLabel(key.purpose)}, " +
+                    IdentityKeys.securityLevelLabel(key.securityLevel),
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
@@ -272,23 +394,46 @@ private fun KeyRow(key: KeyHealthRow, onRepair: (() -> Unit)? = null) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(
-            if (key.isRecoverable) {
-                "Healthy — private key material recoverable on this device"
-            } else {
+            when (key.status) {
+                KeyStatus.HEALTHY -> "Healthy — private key material recoverable on this device"
                 // Not necessarily absent: the blob may be present but stranded/
                 // undecryptable (sibling-alias or invalidated Keystore key).
                 // The probe can't distinguish, so don't claim "no entry".
-                "Unrecoverable — key material missing or stranded; re-derive to repair"
+                KeyStatus.NEEDS_REPAIR ->
+                    "Unrecoverable — key material missing or stranded; re-derive to repair"
+                KeyStatus.EXTERNAL ->
+                    "External key: it was not derived by this wallet, so it cannot be re-derived. " +
+                        if (key.hasStoredCopy) {
+                            "The private key stored for it cannot be used."
+                        } else {
+                            "Its private key is not on this device."
+                        }
             },
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (onRepair != null) {
+        when (repair) {
+            is KeyRepair.Failed -> Text(
+                "Repair failed: ${repair.reason}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("walletKeyHealth.repairError.${key.keyId}"),
+            )
+            KeyRepair.Done -> Text(
+                "The private key was re-derived and stored.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.testTag("walletKeyHealth.repaired.${key.keyId}"),
+            )
+            KeyRepair.Running, null -> Unit
+        }
+        if (onRepair != null && key.status == KeyStatus.NEEDS_REPAIR) {
+            val running = repair == KeyRepair.Running
             TextButton(
                 onClick = onRepair,
+                enabled = !running,
                 modifier = Modifier.testTag("walletKeyHealth.repair.${key.keyId}"),
             ) {
-                Text("Re-derive from mnemonic")
+                Text(if (running) "Re-deriving…" else "Re-derive from mnemonic")
             }
         }
     }

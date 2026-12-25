@@ -65,7 +65,8 @@ struct ContactRequestsView: View {
     /// last read restored (`PrivatePaymentsRecovery.recheckDelay`).
     @State private var readinessRechecks = 0
 
-    /// What the last private-store refresh has to tell the user, if anything.
+    /// What the last refresh of the requests that come privately has to tell
+    /// the user, if anything.
     @State private var privateRefreshNotice: String?
 
     init(identity: PersistentIdentity, optimisticSentIds: Binding<Set<Data>>) {
@@ -140,6 +141,7 @@ struct ContactRequestsView: View {
                     )
                 }
                 .listStyle(.insetGrouped)
+                .accessibilityIdentifier("dashpay.requests.list")
             } else {
                 List {
                     privateRefreshNoticeSection
@@ -199,6 +201,7 @@ struct ContactRequestsView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .accessibilityIdentifier("dashpay.requests.list")
             }
         }
         .refreshable {
@@ -206,7 +209,11 @@ struct ContactRequestsView: View {
             // first, so the reload below reads what it decided.
             await attachOrStartSync(walletManager)
             if let wallet = try? requireWallet() {
-                privateRefreshNotice = await syncPrivateContactRequests(wallet)
+                let notices = [
+                    await syncPrivateContactRequests(wallet),
+                    await syncKeyExchangeContactRequests(wallet),
+                ].compactMap { $0 }
+                privateRefreshNotice = notices.isEmpty ? nil : notices.joined(separator: "\n")
             }
             reloadPendingReplies()
         }
@@ -244,7 +251,7 @@ struct ContactRequestsView: View {
         }
     }
 
-    /// The last private-store refresh's notice, when it has one.
+    /// The last refresh's notice, when it has one.
     @ViewBuilder
     private var privateRefreshNoticeSection: some View {
         if let privateRefreshNotice {
@@ -329,7 +336,7 @@ struct ContactRequestsView: View {
                     rowErrors[contactId] = "Request not in local state — pull to refresh"
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 // The wallet replies the way the request came: privately
                 // (paid from the shielded balance) or with a document.
                 _ = try await walletManager.acceptContactRequestReplyingInKind(
@@ -442,7 +449,7 @@ struct IncomingRequestRow: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(displayName)
                         .font(.headline)
-                    Text(relativeTimestamp(millis: createdAtMillis))
+                    RelativeTimestampText(millis: createdAtMillis)
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
@@ -455,6 +462,7 @@ struct IncomingRequestRow: View {
                 HStack {
                     Spacer()
                     ProgressView()
+                        .accessibilityIdentifier("dashpay.request.busy")
                     Spacer()
                 }
             } else {
@@ -475,6 +483,7 @@ struct IncomingRequestRow: View {
                 Text(errorMessage)
                     .font(.caption)
                     .foregroundColor(.red)
+                    .accessibilityIdentifier("dashpay.request.message")
             }
         }
         .padding(.vertical, 4)
@@ -496,7 +505,7 @@ struct OutgoingRequestRow: View {
                 Text(displayName)
                     .font(.headline)
                 if let millis = createdAtMillis {
-                    Text(relativeTimestamp(millis: millis))
+                    RelativeTimestampText(millis: millis)
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 } else {
@@ -514,15 +523,28 @@ struct OutgoingRequestRow: View {
                 .padding(.vertical, 2)
                 .background(Color.orange.opacity(0.15))
                 .cornerRadius(4)
+                .accessibilityIdentifier("dashpay.request.outgoingPending")
         }
         .padding(.vertical, 4)
     }
 }
 
 /// "3 min. ago"-style relative timestamp from a Unix-millis value;
-/// falls back to "—" for the zero sentinel.
-func relativeTimestamp(millis: UInt64) -> String {
-    guard millis > 0 else { return "—" }
-    let date = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
-    return date.formatted(.relative(presentation: .named))
+/// falls back to "—" for the zero sentinel. Re-renders every 30 seconds so
+/// a row left on screen does not keep the age it had when first drawn.
+struct RelativeTimestampText: View {
+    let millis: UInt64
+
+    var body: some View {
+        if millis > 0 {
+            let date = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
+            // The formatter measures against the current time each time the
+            // closure runs, which the timeline does on every tick.
+            TimelineView(.periodic(from: .now, by: 30)) { _ in
+                Text(date.formatted(.relative(presentation: .named)))
+            }
+        } else {
+            Text("—")
+        }
+    }
 }

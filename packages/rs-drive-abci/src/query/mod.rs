@@ -1,4 +1,5 @@
 mod address_funds;
+mod asset_lock_outpoint_info;
 mod contract_group_queries;
 mod contract_moderation_queries;
 mod data_contract_based_queries;
@@ -9,7 +10,7 @@ mod identity_based_queries;
 mod prefunded_specialized_balances;
 mod private_document_entries;
 mod proofs;
-mod response_metadata;
+pub(crate) mod response_metadata;
 mod service;
 mod shielded;
 mod system;

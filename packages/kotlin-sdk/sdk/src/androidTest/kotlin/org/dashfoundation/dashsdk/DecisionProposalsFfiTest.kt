@@ -86,6 +86,13 @@ class DecisionProposalsFfiTest {
         assertCode(1) { create(endDateMs = -1L) }
         assertCode(1) { DecisionProposalsNative.listByEndDate(handle, 0L, 0L, -1, null) }
         assertCode(1) { DecisionProposalsNative.listByEndDate(handle, -1L, 0L, 0, null) }
+        assertCode(1) { DecisionProposalsNative.getEndDate(handle, -1L) }
+    }
+
+    /** The end date read refuses a null SDK handle before anything else. */
+    @Test
+    fun shouldRefuseAnEndDateReadWithoutAnSdk() {
+        assertCode(1) { DecisionProposalsNative.getEndDate(0L, 1_800_000_000_000L) }
     }
 
     /**
@@ -120,10 +127,10 @@ class DecisionProposalsFfiTest {
     fun shouldRefuseAProTxHashOrVotingKeyThatIsNot32Bytes() {
         assertCode(1) { DecisionProposalsNative.getMasternodeVote(handle, ByteArray(31), proposalId) }
         assertCode(1) {
-            DecisionProposalsNative.castVote(handle, proposalId, 0, ByteArray(31), ByteArray(32), 1)
+            DecisionProposalsNative.castVote(handle, proposalId, 0, ByteArray(31), ByteArray(32), 1, false)
         }
         assertCode(1) {
-            DecisionProposalsNative.castVote(handle, proposalId, 0, ByteArray(32), ByteArray(33), 1)
+            DecisionProposalsNative.castVote(handle, proposalId, 0, ByteArray(32), ByteArray(33), 1, false)
         }
     }
 
@@ -138,16 +145,17 @@ class DecisionProposalsFfiTest {
             val error = assertCode(1) {
                 DecisionProposalsNative.castVote(
                     handle, proposalId, choice.discriminant, ByteArray(32) { 1 }, ByteArray(32), 1,
+                    false,
                 )
             }
             assertFalse(error.message, error.message.orEmpty().contains("vote_choice"))
         }
         val refused = assertCode(1) {
-            DecisionProposalsNative.castVote(handle, proposalId, 3, ByteArray(32) { 1 }, ByteArray(32), 1)
+            DecisionProposalsNative.castVote(handle, proposalId, 3, ByteArray(32) { 1 }, ByteArray(32), 1, false)
         }
         assertTrue(refused.message, refused.message.orEmpty().contains("vote_choice"))
         assertCode(1) {
-            DecisionProposalsNative.castVote(handle, proposalId, 256, ByteArray(32) { 1 }, ByteArray(32), 1)
+            DecisionProposalsNative.castVote(handle, proposalId, 256, ByteArray(32) { 1 }, ByteArray(32), 1, false)
         }
     }
 

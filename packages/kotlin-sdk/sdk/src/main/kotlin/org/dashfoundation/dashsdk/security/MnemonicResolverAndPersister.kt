@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.security
 
 import kotlinx.coroutines.runBlocking
 import org.dashfoundation.dashsdk.ffi.MnemonicNative
+import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 
 /**
@@ -23,8 +24,12 @@ class MnemonicResolverAndPersister(
     private val storage: WalletStorage,
 ) : NativeMnemonicBridge(), AutoCloseable {
 
-    private val handleRef =
-        java.util.concurrent.atomic.AtomicLong(MnemonicNative.createResolver(this))
+    private val handleRef: java.util.concurrent.atomic.AtomicLong
+
+    init {
+        NativeLoader.ensureLoaded()
+        handleRef = java.util.concurrent.atomic.AtomicLong(MnemonicNative.createResolver(this))
+    }
 
     val nativeHandle: Long
         get() = handleRef.get().also {

@@ -1,6 +1,7 @@
 use crate::drive::document::paths::{contract_document_type_path, contract_document_type_path_vec};
 use crate::drive::document::private_document_store::{
-    private_document_entries_page_limit, private_document_of, PRIVATE_DOCUMENT_STORE_KEY,
+    ensure_private_document_bucket, private_document_entries_page_limit, private_document_of,
+    private_document_store_key,
 };
 use crate::drive::Drive;
 use crate::error::Error;
@@ -13,14 +14,17 @@ impl Drive {
         &self,
         contract_id: [u8; 32],
         document_type: DocumentTypeRef,
+        bucket: u16,
         start_position: u64,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<u8>, Error> {
-        private_document_of(document_type)?;
+        let private_document = private_document_of(document_type)?;
+        ensure_private_document_bucket(private_document, document_type.name(), bucket)?;
         // Committed state, which the proof is of too
         let chunk_power = self.committed_private_document_store_chunk_power(
             contract_document_type_path(&contract_id, document_type.name()),
             document_type.name(),
+            bucket,
             None,
             platform_version,
         )?;
@@ -30,7 +34,7 @@ impl Drive {
         self.grove
             .prove_bulk_position_range(
                 contract_document_type_path_vec(&contract_id, document_type.name()),
-                &[PRIVATE_DOCUMENT_STORE_KEY],
+                &[private_document_store_key(bucket)?],
                 start_position,
                 limit,
                 None,

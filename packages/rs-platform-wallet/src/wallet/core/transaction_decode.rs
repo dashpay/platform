@@ -16,10 +16,9 @@ pub struct DecodedTransaction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedTxInput {
     pub previous_output: OutPoint,
-    /// The sender a P2PKH-shaped scriptSig claims, from
-    /// [`dashcore::TxIn::claimed_p2pkh_address`]. Nothing verifies it, so use it
-    /// for display or as a matching hint only, never for authentication. The
-    /// per-output `(address, value)` pair is the attacker-resistant primitive.
+    /// The sender a P2PKH-shaped scriptSig claims, from [`dashcore::TxIn::claimed_p2pkh_address`].
+    /// Nothing verifies it, so use it for display or as a matching hint only, never for
+    /// authentication. The per-output `(address, value)` pair is the attacker-resistant primitive.
     pub sender_address: Option<Address>,
 }
 
@@ -33,8 +32,6 @@ pub struct DecodedTxOutput {
 }
 
 /// Consensus-decodes `tx_bytes`. `network` only selects how addresses render.
-///
-/// Bytes left over after a valid transaction are an error, not a silent trim.
 pub fn decode_transaction(
     tx_bytes: &[u8],
     network: Network,
@@ -75,7 +72,7 @@ mod tests {
     use dashcore::consensus::serialize;
 
     fn decode(tx: &Transaction, network: Network) -> DecodedTransaction {
-        decode_transaction(&serialize(tx), network).expect("decodes")
+        decode_transaction(&serialize(tx), network).unwrap()
     }
 
     #[test]
@@ -92,7 +89,6 @@ mod tests {
         assert_eq!(decoded.outputs[1].address, Some(addr.clone()));
         assert_eq!(decoded.outputs[1].value, 20_002);
 
-        // The same script renders as a mainnet address on mainnet.
         let mainnet = decode(&tx, Network::Mainnet).outputs[0]
             .address
             .clone()
@@ -103,10 +99,7 @@ mod tests {
         let (tx, _) = p2pkh_spend_tx();
         let op_return = &decode(&tx, Network::Testnet).outputs[1];
         assert!(op_return.address.is_none());
-        assert!(
-            !op_return.script_pubkey.is_empty(),
-            "script bytes still present"
-        );
+        assert!(!op_return.script_pubkey.is_empty());
     }
 
     #[test]

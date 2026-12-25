@@ -11,10 +11,12 @@ use std::collections::BTreeMap;
 use common::{ensure_wallet_meta, fresh_persister, wid};
 use dpp::prelude::Identifier;
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::{AddressInfo, Network};
 #[cfg(feature = "shielded")]
 use platform_wallet::changeset::ShieldedChangeSet;
@@ -33,8 +35,8 @@ use platform_wallet::wallet::shielded::SubwalletId;
 use platform_wallet_storage::sqlite::schema::versions::{self, Domain};
 
 fn one_external_info(seed_byte: u8) -> AddressInfo {
-    let wallet = Wallet::from_seed_bytes(
-        [seed_byte; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([seed_byte; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -43,13 +45,16 @@ fn one_external_info(seed_byte: u8) -> AddressInfo {
     for managed in info.all_managed_accounts() {
         if !matches!(
             managed.managed_account_type().to_account_type(),
-            AccountType::Standard { index: 0, .. }
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                ..
+            }
         ) {
             continue;
         }
         for pool in managed.managed_account_type().address_pools() {
-            if pool.pool_type == AddressPoolType::External && !pool.addresses.is_empty() {
-                return pool.addresses.values().next().cloned().unwrap();
+            if pool.pool_type() == AddressPoolType::External && !pool.addresses().is_empty() {
+                return pool.addresses().values().next().cloned().unwrap();
             }
         }
     }
@@ -58,7 +63,7 @@ fn one_external_info(seed_byte: u8) -> AddressInfo {
 
 fn std_account() -> AccountType {
     AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     }
 }
@@ -72,8 +77,8 @@ fn test_xpub() -> key_wallet::bip32::ExtendedPubKey {
 /// A BLS operator-key account entry — the provider half of the
 /// account-registrations domain.
 fn provider_operator_entry() -> ProviderKeyAccountEntry {
-    let wallet = Wallet::from_seed_bytes(
-        [0x2A; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x2A; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -244,32 +249,53 @@ fn single_domain_changeset(domain: Domain) -> PlatformWalletChangeSet {
             use platform_wallet::changeset::{
                 DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry,
             };
-            let document_id = Identifier::from([0x0F; 32]);
-            let mut names = BTreeMap::new();
-            names.insert(
-                document_id,
-                DpnsNameStateEntry {
-                    document_id,
-                    wallet_identity_id: Identifier::from([0x10; 32]),
-                    label: "Alice".to_string(),
-                    normalized_label: "a11ce".to_string(),
-                    normalized_parent_domain_name: "dash".to_string(),
-                    price: None,
-                    status: DpnsNameSaleStatus::Owned,
-                    created_at_ms: None,
-                    updated_at_ms: None,
-                    transferred_at_ms: None,
-                    last_synced_at_ms: 0,
-                },
-            );
+            let entry = DpnsNameStateEntry {
+                document_id: Identifier::from([0x0F; 32]),
+                wallet_identity_id: Identifier::from([0x10; 32]),
+                label: "Alice".to_string(),
+                normalized_label: "a11ce".to_string(),
+                normalized_parent_domain_name: "dash".to_string(),
+                price: None,
+                status: DpnsNameSaleStatus::Owned,
+                created_at_ms: None,
+                updated_at_ms: None,
+                transferred_at_ms: None,
+                last_synced_at_ms: 0,
+            };
             cs.dpns_name_states = Some(DpnsNameStateChangeSet {
-                names,
+                names: BTreeMap::from([(entry.key(), entry)]),
                 removed: Default::default(),
             });
         }
         Domain::IdentityScanState => {
             use platform_wallet::changeset::IdentityScanStateEntry;
             cs.identity_scan_state = Some(IdentityScanStateEntry::incomplete(0, 5, vec![1]));
+        }
+        Domain::KeyExchanges => {
+            use platform_wallet::changeset::{KeyExchangeChangeSet, KeyExchangeCursorEntry};
+            cs.key_exchanges = Some(KeyExchangeChangeSet {
+                cursors: vec![KeyExchangeCursorEntry {
+                    identity_id: Identifier::from([0x11; 32]),
+                    bucket: 7,
+                    next_position: 1,
+                }],
+                ..Default::default()
+            });
+        }
+        Domain::DashPayBackfill => {
+            use platform_wallet::changeset::{
+                DashPayBackfillCoveredContact, DashPayBackfillRecord,
+            };
+            cs.dashpay_backfill = Some(DashPayBackfillRecord::from_entries(
+                10,
+                20,
+                vec![DashPayBackfillCoveredContact {
+                    owner: Identifier::from([0x11; 32]),
+                    contact: Identifier::from([0x12; 32]),
+                    account_index: 0,
+                    covered_from: 10,
+                }],
+            ));
         }
         #[cfg(feature = "shielded")]
         Domain::ShieldedViewingKeys => {
@@ -336,6 +362,7 @@ fn contact_request_entry(sender: u8, recipient: u8) -> ContactRequestEntry {
             auto_accept_proof: None,
             core_height_created_at: 0,
             created_at: 0,
+            encrypted_shielded_address: None,
         },
     }
 }
@@ -366,6 +393,9 @@ fn asset_lock_changeset() -> AssetLockChangeSet {
             identity_index: 0,
             operation_id: None,
             shielded_recipient: None,
+            identity_recipient: None,
+            minimum_recipient_credits: None,
+            platform_address_recipients: None,
             amount_duffs: 1,
             status: AssetLockStatus::Built,
             proof: None,
@@ -383,7 +413,7 @@ fn every_domain_maps_and_isolates() {
     use std::collections::BTreeSet;
     assert_eq!(
         Domain::ALL.len(),
-        if cfg!(feature = "shielded") { 17 } else { 16 },
+        if cfg!(feature = "shielded") { 19 } else { 18 },
         "every compiled persistence domain must be covered"
     );
     let mut covered = BTreeSet::new();

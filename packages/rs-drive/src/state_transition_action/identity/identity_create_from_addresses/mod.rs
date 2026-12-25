@@ -8,7 +8,7 @@ use crate::state_transition_action::identity::identity_create_from_addresses::v0
     IdentityFromIdentityCreateFromAddressesTransitionActionV0,
 };
 use derive_more::From;
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::fee::Credits;
 use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity};
 use dpp::platform_value::Identifier;
@@ -26,6 +26,14 @@ pub enum IdentityCreateFromAddressesTransitionAction {
 
 /// action
 impl IdentityCreateFromAddressesTransitionAction {
+    /// The public keys to store for input addresses, by address
+    pub fn input_public_keys_to_store(&self) -> &BTreeMap<PlatformAddress, AddressPublicKey> {
+        match self {
+            IdentityCreateFromAddressesTransitionAction::V0(transition) => {
+                &transition.input_public_keys_to_store
+            }
+        }
+    }
     /// Get inputs
     pub fn inputs_with_remaining_balance(
         &self,
@@ -146,6 +154,7 @@ mod tests {
         inputs.insert(PlatformAddress::P2pkh([0x11; 20]), (1u32, 900u64));
         IdentityCreateFromAddressesTransitionActionV0 {
             inputs_with_remaining_balance: inputs,
+            input_public_keys_to_store: BTreeMap::new(),
             output: Some((PlatformAddress::P2sh([0x22; 20]), 100)),
             fee_strategy: AddressFundsFeeStrategy::default(),
             public_keys: vec![key],

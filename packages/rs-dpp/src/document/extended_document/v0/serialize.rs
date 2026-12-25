@@ -13,10 +13,7 @@ use crate::document::serialization_traits::{
     DocumentPlatformConversionMethodsV0, ExtendedDocumentPlatformConversionMethodsV0,
 };
 
-use crate::serialization::{
-    PlatformDeserializableWithBytesLenFromVersionedStructureUntrusted,
-    PlatformSerializableWithPlatformVersion,
-};
+use crate::serialization::PlatformSerializableWithPlatformVersion;
 use crate::version::PlatformVersion;
 
 use integer_encoding::{VarInt, VarIntReader};
@@ -55,10 +52,10 @@ impl ExtendedDocumentPlatformDeserializationMethodsV0 for ExtendedDocumentV0 {
         serialized_extended_document: &[u8],
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
-        // first we deserialize the contract
-        let (data_contract, offset) = DataContract::versioned_deserialize_with_bytes_len_untrusted(
+        // First the contract the document was written with: a contract of a node's, reopened
+        // on a client with whatever checks its build has
+        let (data_contract, offset) = DataContract::reopen_with_bytes_len_untrusted(
             serialized_extended_document,
-            true, //since this would only happen on the client, we should validate
             platform_version,
         )?;
         let serialized_document = serialized_extended_document.split_at(offset).1;

@@ -2,6 +2,7 @@ mod update_state_masternode_list;
 mod v0;
 mod v1;
 mod v2;
+mod v3;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -80,9 +81,18 @@ where
                 transaction,
                 platform_version,
             ),
+            3 => self.update_masternode_list_v3(
+                platform_state,
+                block_platform_state,
+                core_block_height,
+                is_init_chain,
+                block_info,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "update_masternode_list".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }
@@ -93,6 +103,7 @@ where
 mod test {
     use super::*;
     use crate::config::PlatformConfig;
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform_state::platform_state_for_saving::v2::{
         deserialize_masternode_entry, serialize_masternode_entry,
     };
@@ -658,32 +669,15 @@ mod test {
 
                 let transaction = platform.drive.grove.start_transaction();
                 let update = |state: &mut PlatformState, core_height, from_scratch| {
-                    match platform_version
-                        .drive_abci
-                        .methods
-                        .core_based_updates
-                        .update_masternode_list
-                    {
-                        0 => platform.update_state_masternode_list_v0(
-                            state,
-                            core_height,
-                            from_scratch,
-                        ),
-                        1 => platform.update_state_masternode_list_v1(
-                            state,
-                            core_height,
-                            from_scratch,
-                        ),
-                        2 => platform.update_state_masternode_list_v2(
+                    platform
+                        .update_state_masternode_list(
                             state,
                             core_height,
                             from_scratch,
                             &transaction,
                             platform_version,
-                        ),
-                        version => panic!("unknown update_masternode_list {version}"),
-                    }
-                    .expect("expected to apply the masternode list")
+                        )
+                        .expect("expected to apply the masternode list")
                 };
                 update(&mut state, init_core_height, true);
                 assert_validators_from_legacy_ports(&state, &listed, context);
@@ -1329,10 +1323,10 @@ mod test {
                 revocation_reason: 0,
                 owner_address: Some([id ^ 0x10; 20]),
                 voting_address: [id ^ 0x20; 20],
-                payout_address: Some([id ^ 0x30; 20]),
+                payout_address: Some(stored_payout_address([id ^ 0x30; 20])),
                 payouts: None,
                 pub_key_operator: vec![id; 48],
-                operator_payout_address: Some([id; 20]),
+                operator_payout_address: Some(stored_payout_address([id; 20])),
                 platform_node_id: None,
                 #[allow(deprecated)]
                 legacy_platform_p2p_port: None,
@@ -1478,7 +1472,7 @@ mod test {
                     (
                         payout_set.pro_tx_hash,
                         DMNStateDiff {
-                            operator_payout_address: Some(Some([0x81; 20])),
+                            operator_payout_address: Some(Some(stored_payout_address([0x81; 20]))),
                             ..empty_state_diff()
                         },
                     ),
@@ -1493,7 +1487,7 @@ mod test {
                         new_operator.pro_tx_hash,
                         DMNStateDiff {
                             pub_key_operator: Some(new_pub_key_operator.clone()),
-                            operator_payout_address: Some(Some([0x83; 20])),
+                            operator_payout_address: Some(Some(stored_payout_address([0x83; 20]))),
                             ..empty_state_diff()
                         },
                     ),
@@ -1656,5 +1650,9 @@ mod test {
 mod operator_key_encoding_tests;
 #[cfg(test)]
 mod operator_payout_tests;
+#[cfg(test)]
+mod payout_address_tests;
+#[cfg(test)]
+mod payout_kind_tests;
 #[cfg(test)]
 mod versioning_tests;

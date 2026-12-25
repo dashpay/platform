@@ -5,20 +5,23 @@ use dapi_grpc::tonic::async_trait;
 #[cfg(not(target_arch = "wasm32"))]
 use dapi_grpc::tonic::transport::Certificate;
 use dapi_grpc::tonic::Status;
+use std::collections::HashSet;
 use std::fmt::{Debug, Display};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument;
 
 use crate::address_list::AddressListError;
 use crate::connection_pool::{ConnectionPool, DEFAULT_POOL_CAPACITY};
 use crate::request_settings::AppliedRequestSettings;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::transport::Socks5Proxy;
 use crate::transport::{self, TransportError};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::transport::{AttemptDeadlineExceeded, Socks5Proxy};
 use crate::{
     transport::{TransportClient, TransportRequest},
-    AddressList, CanRetry, DapiRequestExecutor, ExecutionError, ExecutionResponse, ExecutionResult,
-    RequestSettings,
+    Address, AddressList, CanRetry, DapiRequestExecutor, ExecutionError, ExecutionResponse,
+    ExecutionResult, RequestSettings,
 };
 
 /// Intended minimum for the Envoy-advertised `RateLimit-Reset` ban duration.
@@ -31,6 +34,10 @@ pub(crate) const MIN_RATE_LIMIT_BAN_SECS: u64 = 1;
 /// Prevents a misconfigured or hostile header from parking a healthy node for
 /// an unreasonably long time.
 pub(crate) const MAX_RATE_LIMIT_BAN_SECS: u64 = 600;
+
+/// The INVALID_ARGUMENT message a request that lacks its version is refused with, without a
+/// node; rs-dapi refuses the requests it serves itself with the same words.
+const MISSING_REQUEST_VERSION: &str = "missing request version";
 
 /// General DAPI request error type.
 #[derive(Debug, thiserror::Error, Clone)]
@@ -93,6 +100,16 @@ impl CanRetry for DapiClientError {
         match self {
             DapiClientError::Transport(te) => te.is_node_busy(),
             _ => false,
+        }
+    }
+
+    fn is_unanswered(&self) -> bool {
+        match self {
+            DapiClientError::Transport(error) => error.is_unanswered(),
+            DapiClientError::NoAvailableAddressesToRetry(last_error) => last_error.is_unanswered(),
+            DapiClientError::NoAvailableAddresses | DapiClientError::AddressList(_) => false,
+            #[cfg(feature = "mocks")]
+            DapiClientError::Mock(_) => false,
         }
     }
 }
@@ -186,6 +203,16 @@ impl DapiClient {
         &self.address_list
     }
 
+    /// A copy of this client that selects its addresses from `address_list`
+    /// instead, with the same settings, certificate and proxy. The original
+    /// client and its address list are not changed.
+    pub fn with_address_list(&self, address_list: AddressList) -> Self {
+        Self {
+            address_list,
+            ..self.clone()
+        }
+    }
+
     /// Get all non-banned addresses from the address list.
     ///
     /// Returns a vector of addresses that are not currently banned or whose ban period has expired.
@@ -211,6 +238,14 @@ impl DapiClient {
 
 /// Ban address in case of retryable error or unban it
 /// if it was banned, and the request was successful.
+///
+/// A retryable error that came without an answer from the node
+/// ([CanRetry::is_unanswered]) bans the node on the exponential ladder only when a node has
+/// answered since the last such error, on any node. Otherwise the client may have lost its
+/// own network, and the node is only set aside for a few seconds; see
+/// `AddressList::ban_unanswered`. That a node answered is noted by
+/// [DapiClient::execute](DapiRequestExecutor::execute), once for each attempt, and not
+/// here: a layer above reports the same attempt here again once it has read the answer.
 pub fn update_address_ban_status<R, E>(
     address_list: &AddressList,
     result: &ExecutionResult<R, E>,
@@ -238,6 +273,7 @@ pub fn update_address_ban_status<R, E>(
         Err(error) => {
             if error.can_retry() {
                 if let Some(address) = error.address.as_ref() {
+                    let unanswered = error.is_unanswered();
                     // A node that says it is busy is working, and a request can ask that it
                     // is not banned for saying so.
                     let ban = applied_settings.ban_failed_address
@@ -250,6 +286,9 @@ pub fn update_address_ban_status<R, E>(
                             // ban_count is set to max(ban_count,1) so diagnostics see the node
                             // as banned, but the exponential ladder is not inflated.
                             Some(period) => address_list.ban_for(address, period, reason),
+                            // No answer from the node: the ladder only when a node has
+                            // answered since the last attempt without an answer.
+                            None if unanswered => address_list.ban_unanswered(address, reason),
                             // No rate-limit hint: normal exponential health-ban ladder.
                             None => address_list.ban_with_reason(address, reason),
                         };
@@ -315,6 +354,7 @@ mod tests {
             ban_failed_address: ban,
             ban_busy_address: true,
             max_decoding_message_size: None,
+            outside_active_set: false,
             #[cfg(not(target_arch = "wasm32"))]
             ca_certificate: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -327,7 +367,11 @@ mod tests {
         let client = DapiClient::new(AddressList::new(), RequestSettings::default());
         assert!(client.address_list().is_empty());
 
-        let request = dapi_grpc::platform::v0::GetIdentityRequest::default();
+        let request = dapi_grpc::platform::v0::GetIdentityRequest {
+            version: Some(dapi_grpc::platform::v0::get_identity_request::Version::V0(
+                Default::default(),
+            )),
+        };
         let err = client
             .execute(request, RequestSettings::default())
             .await
@@ -490,6 +534,107 @@ mod tests {
         );
     }
 
+    #[test]
+    fn should_not_ban_on_failed_precondition_and_should_respect_ratelimit_reset_bounds() {
+        use dapi_grpc::tonic::metadata::MetadataValue;
+
+        let default_settings = RequestSettings::default().finalize();
+
+        // FailedPrecondition (duplicate sender and cooldown) neither bans nor evicts.
+        for message in [
+            "not accepted: another state transition with the same unique identifier, such as the same identity nonce, is already pending on this node; check the result of the earlier submission before retrying",
+            "not accepted: verification for this identity nonce started on this node recently; check the result of the earlier submission and retry after 42 seconds if it did not succeed",
+        ] {
+            let mut address_list = AddressList::new();
+            let addr = mock_address();
+            address_list.add(addr.clone());
+
+            let result: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+                possibly_accepted: false,
+                inner: DapiClientError::Transport(TransportError::Grpc(
+                    dapi_grpc::tonic::Status::failed_precondition(message),
+                )),
+                retries: 0,
+                address: Some(addr.clone()),
+            });
+            update_address_ban_status(&address_list, &result, &default_settings);
+
+            assert!(!address_list.is_banned(&addr));
+            assert_eq!(address_list.get_live_addresses(), vec![addr.clone()]);
+            let info = address_list.ban_info();
+            let entry = info.iter().find(|i| i.uri == addr.to_string()).unwrap();
+            assert!(!entry.banned);
+            assert_eq!(entry.ban_count, 0);
+        }
+
+        // ResourceExhausted + ratelimit-reset: 1 on a clean address bans for ~1 s with ban_count == 1.
+        let mut address_list = AddressList::new();
+        let addr = mock_address();
+        address_list.add(addr.clone());
+
+        let mut busy = dapi_grpc::tonic::Status::resource_exhausted(
+            "state transition verification capacity is temporarily unavailable; retry",
+        );
+        busy.metadata_mut()
+            .insert("ratelimit-reset", MetadataValue::try_from("1").unwrap());
+        let busy_result: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+            possibly_accepted: false,
+            inner: DapiClientError::Transport(TransportError::Grpc(busy)),
+            retries: 0,
+            address: Some(addr.clone()),
+        });
+
+        let before = chrono::Utc::now();
+        update_address_ban_status(&address_list, &busy_result, &default_settings);
+        let after = chrono::Utc::now();
+
+        let info = address_list.ban_info();
+        let entry = info.iter().find(|i| i.uri == addr.to_string()).unwrap();
+        assert!(entry.banned);
+        assert_eq!(entry.ban_count, 1);
+        let until = entry.banned_until.expect("banned_until set");
+        let tolerance = chrono::Duration::milliseconds(250);
+        assert!(
+            until >= before + chrono::Duration::seconds(1)
+                && until <= after + chrono::Duration::seconds(1) + tolerance,
+            "expected ban until ~now + 1 s, got {:?}",
+            until - before
+        );
+
+        // On an address already banned for longer, a 1 s reset keeps the longer ban.
+        let mut longer = dapi_grpc::tonic::Status::resource_exhausted("rate limited");
+        longer
+            .metadata_mut()
+            .insert("ratelimit-reset", MetadataValue::try_from("30").unwrap());
+        let longer_result: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+            possibly_accepted: false,
+            inner: DapiClientError::Transport(TransportError::Grpc(longer)),
+            retries: 0,
+            address: Some(addr.clone()),
+        });
+        update_address_ban_status(&address_list, &longer_result, &default_settings);
+        let long_until = address_list
+            .ban_info()
+            .into_iter()
+            .find(|i| i.uri == addr.to_string())
+            .unwrap()
+            .banned_until
+            .expect("long ban set");
+
+        update_address_ban_status(&address_list, &busy_result, &default_settings);
+        let after_short_until = address_list
+            .ban_info()
+            .into_iter()
+            .find(|i| i.uri == addr.to_string())
+            .unwrap()
+            .banned_until
+            .expect("ban preserved");
+        assert!(
+            after_short_until >= long_until,
+            "a shorter ratelimit-reset must never shorten an existing longer ban"
+        );
+    }
+
     /// When `ResourceExhausted` has NO `ratelimit-reset` header,
     /// `update_address_ban_status` must fall back to the normal `ban_with_reason`
     /// ladder (not produce a zero-second or panic ban).
@@ -520,6 +665,124 @@ mod tests {
             entry.ban_count, 1,
             "first health-ladder ban → ban_count = 1"
         );
+    }
+
+    /// Record an attempt that ended without an answer from `address`.
+    fn record_unanswered(
+        address_list: &AddressList,
+        address: &Address,
+        settings: &AppliedRequestSettings,
+    ) {
+        let status = Status::from_error(Box::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "Software caused connection abort",
+        )));
+        let result: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+            possibly_accepted: false,
+            inner: DapiClientError::Transport(TransportError::Grpc(status)),
+            retries: 0,
+            address: Some(address.clone()),
+        });
+        update_address_ban_status(address_list, &result, settings);
+    }
+
+    fn ban_of(address_list: &AddressList, address: &Address) -> crate::AddressBanInfo {
+        address_list
+            .ban_info()
+            .into_iter()
+            .find(|info| info.uri == address.to_string())
+            .expect("the address is listed")
+    }
+
+    /// Requests in flight on a node when it stops answering all fail, one after another.
+    /// They report one failure, not several.
+    #[test]
+    fn should_count_unanswered_attempts_in_flight_on_one_node_once() {
+        let mut address_list = AddressList::new();
+        let failing = mock_address();
+        let other: Address = "http://127.0.0.1:3001".parse().unwrap();
+        address_list.add(failing.clone());
+        address_list.add(other.clone());
+        let settings = make_applied_settings(true);
+
+        address_list.note_answer();
+        for _ in 0..4 {
+            record_unanswered(&address_list, &failing, &settings);
+            // Another node answers between the failures, as it does while the network is up.
+            address_list.note_answer();
+        }
+
+        let ban = ban_of(&address_list, &failing);
+        assert_eq!(ban.ban_count, 1, "{ban:?}");
+        let left = ban.banned_until.expect("banned") - chrono::Utc::now();
+        assert!(
+            left > chrono::TimeDelta::seconds(55) && left <= chrono::TimeDelta::seconds(60),
+            "the first rung of the ladder is a minute: {left}"
+        );
+    }
+
+    /// The layers above report an attempt here again once they have read its answer, which
+    /// can be after the network was lost. That report is no second answer: it must not make
+    /// the next node that gives no answer look as if it failed alone.
+    #[test]
+    fn should_not_take_a_second_report_of_an_answer_as_a_new_answer() {
+        let mut address_list = AddressList::new();
+        let answering = mock_address();
+        let first: Address = "http://127.0.0.1:3001".parse().unwrap();
+        let second: Address = "http://127.0.0.1:3002".parse().unwrap();
+        // A fourth address stays live throughout, so the last assertion holds only because
+        // the second report noted no answer, and not because no other node was left to ask.
+        for address in [&answering, &first, &second] {
+            address_list.add(address.clone());
+        }
+        address_list.add("http://127.0.0.1:3003".parse().unwrap());
+        let settings = make_applied_settings(true);
+
+        // The executor notes the answer, then the network goes away.
+        address_list.note_answer();
+        record_unanswered(&address_list, &first, &settings);
+        // The layer above reports the answer it had been reading, and a failure it found
+        // in another one.
+        let read: ExecutionResult<i32, DapiClientError> = Ok(ExecutionResponse {
+            inner: 42,
+            retries: 0,
+            address: answering.clone(),
+        });
+        update_address_ban_status(&address_list, &read, &settings);
+        let refused: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
+            possibly_accepted: false,
+            inner: DapiClientError::Transport(TransportError::Grpc(Status::internal("failed"))),
+            retries: 0,
+            address: Some(answering.clone()),
+        });
+        update_address_ban_status(&address_list, &refused, &settings);
+        record_unanswered(&address_list, &second, &settings);
+
+        let left = |address| {
+            ban_of(&address_list, address).banned_until.expect("banned") - chrono::Utc::now()
+        };
+        assert!(
+            left(&first) > chrono::TimeDelta::seconds(55),
+            "the first is held to account"
+        );
+        assert!(
+            left(&second) <= chrono::TimeDelta::seconds(5),
+            "the second only follows an attempt without an answer: {}",
+            left(&second)
+        );
+    }
+
+    /// With banning turned off for the request, an unanswered attempt only moves the
+    /// request off the node, as any other retryable failure does.
+    #[test]
+    fn should_not_ban_for_an_unanswered_attempt_when_banning_is_disabled() {
+        let mut address_list = AddressList::new();
+        let failing = mock_address();
+        address_list.add(failing.clone());
+
+        record_unanswered(&address_list, &failing, &make_applied_settings(false));
+
+        assert!(!address_list.is_banned(&failing));
     }
 
     #[cfg(feature = "mocks")]
@@ -987,6 +1250,10 @@ mod tests {
                 "expected DeadlineExceeded, got {:?}",
                 error.inner
             );
+            assert!(
+                error.is_unanswered(),
+                "an attempt that passed its deadline got no answer"
+            );
             let uri = error.address.expect("the attempted node").uri().clone();
             let settings = RequestSettings::default().finalize();
             assert!(
@@ -1110,6 +1377,247 @@ mod tests {
             );
         }
     }
+
+    /// Which node a request goes to when it asks to be sent outside the active set.
+    #[cfg(not(target_arch = "wasm32"))]
+    mod outside_active_set {
+        use super::*;
+        use crate::transport::BoxFuture;
+        use crate::Uri;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Debug)]
+        struct Pong;
+
+        impl Mockable for Pong {}
+
+        /// Answers at once wherever it is sent.
+        #[derive(Clone, Debug)]
+        struct Ping;
+
+        impl Mockable for Ping {}
+
+        struct AnyClient;
+
+        impl TransportClient for AnyClient {
+            fn with_uri(_uri: Uri, _pool: &ConnectionPool) -> Result<Self, TransportError> {
+                Ok(Self)
+            }
+
+            fn with_uri_and_settings(
+                _uri: Uri,
+                _settings: &AppliedRequestSettings,
+                _pool: &ConnectionPool,
+            ) -> Result<Self, TransportError> {
+                Ok(Self)
+            }
+        }
+
+        impl TransportRequest for Ping {
+            type Client = AnyClient;
+            type Response = Pong;
+
+            const SETTINGS_OVERRIDES: RequestSettings = RequestSettings::default();
+
+            fn method_name(&self) -> &'static str {
+                "ping"
+            }
+
+            fn execute_transport<'c>(
+                self,
+                _client: &'c mut Self::Client,
+                _settings: &AppliedRequestSettings,
+            ) -> BoxFuture<'c, Result<Self::Response, TransportError>> {
+                Box::pin(async { Ok(Pong) })
+            }
+        }
+
+        const OUTSIDE: RequestSettings = RequestSettings {
+            outside_active_set: Some(true),
+            ..RequestSettings::default()
+        };
+
+        /// A client over `addresses` whose active set holds one of them.
+        fn client(addresses: &str) -> DapiClient {
+            let list: AddressList = addresses.parse().expect("valid address list");
+            DapiClient::new(list.with_active_set_size(1), RequestSettings::default())
+        }
+
+        async fn served_by(client: &DapiClient, settings: RequestSettings) -> Address {
+            client
+                .execute(Ping, settings)
+                .await
+                .expect("every node answers")
+                .address
+        }
+
+        #[tokio::test]
+        async fn should_send_a_request_outside_the_active_set_to_another_node() {
+            let client =
+                client("http://127.0.0.1:10001,http://127.0.0.1:10002,http://127.0.0.1:10003");
+            let active = served_by(&client, RequestSettings::default()).await;
+            for _ in 0..20 {
+                assert_ne!(served_by(&client, OUTSIDE).await, active);
+                assert_eq!(
+                    served_by(&client, RequestSettings::default()).await,
+                    active,
+                    "the other requests stay on the active set"
+                );
+            }
+        }
+
+        /// A client that knows the node it was made for.
+        struct UriClient {
+            uri: Uri,
+        }
+
+        impl TransportClient for UriClient {
+            fn with_uri(uri: Uri, _pool: &ConnectionPool) -> Result<Self, TransportError> {
+                Ok(Self { uri })
+            }
+
+            fn with_uri_and_settings(
+                uri: Uri,
+                _settings: &AppliedRequestSettings,
+                _pool: &ConnectionPool,
+            ) -> Result<Self, TransportError> {
+                Ok(Self { uri })
+            }
+        }
+
+        /// Answers only at `answers`, failing as an unavailable node everywhere else, and notes
+        /// each node it is sent to.
+        #[derive(Clone, Debug)]
+        struct AnswerOnlyAt {
+            answers: Uri,
+            sent_to: Arc<Mutex<Vec<Uri>>>,
+        }
+
+        impl Mockable for AnswerOnlyAt {}
+
+        impl TransportRequest for AnswerOnlyAt {
+            type Client = UriClient;
+            type Response = Pong;
+
+            const SETTINGS_OVERRIDES: RequestSettings = RequestSettings::default();
+
+            fn method_name(&self) -> &'static str {
+                "answer_only_at"
+            }
+
+            fn execute_transport<'c>(
+                self,
+                client: &'c mut Self::Client,
+                _settings: &AppliedRequestSettings,
+            ) -> BoxFuture<'c, Result<Self::Response, TransportError>> {
+                self.sent_to
+                    .lock()
+                    .expect("sent_to lock")
+                    .push(client.uri.clone());
+                if client.uri == self.answers {
+                    Box::pin(async { Ok(Pong) })
+                } else {
+                    Box::pin(async { Err(TransportError::Grpc(Status::unavailable("down"))) })
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn should_retry_a_request_outside_the_active_set_on_another_standby_then_the_set() {
+            let client =
+                client("http://127.0.0.1:10001,http://127.0.0.1:10002,http://127.0.0.1:10003");
+            let active = served_by(&client, RequestSettings::default()).await;
+            let sent_to = Arc::new(Mutex::new(Vec::new()));
+            let request = AnswerOnlyAt {
+                answers: active.uri().clone(),
+                sent_to: Arc::clone(&sent_to),
+            };
+            // With banning off, a failed standby is neither banned nor, as it is in no
+            // rotation, evicted: only the request's own record keeps a retry off it.
+            let settings = RequestSettings {
+                ban_failed_address: Some(false),
+                retries: Some(5),
+                ..OUTSIDE
+            };
+
+            let response = client
+                .execute(request, settings)
+                .await
+                .expect("the active node answers once both standbys failed");
+
+            assert_eq!(response.address, active);
+            let sent_to = sent_to.lock().expect("sent_to lock").clone();
+            assert_eq!(sent_to.len(), 3, "{sent_to:?}");
+            assert_ne!(sent_to[0], sent_to[1], "each standby is tried once");
+            assert!(sent_to[..2].iter().all(|uri| uri != active.uri()));
+            assert_eq!(&sent_to[2], active.uri());
+        }
+
+        #[tokio::test]
+        async fn should_send_the_last_attempt_of_a_request_outside_the_active_set_to_the_set() {
+            let client = client(
+                "http://127.0.0.1:10001,http://127.0.0.1:10002,http://127.0.0.1:10003,\
+                 http://127.0.0.1:10004,http://127.0.0.1:10005",
+            );
+            let active = served_by(&client, RequestSettings::default()).await;
+            let sent_to = Arc::new(Mutex::new(Vec::new()));
+            let request = AnswerOnlyAt {
+                answers: active.uri().clone(),
+                sent_to: Arc::clone(&sent_to),
+            };
+            // Four standbys and three attempts: only the last can reach the active node.
+            let settings = RequestSettings {
+                ban_failed_address: Some(false),
+                retries: Some(2),
+                ..OUTSIDE
+            };
+
+            let response = client
+                .execute(request, settings)
+                .await
+                .expect("the last attempt goes to the active node");
+
+            assert_eq!(response.address, active);
+            let sent_to = sent_to.lock().expect("sent_to lock").clone();
+            assert_eq!(sent_to.len(), 3, "{sent_to:?}");
+            assert_ne!(sent_to[0], sent_to[1]);
+            assert!(sent_to[..2].iter().all(|uri| uri != active.uri()));
+            assert_eq!(&sent_to[2], active.uri());
+        }
+
+        #[tokio::test]
+        async fn should_keep_the_only_attempt_of_a_request_outside_the_active_set_off_it() {
+            let client =
+                client("http://127.0.0.1:10001,http://127.0.0.1:10002,http://127.0.0.1:10003");
+            let active = served_by(&client, RequestSettings::default()).await;
+            let sent_to = Arc::new(Mutex::new(Vec::new()));
+            let request = AnswerOnlyAt {
+                answers: active.uri().clone(),
+                sent_to: Arc::clone(&sent_to),
+            };
+            let settings = RequestSettings {
+                ban_failed_address: Some(false),
+                retries: Some(0),
+                ..OUTSIDE
+            };
+
+            client
+                .execute(request, settings)
+                .await
+                .expect_err("the only attempt goes to a failing standby");
+
+            let sent_to = sent_to.lock().expect("sent_to lock").clone();
+            assert_eq!(sent_to.len(), 1, "{sent_to:?}");
+            assert_ne!(&sent_to[0], active.uri());
+        }
+
+        #[tokio::test]
+        async fn should_send_a_request_outside_the_active_set_to_it_when_no_other_node_is_live() {
+            let client = client("http://127.0.0.1:10001");
+            let active = served_by(&client, RequestSettings::default()).await;
+            assert_eq!(served_by(&client, OUTSIDE).await, active);
+        }
+    }
 }
 
 #[async_trait]
@@ -1125,9 +1633,15 @@ impl DapiRequestExecutor for DapiClient {
         R::Response: Mockable,
         TransportError: Mockable,
     {
-        // Every node refuses a proof of nothing, so it is refused here, without a node, the
-        // same way; see `TransportRequest::names_nothing`.
-        if let Some(refusal) = request.names_nothing() {
+        // Every node refuses a request that lacks its version, or asks a proof of nothing, so
+        // it is refused here, without a node; see `TransportRequest::lacks_version` and
+        // `TransportRequest::names_nothing`.
+        let refusal = if request.lacks_version() {
+            Some(MISSING_REQUEST_VERSION)
+        } else {
+            request.names_nothing()
+        };
+        if let Some(refusal) = refusal {
             return Err(ExecutionError {
                 possibly_accepted: false,
                 inner: DapiClientError::Transport(TransportError::Grpc(Status::invalid_argument(
@@ -1162,11 +1676,52 @@ impl DapiRequestExecutor for DapiClient {
         let mut possibly_accepted = false;
         // Track the last transport error for when all addresses get exhausted
         let mut last_transport_error: Option<TransportError> = None;
+        // The standby addresses this execution already sent an attempt to: a retry goes to
+        // another, as a failed standby is not in the rotation an eviction would take it out of,
+        // and the caller may have turned banning off.
+        let mut tried_standbys: HashSet<Address> = HashSet::new();
+        // Set once no standby was left to try: the rest of the execution stays on the active
+        // set, as the fallback's own selection may retire members a later standby pick would
+        // then take.
+        let mut on_active_set = !applied_settings.outside_active_set;
 
         let result: ExecutionResult<R::Response, DapiClientError> = async {
             loop {
-                // Try to get an address to initialize transport on:
-                let Some(address) = self.address_list.get_live_address() else {
+                // Try to get an address to initialize transport on: outside the active set for a
+                // request that asks for it, while one is live.
+                // The request's last permitted attempt goes to the active set when earlier ones
+                // went to standbys and failed: the separation is best effort, and does not cost
+                // the request its chance on the nodes every other request reaches.
+                if !on_active_set && retries > 0 && retries >= max_retries {
+                    tracing::debug!(
+                        "the standbys tried failed; the request's last attempt takes the active \
+                         set's next"
+                    );
+                    on_active_set = true;
+                }
+                let standby = if on_active_set {
+                    None
+                } else {
+                    let standby = self
+                        .address_list
+                        .get_live_standby_address_excluding(&tried_standbys);
+                    if standby.is_none() {
+                        tracing::debug!(
+                            "no live address outside the active set left to try; taking the \
+                             active set's next for the rest of the request"
+                        );
+                        on_active_set = true;
+                    }
+                    standby
+                };
+                let address = match standby {
+                    Some(standby) => {
+                        tried_standbys.insert(standby.clone());
+                        Some(standby)
+                    }
+                    None => self.address_list.get_live_address(),
+                };
+                let Some(address) = address else {
                     // No available addresses - wrap with last meaningful error if we have one
                     let error = if let Some(transport_error) = last_transport_error.take() {
                         tracing::debug!(
@@ -1275,9 +1830,11 @@ impl DapiRequestExecutor for DapiClient {
                         Ok(result) => result,
                         Err(_) => {
                             self.pool.remove_uri(address.uri(), pool_generation);
-                            Err(TransportError::Grpc(Status::deadline_exceeded(format!(
+                            let mut status = Status::deadline_exceeded(format!(
                                 "no complete response within {deadline:?}"
-                            ))))
+                            ));
+                            status.set_source(Arc::new(AttemptDeadlineExceeded));
+                            Err(TransportError::Grpc(status))
                         }
                     },
                     None => attempt.await,
@@ -1287,6 +1844,12 @@ impl DapiRequestExecutor for DapiClient {
                     let _ = pool_generation;
                     attempt.await
                 };
+
+                // A response, and a failure the node answered with, show that the client's
+                // network reached a node. Noted here, once for the attempt.
+                if result.as_ref().map_or_else(|error| !error.is_unanswered(), |_| true) {
+                    self.address_list.note_answer();
+                }
 
                 let classification = result.as_ref().err().map(|error| request.classify_error(error));
                 if let Some(classification) = classification { possibly_accepted |= classification.possibly_accepted; }

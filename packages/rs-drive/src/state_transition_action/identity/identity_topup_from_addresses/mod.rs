@@ -6,7 +6,7 @@ pub mod v0;
 use crate::state_transition_action::identity::identity_topup_from_addresses::v0::IdentityTopUpFromAddressesTransitionActionV0;
 use derive_more::From;
 use dpp::address_funds::fee_strategy::AddressFundsFeeStrategy;
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::fee::Credits;
 use dpp::platform_value::Identifier;
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
@@ -20,6 +20,14 @@ pub enum IdentityTopUpFromAddressesTransitionAction {
 }
 
 impl IdentityTopUpFromAddressesTransitionAction {
+    /// The public keys to store for input addresses, by address
+    pub fn input_public_keys_to_store(&self) -> &BTreeMap<PlatformAddress, AddressPublicKey> {
+        match self {
+            IdentityTopUpFromAddressesTransitionAction::V0(transition) => {
+                &transition.input_public_keys_to_store
+            }
+        }
+    }
     /// Get inputs
     pub fn inputs_with_remaining_balance(
         &self,
@@ -92,6 +100,7 @@ mod tests {
         inputs.insert(PlatformAddress::P2sh([0x22; 20]), (2u32, 500u64));
         IdentityTopUpFromAddressesTransitionActionV0 {
             inputs_with_remaining_balance: inputs,
+            input_public_keys_to_store: BTreeMap::new(),
             output: Some((PlatformAddress::P2pkh([0x33; 20]), 200)),
             fee_strategy: AddressFundsFeeStrategy::default(),
             identity_id: Identifier::from([0xAA; 32]),

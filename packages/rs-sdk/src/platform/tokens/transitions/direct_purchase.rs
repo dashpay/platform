@@ -4,7 +4,7 @@
 //! previously set prices.
 
 use crate::platform::tokens::builders::purchase::TokenDirectPurchaseTransitionBuilder;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::{Error, Sdk};
 use dpp::balances::credits::TokenAmount;
 use dpp::identity::signer::Signer;
@@ -61,6 +61,24 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<DirectPurchaseResult, Error> {
+        self.token_purchase_with_wait_result(
+            purchase_tokens_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::token_purchase`] that returns its result with what the wait established: the
+    /// guarantee, the owner's balance, the metadata, the receipt and the state before the
+    /// transition's block.
+    pub async fn token_purchase_with_wait_result<S: Signer<IdentityPublicKey>>(
+        &self,
+        purchase_tokens_transition_builder: TokenDirectPurchaseTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<DirectPurchaseResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = purchase_tokens_transition_builder.settings;
@@ -69,31 +87,33 @@ impl Sdk {
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        let proof_result = state_transition
+        state_transition
             // Whether this operation's proof binds execution depends on the token's
             // keeps-history configuration (and group usage), which the SDK cannot
             // know statically: accept the affected-state tag and treat no-history
             // results as height-pinned snapshots, not execution evidence.
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedTokenBalance(owner_id, balance) => {
-                Ok(DirectPurchaseResult::TokenBalance(owner_id, balance))
-            }
-            StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
-                Ok(DirectPurchaseResult::HistoricalDocument(doc))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
-                Ok(DirectPurchaseResult::GroupActionWithDocument(power, doc))
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedTokenBalance, VerifiedTokenActionWithDocument, or VerifiedTokenGroupActionWithDocument for direct purchase transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedTokenBalance(owner_id, balance) => {
+                    Ok(DirectPurchaseResult::TokenBalance(owner_id, balance))
+                }
+                StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
+                    Ok(DirectPurchaseResult::HistoricalDocument(doc))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
+                    Ok(DirectPurchaseResult::GroupActionWithDocument(power, doc))
+                }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedTokenBalance, VerifiedTokenActionWithDocument, or VerifiedTokenGroupActionWithDocument for direct purchase transition".to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
     }
 }

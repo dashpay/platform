@@ -1,0 +1,169 @@
+use super::super::{locator::bls_public_keys, update_service::require_standard_payout_script};
+use super::*;
+use crate::test_support::fixtures;
+use dashcore::Address as DashAddress;
+use secp256k1::{PublicKey as SecpPublicKey, SecretKey};
+use std::assert_matches;
+
+#[test]
+fn should_refuse_a_payout_script_that_is_not_p2pkh_or_p2sh() {
+    let mut witness_program = vec![0x00, 0x14];
+    witness_program.extend_from_slice(&[7u8; 20]);
+    let err = require_standard_payout_script(&ScriptBuf::from(witness_program)).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    let p2sh = DashAddress::p2sh(
+        &ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([9; 20])),
+        Network::Testnet,
+    )
+    .unwrap();
+    resolve_owner_payout_script(&p2sh.to_string(), Network::Testnet).unwrap();
+}
+
+#[test]
+fn payouts_reusing_owner_or_voting_keys_are_refused() {
+    let owner = PubkeyHash::from_byte_array([0x11; 20]);
+    let voting = [0x22u8; 20];
+
+    let owner_payout = ScriptBuf::new_p2pkh(&owner);
+    let err = ensure_payout_not_reusing_keys(&owner_payout, &owner, &voting).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    let voting_payout = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(voting));
+    let err = ensure_payout_not_reusing_keys(&voting_payout, &owner, &voting).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    let other = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x33; 20]));
+    ensure_payout_not_reusing_keys(&other, &owner, &voting).unwrap();
+
+    let p2sh = ScriptBuf::new_p2sh(&dashcore::ScriptHash::from_byte_array([0x11; 20]));
+    ensure_payout_not_reusing_keys(&p2sh, &owner, &voting).unwrap();
+}
+
+#[test]
+fn collateral_reuse_is_refused() {
+    let owner = PubkeyHash::from_byte_array([0x11; 20]);
+    let voting = [0x22u8; 20];
+    let payout = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x33; 20]));
+
+    let voting_collateral = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(voting));
+    let err = ensure_collateral_not_reused(&voting_collateral, &owner, &voting, &payout, false)
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    let owner_collateral = ScriptBuf::new_p2pkh(&owner);
+    let err = ensure_collateral_not_reused(&owner_collateral, &owner, &voting, &payout, false)
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    let unrelated = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x44; 20]));
+    ensure_collateral_not_reused(&unrelated, &owner, &voting, &payout, true).unwrap();
+
+    let owner_message = ensure_collateral_not_reused(
+        &ScriptBuf::new_p2pkh(&owner),
+        &owner,
+        &voting,
+        &payout,
+        false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        owner_message.contains("cannot be updated"),
+        "the owner-key collision must not suggest re-choosing the voting key: \
+         {owner_message}"
+    );
+    let voting_message =
+        ensure_collateral_not_reused(&voting_collateral, &owner, &voting, &payout, false)
+            .unwrap_err()
+            .to_string();
+    assert!(
+        voting_message.contains("pick a different voting key"),
+        "the voting-key collision is remedied by re-choosing: {voting_message}"
+    );
+
+    let p2sh = ScriptBuf::new_p2sh(&dashcore::ScriptHash::from_byte_array([0x55; 20]));
+    ensure_collateral_not_reused(&p2sh, &owner, &voting, &p2sh, false).unwrap();
+    let err = ensure_collateral_not_reused(&p2sh, &owner, &voting, &p2sh, true).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+}
+
+#[test]
+fn p2pk_collateral_reuse_is_refused() {
+    let secret = SecretKey::from_secret_bytes([7u8; 32]).unwrap();
+    let inner = SecpPublicKey::from_secret_key(&secret);
+    let compressed = dashcore::PublicKey::new(inner);
+    let uncompressed = dashcore::PublicKey::new_uncompressed(inner);
+    let payout = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x33; 20]));
+    let other_owner = PubkeyHash::from_byte_array([0x11; 20]);
+    let other_voting = [0x22u8; 20];
+
+    let compressed_collateral = ScriptBuf::new_p2pk(&compressed);
+    let voting = compressed.pubkey_hash().to_byte_array();
+    let err = ensure_collateral_not_reused(
+        &compressed_collateral,
+        &other_owner,
+        &voting,
+        &payout,
+        false,
+    )
+    .unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    let uncompressed_collateral = ScriptBuf::new_p2pk(&uncompressed);
+    let owner = uncompressed.pubkey_hash();
+    assert_ne!(owner.to_byte_array(), voting);
+    let err = ensure_collateral_not_reused(
+        &uncompressed_collateral,
+        &owner,
+        &other_voting,
+        &payout,
+        false,
+    )
+    .unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+
+    ensure_collateral_not_reused(
+        &compressed_collateral,
+        &other_owner,
+        &other_voting,
+        &payout,
+        false,
+    )
+    .unwrap();
+}
+
+#[test]
+fn collateral_output_script_is_bounds_checked() {
+    let script = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x66; 20]));
+    let transaction = fixtures::transaction(
+        3,
+        vec![],
+        vec![dashcore::TxOut {
+            value: 1_000_000_000_000,
+            script_pubkey: script.clone(),
+        }],
+    );
+
+    assert_eq!(collateral_output_script(&transaction, 0).unwrap(), script);
+    let err = collateral_output_script(&transaction, 1).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
+}
+
+#[test]
+fn kept_operator_keys_are_normalized_to_basic() {
+    let (basic, legacy) = bls_public_keys(&[7u8; 32]).unwrap();
+
+    assert_eq!(
+        normalize_operator_key_to_basic(&basic, false).unwrap(),
+        basic
+    );
+    assert_eq!(
+        normalize_operator_key_to_basic(&legacy, true).unwrap(),
+        basic
+    );
+    let err = normalize_operator_key_to_basic(&[0xFF; 48], false).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    let err = normalize_operator_key_to_basic(&[0xFF; 48], true).unwrap_err();
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+}

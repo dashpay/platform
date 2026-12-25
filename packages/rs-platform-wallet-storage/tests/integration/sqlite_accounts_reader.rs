@@ -8,6 +8,8 @@ use crate::common;
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
+use key_wallet::Seed;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
@@ -20,8 +22,8 @@ use platform_wallet_storage::{LoadCtx, LoadSite, SqlitePersister, WalletStorageE
 fn xpub_from_seed(seed: u8) -> key_wallet::bip32::ExtendedPubKey {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::Wallet;
-    let w = Wallet::from_seed_bytes(
-        [seed; 64],
+    let w = Wallet::from_seed(
+        Seed::new([seed; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -58,7 +60,7 @@ fn a1_account_registrations_roundtrip() {
     let entries = vec![
         AccountRegistrationEntry {
             account_type: AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
             },
             account_xpub: standard_xpub,
@@ -97,7 +99,10 @@ fn a1_account_registrations_roundtrip() {
     assert!(
         matches!(
             manifest[1].account_type,
-            AccountType::Standard { index: 0, .. }
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                ..
+            }
         ),
         "standard_bip44 must sort second, got {:?}",
         manifest[1].account_type
@@ -156,7 +161,7 @@ fn a1_corrupt_blob_is_hard_error() {
 fn standard(index: u32, variant: StandardAccountType, xpub_seed: u8) -> AccountRegistrationEntry {
     AccountRegistrationEntry {
         account_type: AccountType::Standard {
-            index,
+            index: ChildIndex::new(index).expect("valid account index"),
             standard_account_type: variant,
         },
         account_xpub: xpub_from_seed(xpub_seed),

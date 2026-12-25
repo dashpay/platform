@@ -2,6 +2,7 @@
 
 use super::super::not_yet_implemented;
 use super::super::PrefetchedContract;
+use super::sum::wire_sum;
 use crate::error::query::QueryError;
 use crate::error::Error;
 use crate::platform_types::platform::Platform;
@@ -118,7 +119,11 @@ impl<C> Platform<C> {
                         )),
                     })),
                 })),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             },
             DocumentAverageResponse::Entries(entries) => {
                 if avg_mode == AverageMode::Aggregate {
@@ -141,7 +146,10 @@ impl<C> Platform<C> {
                                 break;
                             }
                         }
-                        match total_sum.checked_add(e.sum.unwrap_or(0)) {
+                        match wire_sum(e.sum)
+                            .ok()
+                            .and_then(|sum| total_sum.checked_add(sum))
+                        {
                             Some(s) => total_sum = s,
                             None => {
                                 overflow_axis = Some("sum");
@@ -170,34 +178,53 @@ impl<C> Platform<C> {
                                 )),
                             })),
                         })),
-                        metadata: Some(
-                            self.response_metadata_v0(platform_state, CheckpointUsed::Current),
-                        ),
+                        metadata: Some(self.response_metadata(
+                            platform_state,
+                            CheckpointUsed::Current,
+                            platform_version,
+                        )?),
                     }
                 } else {
+                    let entries = match entries
+                        .into_iter()
+                        .map(into_v1_average_entry)
+                        .collect::<Result<Vec<_>, _>>()
+                    {
+                        Ok(entries) => entries,
+                        Err(e) => {
+                            return Ok(QueryValidationResult::new_with_error(QueryError::Query(e)))
+                        }
+                    };
                     GetDocumentsResponseV1 {
                         result: Some(get_documents_response_v1::Result::Data(ResultData {
                             variant: Some(result_data::Variant::Averages(AverageResults {
                                 variant: Some(average_results::Variant::Entries(AverageEntries {
-                                    entries: entries
-                                        .into_iter()
-                                        .map(into_v1_average_entry)
-                                        .collect(),
+                                    entries,
                                 })),
                             })),
                         })),
-                        metadata: Some(
-                            self.response_metadata_v0(platform_state, CheckpointUsed::Current),
-                        ),
+                        metadata: Some(self.response_metadata(
+                            platform_state,
+                            CheckpointUsed::Current,
+                            platform_version,
+                        )?),
                     }
                 }
             }
             DocumentAverageResponse::Proof(proof_bytes) => {
-                let (grovedb_used, proof) =
-                    self.response_proof_v0(platform_state, proof_bytes, GroveDBToUse::Current)?;
+                let (grovedb_used, proof) = self.response_proof(
+                    platform_state,
+                    proof_bytes,
+                    GroveDBToUse::Current,
+                    platform_version,
+                )?;
                 GetDocumentsResponseV1 {
                     result: Some(get_documents_response_v1::Result::Proof(proof)),
-                    metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                    metadata: Some(self.response_metadata(
+                        platform_state,
+                        grovedb_used,
+                        platform_version,
+                    )?),
                 }
             }
         };
@@ -220,11 +247,11 @@ impl<C> Platform<C> {
 /// divide V by 0 cannot exist. The `unwrap_or(0)` below is therefore
 /// defense-in-depth (same as [`into_v1_entry`] / [`into_v1_sum_entry`]
 /// for individual count / sum entries) rather than load-bearing.
-fn into_v1_average_entry(e: DriveAverageEntry) -> AverageEntry {
-    AverageEntry {
+fn into_v1_average_entry(e: DriveAverageEntry) -> Result<AverageEntry, QuerySyntaxError> {
+    Ok(AverageEntry {
         in_key: e.in_key,
         key: e.key,
         count: e.count.unwrap_or(0),
-        sum: e.sum.unwrap_or(0),
-    }
+        sum: wire_sum(e.sum)?,
+    })
 }

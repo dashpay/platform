@@ -8,6 +8,7 @@ use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use crate::query::{Query, QueryItem};
+use crate::util::common::epoch_queries::epoch_info_limit;
 use crate::verify::RootHash;
 use dpp::block::epoch::{EpochIndex, EPOCH_KEY_OFFSET};
 use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
@@ -56,6 +57,8 @@ impl Drive {
                 current_epoch
             }
         });
+        // This read-only query has the same limit for every representable five-field count.
+        let limit = epoch_info_limit(count)?;
         let index_with_offset = start_epoch_index
             .checked_add(EPOCH_KEY_OFFSET)
             .ok_or(ProtocolError::Overflow("stored epoch index too high"))?;
@@ -81,7 +84,7 @@ impl Drive {
         let path_query = PathQuery::new(
             pools_vec_path(),
             // The multiplier must be equal to requested keys count
-            SizedQuery::new(query, Some(count * 5), None),
+            SizedQuery::new(query, Some(limit), None),
         );
 
         let (root_hash, elements) =
@@ -271,7 +274,7 @@ mod tests {
 
     #[test]
     fn should_prove_and_verify_epoch_infos_ascending() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let transaction = drive.grove.start_transaction();
 
@@ -367,7 +370,7 @@ mod tests {
 
     #[test]
     fn should_prove_and_verify_epoch_infos_descending() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let transaction = drive.grove.start_transaction();
 
@@ -485,7 +488,7 @@ mod tests {
     /// is rejected, a hint above it yields none.
     #[test]
     fn should_prove_that_no_epoch_started_above_the_current_one() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let drive = setup_drive_with_initial_state_structure(Some(platform_version));
         let transaction = drive.grove.start_transaction();
 

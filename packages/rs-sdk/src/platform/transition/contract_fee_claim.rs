@@ -14,6 +14,7 @@
 //!     .await?;
 //! ```
 
+use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::data_contract::document_type::action_fees::{ContractFeePot, ContractFeePotLastClaim};
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -26,7 +27,7 @@ use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransi
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use std::collections::BTreeMap;
 
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::platform::transition::contract_user_moderation::{
     ensure_provider_resolves_contract, signing_key_for_moderation,
 };
@@ -101,6 +102,24 @@ pub trait ClaimContractFees: Waitable {
     ) -> Result<ClaimedContractFees, Error>;
 }
 
+/// [`ClaimContractFees`] that also returns the quorum-authenticated response metadata of the
+/// proof: `metadata.height` is the block the proved balances are as of, which a caller that
+/// keeps those balances pins them to.
+#[async_trait::async_trait]
+pub trait ClaimContractFeesWithMetadata: Waitable {
+    /// [`ClaimContractFees::claim_contract_fees`], returning the proof's response metadata
+    /// beside the claimed pot.
+    async fn claim_contract_fees_with_metadata<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        pot: ContractFeePot,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<(ClaimedContractFees, ResponseMetadata), Error>;
+}
+
 #[async_trait::async_trait]
 impl ClaimContractFees for Identity {
     async fn claim_contract_fees<S: Signer<IdentityPublicKey> + Send>(
@@ -112,6 +131,71 @@ impl ClaimContractFees for Identity {
         signer: S,
         settings: Option<PutSettings>,
     ) -> Result<ClaimedContractFees, Error> {
+        self.claim_contract_fees_with_wait_result(
+            sdk,
+            contract_id,
+            pot,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+}
+
+#[async_trait::async_trait]
+impl ClaimContractFeesWithMetadata for Identity {
+    async fn claim_contract_fees_with_metadata<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        pot: ContractFeePot,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<(ClaimedContractFees, ResponseMetadata), Error> {
+        self.claim_contract_fees_with_wait_result(
+            sdk,
+            contract_id,
+            pot,
+            signing_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value, waited.metadata))
+    }
+}
+
+/// The [`ClaimContractFees`] write that returns what the claim left with what its wait
+/// established. The `_with_metadata` form shares it.
+#[async_trait::async_trait]
+pub trait ClaimContractFeesWithWaitResult: ClaimContractFees {
+    /// [`ClaimContractFees::claim_contract_fees`] that returns what the claim left with the
+    /// guarantee, the metadata, the receipt and the state before the transition's block.
+    async fn claim_contract_fees_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        pot: ContractFeePot,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<ClaimedContractFees>, Error>;
+}
+
+#[async_trait::async_trait]
+impl ClaimContractFeesWithWaitResult for Identity {
+    async fn claim_contract_fees_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        contract_id: Identifier,
+        pot: ContractFeePot,
+        signing_key_to_use: Option<&IdentityPublicKey>,
+        signer: S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<ClaimedContractFees>, Error> {
         let signing_key_id = match signing_key_to_use {
             Some(key) => key.id(),
             None => signing_key_for_moderation(self, &signer)?,
@@ -125,26 +209,35 @@ impl ClaimContractFees for Identity {
         // copy the provider holds.
         ensure_provider_resolves_contract(sdk, contract_id, true).await?;
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(self.id(), contract_id, true, settings)
-            .await?;
         let user_fee_increase = settings.and_then(|settings| settings.user_fee_increase);
-        let state_transition = ContractFeeClaimTransition::try_from_identity_with_signer(
-            self,
-            &signing_key_id,
-            contract_id,
-            pot,
-            identity_contract_nonce,
-            user_fee_increase.unwrap_or_default(),
-            &signer,
-            sdk.version(),
-            None,
-        )
-        .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        let signer = &signer;
+        let state_transition = sdk
+            .sign_with_identity_contract_nonce(
+                self.id(),
+                contract_id,
+                settings,
+                |identity_contract_nonce| async move {
+                    let state_transition =
+                        ContractFeeClaimTransition::try_from_identity_with_signer(
+                            self,
+                            &signing_key_id,
+                            contract_id,
+                            pot,
+                            identity_contract_nonce,
+                            user_fee_increase.unwrap_or_default(),
+                            signer,
+                            sdk.version(),
+                            None,
+                        )
+                        .await?;
+                    ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                    Ok(state_transition)
+                },
+            )
+            .await?;
 
         state_transition
-            .broadcast_and_wait_for_affected_state(sdk, settings)
+            .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
             .await
     }
 }

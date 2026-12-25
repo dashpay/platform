@@ -115,6 +115,7 @@ mod tests {
             fees_to_add_to_pool: 0,
             added_to_balance_outputs: output.map(|(addr, net)| BTreeMap::from([(addr, net)])),
             chargeable_failure: true,
+            archive_fee: 0,
         }
     }
 

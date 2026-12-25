@@ -2,7 +2,7 @@ use grovedb_commitment_tree::OutgoingViewingKey;
 
 use crate::address_funds::OrchardAddress;
 use crate::balances::credits::TokenAmount;
-use crate::group::GroupStateTransitionInfoStatus;
+use crate::group::{GroupStateTransitionInfo, GroupStateTransitionInfoStatus};
 use crate::identity::signer::Signer;
 use crate::identity::IdentityPublicKey;
 use crate::prelude::{Identifier, IdentityNonce, UserFeeIncrease};
@@ -10,11 +10,26 @@ use crate::shielded::{token_pool_output_only_extra_sighash_data, OrchardBundlePa
 use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 use crate::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
 use crate::state_transition::batch_transition::BatchTransition;
+use crate::state_transition::batch_transition::batched_transition::TokenTransition;
+use crate::state_transition::batch_transition::token_base_transition::token_base_transition_accessors::TokenBaseTransitionAccessors;
+use crate::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
+use crate::state_transition::batch_transition::token_mint_to_pool_transition::{
+    TokenMintToPoolTransition, TokenMintToPoolTransitionV0,
+};
+use crate::state_transition::split_form::RawStateTransition;
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
-use super::{build_output_only_bundle, serialize_authorized_bundle, OrchardProver};
+use super::split_form::{
+    check_pool_amount, check_value_balance, prove_and_sign_batch_bundles,
+    require_split_token_batch, sign_split_batch, single_bundle, token_base, unsigned_token_batch,
+    UnprovenBundle,
+};
+use super::{
+    build_output_only_bundle, output_only_bundle_builder, serialize_authorized_bundle,
+    OrchardProver,
+};
 
 /// Builds a `TokenMintToPool` batch transition: proves an outputs-only Orchard bundle creating
 /// `amount` of the token as a note for `recipient` inside the token's shielded pool, then wraps
@@ -112,6 +127,192 @@ pub async fn build_token_mint_to_pool_transition<S: Signer<IdentityPublicKey>, P
         signer,
         platform_version,
         None,
+    )
+    .await
+}
+
+/// Builds the split form of a `TokenMintToPool` batch transition: the transaction and its
+/// witness. The bundle, the outputs and the checks are those of
+/// [`build_token_mint_to_pool_transition`].
+///
+/// Without group information the bundle signs the split sighash of its slot, which binds
+/// through the signed part the token, the owner, the nonce and the amount. A group proposal
+/// (`GroupStateTransitionInfoProposer`) states the split-form action id, computed from the
+/// bundle commitment ([`TokenMintToPoolTransition::calculate_split_action_id`]), and its
+/// bundle signs the group sighash ([`split_group_bundle_sighash`]), which is known once the
+/// bundle is proved and holds nothing of the proposer's batch but the action id. The bundle is
+/// signed once: every other signer sends it unchanged with
+/// [`build_split_token_mint_to_pool_group_confirmation`]. Asking this builder for a fresh
+/// bundle on behalf of another signer is refused. The identity key signs its slot message last.
+/// The split form must be available at `platform_version`; that is checked before proving.
+///
+/// [`split_group_bundle_sighash`]: crate::shielded::split_group_bundle_sighash
+#[allow(clippy::too_many_arguments)]
+pub async fn build_split_token_mint_to_pool_transition<
+    S: Signer<IdentityPublicKey>,
+    P: OrchardProver,
+>(
+    token_id: Identifier,
+    owner_id: Identifier,
+    data_contract_id: Identifier,
+    token_contract_position: u16,
+    recipient: &OrchardAddress,
+    amount: TokenAmount,
+    memo: [u8; 36],
+    sender_ovk: Option<OutgoingViewingKey>,
+    public_note: Option<String>,
+    using_group_info: Option<GroupStateTransitionInfoStatus>,
+    identity_public_key: &IdentityPublicKey,
+    identity_contract_nonce: IdentityNonce,
+    user_fee_increase: UserFeeIncrease,
+    signer: &S,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, ProtocolError> {
+    require_split_token_batch(platform_version)?;
+    check_pool_amount("token mint to pool amount", amount)?;
+    let group_contract_position = match using_group_info {
+        None => None,
+        Some(GroupStateTransitionInfoStatus::GroupStateTransitionInfoProposer(position)) => {
+            Some(position)
+        }
+        Some(GroupStateTransitionInfoStatus::GroupStateTransitionInfoOtherSigner(_)) => {
+            return Err(ProtocolError::ShieldedBuildError(
+                "a group action mint to pool is proven once by the proposer; another signer confirms it with the proposer's bundle instead of building its own".to_string(),
+            ));
+        }
+    };
+    // The unproved bundle is not `Send`; it ends with this block, before the signer is
+    // awaited, so the future stays `Send`.
+    let transition = {
+        let builder = output_only_bundle_builder(recipient, amount, memo, sender_ovk, 0)?;
+        let bundle = UnprovenBundle::build(builder, &[])?;
+        check_value_balance("token mint to pool", &bundle, -(amount as i64))?;
+        let commitment = bundle.commitment();
+        prove_and_sign_batch_bundles(
+            vec![bundle],
+            prover,
+            |bundles| {
+                let sb = single_bundle(bundles)?;
+                let mut transition = TokenMintToPoolTransition::V0(TokenMintToPoolTransitionV0 {
+                    base: token_base(
+                        token_id,
+                        data_contract_id,
+                        token_contract_position,
+                        identity_contract_nonce,
+                        None,
+                    ),
+                    amount,
+                    actions: sb.actions,
+                    anchor: sb.anchor,
+                    proof: sb.proof,
+                    binding_signature: sb.binding_signature,
+                    public_note: public_note.clone(),
+                });
+                if let Some(group_contract_position) = group_contract_position {
+                    // The action id and the group sighash take the commitment from the content.
+                    if transition.split_bundle_digest()? != commitment {
+                        return Err(ProtocolError::ShieldedBuildError(
+                            "the bundle digest of the content differs from the Orchard commitment"
+                                .to_string(),
+                        ));
+                    }
+                    let action_id = transition.calculate_split_action_id(owner_id)?;
+                    transition
+                        .base_mut()
+                        .set_using_group_info(Some(GroupStateTransitionInfo {
+                            group_contract_position,
+                            action_id,
+                            action_is_proposer: true,
+                        }));
+                }
+                unsigned_token_batch(
+                    owner_id,
+                    TokenTransition::MintToPool(transition),
+                    user_fee_increase,
+                    platform_version,
+                )
+            },
+            identity_public_key,
+            platform_version,
+        )?
+    };
+    sign_split_batch(
+        transition,
+        None,
+        identity_public_key,
+        signer,
+        platform_version,
+    )
+    .await
+}
+
+/// Builds the split form of another signer's confirmation of a `TokenMintToPool` group action
+/// proposed in the split form: the batch of `owner_id`, with its own nonce and signing key,
+/// carrying the proposer's bundle unchanged. `proposer_bundle` is the bundle of the proposal
+/// with its proof and its signatures, and `group_info` names the action (`action_id`, from the
+/// proposal) and is not the proposer's.
+///
+/// The bundle signatures sign the group sighash, which holds nothing of this batch but the
+/// action id, so the proposer's signatures verify here as they are; only the identity key signs,
+/// over this batch's slot zero message. Nothing is proved or signed for the bundle. The caller is
+/// expected to have checked that the action was proposed in the split form
+/// ([`TokenMintToPoolTransition::group_bundle_digests`]) and to have verified the bundle it
+/// was given. The split form must be available at `platform_version`.
+#[allow(clippy::too_many_arguments)]
+pub async fn build_split_token_mint_to_pool_group_confirmation<S: Signer<IdentityPublicKey>>(
+    token_id: Identifier,
+    owner_id: Identifier,
+    data_contract_id: Identifier,
+    token_contract_position: u16,
+    amount: TokenAmount,
+    proposer_bundle: OrchardBundleParams,
+    group_info: GroupStateTransitionInfo,
+    identity_public_key: &IdentityPublicKey,
+    identity_contract_nonce: IdentityNonce,
+    user_fee_increase: UserFeeIncrease,
+    signer: &S,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, ProtocolError> {
+    require_split_token_batch(platform_version)?;
+    check_pool_amount("token mint to pool amount", amount)?;
+    if group_info.action_is_proposer {
+        return Err(ProtocolError::ShieldedBuildError(
+            "a confirmation names the proposer's action and is not the proposal".to_string(),
+        ));
+    }
+    let OrchardBundleParams {
+        actions,
+        anchor,
+        proof,
+        binding_signature,
+    } = proposer_bundle;
+    let transition = TokenMintToPoolTransition::V0(TokenMintToPoolTransitionV0 {
+        base: token_base(
+            token_id,
+            data_contract_id,
+            token_contract_position,
+            identity_contract_nonce,
+            Some(group_info),
+        ),
+        amount,
+        actions,
+        anchor,
+        proof,
+        binding_signature,
+        public_note: None,
+    });
+    sign_split_batch(
+        unsigned_token_batch(
+            owner_id,
+            TokenTransition::MintToPool(transition),
+            user_fee_increase,
+            platform_version,
+        )?,
+        None,
+        identity_public_key,
+        signer,
+        platform_version,
     )
     .await
 }

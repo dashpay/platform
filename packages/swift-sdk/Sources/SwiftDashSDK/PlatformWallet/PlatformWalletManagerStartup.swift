@@ -234,9 +234,7 @@ extension PlatformWalletManager {
         // Identity signer for the DIP-15 auto-accept pass. Nil without a
         // SwiftData container → the drain runs provider-only, matching
         // `unlockWalletFromKeychain`.
-        let identitySigner: KeychainSigner? = self.modelContainer.map {
-            KeychainSigner(modelContainer: $0, network: self.signerNetwork ?? .testnet)
-        }
+        let identitySigner = self.autoAcceptIdentitySigner(for: wallet, storage: storage)
         // `0` means "SDK default" across the boundary, so a caller asking for a
         // deliberately short budget must not round down into it — clamp to one
         // second instead. Non-finite and negative values are rejected outright

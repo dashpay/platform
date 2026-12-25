@@ -55,6 +55,36 @@ const parseArgs = (argv) => {
   return { releaseType, targetVersion };
 };
 
+// npm packages versioned with the platform that are not Yarn workspaces. Each
+// installs with npm from its own folder, so its package-lock.json records the
+// version too. Bumping them here does not publish them.
+const standaloneNpmPackageDirs = [
+  path.join(__dirname, '..', '..', 'packages', 'react-native-sdk'),
+];
+
+const bumpStandaloneNpmPackages = (versionFunc, releaseType) => {
+  for (const dir of standaloneNpmPackageDirs) {
+    const filename = path.join(dir, 'package.json');
+    const json = JSON.parse(fs.readFileSync(filename, 'utf-8'));
+
+    json.version = versionFunc(json.version, releaseType);
+
+    fs.writeFileSync(filename, `${JSON.stringify(json, null, 2)}\n`);
+
+    const lockFilename = path.join(dir, 'package-lock.json');
+    if (fs.existsSync(lockFilename)) {
+      const lock = JSON.parse(fs.readFileSync(lockFilename, 'utf-8'));
+
+      lock.version = json.version;
+      if (lock.packages && lock.packages['']) {
+        lock.packages[''].version = json.version;
+      }
+
+      fs.writeFileSync(lockFilename, `${JSON.stringify(lock, null, 2)}\n`);
+    }
+  }
+};
+
 const bumpNpmPackages = (versionFunc, releaseType) => {
   for (const { filename, json } of packagesIterator.npm()) {
     const { version } = json;
@@ -63,6 +93,8 @@ const bumpNpmPackages = (versionFunc, releaseType) => {
 
     fs.writeFileSync(filename, `${JSON.stringify(json, null, 2)}\n`);
   }
+
+  bumpStandaloneNpmPackages(versionFunc, releaseType);
 }
 
 const bumpRustPackages = (versionFunc, releaseType) => {

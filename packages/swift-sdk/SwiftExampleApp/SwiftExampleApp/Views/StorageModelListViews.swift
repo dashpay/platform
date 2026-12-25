@@ -569,6 +569,40 @@ struct DashpayContactProfileStorageListView: View {
     }
 }
 
+// MARK: - PersistentDashpayPaymentAddresses
+
+struct DashpayPaymentAddressesStorageListView: View {
+    let network: Network
+    @Query private var records: [PersistentDashpayPaymentAddresses]
+
+    private var filtered: [PersistentDashpayPaymentAddresses] {
+        records.filter { $0.networkRaw == network.rawValue }
+    }
+
+    var body: some View {
+        let visible = filtered
+        List(visible) { record in
+            NavigationLink(destination: DashpayPaymentAddressesStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.profileIdentityId.toHexString())
+                        .font(.body).lineLimit(1).truncationMode(.middle)
+                    Text("Owner: \(record.ownerIdentityId.toHexString())")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+        }
+        .navigationTitle("Payment Addresses (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Records", systemImage: "qrcode")
+            }
+        }
+    }
+}
+
 // MARK: - PersistentDashpayContactRequest
 
 /// Storage-explorer list of every DashPay contact-request row.
@@ -1000,7 +1034,7 @@ struct PlatformAddressesSyncStateStorageListView: View {
         List(visible) { record in
             NavigationLink(destination: PlatformAddressesSyncStateStorageDetailView(record: record)) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(record.network.displayName)
+                    Text("Wallet \(record.walletId.prefix(4).map { String(format: "%02x", $0) }.joined())…")
                         .font(.body)
                     Text("Height \(record.syncHeight)")
                         .font(.caption)
@@ -1171,7 +1205,7 @@ struct TransactionStorageListView: View {
     /// id directly. Case-insensitive substring; empty disables the
     /// filter entirely.
     @State private var searchText: String = ""
-    /// Direction filter. `PersistentTransaction.direction` carries the
+    /// Direction filter. `WalletTransaction.direction` carries the
     /// four values exposed by `TransactionDirection` on the Rust side
     /// (`Incoming`/`Outgoing`/`Internal`/`CoinJoin`); `.all` keeps
     /// everything.
@@ -1203,31 +1237,25 @@ struct TransactionStorageListView: View {
         "Asset Unlock Transaction",
     ]
 
-    /// Records whose at-least-one TXO points at a wallet on the
-    /// active network. The base set the search/direction/type
-    /// filters then narrow further. Counts on the title row are
-    /// against this set, not `records`, so they reflect the
-    /// network-scoped universe rather than the cross-network store.
-    private var networkScopedRecords: [PersistentTransaction] {
+    /// Display a wallet-specific row for each participant on this network.
+    private var networkScopedRecords: [WalletTransaction] {
         let ids = walletIdsOnNetwork
-        return records.filter { tx in
-            for txo in tx.outputs where ids.contains(txo.walletId) { return true }
-            for txo in tx.inputs where ids.contains(txo.walletId) { return true }
-            return false
+        return records.flatMap { record in
+            ids.compactMap { WalletTransaction(record: record, walletId: $0) }
         }
     }
 
-    private var filteredRecords: [PersistentTransaction] {
+    private var filteredRecords: [WalletTransaction] {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let needle = trimmed.lowercased()
-        return networkScopedRecords.filter { record in
+        return networkScopedRecords.filter { transaction in
             // Direction.
             switch directionFilter {
             case .all: break
-            case .incoming where record.direction != 0: return false
-            case .outgoing where record.direction != 1: return false
-            case .internalTx where record.direction != 2: return false
-            case .coinjoin where record.direction != 3: return false
+            case .incoming where transaction.direction != CoreDirectionCode.incoming: return false
+            case .outgoing where transaction.direction != CoreDirectionCode.outgoing: return false
+            case .internalTx where transaction.direction != CoreDirectionCode.internalTransfer: return false
+            case .coinjoin where transaction.direction != CoreDirectionCode.coinJoin: return false
             default: break
             }
             // Type. Treat the legacy `"Standard"` placeholder (the
@@ -1235,13 +1263,13 @@ struct TransactionStorageListView: View {
             // as equivalent to `"Classic Transaction"` so users
             // searching for classic txs still see those rows.
             if let want = typeFilter {
-                let actual = record.transactionType
+                let actual = transaction.record.transactionType
                 let normalized = actual == "Standard" ? "Classic Transaction" : actual
                 if normalized != want { return false }
             }
             // Search needle.
             if !needle.isEmpty {
-                if !record.txidHex.lowercased().contains(needle) { return false }
+                if !transaction.record.txidHex.lowercased().contains(needle) { return false }
             }
             return true
         }
@@ -1297,8 +1325,8 @@ struct TransactionStorageListView: View {
                     )
                 }
             }
-            ForEach(visible) { record in
-                transactionRow(record)
+            ForEach(visible) { transaction in
+                transactionRow(transaction)
             }
         }
         .navigationTitle(
@@ -1330,23 +1358,24 @@ struct TransactionStorageListView: View {
     /// read as "Asset Lock" rather than the structurally-correct-but-
     /// misleading "Internal" label.
     @ViewBuilder
-    private func transactionRow(_ record: PersistentTransaction) -> some View {
-        NavigationLink(destination: TransactionStorageDetailView(record: record)) {
+    private func transactionRow(_ transaction: WalletTransaction) -> some View {
+        NavigationLink(destination: TransactionStorageDetailView(record: transaction.record)) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(record.txidHex)
+                Text(transaction.record.txidHex)
                     .font(.system(.caption, design: .monospaced))
                     .lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 8) {
-                    Text(record.displayDirection).font(.caption)
+                    Text(transaction.displayDirection).font(.caption)
+                    Text(transaction.walletId.prefix(4).map { String(format: "%02x", $0) }.joined()).font(.caption2)
                     // Only surface the type label when it isn't the
                     // default Classic — saves a line on the most-common
                     // row shape. Asset-lock rows also get the badge so
                     // the visual stays consistent if the user filters
                     // away the Identity Funding section header.
                     let normalizedType =
-                        record.transactionType == "Standard"
+                        transaction.record.transactionType == "Standard"
                             ? "Classic Transaction"
-                            : record.transactionType
+                            : transaction.record.transactionType
                     if normalizedType != "Classic Transaction" {
                         Text(displayName(forType: normalizedType))
                             .font(.caption2)
@@ -1357,9 +1386,9 @@ struct TransactionStorageListView: View {
                             .clipShape(Capsule())
                     }
                     Spacer()
-                    Text(record.formattedAmount)
+                    Text(transaction.formattedAmount)
                         .font(.caption)
-                        .foregroundColor(record.netAmount >= 0 ? .green : .red)
+                        .foregroundColor(TransactionDirectionStyle.color(for: transaction.direction))
                 }
             }
         }
@@ -1559,7 +1588,6 @@ struct CoreAddressStorageListView: View {
                 Text(record.poolTypeName)
                 Text("• #\(record.addressIndex)")
                 if record.isUsed { Text("• used") }
-                if record.balance > 0 { Text("• \(record.balance)") }
             }
             .font(.caption2)
             .foregroundColor(.secondary)
@@ -1819,6 +1847,53 @@ struct TxoStorageListView: View {
     }
 }
 
+// MARK: - PersistentTransactionAccounting
+
+/// Every per-wallet accounting row `rs-platform-wallet` emitted, newest
+/// first: one per `(walletId, txid)`, so a transaction shared by two local
+/// wallets appears twice.
+struct TransactionAccountingStorageListView: View {
+    let network: Network
+    @Query(sort: [SortDescriptor(\PersistentTransactionAccounting.lastUpdated, order: .reverse)])
+    private var records: [PersistentTransactionAccounting]
+
+    @Query private var allWallets: [PersistentWallet]
+
+    private var scopedRecords: [PersistentTransactionAccounting] {
+        let ids = Set(allWallets.lazy
+            .filter { $0.networkRaw == network.rawValue }
+            .map(\.walletId))
+        return records.filter { ids.contains($0.walletId) }
+    }
+
+    var body: some View {
+        let visible = scopedRecords
+        List(visible) { record in
+            NavigationLink(destination: TransactionAccountingStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.txid.reversed().map { String(format: "%02x", $0) }.joined())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    HStack(spacing: 8) {
+                        Text(WalletTransaction.format(duffs: record.netAmount))
+                            .font(.caption2)
+                        Spacer()
+                        Text(record.walletId.prefix(4).map { String(format: "%02x", $0) }.joined())
+                            .font(.system(.caption2, design: .monospaced))
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Transaction Accounting (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Accounting Rows", systemImage: "plusminus.circle")
+            }
+        }
+    }
+}
+
 // MARK: - PersistentPendingInput
 
 /// Diagnostic list of every `PersistentPendingInput` row — one per
@@ -1895,6 +1970,42 @@ struct PendingInputStorageListView: View {
     }
 }
 
+// MARK: - PersistentPlatformP2pqkhAddress
+
+/// Each wallet's own post-quantum Platform addresses. Empty unless the
+/// manager was configured to store them.
+struct PlatformP2pqkhAddressStorageListView: View {
+    let network: Network
+    @Query(sort: [
+        SortDescriptor(\PersistentPlatformP2pqkhAddress.accountIndex),
+        SortDescriptor(\PersistentPlatformP2pqkhAddress.addressIndex),
+    ])
+    private var records: [PersistentPlatformP2pqkhAddress]
+
+    var body: some View {
+        let visible = records.filter { $0.networkRaw == network.rawValue }
+        List(visible) { record in
+            NavigationLink(destination: PlatformP2pqkhAddressStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Account \(record.accountIndex) · #\(record.addressIndex)")
+                        .font(.body)
+                    Text(record.addressHash.toHexString())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(record.balance.map { "\($0) credits" } ?? "Balance not known")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Post-Quantum Addresses (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Records", systemImage: "shield.lefthalf.filled")
+            }
+        }
+    }
+}
+
 // MARK: - PersistentLockedOutpoint
 
 /// The outpoints each wallet keeps out of coin selection: masternode
@@ -1925,6 +2036,75 @@ struct LockedOutpointStorageListView: View {
         }
         .navigationTitle("Locked Outpoints (\(visible.count))")
         .overlay { if visible.isEmpty { ContentUnavailableView("No Records", systemImage: "lock") } }
+    }
+}
+
+// MARK: - PersistentPendingOperation
+
+/// The rows Rust keeps of operations sent with an unknown outcome. Only the
+/// plain columns are shown: the body is Rust's encoding, and what an
+/// operation is and where it stands is on `PendingOperationsView`.
+struct PendingOperationStorageListView: View {
+    let network: Network
+    @Query(sort: [SortDescriptor(\PersistentPendingOperation.createdAt)])
+    private var records: [PersistentPendingOperation]
+
+    var body: some View {
+        let visible = records.filter { $0.networkRaw == network.rawValue }
+        List(visible) { record in
+            NavigationLink(destination: PendingOperationStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.operationId.toHexString())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("Wallet: \(record.walletId.toHexString())")
+                        .font(.caption).foregroundColor(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("\(record.isOpen ? "Open" : "Closed") · \(record.gates.count) held · \(record.body.count) B")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+            }
+            .accessibilityIdentifier("storage.pendingOperation.\(record.operationId.toHexString())")
+        }
+        .navigationTitle("Pending Operations (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Records", systemImage: "clock.arrow.circlepath")
+            }
+        }
+    }
+}
+
+// MARK: - PersistentPendingOperationGate
+
+/// The resources open pending operations hold, one row per held key. The
+/// key is Rust's; the explorer shows it as bytes.
+struct PendingOperationGateStorageListView: View {
+    let network: Network
+    @Query private var records: [PersistentPendingOperationGate]
+
+    var body: some View {
+        let visible = records
+            .filter { $0.operation?.networkRaw == network.rawValue }
+            .sorted { $0.key.toHexString() < $1.key.toHexString() }
+        List(visible) { record in
+            NavigationLink(destination: PendingOperationGateStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(record.key.toHexString())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("Held by: \(record.operation?.operationId.toHexString() ?? "no operation")")
+                        .font(.caption).foregroundColor(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+        .navigationTitle("Pending Operation Gates (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Records", systemImage: "lock.rectangle")
+            }
+        }
     }
 }
 
@@ -2369,7 +2549,7 @@ struct ShieldedActivityStorageListView: View {
                             }
                             Spacer()
                         }
-                        Text("\(record.amount) credits")
+                        Text(ShieldedActivityKindDisplay.rawAmountText(record.amount, tag: record.kindTag))
                             .font(.caption)
                         Text(record.entryId.prefix(8).map { String(format: "%02x", $0) }.joined())
                             .font(.system(.caption2, design: .monospaced))

@@ -2,8 +2,7 @@ package org.dashfoundation.dashsdk.services
 
 /**
  * Pure iteration seam for the multi-wallet shielded engine-bind that
- * `AppContainer.rebindWalletScopedServices()` (and
- * [ShieldedService.clearLocalState]'s recovery pass) perform — port of
+ * `AppContainer.rebindWalletScopedServices()` performs — port of
  * `ShieldedEngineBindPlan.swift`. Extracted so the "engine-bind every
  * OTHER loaded wallet" contract can be unit-tested without a configured
  * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager] (whose

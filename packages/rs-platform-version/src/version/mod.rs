@@ -5,6 +5,7 @@ pub use protocol_version::*;
 use std::ops::RangeInclusive;
 
 mod consensus_versions;
+pub use consensus_versions::{ConsensusBlockParams, ConsensusEvidenceParams};
 pub mod dpp_versions;
 pub mod drive_abci_versions;
 pub mod drive_versions;

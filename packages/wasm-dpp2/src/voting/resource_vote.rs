@@ -106,6 +106,7 @@ impl_wasm_conversions_inner!(
     ResourceVote,
     ResourceVote,
     ResourceVoteObjectJs,
-    ResourceVoteJSONJs
+    ResourceVoteJSONJs;
+    holds property values
 );
 impl_wasm_type_info!(ResourceVoteWasm, ResourceVote);

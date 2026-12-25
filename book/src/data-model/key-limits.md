@@ -158,9 +158,36 @@ The checks sit in the tier their inputs dictate (see [Where a check belongs](../
 | Only AUTHENTICATION below MASTER | the key | `rs-dpp` `validate_identity_public_keys_structure` v1 | `IdentityPublicKeyLimitsNotAllowedError` 10536 |
 | Budget is not zero | the key | same | `InvalidIdentityPublicKeyBudgetError` 10537 |
 | Expiry is after the block time | the block time | `drive-abci` `validate_identity_public_keys_limits`, called from the four identity create and update `state/v1` validators | `IdentityPublicKeyAlreadyExpiredError` 40219 |
-| No limits in a shielded identity creation | the transition | `drive-abci` `validate_shielded_proof` v1, and the transition builder | `IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError` 10538 |
+| No limits in a shielded identity creation | the transition | `drive-abci` `validate_shielded_proof` v1 and v2, and the transition builder | `IdentityPublicKeyLimitsNotAllowedInShieldedIdentityCreationError` 10538 |
 
 The expiry rule exists because a key that is dead on arrival is not harmless. It still uses up its key id and, for a unique key type, registers its public key hash, which can then never be used on any identity again. The usual way to get there is passing seconds where milliseconds are expected, and the check turns that mistake into an error instead of a burnt key.
+
+### Temporary Classical Keys
+
+From protocol version 16 a key of a classical type, one a quantum computer breaks, can no longer be added to an identity ([No new classical keys](../sdk/identity-keys.md)). One exception is the session key an app or a device holds for a short while: an `ECDSA_SECP256K1` or `ECDSA_P384` authentication key below MASTER may still be added when it has an expiry. Such a key is a **temporary classical key**: a key with an expiry, of a classical type that could not be added without one. An `ECDSA_P384` key at MEDIUM is not one, since it may be added without an expiry.
+
+The expiry is all that bounds how long an attacker has to break the key, and the budget all that bounds what the key can then take from its identity. So both are bounded, in `SystemLimits`:
+
+| Bound | Limit | Value |
+|---|---|---|
+| How long it lasts | `max_temporary_classical_key_lifetime_ms` | 14 days: `expires_at` is at most that far after the time of the block that adds the key |
+| What it can spend | `max_temporary_classical_key_budget` | 10 Dash (1,000,000,000,000 credits): the key must carry a `total_budget`, of at most that |
+
+Both bounds are inclusive. The budget rule keeps its one allowance: the metered processing fee may take the key over what is left of its budget ([The Budget Rule](#the-budget-rule)). So 10 Dash bounds the allowance, not to the credit what the key costs its identity: each time the budget runs out a processing fee can go past it, and a top-up that makes room again lets that happen once more.
+
+| Rule | Needs | Where | Error |
+|---|---|---|---|
+| A budget, of at most the limit | the key | `rs-dpp` `validate_identity_public_keys_structure` v2 | `TemporaryIdentityPublicKeyBudgetError` 10542 |
+| Expiry within the longest lifetime | the block time | `drive-abci` `validate_identity_public_keys_limits` v1 | `TemporaryIdentityPublicKeyLimitExceededError` 40223 |
+| The updated key is within both bounds | the stored key, the block time | `drive-abci` key limits update `state/v1` | `TemporaryIdentityPublicKeyLimitExceededError` 40223, paid |
+
+The definition has one home, `IdentityPublicKeyInCreation::is_temporary_classical_key` in `rs-dpp`, which Drive ABCI asks of the keys a transition adds and of the stored key an update rewrites, and which a wallet can ask of a key before it registers it.
+
+A client sets the expiry from its own clock and the network judges it against the block time, so a client that asks for exactly 14 days is refused whenever its clock runs ahead of the chain. Leave a margin: ask for a little less than the limit.
+
+A key limits update may renew a temporary classical key, never leave it outside its bounds. The key as it will be stored after the update, each limit being the value the update sets or the stored one, must carry a total budget of at most 10 Dash and expire at most 14 days after the time of the block that runs the update. The key can therefore be kept alive, 14 days at a time, only by someone who holds a MASTER key or a CRITICAL key without limits of the identity, and its total budget never grows past 10 Dash.
+
+A key stored before protocol version 16 keeps the limits it has, including a classical key of a type that can no longer be added at all (a `BLS12_381` key with an expiry). It signs until it expires or its budget runs out. If it is outside a bound (no budget, a budget above 10 Dash, an expiry more than 14 days away), every update of its limits is refused, since an update cannot add a budget, lower one, or bring an expiry closer. Renewing such a key would keep alive a classical key with nothing bounding what it spends, and topping it up would give more to spend to a key that lasts for years. Register a new temporary key instead.
 
 ### The Shielded Pool Exception
 
@@ -168,7 +195,7 @@ The expiry rule exists because a key that is dead on arrival is not harmless. It
 
 How exposed would the limits be? Each ECDSA or BLS key carries a proof of possession, and that signature is over the signable bytes of the whole transition, which include every key with its variant and its limits. One such key is therefore enough to pin the limits of all of them. Hash based key types must carry an empty signature, so a transition whose keys are *all* hash based has nothing signing the limits. That is not an exotic case: hash based keys are the privacy-minded choice, and privacy is why one creates an identity from the shielded pool. For such a transition a relay or a proposer could strip a budget, or move an expiry, and everything would still verify. A test pins the cause: the preimage of a key with limits and of the same key without is byte for byte identical.
 
-The preimage stays frozen and the key is refused instead, the same decision taken for keys bound to a contract group. `validate_shielded_proof` v1 refuses a key that carries a budget or an expiry before the preimage is built, and the transition builder refuses it before a proof is generated. Add the key with an identity update once the identity exists.
+The preimage stays frozen and the key is refused instead, the same decision taken for keys bound to a contract group. `validate_shielded_proof` v1 and v2 refuse a key that carries a budget or an expiry before the preimage is built, and the transition builder refuses it before a proof is generated. Add the key with an identity update once the identity exists.
 
 The refusal is about the limits, not about the format. A version 1 key *without* limits is accepted, because everything it holds is in the layout: it binds the same preimage bytes as the version 0 key with the same fields, and a second test pins that too. This keeps shielded identity creation working if version 1 ever becomes the default key format. What it leaves possible, and only when every key is hash based, is a relay re-encoding a limit-less key from one version to the other. The two are the same key, so nothing the identity granted changes; the visible effects are two more stored bytes and a different transition hash.
 
@@ -210,7 +237,9 @@ flowchart TD
     X -->|yes| OK["key rewritten,<br/>remaining raised"]
 ```
 
-The last check is the one with a twist. An expired key may be revived by moving its expiry past the block time, but it cannot be topped up while it stays expired: after the update the key must be usable, or the update was pointless. The mempool asks the same questions of the key when it admits the transition, against the last block's time, so a bad target key is answered with these codes at admission; a top-up that arrives just before the key's expiry can still be admitted and then refused, paid, in the block where it lands. The two structural rules run unpaid before any of this: the transition must set at least one of the two fields (`IdentityKeyLimitsUpdateEmptyError` 10539), and a budget it sets is not zero (10537). A limited signer is refused unpaid with `PublicKeyWithLimitsCannotUpdateKeyLimitsError` 20017.
+From protocol version 16 one more question follows, for a [temporary classical key](#temporary-classical-keys) only: after the update, does the key have a budget of at most 10 Dash and an expiry at most 14 days after the block time? If not it is refused, paid, with `TemporaryIdentityPublicKeyLimitExceededError` 40223.
+
+The last check of the diagram is the one with a twist. An expired key may be revived by moving its expiry past the block time, but it cannot be topped up while it stays expired: after the update the key must be usable, or the update was pointless. The mempool asks the same questions of the key when it admits the transition, against the last block's time, so a bad target key is answered with these codes at admission; a top-up that arrives just before the key's expiry can still be admitted and then refused, paid, in the block where it lands. The two structural rules run unpaid before any of this: the transition must set at least one of the two fields (`IdentityKeyLimitsUpdateEmptyError` 10539), and a budget it sets is not zero (10537). A limited signer is refused unpaid with `PublicKeyWithLimitsCannotUpdateKeyLimitsError` 20017.
 
 **What Drive does.** The key is read once, when the transition is validated, and carried in the action as it is stored: `update_identity_key_limits` sets the new limits on that copy and rewrites it in place with `replace_key_in_storage_operations`, the same patch a disable uses; the rewrite is priced by the byte delta, since a bigger total is a bigger varint and an expiry that was absent is new bytes. The references to the key in the purpose and security level trees carry its value hash, so they are refreshed as a disable refreshes them. Then `add_to_identity_key_budget` raises the remaining budget by the difference between the new total and the old one: a same-size replace of the eight byte entry. The nonce is updated first.
 
@@ -218,7 +247,7 @@ The last check is the one with a twist. An expired key may be revived by moving 
 
 In the SDKs: `Identity::update_key_limits`, `top_up_key_budget` and `extend_key_expiry` (Rust, `UpdateIdentityKeyLimits`), `identityUpdateKeyLimits({ identity, keyId, addBudget, expiresAt, signer })` (wasm-sdk), `sdk.identities.updateKeyLimits` (js-evo-sdk). All resolve to the key as stored after the update. A limited key is registered the ordinary way: an `IdentityPublicKeyInCreation` built with `totalBudget` or `expiresAt` (wasm-dpp2) passed to `identityUpdate` or `sdk.identities.update`, or an `IdentityPublicKey::with_limits(..)` key passed to the Rust identity update builder.
 
-In the wallet and on mobile: `IdentityWallet::update_identity_key_limits_with_external_signer` (platform-wallet) raises the limits and lays the key as stored over the cached identity, so the client's key row follows through the persister; the FFI exposes it as `platform_wallet_update_identity_key_limits_with_signer` and the query as `dash_sdk_identity_fetch_keys_remaining_budgets`. Every key row that crosses the FFI (registration, update, the persisted key entry, the cold-restore row and the managed identity's key snapshot) carries `total_budget` and `expires_at`, so a limited key persists and restores as limited. Kotlin: `IdentityUpdates.updateKeyLimits` and `Identities.fetchKeysRemainingBudgets`, with `IdentityPubkey.totalBudget` / `expiresAt` on the rows it registers (Room schema 12). Swift: `ManagedPlatformWallet.updateIdentityKeyLimits(identityId:keyId:addBudget:expiresAt:signer:)` and `SDK.fetchKeysRemainingBudgets(identityId:keyIds:)`, with the two limits on `IdentityPublicKey`, `IdentityPublicKeyInfo`, the `IdentityPubkey` row and `PersistentPublicKey` (SwiftData schema V5). The wallet's own signers prefer a key without limits and skip an expired one; what is left of a budget is only known through the query, so a spent key is refused by Platform.
+In the wallet and on mobile: `IdentityWallet::update_identity_key_limits_with_external_signer` (platform-wallet) raises the limits and lays the key as stored over the cached identity, so the client's key row follows through the persister, and `IdentityWallet::preview_identity_key_limits_update` answers first, signing nothing, whether the key can be raised, which key would sign and what a change would set; `update_identity_key_limits_as_reviewed_with_external_signer`, handed that preview (which names its identity and key), signs exactly it or nothing, so a copy of the identity that moved in between cannot raise a limit further than the user saw. The FFI exposes them as `platform_wallet_update_identity_key_limits_with_signer`, `platform_wallet_update_identity_key_limits_as_reviewed_with_signer` and `platform_wallet_preview_identity_key_limits_update`, and the query as `dash_sdk_identity_fetch_keys_remaining_budgets`. Every key row that crosses the FFI (registration, update, the persisted key entry, the cold-restore row and the managed identity's key snapshot) carries `total_budget` and `expires_at`, so a limited key persists and restores as limited. Kotlin: `IdentityUpdates.updateKeyLimits` and `Identities.fetchKeysRemainingBudgets`, with `IdentityPubkey.totalBudget` / `expiresAt` on the rows it registers (Room schema 12). Swift: `ManagedPlatformWallet.updateIdentityKeyLimits(identityId:keyId:addBudget:expiresAt:signer:)`, its preview `previewIdentityKeyLimitsUpdate(identityId:keyId:addBudget:expiresAt:signer:)` and `updateIdentityKeyLimits(asReviewed:signer:)`, and `SDK.fetchKeysRemainingBudgets(identityId:keyIds:)`, with the two limits on `IdentityPublicKey`, `IdentityPublicKeyInfo`, the `IdentityPubkey` row and `PersistentPublicKey` (SwiftData schema V5). The wallet's own signers prefer a key without limits and skip an expired one; what is left of a budget is only known through the query, so a spent key is refused by Platform.
 
 ## The Budget Rule
 
@@ -474,7 +503,7 @@ What the query returns is the state as of the last committed block. A transition
 
 ## Versioning Touchpoints
 
-Everything but the last row is gated to protocol version 14. Tables that protocol version 14 already owned (it was unreleased at the time) were amended in place; one new table was needed. The last row is the one change protocol version 15 makes.
+Everything down to the `DRIVE_ABCI_VALIDATION_VERSIONS_V11` row is gated to protocol version 14. Tables that protocol version 14 already owned (it was unreleased at the time) were amended in place; one new table was needed. That row is the one change protocol version 15 makes, and the rows after it are the bounds protocol version 16 puts on [temporary classical keys](#temporary-classical-keys).
 
 | Table | Slot | Change |
 |---|---|---|
@@ -493,6 +522,10 @@ Everything but the last row is gated to protocol version 14. Tables that protoco
 | `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V1` to `_V4` | `convert_to_high_level_operations.identity_key_limits_update_transition` | new, 0 |
 | `STATE_TRANSITION_SERIALIZATION_VERSIONS_V1` to `_V3` | `identity_key_limits_update_state_transition` | new, 0 |
 | `DRIVE_ABCI_VALIDATION_VERSIONS_V11` (protocol version 15) | `validate_state_transition_identity_signed` | 1 → 2: v1, then a limited key is refused on a contract create or update |
+| `STATE_TRANSITION_METHOD_VERSIONS_V4` (protocol version 16) | `validate_identity_public_keys_structure` | stays 2, extended in place: a temporary classical key carries a budget of at most 10 Dash |
+| `DRIVE_ABCI_VALIDATION_VERSIONS_V12` (protocol version 16) | `validate_identity_public_keys_limits` | 0 → 1: v0, then a temporary classical key expires at most 14 days after the block |
+| | `identity_key_limits_update_state_transition` `state` and `transform_into_action` | 0 → 1: v0, then an update keeps a temporary classical key within both bounds |
+| `SYSTEM_LIMITS_V6` (protocol version 16) | `max_temporary_classical_key_lifetime_ms`, `max_temporary_classical_key_budget` | new, `None` → 14 days and 10 Dash |
 
 Two of these are worth a second look. Identity signature validation v1 and shielded proof validation v1 were introduced for protocol version 14 by the contract bounds work and had not shipped yet, so they were [extended in place](../contributing/coding-conventions.md#shipped-generations-are-frozen-unless-the-change-cannot-modify-consensus) rather than given a v2. By the time the contract rule was added, identity signature validation v1 had shipped, so that rule is a v2 that calls v1. `validate_fees_of_event` and `execute_event` had shipped, so they got new generations, and those generations delegate to v0 for every event they do not handle instead of copying it.
 

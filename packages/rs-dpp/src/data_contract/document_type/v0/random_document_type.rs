@@ -240,10 +240,7 @@ impl DocumentTypeV0 {
 
         let field_names: Vec<String> = properties.keys().cloned().collect();
         // DPP only allows 10 properties per index (v1.0-dev)
-        let ten_field_names = field_names
-            .choose_multiple(&mut rand::thread_rng(), 10)
-            .cloned()
-            .collect_vec();
+        let ten_field_names = field_names.choose_multiple(rng, 10).cloned().collect_vec();
 
         let mut indices = BTreeMap::new();
 
@@ -272,6 +269,22 @@ impl DocumentTypeV0 {
                 .document_type_versions,
         )?;
 
+        // From protocol version 16 a schema names the type an integer is stored as, the type the
+        // property generated above has; below, where a name is no type, it says `integer`
+        let names_integer_types = platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .integer_type_names
+            .is_some();
+        let integer_schema_type = |stored_as: &DocumentPropertyType| -> &'static str {
+            stored_as
+                .integer_type_name()
+                .filter(|_| names_integer_types)
+                .map_or("integer", |named| named.name())
+        };
+
         // Generate properties JSON schema
         let mut position_counter = 0;
         let properties_json_schema = properties.iter().map(|(key, prop)| {
@@ -290,7 +303,7 @@ impl DocumentTypeV0 {
                 DocumentPropertyType::U128 | DocumentPropertyType::U64 | DocumentPropertyType::U32 | DocumentPropertyType::KeyIdWithReference(_) | DocumentPropertyType::U16 | DocumentPropertyType::U8 |
                     DocumentPropertyType::I128 | DocumentPropertyType::I64 | DocumentPropertyType::I32 | DocumentPropertyType::I16 | DocumentPropertyType::I8   => {
                     let mut schema = serde_json::Map::new();
-                    schema.insert("type".to_string(), serde_json::Value::String("integer".to_owned()));
+                    schema.insert("type".to_string(), serde_json::Value::String(integer_schema_type(&prop.property_type).to_owned()));
                     // Add min and max if specified in parameters
                     let integer_min = parameters.field_bounds.integer_min.start;
                     let integer_max = parameters.field_bounds.integer_max.end;
@@ -357,7 +370,7 @@ impl DocumentTypeV0 {
                 DocumentPropertyType::Array(item_type) => {
                     let items_schema = match *item_type {
                         ArrayItemType::String(min, max) => json!({"type": "string", "minLength": min, "maxLength": max}),
-                        ArrayItemType::Integer => json!({"type": "integer"}),
+                        ArrayItemType::Integer => json!({"type": integer_schema_type(&DocumentPropertyType::I64)}),
                         ArrayItemType::Number => json!({"type": "number"}),
                         ArrayItemType::ByteArray(min, max) => {
                             json!({"type": "array", "items": {"$type": "byte"}, "minItems": min, "maxItems": max})
@@ -387,7 +400,7 @@ impl DocumentTypeV0 {
                     }
                     // The element schema that parses back to the element type
                     let integer = |minimum: Option<i128>, maximum: Option<i128>| {
-                        let mut schema = json!({"type": "integer"});
+                        let mut schema = json!({"type": integer_schema_type(typed_array.item_type.as_ref())});
                         if let serde_json::Value::Object(ref mut map) = schema {
                             if let Some(minimum) = minimum {
                                 map.insert("minimum".to_string(), json!(minimum as i64));
@@ -637,10 +650,7 @@ impl DocumentTypeV0 {
 
         let field_names: Vec<String> = properties.keys().cloned().collect();
         // DPP only allows 10 properties per index (v1.0-dev)
-        let ten_field_names = field_names
-            .choose_multiple(&mut rand::thread_rng(), 10)
-            .cloned()
-            .collect_vec();
+        let ten_field_names = field_names.choose_multiple(rng, 10).cloned().collect_vec();
 
         let mut indices = BTreeMap::new();
 

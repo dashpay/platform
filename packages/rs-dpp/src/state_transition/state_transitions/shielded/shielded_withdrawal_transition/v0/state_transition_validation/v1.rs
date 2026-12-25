@@ -1,10 +1,10 @@
-use crate::consensus::basic::identity::InvalidIdentityCreditWithdrawalTransitionAmountError;
-use crate::consensus::basic::state_transition::WithdrawalBelowMinAmountError;
-use crate::consensus::basic::BasicError;
 use crate::shielded::compute_shielded_withdrawal_fee;
 use crate::state_transition::shielded_withdrawal_transition::v0::ShieldedWithdrawalTransitionV0;
 use crate::validation::SimpleConsensusValidationResult;
-use crate::withdrawal::{min_withdrawal_amount_with_core_fee, validate_core_fee_per_byte_cap};
+use crate::withdrawal::{
+    max_withdrawal_amount_with_core_fee_or_unsupported, min_withdrawal_amount_with_core_fee,
+    validate_core_fee_per_byte_cap, validate_withdrawal_reserved_amount_range,
+};
 use platform_version::version::PlatformVersion;
 
 impl ShieldedWithdrawalTransitionV0 {
@@ -42,37 +42,38 @@ impl ShieldedWithdrawalTransitionV0 {
 
         let minimum_reserved_amount =
             min_withdrawal_amount_with_core_fee(self.core_fee_per_byte, platform_version);
-        let max_withdrawal_amount = platform_version.system_limits.max_withdrawal_amount;
+        // In-place change to a shipped generation, inert: the maximum is read through
+        // `max_withdrawal_amount_with_core_fee`, whose gate is `None` at every protocol version
+        // up to 15, where it returns `system_limits.max_withdrawal_amount` whatever the rate,
+        // the number this check compared against and reported before.
+        let max_withdrawal_amount = match max_withdrawal_amount_with_core_fee_or_unsupported(
+            self.core_fee_per_byte,
+            platform_version,
+        ) {
+            Ok(max_withdrawal_amount) => max_withdrawal_amount,
+            Err(error) => return SimpleConsensusValidationResult::new_with_error(error),
+        };
 
-        if reserved_amount < minimum_reserved_amount {
-            return SimpleConsensusValidationResult::new_with_error(
-                BasicError::WithdrawalBelowMinAmountError(WithdrawalBelowMinAmountError::new(
-                    reserved_amount,
-                    minimum_reserved_amount,
-                    max_withdrawal_amount,
-                ))
-                .into(),
-            );
-        }
-
-        if reserved_amount > max_withdrawal_amount {
-            return SimpleConsensusValidationResult::new_with_error(
-                InvalidIdentityCreditWithdrawalTransitionAmountError::new(
-                    reserved_amount,
-                    minimum_reserved_amount,
-                    max_withdrawal_amount,
-                )
-                .into(),
-            );
-        }
-
-        SimpleConsensusValidationResult::new()
+        // In-place change to a shipped generation, inert: the two inline range checks moved
+        // unchanged into `validate_withdrawal_reserved_amount_range`, which the shielded
+        // withdrawal preflight shares. It tests the same comparisons in the same order (below the
+        // minimum first, then above the maximum) and returns the same errors built from the same
+        // reserved amount, minimum and maximum: `WithdrawalBelowMinAmountError` and
+        // `InvalidIdentityCreditWithdrawalTransitionAmountError`, as `BasicError`s. This
+        // generation is `validate_withdrawal_structure` 1, which protocol versions 14 and 15
+        // select.
+        validate_withdrawal_reserved_amount_range(
+            reserved_amount,
+            minimum_reserved_amount,
+            max_withdrawal_amount,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consensus::basic::BasicError;
     use crate::consensus::ConsensusError;
     use crate::identity::core_script::CoreScript;
     use crate::shielded::SerializedAction;
@@ -105,7 +106,7 @@ mod tests {
 
     #[test]
     fn should_enforce_core_fee_limit_and_output_floor() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).unwrap();
         let platform_fee =
             compute_shielded_withdrawal_fee(1, platform_version).expect("platform fee");
         let minimum_reserved_amount = platform_version.system_limits.min_withdrawal_amount
@@ -152,5 +153,44 @@ mod tests {
         zero_anchor.anchor = [0; 32];
 
         assert!(!zero_anchor.validate_structure(platform_version).is_valid());
+    }
+
+    /// The shielded fee gate checks the net amount once archive pricing applies.
+    #[test]
+    fn should_defer_the_withdrawal_maximum_from_protocol_version_16() {
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let latest = PlatformVersion::latest();
+
+        for core_fee_per_byte in [1, 6_765] {
+            let core_fee = core_fee_in_credits(core_fee_per_byte).expect("Core fee");
+            for (platform_version, largest) in [
+                (
+                    latest,
+                    latest.system_limits.max_withdrawal_amount + core_fee,
+                ),
+                (version_15, version_15.system_limits.max_withdrawal_amount),
+            ] {
+                let platform_fee =
+                    compute_shielded_withdrawal_fee(1, platform_version).expect("platform fee");
+                assert!(transition(platform_fee + largest, core_fee_per_byte)
+                    .validate_structure(platform_version)
+                    .is_valid());
+                if platform_version.protocol_version >= 16 {
+                    assert!(transition(platform_fee + largest + 1, core_fee_per_byte)
+                        .validate_structure(platform_version)
+                        .is_valid());
+                    continue;
+                }
+                assert_matches!(
+                    transition(platform_fee + largest + 1, core_fee_per_byte)
+                        .validate_structure(platform_version)
+                        .errors
+                        .as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityCreditWithdrawalTransitionAmountError(error)
+                    )] if error.max_amount() == largest
+                );
+            }
+        }
     }
 }
