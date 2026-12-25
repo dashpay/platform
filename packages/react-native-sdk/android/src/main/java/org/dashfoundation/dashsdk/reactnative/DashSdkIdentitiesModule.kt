@@ -147,9 +147,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     /**
      * `PlatformWalletManager.deriveIdentityKeyPair(walletId, keyType, identityIndex, keyIndex)`,
-     * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`; the private
-     * key is zeroed. `purpose`, `securityLevel` and `identityId` are read and not used: the Kotlin
-     * SDK stores a key by its public key alone.
+     * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`;
+     * the private key is zeroed. `identityId` is recorded with the key, so that removing the
+     * identity from the device deletes it too. `purpose` and `securityLevel` are read and not used: the
+     * Kotlin SDK stores a key by its public key alone.
      */
     override fun deriveAndStoreIdentityKey(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
@@ -159,7 +160,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
             val keyType = IdentitiesMarshal.keyType(given.args.count("keyType"), "args.keyType")
             IdentitiesMarshal.purpose(given.args.count("purpose"), "args.purpose")
             IdentitiesMarshal.securityLevel(given.args.count("securityLevel"), "args.securityLevel")
-            given.args.optHex("identityId", ByteLength.IDENTITY_ID)
+            val identityId = given.args.optHex("identityId", ByteLength.IDENTITY_ID)
             val entry = entry(managerId)
             val walletBytes = walletIdBytes(walletId)
             val (privateKey, publicKey) = entry.manager.deriveIdentityKeyPair(
@@ -169,7 +170,12 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
                 keyIndex = keyId,
             )
             try {
-                entry.walletStorage.storePrivateKey(Marshal.hex(publicKey), privateKey, ownerWalletId = walletBytes)
+                entry.walletStorage.storePrivateKey(
+                    Marshal.hex(publicKey),
+                    privateKey,
+                    ownerWalletId = walletBytes,
+                    forIdentityId = identityId,
+                )
             } finally {
                 privateKey.fill(0)
             }
@@ -558,7 +564,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val wallet = entry.wallet(walletBytes)
         val keys = entry.manager.identityRegistration
             .classicalDashPayKeys(wallet.handle, entry.manager.mnemonicResolverHandle, id)
-        storeAddedKeys(entry, walletBytes, keys)
+        storeAddedKeys(entry, walletBytes, id, keys)
     }
 
     /** `identityRegistration.identityNeedsKeyExchangeKeys(walletHandle, identityId)`. */
@@ -589,18 +595,28 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val wallet = entry.wallet(walletBytes)
         val keys = entry.manager.identityRegistration
             .keyExchangeKeys(wallet.handle, entry.manager.mnemonicResolverHandle, id)
-        storeAddedKeys(entry, walletBytes, keys)
+        storeAddedKeys(entry, walletBytes, id, keys)
     }
 
     /**
-     * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)` for each of [keys],
-     * as the Kotlin SDK asks its caller to, then `close()`, which zeroes the private keys. The rows
-     * are those `updateIdentity` takes as `addPublicKeys`.
+     * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)` for
+     * each of [keys], as the Kotlin SDK asks its caller to, then `close()`, which zeroes the private
+     * keys. The rows are those `updateIdentity` takes as `addPublicKeys`.
      */
-    private suspend fun ModuleCalls.storeAddedKeys(entry: ManagerEntry, walletBytes: ByteArray, keys: AddedIdentityKeySet) =
+    private suspend fun ModuleCalls.storeAddedKeys(
+        entry: ManagerEntry,
+        walletBytes: ByteArray,
+        identityId: ByteArray,
+        keys: AddedIdentityKeySet,
+    ) =
         keys.use {
             for (key in it.keys) {
-                entry.walletStorage.storePrivateKey(key.publicKeyHex, key.privateKey, ownerWalletId = walletBytes)
+                entry.walletStorage.storePrivateKey(
+                    key.publicKeyHex,
+                    key.privateKey,
+                    ownerWalletId = walletBytes,
+                    forIdentityId = identityId,
+                )
             }
             array(it.identityUpdateRows().map { row -> map(IdentitiesMarshal.identityKey(row)) })
         }

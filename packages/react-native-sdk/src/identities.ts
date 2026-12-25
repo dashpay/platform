@@ -133,7 +133,10 @@ export interface DeriveIdentityKeyArgs {
   securityLevel: number;
   /**
    * The identity the key is for; omit it for a key of an identity not yet
-   * registered. iOS records it in the Keychain metadata; Android does not use it.
+   * registered. Recorded with the stored key. On Android, removing the identity
+   * from the device ({@link removeIdentityFromDevice}) then deletes the key even
+   * when the update adding it did not land, unless another identity or wallet on
+   * the device still uses it. iOS deletes no stored key then.
    */
   identityId?: IdentityId;
 }
@@ -625,9 +628,10 @@ export function prepareNewIdentityKeys(
  * `bridge` error otherwise, and nothing is stored), so a key is never written
  * back after `deleteWallet` swept the wallet's keys. Android:
  * `PlatformWalletManager.deriveIdentityKeyPair(walletId, keyType, identityIndex, keyIndex)`,
- * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
- * (as KotlinExampleApp's `IdentityKeyAdditionFlow` does), and the private key
- * is zeroed.
+ * then
+ * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`
+ * with the given `identityId` (as KotlinExampleApp's `IdentityKeyAdditionFlow`
+ * does), and the private key is zeroed.
  */
 export function deriveAndStoreIdentityKey(
   managerId: ManagerId,
@@ -1144,7 +1148,8 @@ export function identityNeedsClassicalDashPayKeys(
  * iOS: `ManagedPlatformWallet.prePersistClassicalDashPayKeys(identityId:)`,
  * which stores the keys in the Keychain itself. Android:
  * `identityRegistration.classicalDashPayKeys(walletHandle, mnemonicResolverHandle, identityId)`,
- * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
+ * then
+ * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`
  * for each key, as the Kotlin SDK asks its caller to, then
  * `ClassicalDashPayKeySet.close()`, which zeroes the private keys.
  */
@@ -1215,7 +1220,8 @@ export function identityNeedsKeyExchangeKeys(
  * iOS: `ManagedPlatformWallet.prePersistKeyExchangeKeys(identityId:)`, which
  * stores the keys in the Keychain itself. Android:
  * `identityRegistration.keyExchangeKeys(walletHandle, mnemonicResolverHandle, identityId)`,
- * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
+ * then
+ * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`
  * for each key, as the Kotlin SDK asks its caller to, then
  * `KeyExchangeKeySet.close()`, which zeroes the private keys.
  */
