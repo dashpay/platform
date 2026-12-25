@@ -10,8 +10,8 @@ use dapi_grpc::platform::v0::{
     get_contested_resource_vote_state_response, GetContestedResourceVoteStateRequest,
     GetContestedResourceVoteStateResponse,
 };
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::platform_value::Value;
+use dpp::system_data_contracts::SystemDataContract;
 use dpp::version::PlatformVersion;
 use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
 use drive::query::vote_poll_vote_state_query::{
@@ -22,7 +22,7 @@ use drive_proof_verifier::types::Contenders;
 use drive_proof_verifier::Error;
 use drive_proof_verifier_fuzz::{
     assert_consistent, decode, metadata, proof, recorded, verify, CONTESTED_ABSENT_PROOF,
-    CONTESTED_ACTIVE_PROOF, CONTESTED_FINISHED_PROOF, DPNS_CONTRACT, PLATFORM_VERSIONS,
+    CONTESTED_ACTIVE_PROOF, CONTESTED_FINISHED_PROOF, PLATFORM_VERSIONS,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -35,7 +35,7 @@ impl Contest {
     fn new(label: &str, recorded_proof: &str) -> Self {
         let request = ContestedDocumentVotePollDriveQuery {
             vote_poll: ContestedDocumentResourceVotePoll {
-                contract_id: DPNS_CONTRACT.id(),
+                contract_id: SystemDataContract::DPNS.id(),
                 document_type_name: "domain".to_string(),
                 index_name: "parentNameAndLabel".to_string(),
                 index_values: vec![

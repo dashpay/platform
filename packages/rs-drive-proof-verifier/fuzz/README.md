@@ -24,11 +24,11 @@ attacker-controlled bytes: the GroveDB envelope version check, GroveDB proof
 decoding and Merk verification, and Drive's interpretation of the proven elements
 (balances, revisions, public keys, documents, contenders and vote tallies).
 
-Every input is verified under protocol version 13 and under the latest one. The
-version sets the oldest GroveDB proof envelope the verifier accepts: 13, where
-SDK clients on mainnet and testnet start, still hands legacy V0 envelopes to
-GroveDB's V0 decoder, while 14 rejects them before GroveDB sees them. V1
-envelopes, the format of every corpus proof, reach GroveDB under both.
+Every input is verified under protocol version 12, the one the fixture quorum
+signed, and under the latest one, because the protocol version selects the Drive
+and GroveDB verify methods that read the proof. Legacy V0 GroveDB envelopes are
+refused under every protocol version before GroveDB sees them; V1 envelopes, the
+format of every corpus proof, reach GroveDB under both.
 
 The signature check passes only when the proof rebuilds the root hash the fixture
 quorum signed, and every corpus proof commits to that root, so mutations that keep
@@ -39,7 +39,11 @@ the signed state does not hold.
 
 The corpus stores a placeholder payload where the DPNS documents are, so every
 proof of the signed root fails document decoding. The `documents` target
-therefore asserts that neither query is ever accepted.
+therefore asserts that neither query is ever accepted. A document response is
+also refused before its proof is read unless its metadata names the verifier's
+protocol version, so that target sets the version in the metadata to the one it
+verifies with. The fixture quorum did not sign the latest version, so under it the
+signature can never pass and the target only looks for crashes.
 
 ## Running
 

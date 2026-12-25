@@ -14,18 +14,17 @@ use dapi_grpc::platform::v0::{
     get_identity_keys_request, get_identity_keys_response, get_identity_request,
     get_identity_response, key_request_type, AllKeys, KeyRequestType,
 };
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::{Identity, IdentityNonce};
+use dpp::system_data_contracts::SystemDataContract;
 use dpp::version::PlatformVersion;
 use drive_proof_verifier::types::{
     IdentityBalance, IdentityContractNonceFetcher, IdentityPublicKeys,
 };
 use drive_proof_verifier::Error;
 use drive_proof_verifier_fuzz::{
-    assert_consistent, decode, metadata, proof, recorded, verify, DPNS_CONTRACT,
-    IDENTITY_BALANCE_PROOF, IDENTITY_CONTRACT_NONCE_PROOF, IDENTITY_ID, IDENTITY_KEYS_PROOF,
-    PLATFORM_VERSIONS,
+    assert_consistent, decode, metadata, proof, recorded, verify, IDENTITY_BALANCE_PROOF,
+    IDENTITY_CONTRACT_NONCE_PROOF, IDENTITY_ID, IDENTITY_KEYS_PROOF, PLATFORM_VERSIONS,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -111,7 +110,7 @@ fn contract_nonce(
         platform_version,
         get_identity_contract_nonce_request::GetIdentityContractNonceRequestV0 {
             identity_id: IDENTITY_ID.to_vec(),
-            contract_id: DPNS_CONTRACT.id().to_vec(),
+            contract_id: SystemDataContract::DPNS.id().to_vec(),
             prove: true,
         },
         get_identity_contract_nonce_response::GetIdentityContractNonceResponseV0 {

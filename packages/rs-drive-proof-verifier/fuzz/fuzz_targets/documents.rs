@@ -7,12 +7,18 @@
 //! recorded proof of each query is checked to reach that decoding: the GroveDB
 //! layer must prove the signed root and the placeholder payload for the query
 //! the SDK's `DocumentQuery` converts to.
+//!
+//! A document response is refused before its proof is read unless its metadata
+//! names the verifier's protocol version, so the metadata always does. The
+//! fixture quorum signed only the first of `PLATFORM_VERSIONS`: under the
+//! latest version the signature can never pass, and that run only looks for
+//! crashes.
 
 #![no_main]
 
 use std::sync::{Arc, LazyLock};
 
-use dapi_grpc::platform::v0::{get_documents_response, GetDocumentsResponse};
+use dapi_grpc::platform::v0::{get_documents_response, GetDocumentsResponse, ResponseMetadata};
 use dash_platform_queries::documents::document_query::DocumentQuery;
 use dpp::platform_value::Value;
 use dpp::version::PlatformVersion;
@@ -20,7 +26,7 @@ use drive::query::{DriveDocumentQuery, OrderClause, WhereClause, WhereOperator};
 use drive_proof_verifier::types::Documents;
 use drive_proof_verifier::Error;
 use drive_proof_verifier_fuzz::{
-    decode, metadata, proof, verify, DPNS_CONTRACT, DPNS_DOMAIN_EXACT_PROOF,
+    decode, dpns_contract, metadata, proof, verify, DPNS_DOMAIN_EXACT_PROOF,
     DPNS_DOMAIN_PREFIX_PROOF, PLATFORM_VERSIONS, SIGNED_ROOT_HASH,
 };
 use libfuzzer_sys::fuzz_target;
@@ -38,8 +44,8 @@ fn text_clause(field: &str, operator: WhereOperator, value: &str) -> WhereClause
     }
 }
 
-fn dpns_query() -> DocumentQuery {
-    DocumentQuery::new(Arc::clone(&DPNS_CONTRACT), DOMAIN)
+fn dpns_query(platform_version: &PlatformVersion) -> DocumentQuery {
+    DocumentQuery::new(Arc::clone(dpns_contract(platform_version)), DOMAIN)
         .expect("DPNS defines the domain document type")
         .with_where(text_clause(
             "normalizedParentDomainName",
@@ -48,18 +54,18 @@ fn dpns_query() -> DocumentQuery {
         ))
 }
 
-static RESOLVE_NAME: LazyLock<DocumentQuery> = LazyLock::new(|| {
-    dpns_query()
+fn resolve_name(platform_version: &PlatformVersion) -> DocumentQuery {
+    dpns_query(platform_version)
         .with_where(text_clause(
             "normalizedLabel",
             WhereOperator::Equal,
             "alice",
         ))
         .with_limit(1)
-});
+}
 
-static SEARCH_NAMES: LazyLock<DocumentQuery> = LazyLock::new(|| {
-    dpns_query()
+fn search_names(platform_version: &PlatformVersion) -> DocumentQuery {
+    dpns_query(platform_version)
         .with_where(text_clause(
             "normalizedLabel",
             WhereOperator::StartsWith,
@@ -70,7 +76,7 @@ static SEARCH_NAMES: LazyLock<DocumentQuery> = LazyLock::new(|| {
             ascending: true,
         })
         .with_limit(25)
-});
+}
 
 fn documents(
     platform_version: &PlatformVersion,
@@ -83,7 +89,10 @@ fn documents(
         GetDocumentsResponse {
             version: Some(get_documents_response::Version::V0(
                 get_documents_response::GetDocumentsResponseV0 {
-                    metadata: Some(metadata()),
+                    metadata: Some(ResponseMetadata {
+                        protocol_version: platform_version.protocol_version,
+                        ..metadata()
+                    }),
                     result: Some(
                         get_documents_response::get_documents_response_v0::Result::Proof(proof(
                             grovedb_proof,
@@ -95,50 +104,60 @@ fn documents(
     )
 }
 
-/// Checks that the recorded proof of each query reaches document decoding, so
+/// Panics unless the recorded proof of `query` reaches document decoding, so
 /// that the seeds exercise the decoder rather than failing earlier.
-static RECORDED_PROOFS_REACH_DECODING: LazyLock<()> = LazyLock::new(|| {
-    for (query, recorded_proof) in [
-        (&*RESOLVE_NAME, DPNS_DOMAIN_EXACT_PROOF),
-        (&*SEARCH_NAMES, DPNS_DOMAIN_PREFIX_PROOF),
-    ] {
-        let recorded_proof = decode(recorded_proof);
-        let drive_query = DriveDocumentQuery::try_from(query)
-            .expect("the SDK query must convert to a Drive query");
-        for platform_version in PLATFORM_VERSIONS {
-            let (root_hash, serialized) = drive_query
-                .verify_proof_keep_serialized(&recorded_proof, platform_version)
-                .expect("the recorded proof must verify at the GroveDB layer");
-            assert_eq!(
-                root_hash.as_slice(),
-                decode(SIGNED_ROOT_HASH),
-                "the recorded proof must prove the signed root"
-            );
-            assert_eq!(
-                serialized,
-                [PLACEHOLDER_DOCUMENT],
-                "the recorded proof must prove the placeholder document"
-            );
-            assert!(
-                matches!(
-                    documents(platform_version, query, &recorded_proof),
-                    Err(Error::DriveError { .. } | Error::ProtocolError { .. })
-                ),
-                "the recorded proof must fail document decoding"
-            );
-        }
-    }
+fn assert_reaches_decoding(
+    platform_version: &PlatformVersion,
+    query: &DocumentQuery,
+    recorded_proof: &str,
+) {
+    let recorded_proof = decode(recorded_proof);
+    let (root_hash, serialized) = DriveDocumentQuery::try_from(query)
+        .expect("the SDK query must convert to a Drive query")
+        .verify_proof_keep_serialized(&recorded_proof, platform_version)
+        .expect("the recorded proof must verify at the GroveDB layer");
+    assert_eq!(
+        root_hash.as_slice(),
+        decode(SIGNED_ROOT_HASH),
+        "the recorded proof must prove the signed root"
+    );
+    assert_eq!(
+        serialized,
+        [PLACEHOLDER_DOCUMENT],
+        "the recorded proof must prove the placeholder document"
+    );
+    let result = documents(platform_version, query, &recorded_proof);
+    assert!(
+        matches!(
+            result,
+            Err(Error::DriveError { .. } | Error::ProtocolError { .. })
+        ),
+        "the recorded proof must fail document decoding, got: {result:?}"
+    );
+}
+
+static QUERIES: LazyLock<Vec<(&PlatformVersion, DocumentQuery)>> = LazyLock::new(|| {
+    PLATFORM_VERSIONS
+        .into_iter()
+        .flat_map(|platform_version| {
+            [
+                (resolve_name(platform_version), DPNS_DOMAIN_EXACT_PROOF),
+                (search_names(platform_version), DPNS_DOMAIN_PREFIX_PROOF),
+            ]
+            .map(|(query, recorded_proof)| {
+                assert_reaches_decoding(platform_version, &query, recorded_proof);
+                (platform_version, query)
+            })
+        })
+        .collect()
 });
 
 fuzz_target!(|data: &[u8]| {
-    LazyLock::force(&RECORDED_PROOFS_REACH_DECODING);
-    for platform_version in PLATFORM_VERSIONS {
-        for query in [&*RESOLVE_NAME, &*SEARCH_NAMES] {
-            if let Ok(documents) = documents(platform_version, query, data) {
-                panic!(
-                    "a proof of the signed root verified to documents it does not hold: {documents:?}"
-                );
-            }
+    for (platform_version, query) in QUERIES.iter() {
+        if let Ok(documents) = documents(platform_version, query, data) {
+            panic!(
+                "a proof of the signed root verified to documents it does not hold: {documents:?}"
+            );
         }
     }
 });

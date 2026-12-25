@@ -12,7 +12,8 @@
 //! exactly what the recorded proof of that root yields.
 //!
 //! Every input is verified under each of [`PLATFORM_VERSIONS`], because the
-//! protocol version decides which GroveDB proof envelopes reach GroveDB.
+//! protocol version selects the Drive and GroveDB verify methods that read the
+//! proof.
 
 use std::fmt::Debug;
 use std::sync::{Arc, LazyLock};
@@ -23,12 +24,12 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::TokenConfiguration;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-use dpp::version::v13::PLATFORM_V13;
+use dpp::version::v12::PLATFORM_V12;
 use dpp::version::{PlatformVersion, LATEST_PLATFORM_VERSION};
 use drive_proof_verifier::{ContextProvider, ContextProviderError, Error, FromProof};
 
-/// The network the fixture chain id (`dash-testnet-51`) belongs to.
-const NETWORK: Network = Network::Testnet;
+/// The network whose Platform quorum type is [`QUORUM_TYPE`].
+const NETWORK: Network = Network::Regtest;
 
 /// The identity every identity fixture proves.
 pub const IDENTITY_ID: [u8; 32] = [0x77; 32];
@@ -61,19 +62,34 @@ const QUORUM_HASH: &str = "01080f161d242b323940474e555c636a71787f868d949ba2a9b0b
 const BLOCK_ID_HASH: &str = "090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366";
 const QUORUM_TYPE: u32 = 106;
 
-/// The platform versions every target verifies with: 13, the version SDK
-/// clients on mainnet and testnet start at, which still accepts legacy V0
-/// GroveDB proof envelopes, and the latest, which rejects them before GroveDB
-/// decodes them.
-pub const PLATFORM_VERSIONS: [&PlatformVersion; 2] = [&PLATFORM_V13, LATEST_PLATFORM_VERSION];
+/// The protocol version the fixture quorum signed.
+const SIGNED_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V12;
 
-/// The DPNS contract, the only contract the fixture proofs reference.
-pub static DPNS_CONTRACT: LazyLock<Arc<DataContract>> = LazyLock::new(|| {
-    Arc::new(
-        load_system_data_contract(SystemDataContract::DPNS, LATEST_PLATFORM_VERSION)
-            .expect("load DPNS contract"),
-    )
+/// The platform versions every target verifies with: the one the fixture
+/// quorum signed and the latest.
+pub const PLATFORM_VERSIONS: [&PlatformVersion; 2] =
+    [SIGNED_PLATFORM_VERSION, LATEST_PLATFORM_VERSION];
+
+/// The DPNS contract, the only contract the fixture proofs reference, as each
+/// of [`PLATFORM_VERSIONS`] defines it.
+static DPNS_CONTRACTS: LazyLock<[Arc<DataContract>; 2]> = LazyLock::new(|| {
+    PLATFORM_VERSIONS.map(|platform_version| {
+        Arc::new(
+            load_system_data_contract(SystemDataContract::DPNS, platform_version)
+                .expect("load DPNS contract"),
+        )
+    })
 });
+
+/// The DPNS contract as `platform_version`, one of [`PLATFORM_VERSIONS`],
+/// defines it.
+pub fn dpns_contract(platform_version: &PlatformVersion) -> &'static Arc<DataContract> {
+    let index = PLATFORM_VERSIONS
+        .iter()
+        .position(|version| version.protocol_version == platform_version.protocol_version)
+        .expect("only PLATFORM_VERSIONS are verified with");
+    &DPNS_CONTRACTS[index]
+}
 
 /// Decodes a corpus hex blob.
 pub fn decode(hex: &str) -> Vec<u8> {
@@ -87,7 +103,7 @@ pub fn metadata() -> ResponseMetadata {
         core_chain_locked_height: 2000000,
         epoch: 0,
         time_ms: 1700000000000,
-        protocol_version: 12,
+        protocol_version: SIGNED_PLATFORM_VERSION.protocol_version,
         chain_id: "dash-testnet-51".to_string(),
     }
 }
@@ -125,7 +141,7 @@ pub fn verify<R, T: FromProof<R>>(
 pub fn recorded<T: PartialEq + Debug>(
     verify_with: impl Fn(&PlatformVersion) -> Result<Option<T>, Error>,
 ) -> Option<T> {
-    let [legacy, latest] = PLATFORM_VERSIONS.map(|platform_version| {
+    let [signed, latest] = PLATFORM_VERSIONS.map(|platform_version| {
         verify_with(platform_version).unwrap_or_else(|error| {
             panic!(
                 "a recorded proof must verify under protocol version {}: {error}",
@@ -134,7 +150,7 @@ pub fn recorded<T: PartialEq + Debug>(
         })
     });
     assert_eq!(
-        legacy, latest,
+        signed, latest,
         "a recorded proof must verify to the same result under every protocol version"
     );
     latest
@@ -161,9 +177,10 @@ impl ContextProvider for FixtureContextProvider {
     fn get_data_contract(
         &self,
         id: &Identifier,
-        _platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
     ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
-        Ok((*id == DPNS_CONTRACT.id()).then(|| Arc::clone(&DPNS_CONTRACT)))
+        let contract = dpns_contract(platform_version);
+        Ok((*id == contract.id()).then(|| Arc::clone(contract)))
     }
 
     fn get_token_configuration(

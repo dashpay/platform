@@ -8,7 +8,7 @@ edition = "2021"
 cargo-fuzz = true
 
 [dependencies]
-libfuzzer-sys = "0.4"
+libfuzzer-sys = "=0.4.13"
 dapi-grpc = { path = "../../dapi-grpc", default-features = false, features = [
   "platform",
   "client",
