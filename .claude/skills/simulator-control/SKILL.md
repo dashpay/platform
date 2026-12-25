@@ -7,7 +7,7 @@ description: How to build, launch, drive and check SwiftExampleApp ("Dash Develo
 
 Drive the app with the Claude desktop app's tool `mcp__Claude_Code_iOS_Simulator__control`; read logs with `mcp__Claude_Code_iOS_Simulator__logs` (load it with ToolSearch). No simulator tool in your client (Codex, a plain terminal): tap and type with `idb`, see [references/idb.md](references/idb.md); everything here except the tool's own calls still applies.
 
-The bundle id is `org.dashfoundation.DashDeveloperPro`, but the product on disk is `SwiftExampleApp.app`. Below, `$U` is your simulator's UDID, `$B` the bundle id, `$D` the app's data container and `$S` a scratch folder outside the repository. Shell variables do not survive between tool calls: set them again in each.
+The bundle id is `org.dashfoundation.DashDeveloperPro`, but the product on disk is `SwiftExampleApp.app`. Below, `$U` is your simulator's UDID, `$B` the bundle id, `$D` the app's data container and `$S` a scratch folder outside the repository (create it first: `mkdir -p`). Shell variables do not survive between tool calls: set them again in each.
 
 ## 1. Get your own simulator
 
@@ -86,7 +86,7 @@ Wait for the money in the store, in the background (the sum is in duffs):
 
 ```sql
 SELECT COALESCE(SUM(ZAMOUNT),0) FROM ZPERSISTENTTXO WHERE ZISSPENT=0
-  AND ZWALLETID=(SELECT ZWALLETID FROM ZPERSISTENTWALLET WHERE ZNAME='<wallet name>');
+  AND ZWALLETID=(SELECT ZWALLETID FROM ZPERSISTENTWALLET WHERE ZNAME='<wallet name>' AND ZNETWORKRAW=1);   -- 1 testnet, 3 local
 ```
 
 Do not wait for `ZISCONFIRMED`: a payment with only an InstantSend lock already counts in "Core Balance" while that column is 0 and the transaction list says "Pending". Spend only test funds; on mainnet look, but send nothing.
