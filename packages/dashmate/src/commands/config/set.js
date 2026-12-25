@@ -153,11 +153,11 @@ Sets a configuration option in the default config
         } catch (error) {
           process.stderr.write(`${error.message}\n`);
         }
-        if (mode === 'minor' || mode === 'major') {
-          process.stderr.write('This policy allows unattended protocol upgrades and may upgrade Dash Core.\n');
+        if (mode === 'patches') {
+          process.stderr.write("This mode also installs patch releases without asking, 6 hours after this host first sees two maintainers' signatures.\n");
         }
-        if (mode === 'major') {
-          process.stderr.write('Major releases may include breaking changes.\n');
+        if (mode === 'all') {
+          process.stderr.write('This mode installs every final release without asking, including ones that change the protocol, upgrade Dash Core or contain breaking changes.\n');
         }
       }
     }

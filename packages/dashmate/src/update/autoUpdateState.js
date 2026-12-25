@@ -17,6 +17,7 @@ export function getRecoveryMessage(name, { stopped, coreRunning, masternode } = 
 const OUTCOMES = new Set([
   'off', 'up-to-date', 'update-available', 'upgraded', 'package-skipped', 'soaking',
   'unknown', 'failed', 'deferred', 'applied', INTERRUPTED_RESTART, 'not-running',
+  'not-locked-in', 'lock-in-unknown', 'awaiting-signers', 'awaiting-signatures', 'manual-only', 'inactive', 'drive-outdated',
   'outside-policy', 'apply-available', 'restarted', 'skipped',
 ]);
 
