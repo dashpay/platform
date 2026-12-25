@@ -1029,6 +1029,7 @@ class PlatformWalletPersistenceHandler(
             // Core (on-chain) address pool → CoreAddressEntity.
             db.coreAddressDao().upsert(
                 CoreAddressEntity(
+                    walletId = walletId,
                     address = addressBase58,
                     publicKey = if (hasPublicKey) publicKey else ByteArray(0),
                     poolTypeTag = addressPoolTypeTag.toInt() and 0xFF,
@@ -1776,7 +1777,9 @@ class PlatformWalletPersistenceHandler(
                 existing?.spendingInputIndex
             },
             accountId = existing?.accountId ?: resolvedAccountId,
-            coreAddressId = existing?.coreAddressId ?: coreAddressIdIfPresent(db, coreAddressId),
+            // Looked up even for a linked row: it may have been another
+            // wallet's until now, and the link names this wallet's address.
+            coreAddressId = coreAddressIdIfPresent(db, walletId, coreAddressId ?: existing?.coreAddressId),
             createdAt = existing?.createdAt ?: java.util.Date(),
             lastUpdated = now(),
             supersededByTxid = if (clearRecovered) null else existing?.supersededByTxid,
@@ -2489,7 +2492,7 @@ class PlatformWalletPersistenceHandler(
         }
         val addressRows = chunkedFlatMap(
             eligible.filter { accounts[it] != null }.map { it.row.address }.distinct(),
-        ) { database.coreAddressDao().getByAddresses(it) }.associateBy { it.address }
+        ) { database.coreAddressDao().getByAddresses(walletId, it) }.associateBy { it.address }
 
         val healed = ArrayList<ByteArray>()
         val healedSpent = ArrayList<ByteArray>()
@@ -2792,7 +2795,7 @@ class PlatformWalletPersistenceHandler(
      * row is not there yet, and the address-pool callback that inserts it
      * later does not backfill the TXO, so `coreAddressId` alone misses rows
      * the loader restores. [accountByAddress] and [accountById] memoise
-     * the address leg and the account reads across one walk (a wallet's
+     * the address leg and the account reads across one walk of one wallet (its
      * coins cluster on few addresses and accounts).
      */
     private suspend fun resolveTxoOwnerAccount(
@@ -2804,7 +2807,7 @@ class PlatformWalletPersistenceHandler(
         txo.accountId?.let { id -> account(id)?.let { return it } }
         val address = txo.coreAddressId ?: txo.address.takeIf { it.isNotEmpty() } ?: return null
         return accountByAddress.memo(address) {
-            database.coreAddressDao().getByAddress(address)?.accountId?.let { account(it) }
+            database.coreAddressDao().getByAddress(txo.walletId, address)?.accountId?.let { account(it) }
         }
     }
 
@@ -5861,9 +5864,13 @@ class PlatformWalletPersistenceHandler(
         }
     }
 
-    private suspend fun coreAddressIdIfPresent(db: DashDatabase, address: String?): String? {
+    private suspend fun coreAddressIdIfPresent(
+        db: DashDatabase,
+        walletId: ByteArray,
+        address: String?,
+    ): String? {
         if (address == null) return null
-        return if (db.coreAddressDao().getByAddress(address) != null) address else null
+        return if (db.coreAddressDao().getByAddress(walletId, address) != null) address else null
     }
 
     // ── Wallet deletion (port of PlatformWalletPersistenceHandler.swift
