@@ -39,6 +39,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = "0.8"
 ureq = "3.3"
+webpki-root-certs = "1"
 async-trait = "0.1"
 rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider" }
 

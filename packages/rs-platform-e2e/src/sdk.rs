@@ -61,9 +61,16 @@ pub(crate) async fn first_live<T, F: Future<Output = Result<T>>>(
 ) -> Result<T> {
     let mut last = None;
     for address in addresses {
-        match connect(address).await {
+        match connect(address.clone()).await {
             Ok(result) => return Ok(result),
-            Err(err) => last = Some(err),
+            Err(err) => {
+                let endpoint = address
+                    .uri()
+                    .authority()
+                    .context("DAPI address has no host")?;
+                tracing::warn!(%endpoint, "DAPI gateway attempt failed: {err:#}");
+                last = Some(err.context(format!("DAPI gateway {endpoint}")));
+            }
         }
     }
     Err(last.context("No live DAPI address")?)
@@ -86,5 +93,20 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(tried, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn should_name_the_failed_gateway_and_keep_the_cause() {
+        let addresses = ["https://example.org:1443", "https://example.net:1443"]
+            .into_iter()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let error = first_live(addresses, |_| {
+            ready(None::<()>.context("connection refused"))
+        })
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("example.net:1443"));
+        assert!(format!("{error:#}").contains("connection refused"));
     }
 }

@@ -3,16 +3,37 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::task::spawn_blocking;
-use ureq::tls::{Certificate, RootCerts, TlsConfig};
+use ureq::tls::{parse_pem, Certificate, PemItem, RootCerts, TlsConfig};
+use webpki_root_certs::TLS_SERVER_ROOT_CERTS;
 
 #[derive(Debug, Error)]
 pub enum JsonRpcError {
     #[error("JSON-RPC {code}: {message}")]
     Response { code: i64, message: String },
-    #[error(transparent)]
+    #[error("{0:#}")]
     Transport(#[from] anyhow::Error),
     #[error("Malformed JSON-RPC response")]
     InvalidResponse,
+}
+
+fn gateway_roots(pem: &[u8]) -> anyhow::Result<Vec<Certificate<'static>>> {
+    let mut roots = Vec::new();
+    for item in parse_pem(pem) {
+        if let PemItem::Certificate(cert) = item? {
+            roots.push(cert);
+        }
+    }
+    anyhow::ensure!(
+        !roots.is_empty(),
+        "No certificates in DASH_E2E_DAPI_CA_CERT"
+    );
+    // ureq replaces its WebPKI roots when given an explicit list.
+    roots.extend(
+        TLS_SERVER_ROOT_CERTS
+            .iter()
+            .map(|cert| Certificate::from_der(cert.as_ref())),
+    );
+    Ok(roots)
 }
 
 pub async fn json_rpc(
@@ -30,10 +51,10 @@ pub async fn json_rpc(
                     .timeout_connect(Some(Duration::from_secs(5)))
                     .timeout_global(Some(Duration::from_secs(30)));
                 if let Some(path) = ca {
-                    let cert = Certificate::from_pem(&std::fs::read(path)?)?;
+                    let certs = gateway_roots(&std::fs::read(path)?)?;
                     config = config.tls_config(
                         TlsConfig::builder()
-                            .root_certs(RootCerts::from([cert]))
+                            .root_certs(RootCerts::from(certs))
                             .build(),
                     );
                 }
@@ -105,5 +126,20 @@ mod tests {
                 String::from_utf8_lossy(body)
             );
         }
+    }
+
+    #[test]
+    fn should_include_all_gateway_certificates_and_public_roots() {
+        let bundle = b"-----BEGIN CERTIFICATE-----
+AQID
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+BAUG
+-----END CERTIFICATE-----";
+        let roots = gateway_roots(bundle).unwrap();
+        assert!(roots.iter().any(|c| c.der() == [1, 2, 3]));
+        assert!(roots.iter().any(|c| c.der() == [4, 5, 6]));
+        assert_eq!(roots.len(), TLS_SERVER_ROOT_CERTS.len() + 2);
+        assert!(gateway_roots(b"no certificates").is_err());
     }
 }

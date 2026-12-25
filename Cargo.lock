@@ -5661,6 +5661,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "webpki-root-certs",
 ]
 
 [[package]]

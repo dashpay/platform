@@ -235,7 +235,7 @@ impl Broadcast for Gateway<'_> {
     async fn send(&self, tx: &Transaction, opts: &RunOptions) -> Result<(), SendError> {
         let mut client = core_client(self.sdk, self.config)
             .await
-            .map_err(|e| SendError::Transport(e.to_string()))?;
+            .map_err(|e| SendError::Transport(format!("{e:#}")))?;
         let request = BroadcastTransactionRequest {
             transaction: serialize(tx),
             ..Default::default()
