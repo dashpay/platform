@@ -119,6 +119,7 @@ describe('generate-tenderdash-seeds CLI', () => {
     git('add', 'configs');
     git('commit', '--quiet', '-m', 'release from another branch');
     git('tag', 'v4.0.1');
+    git('reset', '--quiet', '--soft', 'v4.0.0');
     fs.writeFileSync(snapshotPath, original);
 
     const result = run();
