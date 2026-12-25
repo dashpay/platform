@@ -5,6 +5,7 @@ use crate::platform::documents::transitions::DocumentTransferTransitionBuilder;
 use crate::platform::tokens::builders::mint::TokenMintTransitionBuilder;
 use crate::platform::transition::put_contract::PutContract;
 use crate::platform::transition::put_document::PutDocument;
+use crate::platform::transition::vote::PutVote;
 use crate::platform::transition::{
     address_credit_withdrawal::WithdrawAddressFunds, contract_fee_claim::ClaimContractFees,
     contract_user_moderation::ModerateContractUser, put_identity::PutIdentity,
@@ -17,15 +18,18 @@ use crate::platform::transition::{
 use crate::platform::transition::{shield::ShieldFunds, shield_from_identity::ShieldFromIdentity};
 use crate::sdk::protocol_gate_tests::{answer_probe, mock_sdk, probes};
 use crate::sdk::put_test_support::{CountingSigner, FixedAddressWitnesses, PutFixture};
-use crate::Error;
+use crate::{Error, SdkBuilder};
 use dpp::address_funds::{
     AddressFundsFeeStrategyStep::DeductFromInput, AddressWitness, PlatformAddress,
 };
 use dpp::consensus::basic::state_transition::TransitionNoOutputsError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
+use dpp::group::{GroupStateTransitionInfo, GroupStateTransitionInfoStatus};
 use dpp::identity::core_script::CoreScript;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{accessors::IdentityGettersV0, signer::Signer, Identity, IdentityPublicKey};
+use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::state_transition::{
@@ -35,6 +39,9 @@ use dpp::state_transition::{
     contract_user_moderation_transition::ContractUserModerationAction,
 };
 use dpp::tokens::token_payment_info::{v1::TokenPaymentInfoV1, TokenPaymentInfo};
+use dpp::voting::emergency_switch::EmergencySwitch;
+use dpp::voting::votes::emergency_switch_vote::EmergencySwitchVote;
+use dpp::voting::votes::Vote;
 use dpp::withdrawal::Pooling;
 use dpp::{version::PlatformVersion, ProtocolError};
 use drive_proof_verifier::types::{AddressInfo, AddressInfos, IdentityNonceFetcher};
@@ -591,4 +598,96 @@ async fn should_not_log_placeholder_construction_as_signed() {
     .unwrap();
     signed();
     assert_eq!(logged.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn should_refuse_an_inactive_vote_before_reading_its_nonce() {
+    // An emergency switch vote does not exist at protocol version 15.
+    let sdk = sdk(15, 15);
+    let signer = CountingSigner::default();
+    let voting_key: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 0,
+        purpose: Purpose::VOTING,
+        security_level: SecurityLevel::HIGH,
+        contract_bounds: None,
+        key_type: KeyType::ECDSA_HASH160,
+        read_only: false,
+        data: BinaryData::new(vec![2; 20]),
+        disabled_at: None,
+    }
+    .into();
+    let vote = Vote::EmergencySwitchVote(EmergencySwitchVote::new(
+        EmergencySwitch::StopTransfersToCore,
+        true,
+    ));
+    refused(
+        vote.put_to_platform(OWNER, &voting_key, &sdk, &signer, None)
+            .await,
+    );
+    refused(
+        vote.put_to_platform_and_wait_for_response(OWNER, &voting_key, &sdk, &signer, None)
+            .await,
+    );
+    assert_eq!(signer.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn should_leave_a_supplied_group_action_id_to_the_real_nonce() {
+    let f = PutFixture::new().await;
+    // A proposer's id commits to the nonce the SDK reserves, which the preview does not know.
+    TokenMintTransitionBuilder::new(Arc::new(f.contract), 0, OTHER, 777)
+        .with_using_group_info(
+            GroupStateTransitionInfoStatus::GroupStateTransitionInfoOtherSigner(
+                GroupStateTransitionInfo {
+                    group_contract_position: 0,
+                    action_id: Identifier::new([5; 32]),
+                    action_is_proposer: true,
+                },
+            ),
+        )
+        .sign(&f.sdk, &f.key, &f.signer, f.sdk.version())
+        .await
+        .unwrap();
+    assert_eq!(f.signer.0.load(Ordering::SeqCst), 1);
+}
+
+/// Reading the input nonces can teach an unpinned SDK a newer protocol version than the
+/// transfer was checked at. What it builds under that version is checked before it is sent.
+#[tokio::test]
+async fn should_not_send_a_transfer_the_version_learned_with_the_inputs_refuses() {
+    // A new P2PKH output passes at protocol version 15 and is refused by the latest one.
+    let mut sdk = SdkBuilder::new_mock()
+        .with_initial_version(PlatformVersion::get(15).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock()
+        .set_response_protocol_version(latest())
+        .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
+            BTreeSet::from([INPUT]),
+            Some(
+                [(
+                    INPUT,
+                    Some(AddressInfo {
+                        address: INPUT,
+                        nonce: 1,
+                        balance: AMOUNT * 2,
+                    }),
+                )]
+                .into_iter()
+                .collect(),
+            ),
+        )
+        .await
+        .unwrap();
+    refused(
+        sdk.transfer_address_funds(
+            [(INPUT, AMOUNT)].into(),
+            [(OUTPUT, AMOUNT)].into(),
+            vec![DeductFromInput(0)],
+            &FixedAddressWitnesses,
+            None,
+        )
+        .await,
+    );
+    assert_eq!(sdk.protocol_version_number(), latest());
 }

@@ -453,20 +453,26 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
         with_contest_fund_to_join(sdk, document_type.as_ref(), &document, creation_options).await?
     };
     let contract_id = document_type.data_contract_id();
-    sdk.sign_with_identity_contract_nonce(signer_id, contract_id, settings, |nonce| {
-        build_document(
-            document,
-            &document_type,
-            document_state_transition_entropy,
-            is_replacement,
-            &identity_public_key,
-            token_payment_info,
-            creation_options,
-            user_fee_increase,
-            nonce,
-            signer,
-            sdk.version(),
-        )
+    sdk.sign_with_identity_contract_nonce(signer_id, contract_id, settings, |nonce| async move {
+        let state_transition = {
+            build_document(
+                document,
+                &document_type,
+                document_state_transition_entropy,
+                is_replacement,
+                &identity_public_key,
+                token_payment_info,
+                creation_options,
+                user_fee_increase,
+                nonce,
+                signer,
+                sdk.version(),
+            )
+        }
+        .await?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
+        Ok(state_transition)
     })
     .await
 }

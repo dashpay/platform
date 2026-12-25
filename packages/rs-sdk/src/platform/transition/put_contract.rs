@@ -187,15 +187,21 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
         sdk.version(),
     )
     .await?;
-    sdk.sign_with_identity_nonce(contract.owner_id(), settings, |nonce| {
-        build_contract(
-            contract,
-            &partial_identity,
-            key_id,
-            nonce,
-            signer,
-            sdk.version(),
-        )
+    sdk.sign_with_identity_nonce(contract.owner_id(), settings, |nonce| async move {
+        let state_transition = {
+            build_contract(
+                contract,
+                &partial_identity,
+                key_id,
+                nonce,
+                signer,
+                sdk.version(),
+            )
+        }
+        .await?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
+        Ok(state_transition)
     })
     .await
 }

@@ -124,6 +124,8 @@ async fn shield(
         sdk.version(),
     )
     .await?;
+    sdk.ensure_valid_state_transition(&state_transition, settings)
+        .await?;
 
     state_transition.broadcast(sdk, settings).await?;
     Ok(())

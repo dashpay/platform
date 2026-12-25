@@ -174,6 +174,8 @@ impl TransferToIdentityWithWaitResult for Identity {
                             nonce,
                             version,
                         )?;
+                        sdk.ensure_valid_state_transition(&unsigned, settings)
+                            .await?;
                         IdentityTransitionIntent::sign(unsigned, key, signer, None, version).await
                     })
                     .await?;
@@ -194,18 +196,26 @@ impl TransferToIdentityWithWaitResult for Identity {
                         self.id(),
                         settings,
                         |new_identity_nonce| async move {
-                            Ok(IdentityCreditTransferTransition::try_from_identity(
-                                self,
-                                to_identity_id,
-                                amount,
-                                user_fee_increase.unwrap_or_default(),
-                                signer,
-                                signing_transfer_key_to_use,
-                                new_identity_nonce,
-                                sdk.version(),
-                                None,
-                            )
-                            .await?)
+                            let state_transition = async move {
+                                Ok::<_, Error>(
+                                    IdentityCreditTransferTransition::try_from_identity(
+                                        self,
+                                        to_identity_id,
+                                        amount,
+                                        user_fee_increase.unwrap_or_default(),
+                                        signer,
+                                        signing_transfer_key_to_use,
+                                        new_identity_nonce,
+                                        sdk.version(),
+                                        None,
+                                    )
+                                    .await?,
+                                )
+                            }
+                            .await?;
+                            sdk.ensure_valid_state_transition(&state_transition, settings)
+                                .await?;
+                            Ok(state_transition)
                         },
                     )
                     .await?;

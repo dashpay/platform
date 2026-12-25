@@ -244,6 +244,8 @@ async fn withdraw(
         sdk.version(),
     )
     .await?;
+    sdk.ensure_valid_state_transition(&state_transition, settings)
+        .await?;
 
     // `metadata.height` is the proof's committed block, the height
     // pin for these absolutes (`AddressFunds::as_of_height`).

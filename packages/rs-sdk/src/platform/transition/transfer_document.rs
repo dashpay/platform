@@ -215,18 +215,24 @@ pub(crate) async fn prepare_transfer_state_transition<S: Signer<IdentityPublicKe
         sdk.version(),
     )
     .await?;
-    sdk.sign_with_identity_contract_nonce(signer_id, contract_id, settings, |nonce| {
-        build_transfer(
-            document,
-            &document_type,
-            recipient_id,
-            &identity_public_key,
-            token_payment_info,
-            put_settings,
-            nonce,
-            signer,
-            sdk.version(),
-        )
+    sdk.sign_with_identity_contract_nonce(signer_id, contract_id, settings, |nonce| async move {
+        let state_transition = {
+            build_transfer(
+                document,
+                &document_type,
+                recipient_id,
+                &identity_public_key,
+                token_payment_info,
+                put_settings,
+                nonce,
+                signer,
+                sdk.version(),
+            )
+        }
+        .await?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
+        Ok(state_transition)
     })
     .await
 }

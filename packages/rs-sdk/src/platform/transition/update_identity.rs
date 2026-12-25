@@ -6,10 +6,54 @@
 //! JavaScript SDK (`wasm-sdk`'s `identityUpdate`) use it.
 
 use crate::platform::emergency_switches::StoppedKeyTypes;
+use crate::platform::transition::put_settings::PutSettings;
+use crate::platform::transition::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
+use crate::{Error, Sdk};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
+use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+
+impl Sdk {
+    /// Refuses an identity update the network would refuse, before its nonce is read or a
+    /// signature requested ([`Sdk::ensure_valid_before_signing`]). `identity` carries the
+    /// revision the update sets.
+    pub async fn ensure_identity_update_valid_before_signing<S: Signer<IdentityPublicKey>>(
+        &self,
+        identity: &Identity,
+        master_key_id: &KeyID,
+        add_public_keys: &[IdentityPublicKey],
+        disable_public_keys: &[KeyID],
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<(), Error> {
+        let placeholder = PlaceholderSigner(signer);
+        let user_fee_increase = settings
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or_default();
+        self.ensure_valid_before_signing(
+            settings,
+            |version| {
+                let build = IdentityUpdateTransition::try_from_identity_with_signer(
+                    identity,
+                    master_key_id,
+                    add_public_keys.to_vec(),
+                    disable_public_keys.to_vec(),
+                    PLACEHOLDER_NONCE,
+                    user_fee_increase,
+                    &placeholder,
+                    version,
+                    None,
+                );
+                async move { Ok(build.await?) }
+            },
+            self.version(),
+        )
+        .await
+    }
+}
 
 /// The key [`update_signing_key`] picked to sign an identity update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

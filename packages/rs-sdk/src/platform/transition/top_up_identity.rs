@@ -188,6 +188,8 @@ impl TopUpIdentityWithWaitResult for Identity {
             sdk.version(),
             None,
         )?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
         state_transition
             .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
             .await?
@@ -220,6 +222,8 @@ impl TopUpIdentityWithWaitResult for Identity {
             None,
         )
         .await?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
         state_transition
             .broadcast_and_wait_for_affected_state_with_wait_result(sdk, settings)
             .await?

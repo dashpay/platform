@@ -226,19 +226,25 @@ async fn prepare_purchase_state_transition<S: Signer<IdentityPublicKey>>(
         sdk.version(),
     )
     .await?;
-    sdk.sign_with_identity_contract_nonce(purchaser_id, contract_id, settings, |nonce| {
-        build_purchase(
-            document,
-            &document_type,
-            purchaser_id,
-            price,
-            &identity_public_key,
-            token_payment_info,
-            put_settings,
-            nonce,
-            signer,
-            sdk.version(),
-        )
+    sdk.sign_with_identity_contract_nonce(purchaser_id, contract_id, settings, |nonce| async move {
+        let state_transition = {
+            build_purchase(
+                document,
+                &document_type,
+                purchaser_id,
+                price,
+                &identity_public_key,
+                token_payment_info,
+                put_settings,
+                nonce,
+                signer,
+                sdk.version(),
+            )
+        }
+        .await?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
+        Ok(state_transition)
     })
     .await
 }

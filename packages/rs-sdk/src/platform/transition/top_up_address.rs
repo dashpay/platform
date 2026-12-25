@@ -468,6 +468,8 @@ async fn broadcast_and_collect_address_infos(
     sdk: &Sdk,
     settings: Option<PutSettings>,
 ) -> Result<TypedWaitResult<AddressInfos>, Error> {
+    sdk.ensure_valid_state_transition(&state_transition, settings)
+        .await?;
     let waited = state_transition
         .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
             sdk, settings,

@@ -216,18 +216,24 @@ pub(crate) async fn prepare_price_update_state_transition<S: Signer<IdentityPubl
         sdk.version(),
     )
     .await?;
-    sdk.sign_with_identity_contract_nonce(signer_id, contract_id, settings, |nonce| {
-        build_price_update(
-            document,
-            &document_type,
-            price,
-            &identity_public_key,
-            token_payment_info,
-            put_settings,
-            nonce,
-            signer,
-            sdk.version(),
-        )
+    sdk.sign_with_identity_contract_nonce(signer_id, contract_id, settings, |nonce| async move {
+        let state_transition = {
+            build_price_update(
+                document,
+                &document_type,
+                price,
+                &identity_public_key,
+                token_payment_info,
+                put_settings,
+                nonce,
+                signer,
+                sdk.version(),
+            )
+        }
+        .await?;
+        sdk.ensure_valid_state_transition(&state_transition, settings)
+            .await?;
+        Ok(state_transition)
     })
     .await
 }

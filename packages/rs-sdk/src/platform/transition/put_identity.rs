@@ -815,6 +815,8 @@ async fn identity_create_with_asset_lock_and_private_key<S: Signer<IdentityPubli
             settings,
         )
         .await?;
+    sdk.ensure_valid_state_transition(&transition, settings)
+        .await?;
     Ok((transition, request))
 }
 
@@ -849,6 +851,8 @@ where
             sdk.version(),
             settings,
         )
+        .await?;
+    sdk.ensure_valid_state_transition(&transition, settings)
         .await?;
     Ok((transition, request))
 }
@@ -907,6 +911,8 @@ async fn put_identity_with_address_funding<
         sdk.version(),
     )
     .await?;
+    sdk.ensure_valid_state_transition(&state_transition, settings)
+        .await?;
 
     // The affected state: from protocol version 16 the proof of a create holds the keys it
     // names, which stand for the identity with or without the receipt that proves this create

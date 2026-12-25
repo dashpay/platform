@@ -199,6 +199,8 @@ async fn top_up(
     let expected_addresses: BTreeSet<PlatformAddress> = inputs.keys().copied().collect();
 
     let state_transition = build(inputs, identity, signer, settings, sdk.version()).await?;
+    sdk.ensure_valid_state_transition(&state_transition, settings)
+        .await?;
 
     // Only the wait future runs after accepted/possibly accepted submission.
     // Keep preparation and definite broadcast refusals outside the wrapper.

@@ -30,7 +30,6 @@ use dash_sdk::platform::transition::update_identity::{update_signing_key, Update
 use dash_sdk::platform::transition::update_identity_key_limits::{
     raised_key_limits, UpdateIdentityKeyLimits,
 };
-use dash_sdk::platform::transition::validation::{PlaceholderSigner, PLACEHOLDER_NONCE};
 use dash_sdk::platform::transition::vote::PutVote;
 use js_sys::BigInt;
 use serde::Deserialize;
@@ -661,25 +660,14 @@ impl WasmSdk {
         let keys_to_disable = parsed.disable_public_keys.unwrap_or_default();
 
         let sdk = self.inner_sdk();
-        let placeholder = PlaceholderSigner(&signer);
         let user_fee_increase = get_user_fee_increase(settings.as_ref());
-        sdk.ensure_valid_before_signing(
+        sdk.ensure_identity_update_valid_before_signing(
+            &identity,
+            &master_key_id,
+            &keys_to_add,
+            &keys_to_disable,
+            &signer,
             settings,
-            |version| {
-                let build = IdentityUpdateTransition::try_from_identity_with_signer(
-                    &identity,
-                    &master_key_id,
-                    keys_to_add.clone(),
-                    keys_to_disable.clone(),
-                    PLACEHOLDER_NONCE,
-                    user_fee_increase,
-                    &placeholder,
-                    version,
-                    None,
-                );
-                async move { Ok(build.await?) }
-            },
-            sdk.version(),
         )
         .await
         .map_err(|e| WasmSdkError::with_context("Failed to validate update transition", e))?;

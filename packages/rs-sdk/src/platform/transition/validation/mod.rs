@@ -10,5 +10,6 @@ mod structure;
 mod tests;
 
 pub use mode::LocalValidation;
-pub use placeholder_signer::{PlaceholderSigner, PLACEHOLDER_ASSET_LOCK_KEY, PLACEHOLDER_NONCE};
+pub(crate) use placeholder_signer::PLACEHOLDER_ASSET_LOCK_KEY;
+pub use placeholder_signer::{PlaceholderSigner, PLACEHOLDER_NONCE};
 pub use structure::ensure_valid_state_transition_structure;

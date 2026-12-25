@@ -4,6 +4,8 @@ use super::{
 };
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
+use dpp::consensus::{basic::BasicError, ConsensusError};
+use dpp::dashcore::Network;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -12,7 +14,7 @@ use std::sync::LazyLock;
 use tracing::instrument::WithSubscriber;
 use tracing::level_filters::LevelFilter;
 use tracing::span::{Attributes, Id, Record};
-use tracing::{Dispatch, Event, Metadata, Subscriber};
+use tracing::{debug, Dispatch, Event, Metadata, Subscriber};
 
 // Register the silent subscriber once. With an unregistered Dispatch::none(),
 // a callsite first seen here can stay disabled for the real build as well.
@@ -40,6 +42,25 @@ impl Subscriber for PlaceholderSubscriber {
     fn event(&self, _: &Event<'_>) {}
     fn enter(&self, _: &Id) {}
     fn exit(&self, _: &Id) {}
+}
+
+/// Why a transition built with [`PLACEHOLDER_NONCE`](super::PLACEHOLDER_NONCE) is refused.
+///
+/// A proposer's group action id commits to the identity contract nonce, so an id the caller
+/// supplied cannot be judged under the placeholder: the real transition answers for it.
+fn preview_refusal(
+    preview: &StateTransition,
+    network: Option<Network>,
+    platform_version: &PlatformVersion,
+) -> Option<Error> {
+    new_transition_refusal(preview, network, platform_version).filter(|refusal| {
+        !matches!(
+            refusal.consensus_error(),
+            Some(ConsensusError::BasicError(
+                BasicError::InvalidActionIdError(_)
+            ))
+        )
+    })
 }
 
 impl Sdk {
@@ -70,7 +91,10 @@ impl Sdk {
         let original = match build(platform_version).await {
             Ok(transition) => Ok(transition),
             Err(Error::Protocol(ProtocolError::ConsensusError(error))) => Err(error),
-            Err(_) => return Ok(()),
+            Err(error) => {
+                debug!(%error, "Cannot preview the transition; the real build answers for it");
+                return Ok(());
+            }
         };
         let network = self.validation_network();
         let (original, build) = (&original, &build);
@@ -80,7 +104,7 @@ impl Sdk {
                 // A pinned SDK can still send the original build. An unpinned
                 // SDK can rebuild after the probe raises its version.
                 let refusal = match original {
-                    Ok(transition) => new_transition_refusal(transition, network, version),
+                    Ok(transition) => preview_refusal(transition, network, version),
                     Err(error) => Some(Error::Protocol(ProtocolError::ConsensusError(
                         error.clone(),
                     ))),
@@ -89,9 +113,12 @@ impl Sdk {
                     return refusal;
                 }
                 let rebuilt = match build(version).await {
-                    Ok(transition) => new_transition_refusal(&transition, network, version),
+                    Ok(transition) => preview_refusal(&transition, network, version),
                     Err(error @ Error::Protocol(ProtocolError::ConsensusError(_))) => Some(error),
-                    Err(_) => None,
+                    Err(error) => {
+                        debug!(%error, "Cannot preview the transition at the network's version");
+                        None
+                    }
                 };
                 // When both refuse, report the error from the current version.
                 refusal.and(rebuilt)

@@ -1098,17 +1098,23 @@ where
             identity.id(),
             contract_id,
             settings,
-            |identity_contract_nonce| {
-                build_moderation(
-                    identity,
-                    signing_key_id,
-                    contract_id,
-                    action,
-                    user_fee_increase,
-                    identity_contract_nonce,
-                    &signer,
-                    sdk.version(),
-                )
+            |identity_contract_nonce| async move {
+                let state_transition = {
+                    build_moderation(
+                        identity,
+                        signing_key_id,
+                        contract_id,
+                        action,
+                        user_fee_increase,
+                        identity_contract_nonce,
+                        &signer,
+                        sdk.version(),
+                    )
+                }
+                .await?;
+                sdk.ensure_valid_state_transition(&state_transition, settings)
+                    .await?;
+                Ok(state_transition)
             },
         )
         .await?;

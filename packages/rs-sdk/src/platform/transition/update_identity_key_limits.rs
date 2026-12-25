@@ -238,18 +238,24 @@ impl UpdateIdentityKeyLimitsWithWaitResult for Identity {
         .await?;
 
         let state_transition = sdk
-            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| {
-                build_update(
-                    self,
-                    signing_key_id,
-                    key_id,
-                    total_budget,
-                    expires_at,
-                    user_fee_increase,
-                    new_identity_nonce,
-                    &signer,
-                    sdk.version(),
-                )
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+                let state_transition = {
+                    build_update(
+                        self,
+                        signing_key_id,
+                        key_id,
+                        total_budget,
+                        expires_at,
+                        user_fee_increase,
+                        new_identity_nonce,
+                        &signer,
+                        sdk.version(),
+                    )
+                }
+                .await?;
+                sdk.ensure_valid_state_transition(&state_transition, settings)
+                    .await?;
+                Ok(state_transition)
             })
             .await?;
 
