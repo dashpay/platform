@@ -523,10 +523,12 @@ class SystemQueries internal constructor(private val sdk: Sdk) {
 
     /**
      * GroveDB path-elements query. [pathJson] is a JSON array of the path
-     * segments; [keysJson] (a JSON array of keys) may be null. Returns a JSON
-     * array of elements, or null. Backs the iOS `GroveDBPathElementsView`.
+     * segments and [keysJson] a JSON array of the keys to read under it, each
+     * string hex bytes or plain text. Both are needed: the read names its
+     * keys and cannot list a subtree. Returns a JSON array of elements, or
+     * null. Backs the iOS `GroveDBPathElementsView`.
      */
-    suspend fun groveDbPathElements(pathJson: String, keysJson: String?): String? =
+    suspend fun groveDbPathElements(pathJson: String, keysJson: String): String? =
         sdk.queryGate.op {
             mapNativeErrors { QueriesNative.systemGetPathElements(sdk.handle, pathJson, keysJson) }
         }
