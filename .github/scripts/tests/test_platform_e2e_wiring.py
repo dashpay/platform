@@ -134,6 +134,7 @@ class PlatformE2eWiringTest(unittest.TestCase):
         action = (GITHUB / "actions/local-network/action.yaml").read_text()
         steps = dict(step.split("\n", 1) for step in action.split("\n    - name: ")[1:])
         setup = steps["Setup local network"]
+        self.assertIn("        ./scripts/configure_legacy_js_faucet.sh\n", setup)
         self.assertIn("        ./scripts/configure_e2e.sh --mint\n", setup)
         self.assertIn("if: steps.local-network-data.outputs.cache-hit != 'true'", setup)
         names = list(steps)
