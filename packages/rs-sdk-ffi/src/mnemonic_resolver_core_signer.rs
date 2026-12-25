@@ -1088,6 +1088,7 @@ mod tests {
     use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
     use dash_sdk::dpp::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
+    use key_wallet::Seed;
     use std::ffi::c_void;
     use std::os::raw::c_char;
     use std::str::FromStr;
@@ -1772,9 +1773,12 @@ mod tests {
         // Old route: resident-seed wallet from the same mnemonic.
         let mnemonic = Mnemonic::from_phrase(ENGLISH_PHRASE).expect("valid mnemonic");
         let seed = mnemonic.to_seed("");
-        let wallet =
-            Wallet::from_seed_bytes(*seed, Network::Testnet, WalletAccountCreationOptions::None)
-                .expect("seeded wallet");
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
+            Network::Testnet,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("seeded wallet");
         let expected = wallet
             .derive_extended_public_key(&path)
             .expect("wallet derives DashPay xpub");
@@ -1823,9 +1827,12 @@ mod tests {
         // scalar at `path` → ECDH through the single crypto source.
         let mnemonic = Mnemonic::from_phrase(ENGLISH_PHRASE).expect("valid mnemonic");
         let seed = mnemonic.to_seed("");
-        let wallet =
-            Wallet::from_seed_bytes(*seed, Network::Testnet, WalletAccountCreationOptions::None)
-                .expect("seeded wallet");
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
+            Network::Testnet,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("seeded wallet");
         let xprv = wallet
             .derive_extended_private_key(&path)
             .expect("wallet derives the private key at path");
@@ -1879,9 +1886,12 @@ mod tests {
         // scalar at `path` → mask through the single accountReference source.
         let mnemonic = Mnemonic::from_phrase(ENGLISH_PHRASE).expect("valid mnemonic");
         let seed = mnemonic.to_seed("");
-        let wallet =
-            Wallet::from_seed_bytes(*seed, Network::Testnet, WalletAccountCreationOptions::None)
-                .expect("seeded wallet");
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
+            Network::Testnet,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("seeded wallet");
         let secret = wallet
             .derive_extended_private_key(&path)
             .expect("wallet derives the private key at path")
@@ -1966,9 +1976,12 @@ mod tests {
         // Parity: encToUserId equals a resident wallet's derive+encrypt.
         let mnemonic = Mnemonic::from_phrase(ENGLISH_PHRASE).expect("valid mnemonic");
         let seed = mnemonic.to_seed("");
-        let wallet =
-            Wallet::from_seed_bytes(*seed, Network::Testnet, WalletAccountCreationOptions::None)
-                .expect("seeded wallet");
+        let wallet = Wallet::from_seed(
+            Seed::new(*seed),
+            Network::Testnet,
+            WalletAccountCreationOptions::None,
+        )
+        .expect("seeded wallet");
         let enc_key: Zeroizing<[u8; 32]> = {
             let path = root_path.clone().extend([
                 ChildNumber::Hardened(ChildIndex::new_const(65536)),
@@ -2107,8 +2120,8 @@ mod tests {
             let seed = Mnemonic::from_phrase(ENGLISH_PHRASE)
                 .expect("valid mnemonic")
                 .to_seed("");
-            let wallet = Wallet::from_seed_bytes(
-                *seed,
+            let wallet = Wallet::from_seed(
+                Seed::new(*seed),
                 Network::Testnet,
                 WalletAccountCreationOptions::None,
             )

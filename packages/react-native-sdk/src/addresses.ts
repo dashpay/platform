@@ -19,7 +19,8 @@
  * `PlatformWalletManager.signerHandle` (and `mnemonicResolverHandle`).
  *
  * Addresses come in two byte forms. A stored row and a balance carry the
- * address type (0 P2PKH, 1 P2SH) and the 20-byte hash. A destination and
+ * address type (0 P2PKH, 1 P2SH) and the 20-byte hash; an entry of the
+ * balance history carries them for all four types. A destination and
  * the address queries take the address's storage bytes: the type byte then
  * the hash, 21 bytes for P2PKH (`00…`) or P2SH (`01…`), 33 for P2PQKH
  * (`02…`) or P2PQSH (`03…`); {@link platformAddressStorageBytes} reads them
@@ -124,9 +125,9 @@ export type PlatformAddressBalanceChange =
 /** One balance change of a wallet address in Platform's recent (not yet compacted) zone. */
 export interface PlatformAddressBalanceHistoryEntry {
   blockHeight: UInt64String;
-  /** 0 P2PKH, 1 P2SH. */
+  /** 0 P2PKH, 1 P2SH, 2 P2PQKH, 3 P2PQSH. */
   addressType: number;
-  /** The 20-byte address hash. */
+  /** The address hash: 20 bytes for P2PKH and P2SH, 32 for P2PQKH and P2PQSH. */
   hash: Hex;
   /** The bech32m form on the wallet's network, written by Rust. */
   address: string;
@@ -152,9 +153,9 @@ export type PlatformAddressCompactedChange =
 export interface PlatformAddressCompactedHistoryEntry {
   startBlockHeight: UInt64String;
   endBlockHeight: UInt64String;
-  /** 0 P2PKH, 1 P2SH. */
+  /** 0 P2PKH, 1 P2SH, 2 P2PQKH, 3 P2PQSH. */
   addressType: number;
-  /** The 20-byte address hash. */
+  /** The address hash: 20 bytes for P2PKH and P2SH, 32 for P2PQKH and P2PQSH. */
   hash: Hex;
   /** The bech32m form on the wallet's network, written by Rust. */
   address: string;
@@ -570,11 +571,12 @@ export function platformAddressMinAmounts(
 }
 
 /**
- * The balance changes of the wallet's P2PKH Platform addresses, every page
- * proof-verified, so the call goes through the network. `includeCompacted`
- * reads the compacted zone too. `minProvedHeight` is the `provedHeight` of
- * the history already shown (`"0"` for a first read). A read that cannot get
- * a page at that height rejects with wallet code 83.
+ * The balance changes of the wallet's Platform addresses, its own
+ * post-quantum (P2PQKH) ones included, every page proof-verified, so the
+ * call goes through the network. `includeCompacted` reads the compacted zone
+ * too. `minProvedHeight` is the `provedHeight` of the history already shown
+ * (`"0"` for a first read). A read that cannot get a page at that height
+ * rejects with wallet code 83.
  * iOS: `platformAddressWallet().balanceHistory(includeCompacted:minProvedHeight:)`.
  * Android: `ManagedPlatformWallet.platformAddressBalanceHistory(includeCompacted, minProvedHeight)`.
  */

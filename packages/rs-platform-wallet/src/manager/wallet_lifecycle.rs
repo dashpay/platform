@@ -9,7 +9,7 @@ use dpp::prelude::Identifier;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
-use key_wallet::Network;
+use key_wallet::{Network, Seed};
 
 #[cfg(any(feature = "bls", feature = "eddsa"))]
 use crate::changeset::ProviderKeyExtendedPubKey;
@@ -97,7 +97,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e))
                 })?
                 .to_seed(passphrase);
-            Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
+            Wallet::from_seed(Seed::new(*seed), network, accounts).map_err(|e| {
                 PlatformWalletError::WalletCreation(format!(
                     "Failed to create wallet from mnemonic: {}",
                     e
@@ -116,8 +116,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         accounts: WalletAccountCreationOptions,
         birth_height_override: Option<u32>,
     ) -> WalletResult<Arc<PlatformWallet>> {
-        let seed = zeroize::Zeroizing::new(*seed_bytes);
-        let wallet = Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
+        let seed = Seed::new(*seed_bytes);
+        let wallet = Wallet::from_seed(seed, network, accounts).map_err(|e| {
             PlatformWalletError::WalletCreation(format!(
                 "Failed to create wallet from seed bytes: {}",
                 e
