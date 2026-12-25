@@ -43,7 +43,8 @@ enum ShieldedTipSendOutcome: Equatable {
         if let walletError = error as? PlatformWalletError {
             switch walletError {
             case .shieldedSpendUnconfirmed, .transactionBroadcastUnconfirmed:
-                return .mayHaveGoneThrough(walletError.localizedDescription)
+                // Starts with Platform's refusal when Rust marked it as one.
+                return .mayHaveGoneThrough(PlatformRefusalText.ownDescription(of: walletError))
             case .shieldedTipPending:
                 return .earlierTipPending(walletError.localizedDescription)
             case .shieldedTipRecipientMismatch:
