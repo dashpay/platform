@@ -73,7 +73,7 @@ impl IdentityWallet {
 
         refuse_external_ids_not_added(&add_public_keys, external_key_ids)?;
 
-        self.refresh_identity(identity_id).await?;
+        self.refresh_identity(identity_id, None).await?;
 
         let (mut identity, identity_index) = {
             let info = self.core.ledger().read().await.map_err(|_| {

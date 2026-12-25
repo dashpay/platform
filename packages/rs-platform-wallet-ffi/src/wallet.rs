@@ -2,9 +2,12 @@
 
 use crate::error::*;
 use crate::handle::*;
+use crate::identity_keys_from_mnemonic::resolve_identity_key_seed;
 use crate::runtime::{block_on_worker, runtime};
 use crate::types::read_identifier;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
+use platform_wallet::IdentityKeySeedResolver;
+use rs_sdk_ffi::MnemonicResolverHandle;
 
 /// Read a managed identity's balance from Platform, update it and flush persistence.
 ///
@@ -39,19 +42,42 @@ pub unsafe extern "C" fn platform_wallet_refresh_identity_balance(
 /// Success means the wallet applied the refresh without a reported store
 /// error; it does not guarantee that the host saved the rows.
 ///
+/// `mnemonic_resolver_handle` lets the refresh read the wallet's seed, at most
+/// once and only when the identity holds a key no refresh has checked since the
+/// start. Each such key the seed derives at the identity's index and the key's
+/// id is handed to the persister again with the coordinates of that slot: a key
+/// added on another device with the same recovery phrase is usable from then on.
+/// A key it does not derive there gets none. With null, or a seed that cannot be
+/// read, the refresh succeeds and no key is checked.
+///
 /// # Safety
 /// `identity_id` points to 32 readable bytes. `handle` must refer to a live
-/// platform wallet for the duration of this call.
+/// platform wallet for the duration of this call. `mnemonic_resolver_handle`
+/// must be null or a valid, non-destroyed `*mut MnemonicResolverHandle` that
+/// outlives the call.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_refresh_identity(
     handle: Handle,
     identity_id: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
 ) -> PlatformWalletFFIResult {
     let id = unwrap_result_or_return!(unsafe { read_identifier(identity_id) });
     // Wait outside the registry guard: the fetch and the persister round can be slow.
-    let option = PLATFORM_WALLET_STORAGE.with_item(handle, |wallet| wallet.identity().clone());
-    let identity = unwrap_option_or_return!(option);
-    let result = block_on_worker(async move { identity.refresh_identity(&id).await });
+    let option = PLATFORM_WALLET_STORAGE.with_item(handle, |wallet| {
+        (wallet.identity().clone(), wallet.wallet_id())
+    });
+    let (identity, wallet_id) = unwrap_option_or_return!(option);
+    let resolver_addr = mnemonic_resolver_handle as usize;
+    let result = block_on_worker(async move {
+        // SAFETY: called only when not null, and then pinned alive for this call.
+        let resolve = move || unsafe { resolve_identity_key_seed(resolver_addr, &wallet_id) };
+        let key_seed: Option<IdentityKeySeedResolver<'_>> = if resolver_addr == 0 {
+            None
+        } else {
+            Some(&resolve)
+        };
+        identity.refresh_identity(&id, key_seed).await
+    });
     unwrap_result_or_return!(result);
     PlatformWalletFFIResult::ok()
 }

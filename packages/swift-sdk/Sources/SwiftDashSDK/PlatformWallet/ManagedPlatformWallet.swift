@@ -5397,15 +5397,27 @@ extension ManagedPlatformWallet {
     /// rows are handed to the persist-identity-keys callback. A failed
     /// store there is thrown and leaves the wallet's copy as it was, so a
     /// retry still includes those keys.
-    public func refreshIdentity(identityId: Identifier) async throws {
+    ///
+    /// Rust reads the wallet's seed through `storage` when the identity
+    /// holds a key no refresh has checked since the wallet was loaded. A key
+    /// added on another device with the same recovery phrase is then stored
+    /// with its derivation path, and this device can sign with it. The seed
+    /// is read without a prompt; when it cannot be read, the refresh still
+    /// succeeds and the next one tries again.
+    public func refreshIdentity(
+        identityId: Identifier,
+        storage: WalletStorage = WalletStorage()
+    ) async throws {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
         }
         let idBytes = [UInt8](identityId)
+        let resolver = MnemonicResolver(storage: storage)
         try await Task.detached(priority: .userInitiated) { [self] in
-            try withExtendedLifetime(self) {
+            // The resolver is called back through a raw pointer for the whole call.
+            try withExtendedLifetime((self, resolver)) {
                 let result = idBytes.withUnsafeBufferPointer { idBp in
-                    platform_wallet_refresh_identity(handle, idBp.baseAddress!)
+                    platform_wallet_refresh_identity(handle, idBp.baseAddress!, resolver.handle)
                 }
                 try result.check()
             }

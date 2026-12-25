@@ -791,6 +791,13 @@ export function storedIdentityKeys(
  * Reads the identity from Platform, with proof, and stores its balance,
  * revision and keys in the SDK's rows. For an identity the wallet holds.
  *
+ * Also checks each key not checked since the wallet was loaded against the
+ * wallet's recovery phrase, so a key another device with the same phrase
+ * added becomes usable here. The background sync only lists such a key: call
+ * this when `storedIdentityKeys` shows one without a private key. The phrase
+ * is read without a prompt; when it cannot be read, the refresh still
+ * succeeds and the next one checks again.
+ *
  * iOS: `ManagedPlatformWallet.refreshIdentity(identityId:)`. Android:
  * `identityUpdates.refreshIdentity(walletHandle, identityId)`.
  */

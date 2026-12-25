@@ -7,12 +7,16 @@ use super::super::{
         test_support::{expect_index_lookups, expect_one_index_lookup},
     },
 };
+use super::{FoldStoreFailure, IdentityKeySeedResolver};
 use crate::test_support::signing::CapturingStore;
 use crate::{
     changeset::IdentityKeyDerivationIndices, events::EventHandler, test_support::prelude::*,
+    WalletResult,
 };
 use dash_sdk::platform::identity_keys::NEW_IDENTITY_MASTER_KEY_TYPE;
+use dpp::identity::accessors::IdentitySettersV0;
 use key_wallet::bip32::ExtendedPrivKey;
+use zeroize::Zeroizing;
 
 const SEED: [u8; 64] = [7; 64];
 const NETWORK: Network = Network::Testnet;
@@ -391,4 +395,180 @@ async fn should_refuse_a_load_through_a_handle_whose_wallet_was_recreated() {
     let result = stale.load_identity_by_index_from_seed(0, &SEED).await;
 
     assert_matches!(result, Err(PlatformWalletError::WalletNotFound(_)));
+}
+
+/// What another device with the same recovery phrase added to the identity this wallet holds:
+/// each key as `(key id, type, slot it is derived at)`.
+fn with_added_keys(identity: &Identity, added: &[(u32, KeyType, u32)]) -> Identity {
+    let mut updated = identity.clone();
+    for &(id, key_type, slot) in added {
+        let derived = derive_identity_key_from_seed(&SEED, NETWORK, key_type, 0, slot).unwrap();
+        updated.add_public_key(
+            IdentityPublicKeyV0 {
+                id,
+                purpose: Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                contract_bounds: None,
+                key_type,
+                read_only: false,
+                data: BinaryData::new(derived.public_key_data),
+                disabled_at: None,
+            }
+            .into(),
+        );
+    }
+    updated.set_revision(identity.revision() + 1);
+    updated
+}
+
+/// A wallet holding `held` at index 0, whose fetches answer `answer`.
+async fn wallet_holding(
+    held: &Identity,
+    answer: Identity,
+) -> (Arc<PlatformWallet>, Arc<CapturingStore>) {
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock()
+        .expect_fetch(held.id(), Some(answer))
+        .await
+        .unwrap();
+    let (wallet, store) = restored_wallet(sdk).await;
+    let mut wm = wallet.identity().core.wallet_manager.write().await;
+    wm.info_mut(&wallet.wallet_id())
+        .identity_manager
+        .add_identity_unstored(held.clone(), 0, wallet.wallet_id())
+        .unwrap();
+    drop(wm);
+    (wallet, store)
+}
+
+fn stored_slot(store: &CapturingStore, identity_id: Identifier, key_id: u32) -> Option<(u32, u32)> {
+    let stored = store.stored_key(identity_id, key_id).unwrap();
+    assert_eq!(
+        stored.wallet_id.is_some(),
+        stored.derivation_indices.is_some()
+    );
+    stored
+        .derivation_indices
+        .map(|indices| (indices.identity_index, indices.key_index))
+}
+
+#[tokio::test]
+async fn should_link_a_key_another_device_added_only_to_the_slot_that_derives_it() {
+    let held = bip32_identity(0, 0x01);
+    let id = held.id();
+    let updated = with_added_keys(
+        &held,
+        &[
+            (1, KeyType::ECDSA_SECP256K1, 1),
+            (2, KeyType::ML_DSA_65, 2),
+            (3, KeyType::ECDSA_HASH160, 3),
+            (4, KeyType::ECDSA_SECP256K1, 9),
+            (5, KeyType::ML_DSA_44, 9),
+        ],
+    );
+    let own = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(SEED)) };
+    let locked = || -> WalletResult<Zeroizing<[u8; 64]>> {
+        Err(PlatformWalletError::KeyDerivation("locked".to_string()))
+    };
+    let another = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new([8; 64])) };
+    let readers: [(&str, Option<IdentityKeySeedResolver<'_>>, bool); 4] = [
+        ("the wallet's seed", Some(&own), true),
+        ("a seed that cannot be read", Some(&locked), false),
+        ("another wallet's seed", Some(&another), false),
+        ("no seed, as a background read", None, false),
+    ];
+    for (case, key_seed, linked) in readers {
+        let (wallet, store) = wallet_holding(&held, updated.clone()).await;
+        let refreshed = wallet
+            .identity()
+            .refresh_identity(&id, key_seed)
+            .await
+            .unwrap();
+        assert_eq!(refreshed.public_keys(), updated.public_keys(), "{case}");
+        for key_id in 1..=3 {
+            assert_eq!(
+                stored_slot(&store, id, key_id),
+                linked.then_some((0, key_id)),
+                "key {key_id}, {case}"
+            );
+        }
+        for key_id in 4..=5 {
+            assert_eq!(
+                stored_slot(&store, id, key_id),
+                None,
+                "key {key_id}, derived at another slot, {case}"
+            );
+        }
+    }
+}
+
+/// The background read takes a new key in first, and the refresh the user asks for then finds
+/// nothing new on Platform. It checks the key all the same, and reads the seed for it once.
+#[tokio::test]
+async fn should_link_a_key_a_background_read_took_in_and_read_the_seed_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let held = bip32_identity(0, 0x01);
+    let id = held.id();
+    let updated = with_added_keys(&held, &[(1, KeyType::ML_DSA_65, 1)]);
+    let (wallet, store) = wallet_holding(&held, updated).await;
+    let wallet = wallet.identity();
+    let reads = AtomicUsize::new(0);
+    let locked = || -> WalletResult<Zeroizing<[u8; 64]>> {
+        reads.fetch_add(1, Ordering::SeqCst);
+        Err(PlatformWalletError::KeyDerivation("locked".to_string()))
+    };
+    let own = || -> WalletResult<Zeroizing<[u8; 64]>> {
+        reads.fetch_add(1, Ordering::SeqCst);
+        Ok(Zeroizing::new(SEED))
+    };
+
+    wallet
+        .fetch_and_fold_identity(&id, FoldStoreFailure::Return)
+        .await
+        .unwrap();
+    assert_eq!(stored_slot(&store, id, 1), None);
+
+    // A failed read leaves the key to the next refresh.
+    wallet.refresh_identity(&id, Some(&locked)).await.unwrap();
+    assert_eq!(stored_slot(&store, id, 1), None);
+    wallet.refresh_identity(&id, Some(&own)).await.unwrap();
+    assert_eq!(stored_slot(&store, id, 1), Some((0, 1)));
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    wallet.refresh_identity(&id, Some(&own)).await.unwrap();
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "every key was checked already"
+    );
+}
+
+/// A wallet that only watches an identity has no slot to check its keys against.
+#[tokio::test]
+async fn should_not_read_the_seed_for_an_identity_the_wallet_only_watches() {
+    let watched = bip32_identity(0, 0x01);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    sdk.mock()
+        .expect_fetch(watched.id(), Some(watched.clone()))
+        .await
+        .unwrap();
+    let (wallet, store) = restored_wallet(sdk).await;
+    let wallet = wallet.identity();
+    {
+        let mut wm = wallet.core.wallet_manager.write().await;
+        wm.info_mut(&wallet.core.wallet_id)
+            .identity_manager
+            .add_out_of_wallet_identity(watched.clone(), &wallet.persister)
+            .unwrap();
+    }
+    let never = || -> WalletResult<Zeroizing<[u8; 64]>> { panic!("nothing to check") };
+
+    wallet
+        .refresh_identity(&watched.id(), Some(&never))
+        .await
+        .unwrap();
+    assert!(store
+        .stored_key(watched.id(), 0)
+        .is_none_or(|row| { row.wallet_id.is_none() && row.derivation_indices.is_none() }));
 }
