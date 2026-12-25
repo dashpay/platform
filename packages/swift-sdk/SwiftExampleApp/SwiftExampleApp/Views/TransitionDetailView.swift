@@ -1550,23 +1550,25 @@ struct TransitionDetailView: View {
     return result
   }
 
-  /// Resolve the selected persisted token and apply its protocol decimal
-  /// scale. This keeps the generic transition forms aligned with the
-  /// dedicated token screens and avoids Double rounding / hard-coded 8s.
+  /// The token the form's picker chose.
+  private func selectedToken() throws -> TokenSelection {
+    guard let text = formInputs["token"], !text.isEmpty else {
+      throw SDKError.invalidParameter("No token selected")
+    }
+    guard let selection = TokenSelection(text) else {
+      throw SDKError.invalidParameter("Invalid token selection format")
+    }
+    return selection
+  }
+
+  /// `text` at the decimal scale of the selected token, as the dedicated token
+  /// screens read it.
   private func parseTransitionTokenAmount(
     _ text: String,
-    selection: String
+    selection: TokenSelection
   ) throws -> UInt64 {
-    let components = selection.split(separator: ":")
-    guard components.count == 2,
-          let position = Int(components[1]),
-          let token = dataContracts
-            .compactMap(\.tokens)
-            .flatMap({ $0 })
-            .first(where: {
-              $0.contractIdBase58 == String(components[0]) && $0.position == position
-            }),
-          let amount = parseTokenAmount(text, decimals: token.decimals) else {
+    let tokens = dataContracts.compactMap(\.tokens).flatMap { $0 }
+    guard let amount = selection.amount(text, in: tokens) else {
       throw SDKError.invalidParameter("Invalid token amount or token metadata")
     }
     return amount
@@ -1578,17 +1580,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let amountString = formInputs["amount"], !amountString.isEmpty else {
       throw SDKError.invalidParameter("Amount is required")
@@ -1597,7 +1589,7 @@ struct TransitionDetailView: View {
     // The issuedToIdentityId is optional - if not provided, tokens go to the contract owner
     let recipientIdString = formInputs["issuedToIdentityId"]?.isEmpty == false ? formInputs["issuedToIdentityId"] : nil
 
-    let amount = try parseTransitionTokenAmount(amountString, selection: tokenSelection)
+    let amount = try parseTransitionTokenAmount(amountString, selection: token)
 
     // Find the minting key - for tokens, we need a critical security level key
     // Use the DPPIdentity for minting
@@ -1623,7 +1615,8 @@ struct TransitionDetailView: View {
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
     let result = try await sdk.tokenMint(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       recipientId: recipientIdString,
       amount: amount,
       ownerIdentity: dppIdentity,
@@ -1642,23 +1635,13 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let amountString = formInputs["amount"], !amountString.isEmpty else {
       throw SDKError.invalidParameter("Amount is required")
     }
 
-    let amount = try parseTransitionTokenAmount(amountString, selection: tokenSelection)
+    let amount = try parseTransitionTokenAmount(amountString, selection: token)
 
     // Use the DPPIdentity for burning
     let dppIdentity = DPPIdentity(
@@ -1678,7 +1661,8 @@ struct TransitionDetailView: View {
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
     let result = try await sdk.tokenBurn(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       amount: amount,
       ownerIdentity: dppIdentity,
       keyId: burningKey.id,
@@ -1696,17 +1680,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let targetIdentityId = formInputs["targetIdentityId"], !targetIdentityId.isEmpty else {
       throw SDKError.invalidParameter("Target identity ID is required")
@@ -1731,7 +1705,8 @@ struct TransitionDetailView: View {
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
     let result = try await sdk.tokenFreeze(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       targetIdentityId: targetIdentityId,
       ownerIdentity: dppIdentity,
       keyId: freezingKey.id,
@@ -1749,17 +1724,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let targetIdentityId = formInputs["targetIdentityId"], !targetIdentityId.isEmpty else {
       throw SDKError.invalidParameter("Target identity ID is required")
@@ -1779,7 +1744,8 @@ struct TransitionDetailView: View {
     }
 
     let result = try await sdk.tokenUnfreeze(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       targetIdentityId: targetIdentityId,
       ownerIdentity: dppIdentity,
       keyId: unfreezingKey.id,
@@ -1797,17 +1763,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let frozenIdentityId = formInputs["frozenIdentityId"], !frozenIdentityId.isEmpty else {
       throw SDKError.invalidParameter("Frozen identity ID is required")
@@ -1827,7 +1783,8 @@ struct TransitionDetailView: View {
     }
 
     let result = try await sdk.tokenDestroyFrozenFunds(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       frozenIdentityId: frozenIdentityId,
       ownerIdentity: dppIdentity,
       keyId: destroyKey.id,
@@ -1845,17 +1802,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let distributionType = formInputs["distributionType"], !distributionType.isEmpty else {
       throw SDKError.invalidParameter("Distribution type is required")
@@ -1877,7 +1824,8 @@ struct TransitionDetailView: View {
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
     let result = try await sdk.tokenClaim(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       distributionType: distributionType,
       ownerIdentity: dppIdentity,
       keyId: claimingKey.id,
@@ -1895,17 +1843,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let recipientId = formInputs["recipientId"], !recipientId.isEmpty else {
       throw SDKError.invalidParameter("Recipient identity ID is required")
@@ -1918,7 +1856,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("Amount is required")
     }
 
-    let amount = try parseTransitionTokenAmount(amountString, selection: tokenSelection)
+    let amount = try parseTransitionTokenAmount(amountString, selection: token)
 
     // Use the DPPIdentity for transfer
     let dppIdentity = DPPIdentity(
@@ -1936,7 +1874,8 @@ struct TransitionDetailView: View {
     let note = formInputs["note"]?.isEmpty == false ? formInputs["note"] : nil
 
     let result = try await sdk.tokenTransfer(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       recipientId: checkedRecipientId,
       amount: amount,
       ownerIdentity: dppIdentity,
@@ -1955,17 +1894,7 @@ struct TransitionDetailView: View {
       throw SDKError.invalidParameter("No identity selected")
     }
 
-    // Parse the token selection (format: "contractId:position")
-    guard let tokenSelection = formInputs["token"], !tokenSelection.isEmpty else {
-      throw SDKError.invalidParameter("No token selected")
-    }
-
-    let components = tokenSelection.split(separator: ":")
-    guard components.count == 2 else {
-      throw SDKError.invalidParameter("Invalid token selection format")
-    }
-
-    let contractId = String(components[0])
+    let token = try selectedToken()
 
     guard let priceType = formInputs["priceType"], !priceType.isEmpty else {
       throw SDKError.invalidParameter("Price type is required")
@@ -1990,7 +1919,8 @@ struct TransitionDetailView: View {
     let note = formInputs["publicNote"]?.isEmpty == false ? formInputs["publicNote"] : nil
 
     let result = try await sdk.tokenSetPrice(
-      contractId: contractId,
+      contractId: token.contractId,
+      tokenPosition: token.position,
       pricingType: priceType,
       priceData: priceData,
       ownerIdentity: dppIdentity,
