@@ -616,8 +616,9 @@ export function dashPaySyncNow(managerId: ManagerId): Promise<DashPaySyncSummary
 
 /**
  * Sends a public `contactRequest` from one of the wallet's identities. Needs
- * the sender's classical DashPay keys, which identities created at protocol
- * version 16 do not have.
+ * the sender's and the recipient's classical DashPay keys. An identity created
+ * at protocol version 16 has none until it adds them
+ * (`prepareClassicalDashPayKeys`, then `updateIdentity`).
  * iOS: `ManagedPlatformWallet.sendContactRequest(senderIdentityId:recipientIdentityId:accountLabel:autoAcceptProof:signer:)`.
  * Android: `dashpay.sendContactRequest(...)` with the manager's signer and
  * mnemonic resolver.

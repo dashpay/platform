@@ -32,6 +32,12 @@ const boundKey: IdentityKey = {
   expiresAt: '1700000000000',
 };
 
+/** The rows `prepareClassicalDashPayKeys` gives an identity registered with six keys (0 to 5). */
+const classicalPair: IdentityKey[] = [
+  { ...boundKey, keyId: 6, totalBudget: null, expiresAt: null },
+  { ...boundKey, keyId: 7, purpose: 2, totalBudget: null, expiresAt: null },
+];
+
 const keySet = { identityIndex: 3, keys: [key], takesClassicalDashPayKeys: true, fundingMinimumCredits: null };
 
 /** What `provisionNewIdentity` resolves with: the slot the wallet picked, the own keys, then the pair. */
@@ -286,6 +292,17 @@ export const cases = [
   forward('identityWithdrawals', [M, W, I], 'identityWithdrawals', [M, W, I], [withdrawal]),
 
   // Keys
+  forward('identityNeedsClassicalDashPayKeys', [M, W, I], 'identityNeedsClassicalDashPayKeys', [M, W, I], true),
+  forward(
+    'identityNeedsClassicalDashPayKeys',
+    [M, W, I],
+    'identityNeedsClassicalDashPayKeys',
+    [M, W, I],
+    false,
+    'an identity that holds both',
+  ),
+  forward('prepareClassicalDashPayKeys', [M, W, I], 'prepareClassicalDashPayKeys', [M, W, I], classicalPair),
+  forward('prepareClassicalDashPayKeys', [M, W, I], 'prepareClassicalDashPayKeys', [M, W, I], [], 'none needed'),
   forward(
     'updateIdentity',
     [M, W, I, { addPublicKeys: [boundKey], externalKeyIds: [boundKey.keyId], disablePublicKeyIds: [1] }],

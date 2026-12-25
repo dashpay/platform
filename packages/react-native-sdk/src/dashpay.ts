@@ -794,7 +794,9 @@ export function invitations(managerId: ManagerId, walletId: WalletId): Promise<S
  *   DashPay's `contactRequest`, at the two key ids after the own keys. Each
  *   pair key is derived and stored at its slot with
  *   `deriveAndStoreIdentityKey`, and its row built from the result. From
- *   protocol version 16 Rust refuses a registration carrying the pair.
+ *   protocol version 16 Rust refuses a registration carrying the pair: the
+ *   identity adds it once it is claimed (`prepareClassicalDashPayKeys`, then
+ *   `updateIdentity`).
  *
  * iOS: `ManagedPlatformWallet.claimInvitation(uri:identityIndex:identityPubkeys:signer:nowUnix:)`.
  * Android: `identityRegistration.claimInvitation(walletHandle, uri, identityIndex,
