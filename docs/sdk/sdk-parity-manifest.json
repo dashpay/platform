@@ -1813,7 +1813,7 @@
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/persistence/AssetLockPlatformAddressRecipientsPersistenceTest.kt",
-          "id": "shouldKeepTheLocksOfAVersion25StoreAndRecordNoRecipientsForThem",
+          "id": "shouldKeepTheLocksOfAVersion26StoreAndRecordNoRecipientsForThem",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*AssetLockPlatformAddressRecipientsPersistenceTest*'",
           "covers_restart": false
         },
@@ -10664,10 +10664,10 @@
           "reason": "KeyExchangeContactRequests.swift wraps the read (counted as a native manager operation; Rust reads the key exchanges first) and ContactRequest.cameThroughKeyExchange() the accessor; KeyExchangeTests cover the marshalling, the accessor and the admission. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh, and lists what the wallet tracked; KeyExchangeContactRequestsTests cover what it says of a read. Accepting one is refused before anything is signed: the wallet cannot send such a request yet."
         },
         "kotlin": {
-          "sdk": "unsupported",
-          "example_app": "unsupported",
+          "sdk": "partial",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "No JNI wrapper calls the two exports yet, and no Android Keystore store answers the wrapping-key callbacks they take. The contact rows such a request becomes are stored and restored by the existing contact callbacks."
+          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first); KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. contact_request_came_through_key_exchange has no Kotlin wrapper. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh. Accepting one is refused before anything is signed: the wallet cannot send such a request yet."
         }
       },
       "verification": [
@@ -10694,6 +10694,14 @@
           "id": "apply_contact_rows_round_trips_all_fields",
           "command": "cargo test -p platform-wallet-ffi --features shielded --lib apply_contact_rows_round_trips_all_fields",
           "covers_restart": true
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/tokens/KeyExchangeContactSyncResultTest.kt",
+          "id": "should read every counter from its place",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeyExchangeContactSyncResultTest'",
+          "covers_restart": false
         }
       ]
     },
@@ -10716,10 +10724,10 @@
           "reason": "KeyExchanges.swift wraps the sync, the list, the shielded send (counted as a native manager operation) and forgetKeyExchangeWrappingKey; KeyExchangeSecretStore answers Rust's two wrapping-key callbacks from the Keychain (one this-device-only item per wallet, never derived from the mnemonic). Codes 120 to 127 are typed and pinned in ErrorHandlingTests; KeyExchangeTests cover the callbacks, the Keychain item and the marshalling. No test runs a sync or a send: both need a protocol version 16 network, and the send needs shielded funds. The persister keeps no key exchange state, so after a launch the list is empty until a sync has read the buckets again from their start. The example app calls none of it. Nothing can be written under an exchange yet: sending a privateContactRequestV2 is not built."
         },
         "kotlin": {
-          "sdk": "unsupported",
+          "sdk": "partial",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "No JNI wrapper calls the four exports and no Android Keystore store answers the wrapping-key callbacks. Codes 120 to 127 reach Kotlin as PlatformWallet.Generic with the integer."
+          "reason": "No JNI wrapper calls the sync on its own (the contact request read runs it), the list or the shielded send yet. The Android Keystore store answers the wrapping-key callbacks (KeyExchangeWrappingKeysTest), a removed wallet's key is deleted with it (WalletRemovalTest), and lockWallet makes Rust forget the key it holds. Codes 120 to 127 are typed and pinned in DashSdkErrorTest."
         }
       },
       "verification": [
@@ -10737,6 +10745,14 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeyExchangeTests.swift",
           "id": "testShouldCopyTheStoredKeyOutForTheWalletAsked",
           "command": "swift test --package-path packages/swift-sdk --filter KeyExchangeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeyExchangeWrappingKeysTest.kt",
+          "id": "should give back the key it kept, for its wallet only",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeyExchangeWrappingKeysTest'",
           "covers_restart": false
         }
       ]

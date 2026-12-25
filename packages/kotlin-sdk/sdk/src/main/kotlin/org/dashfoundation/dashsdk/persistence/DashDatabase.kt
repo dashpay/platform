@@ -288,7 +288,14 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * are not copied. Rust computes each wallet's rows at its next load
  * (`onLoadCoreHistoryForAccounting`); until then they read as unavailable.
  *
- * Version 26 (recipients of an external Platform-address funding,
+ * Version 26 (Core addresses per wallet): rebuilds `core_addresses` with the
+ * composite `(walletId, address)` primary key in place of the address alone,
+ * as version 4 did for `platform_addresses`, and `txos` with the matching
+ * link. One phrase imported on a second test network used to take the first
+ * wallet's rows. Rows are kept, and a wallet that lost its rows to one still
+ * on the device gets them back (see [DashDatabase.MIGRATION_25_26]).
+ *
+ * Version 27 (recipients of an external Platform-address funding,
  * dashpay/platform#5824): adds the nullable
  * `asset_locks.platformAddressRecipients` column, the opaque record of the
  * Platform addresses such a lock was built to pay, which native writes
@@ -302,7 +309,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * 8192 bytes (see `createPlatformAddressRecipientsTriggers`).
  */
 @Database(
-    version = 26,
+    version = 27,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -1032,6 +1039,107 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
+         * v25 → v26: `core_addresses` keyed by wallet and address, see the
+         * version-26 class doc above. Every row is kept: its wallet is its
+         * account's, or an empty id for a row with no account. `txos` is
+         * rebuilt with it, because its link now names the wallet too.
+         *
+         * Then the damage of the old key is repaired as far as the store
+         * allows. Two wallets of one phrase (one `walletGroupId`) on
+         * networks other than mainnet derive the same addresses for the same
+         * Standard or CoinJoin account, yet each address had one row, with
+         * the wallet stored last. The other gets its own copy, marked used
+         * when it holds an output paid to it, since the row's own flag speaks
+         * for the other network. Until now its coins were restored through
+         * the other wallet's row, so without the copy they would be left out
+         * at the next load. Accounts of other types are left alone: no output
+         * says which of their keys this wallet has used. Rows deleted with
+         * the other wallet are gone, and nothing here brings them back.
+         */
+        val MIGRATION_25_26: Migration = object : Migration(25, 26) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `_new_core_addresses` (`walletId` BLOB NOT NULL, " +
+                        "`address` TEXT NOT NULL, `publicKey` BLOB NOT NULL, `poolTypeTag` INTEGER NOT " +
+                        "NULL, `addressIndex` INTEGER NOT NULL, `derivationPath` TEXT NOT NULL, " +
+                        "`isUsed` INTEGER NOT NULL, `firstSeenHeight` INTEGER NOT NULL, " +
+                        "`lastSeenHeight` INTEGER NOT NULL, `balance` INTEGER NOT NULL, `createdAt` " +
+                        "INTEGER NOT NULL, `lastUpdated` INTEGER NOT NULL, `accountId` INTEGER, " +
+                        "PRIMARY KEY(`walletId`, `address`), FOREIGN KEY(`accountId`) REFERENCES " +
+                        "`accounts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+                )
+                val columns = "`walletId`, `address`, `publicKey`, `poolTypeTag`, `addressIndex`, " +
+                    "`derivationPath`, `isUsed`, `firstSeenHeight`, `lastSeenHeight`, `balance`, " +
+                    "`createdAt`, `lastUpdated`, `accountId`"
+                db.execSQL(
+                    "INSERT INTO `_new_core_addresses` ($columns) " +
+                        "SELECT COALESCE(a.`walletId`, x''), c.`address`, c.`publicKey`, " +
+                        "c.`poolTypeTag`, c.`addressIndex`, c.`derivationPath`, c.`isUsed`, " +
+                        "c.`firstSeenHeight`, c.`lastSeenHeight`, c.`balance`, c.`createdAt`, " +
+                        "c.`lastUpdated`, c.`accountId` FROM `core_addresses` c LEFT JOIN `accounts` a " +
+                        "ON a.`id` = c.`accountId`",
+                )
+                db.execSQL(
+                    "INSERT OR IGNORE INTO `_new_core_addresses` ($columns) " +
+                        "SELECT own.`walletId`, c.`address`, c.`publicKey`, c.`poolTypeTag`, " +
+                        "c.`addressIndex`, c.`derivationPath`, EXISTS(SELECT 1 FROM `txos` t WHERE " +
+                        "t.`walletId` = own.`walletId` AND t.`address` = c.`address`), 0, 0, 0, " +
+                        "c.`createdAt`, c.`lastUpdated`, mine.`id` FROM `core_addresses` c JOIN " +
+                        "`accounts` theirs ON theirs.`id` = c.`accountId` JOIN `wallets` other ON " +
+                        "other.`walletId` = theirs.`walletId` JOIN `wallets` own ON " +
+                        "own.`walletGroupId` = other.`walletGroupId` AND own.`walletId` != " +
+                        "other.`walletId` JOIN `accounts` mine ON mine.`walletId` = own.`walletId` AND " +
+                        "mine.`accountType` = theirs.`accountType` AND mine.`accountIndex` = " +
+                        "theirs.`accountIndex` AND mine.`standardTag` = theirs.`standardTag` WHERE " +
+                        "theirs.`accountType` IN (0, 1) AND length(own.`walletGroupId`) > 0 AND " +
+                        "own.`networkRaw` != 0 AND other.`networkRaw` != 0",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `_new_txos` (`outpoint` BLOB NOT NULL, `vout` " +
+                        "INTEGER NOT NULL, `amount` INTEGER NOT NULL, `address` TEXT NOT NULL, " +
+                        "`scriptPubKey` BLOB NOT NULL, `height` INTEGER NOT NULL, `isCoinbase` INTEGER " +
+                        "NOT NULL, `isConfirmed` INTEGER NOT NULL, `isInstantLocked` INTEGER NOT NULL, " +
+                        "`isLocked` INTEGER NOT NULL, `isSpent` INTEGER NOT NULL, `createdAt` INTEGER " +
+                        "NOT NULL, `lastUpdated` INTEGER NOT NULL, `walletId` BLOB NOT NULL, `txid` " +
+                        "BLOB, `spendingTxid` BLOB, `spendingInputIndex` INTEGER, `accountId` INTEGER, " +
+                        "`coreAddressId` TEXT, `supersededByTxid` BLOB, PRIMARY KEY(`outpoint`), " +
+                        "FOREIGN KEY(`txid`) REFERENCES `transactions`(`txid`) ON UPDATE NO ACTION ON " +
+                        "DELETE CASCADE , FOREIGN KEY(`spendingTxid`) REFERENCES " +
+                        "`transactions`(`txid`) ON UPDATE NO ACTION ON DELETE SET NULL , FOREIGN " +
+                        "KEY(`accountId`) REFERENCES `accounts`(`id`) ON UPDATE NO ACTION ON DELETE " +
+                        "SET NULL , FOREIGN KEY(`walletId`, `coreAddressId`) REFERENCES " +
+                        "`core_addresses`(`walletId`, `address`) ON UPDATE NO ACTION ON DELETE CASCADE " +
+                        ")",
+                )
+                val txoColumns = "`outpoint`, `vout`, `amount`, `address`, `scriptPubKey`, `height`, " +
+                    "`isCoinbase`, `isConfirmed`, `isInstantLocked`, `isLocked`, `isSpent`, " +
+                    "`createdAt`, `lastUpdated`, `walletId`, `txid`, `spendingTxid`, " +
+                    "`spendingInputIndex`, `accountId`, `supersededByTxid`"
+                // A link to a row the output's own wallet does not hold is dropped, not the output
+                db.execSQL(
+                    "INSERT INTO `_new_txos` ($txoColumns, `coreAddressId`) SELECT $txoColumns, " +
+                        "(SELECT c.`address` FROM `_new_core_addresses` c WHERE c.`walletId` = " +
+                        "`txos`.`walletId` AND c.`address` = `txos`.`coreAddressId`) FROM `txos`",
+                )
+                db.execSQL("DROP TABLE `txos`")
+                db.execSQL("DROP TABLE `core_addresses`")
+                db.execSQL("ALTER TABLE `_new_core_addresses` RENAME TO `core_addresses`")
+                db.execSQL("ALTER TABLE `_new_txos` RENAME TO `txos`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_core_addresses_accountId` " +
+                        "ON `core_addresses` (`accountId`)",
+                )
+                for (column in listOf("walletId", "txid", "spendingTxid", "accountId")) {
+                    db.execSQL("CREATE INDEX IF NOT EXISTS `index_txos_$column` ON `txos` (`$column`)")
+                }
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_txos_walletId_coreAddressId` " +
+                        "ON `txos` (`walletId`, `coreAddressId`)",
+                )
+            }
+        }
+
+        /**
          * A lock's identity recipient is a 32-byte identity id, permanent
          * once stored, as the SQLite store's
          * `V026__asset_lock_identity_recipient` column check and trigger make
@@ -1066,11 +1174,11 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
-         * v25 -> v26: the nullable `asset_locks.platformAddressRecipients`
-         * column, see the version-26 class doc above. NULL for every
+         * v26 -> v27: the nullable `asset_locks.platformAddressRecipients`
+         * column, see the version-27 class doc above. NULL for every
          * pre-existing lock.
          */
-        val MIGRATION_25_26: Migration = object : Migration(25, 26) {
+        val MIGRATION_26_27: Migration = object : Migration(26, 27) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `asset_locks` ADD COLUMN `platformAddressRecipients` BLOB")
                 createPlatformAddressRecipientsTriggers(db)
@@ -1082,7 +1190,7 @@ abstract class DashDatabase : RoomDatabase() {
          * an external funding pays: the record is a blob of 1 to 8192 bytes,
          * permanent once stored, as the SQLite store's
          * `V033__asset_lock_platform_address_recipients` makes it.
-         * [MIGRATION_25_26] creates the triggers for an upgraded database and
+         * [MIGRATION_26_27] creates the triggers for an upgraded database and
          * [assetLockRecipientTriggersCallback] for a new one.
          */
         internal fun createPlatformAddressRecipientsTriggers(db: SupportSQLiteDatabase) {
@@ -1157,6 +1265,7 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_23_24,
                     MIGRATION_24_25,
                     MIGRATION_25_26,
+                    MIGRATION_26_27,
                 )
                 .addCallback(assetLockRecipientTriggersCallback)
                 .build()

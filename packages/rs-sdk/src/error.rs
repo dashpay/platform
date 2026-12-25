@@ -12,6 +12,7 @@ use dpp::consensus::basic::state_transition::{
 };
 use dpp::consensus::state::address_funds::{AddressDoesNotExistError, AddressNotEnoughFundsError};
 use dpp::consensus::ConsensusError;
+use dpp::prelude::Identifier;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersionError;
@@ -49,6 +50,22 @@ pub enum Error {
     /// request (an `INVALID_ARGUMENT` status) stays an [`Error::DapiClientError`].
     #[error("invalid request: {0}")]
     InvalidRequest(String),
+    /// The data contract this client verified a document with is out of date: a verified, fresh
+    /// answer holds a document with properties the client's version of the contract does not
+    /// know.
+    ///
+    /// Every honest node proves the same document, so the SDK neither retries the request on
+    /// another node nor bans the node that answered. Fetch the contract again
+    /// ([`Fetch::fetch`](crate::platform::Fetch::fetch)), then repeat the request with it.
+    #[error(
+        "data contract {contract_id} is out of date: a document holds properties that the \
+         version of the contract this client holds does not know; fetch the contract again and \
+         repeat the request"
+    )]
+    StaleDataContract {
+        /// The contract to fetch again.
+        contract_id: Identifier,
+    },
     /// Drive error
     #[error("Drive error: {0}")]
     Drive(#[from] drive::error::Error),
@@ -236,6 +253,7 @@ impl Error {
             Self::DapiClientError(..)
             | Self::Config(..)
             | Self::InvalidRequest(..)
+            | Self::StaleDataContract { .. }
             | Self::Drive(..)
             | Self::DriveProofError(..)
             | Self::Protocol(..)
@@ -456,8 +474,9 @@ impl Error {
 /// it is a configuration error that is not retried and bans no node. A data contract the
 /// client's context cannot give as the request needs it fails every node's answer alike,
 /// and is not retried either. A verified result no node can return as the requested type
-/// is the request's to change ([`Error::InvalidRequest`]); every other verifier failure
-/// stays `Proof`.
+/// is the request's to change ([`Error::InvalidRequest`]), and a verified document with
+/// properties the client's contract does not know means the contract has to be fetched again
+/// ([`Error::StaleDataContract`]); every other verifier failure stays `Proof`.
 impl From<drive_proof_verifier::Error> for Error {
     fn from(value: drive_proof_verifier::Error) -> Self {
         match value {
@@ -490,6 +509,10 @@ impl From<drive_proof_verifier::Error> for Error {
             // Every honest node proves the same result, so it is the request's to change.
             drive_proof_verifier::Error::UnusableVerifiedResult { reason } => {
                 Self::InvalidRequest(reason)
+            }
+            // Raised only for a document a quorum signed, so no node is at fault.
+            drive_proof_verifier::Error::StaleDataContract { contract_id } => {
+                Self::StaleDataContract { contract_id }
             }
             error => Self::Proof(error),
         }

@@ -1,3 +1,4 @@
+use dpp::platform_value::Identifier;
 use grovedb::query_result_type::Path;
 
 /// Proof errors
@@ -118,6 +119,22 @@ pub enum ProofError {
         /// Details from the underlying decoded-value budget check.
         reason: String,
     },
+
+    /// A proof verified to a valid GroveDB root, but a document it proves holds properties that
+    /// the contract the client verifies with does not know. `root_hash` is the root the proof
+    /// reconstructs: once the signature over the block authenticates it, the document is in
+    /// state and every honest node proves it, so the client's contract is out of date. Until
+    /// then a node may have made the document up.
+    #[error(
+        "a proved document holds properties that the version of data contract {contract_id} it \
+         is verified with does not know"
+    )]
+    DocumentHoldsUnknownProperties {
+        /// The root the proof reconstructs.
+        root_hash: [u8; 32],
+        /// The contract to refetch.
+        contract_id: Identifier,
+    },
 }
 #[allow(dead_code)]
 #[deprecated(note = "This function is marked as unused.")]
@@ -142,5 +159,6 @@ fn get_error_code(error: &ProofError) -> u32 {
         ProofError::UnsupportedGroveDBProofEnvelopeVersion { .. } => 6015,
         ProofError::SumPastResultWidth { .. } => 6016,
         ProofError::DecodedValueBudgetExceeded { .. } => 6017,
+        ProofError::DocumentHoldsUnknownProperties { .. } => 6018,
     }
 }

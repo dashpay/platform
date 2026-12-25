@@ -1189,16 +1189,16 @@ class DashDatabaseMigrationTest {
     }
 
     /**
-     * v25 -> v26 (recipients of an external Platform-address funding,
+     * v26 -> v27 (recipients of an external Platform-address funding,
      * dashpay/platform#5824): the nullable
      * `asset_locks.platformAddressRecipients` column. A lock stored before
      * the migration keeps everything it had and records none. Only a blob of
      * 1 to 8192 bytes is stored there, and once stored it does not change.
      */
     @Test
-    fun shouldAddThePlatformAddressRecipientsColumnMigrating25To26() {
+    fun shouldAddThePlatformAddressRecipientsColumnMigrating26To27() {
         val identity = "0C".repeat(32)
-        helper.createDatabase(dbName, 25).apply {
+        helper.createDatabase(dbName, 26).apply {
             execSQL(
                 "INSERT INTO asset_locks (outPointHex, walletId, transactionBytes, fundingTypeRaw, " +
                     "identityIndexRaw, accountIndexRaw, amountDuffs, statusRaw, operationId, " +
@@ -1208,7 +1208,7 @@ class DashDatabaseMigrationTest {
             close()
         }
 
-        val db = helper.runMigrationsAndValidate(dbName, 26, true, DashDatabase.MIGRATION_25_26)
+        val db = helper.runMigrationsAndValidate(dbName, 27, true, DashDatabase.MIGRATION_26_27)
 
         db.query(
             "SELECT walletId, transactionBytes, fundingTypeRaw, accountIndexRaw, amountDuffs, " +
@@ -1258,7 +1258,7 @@ class DashDatabaseMigrationTest {
         helper.createDatabase(dbName, 4).close()
         helper.runMigrationsAndValidate(
             dbName,
-            26,
+            27,
             true,
             DashDatabase.MIGRATION_4_5,
             DashDatabase.MIGRATION_5_6,
@@ -1282,16 +1282,17 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_23_24,
             DashDatabase.MIGRATION_24_25,
             DashDatabase.MIGRATION_25_26,
+            DashDatabase.MIGRATION_26_27,
         ).close()
     }
 
-    /** The full chain from v1 must also land on a valid v26 schema. */
+    /** The full chain from v1 must also land on a valid v27 schema. */
     @Test
     fun migrateAllTheWayFrom1() {
         helper.createDatabase(dbName, 1).close()
         helper.runMigrationsAndValidate(
             dbName,
-            26,
+            27,
             true,
             DashDatabase.MIGRATION_1_2,
             DashDatabase.MIGRATION_2_3,
@@ -1318,6 +1319,7 @@ class DashDatabaseMigrationTest {
             DashDatabase.MIGRATION_23_24,
             DashDatabase.MIGRATION_24_25,
             DashDatabase.MIGRATION_25_26,
+            DashDatabase.MIGRATION_26_27,
         ).close()
     }
 }

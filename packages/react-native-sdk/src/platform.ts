@@ -71,6 +71,7 @@ export interface EpochsInfoArgs {
 
 /** Arguments of {@link getEvonodesProposedEpochBlocksByRange}. */
 export interface EvonodesProposedEpochBlocksByRangeArgs {
+  /** The epoch's index; 0 is the first epoch. */
   epoch: number;
   /** How many evonodes. Omitted: the SDK's default (100 on iOS, the native default on Android). */
   limit?: number;
@@ -455,8 +456,16 @@ export function getCurrentEpoch(managerId: ManagerId): Promise<string | null> {
 }
 
 /**
- * Finalized epochs, as JSON text. Both SDKs read them as
- * {@link getEpochsInfo} does, so the text is the same array.
+ * The finalized epochs among `count` consecutive epochs, read with a proof,
+ * as JSON text. An epoch is finalized once it has ended and Platform has
+ * recorded what it paid out, so the running epoch is never listed. Each entry
+ * has the keys of a {@link getEpochsInfo} entry, and `total_blocks_in_epoch`,
+ * `next_epoch_start_core_block_height`, the fee and reward totals in credits
+ * (`total_processing_fees`, `total_distributed_storage_fees`,
+ * `total_created_storage_fees`, `core_block_rewards`,
+ * `total_distributed_archive_fees`, `total_created_archive_fees`) and
+ * `block_proposers` (`pro_tx_hash`, `count`). Newest first needs a
+ * `startEpoch`: {@link getCurrentEpoch} gives the running epoch's `index`.
  *
  * iOS: `SDK.getFinalizedEpochInfos(startEpoch:count:ascending:)`. Android:
  * `Sdk.finalizedEpochInfos(startEpoch, count, ascending)`. Both answer `[]`
@@ -468,7 +477,8 @@ export function getFinalizedEpochInfos(managerId: ManagerId, args: EpochsInfoArg
 
 /**
  * How many blocks the evonodes `ids` (pro-tx-hashes, hex) proposed in
- * `epoch`, as JSON text: an array, one entry per evonode.
+ * `epoch`, as JSON text: an array, one entry per evonode. Epoch 0 is the
+ * first epoch; {@link getCurrentEpoch} gives the running one's `index`.
  *
  * iOS: `SDK.getEvonodesProposedEpochBlocksByIds(epoch:ids:)`. Android:
  * `Sdk.evonodes.proposedEpochBlocksByIds(epoch, idsJson)`, with `ids` written
@@ -536,7 +546,8 @@ export function getOwnerTransactionsInBlock(
 /**
  * The Platform status, read with proofs, as JSON text: an object with
  * `version` (the newest epoch's protocol version), `network`, `blockHeight`
- * and `coreHeight` (the heights of that epoch's first block), as Rust's
+ * and `coreHeight` (the heights of the latest Platform block of the node that
+ * answered), as Rust's
  * `dash_sdk_get_platform_status` writes it.
  *
  * iOS: `SDK.getStatus()`, the asynchronous overload returning

@@ -135,14 +135,19 @@ impl<O> MapProvedSumError<O> for Result<O, DriveError> {
 }
 
 /// [`MapGroveDbError::map_drive_error`] for Drive document, history, chained, and composite
-/// verifiers that refuse an oversized decoded response with the root their proof reconstructs
-/// (`ProofError::DecodedValueBudgetExceeded`). That root's Tenderdash signature is verified
-/// first: a valid response that exceeds the client's local decode budget becomes
-/// [`Error::UnusableVerifiedResult`] (so healthy responders are not retried or banned), while
-/// a root the signature does not authenticate stays the node's failure.
-pub(crate) trait MapProvedBudgetError<O> {
-    /// Maps a Drive verifier's result, authenticating a decode-budget refusal as above.
-    fn map_proved_budget_error(
+/// verifiers that refuse a response this client cannot decode with the root their proof
+/// reconstructs. That root's Tenderdash signature is verified first. Then, so that healthy
+/// responders are not retried or banned:
+///
+/// * a response that exceeds the client's local decode budget
+///   (`ProofError::DecodedValueBudgetExceeded`) becomes [`Error::UnusableVerifiedResult`];
+/// * a document with properties the client's contract does not know
+///   (`ProofError::DocumentHoldsUnknownProperties`) becomes [`Error::StaleDataContract`].
+///
+/// A root the signature does not authenticate stays the node's failure.
+pub(crate) trait MapClientRefusalError<O> {
+    /// Maps a Drive verifier's result, authenticating a refusal of the client's own as above.
+    fn map_client_refusal_error(
         self,
         proof: &Proof,
         mtd: &ResponseMetadata,
@@ -150,8 +155,8 @@ pub(crate) trait MapProvedBudgetError<O> {
     ) -> Result<O, Error>;
 }
 
-impl<O> MapProvedBudgetError<O> for Result<O, DriveError> {
-    fn map_proved_budget_error(
+impl<O> MapClientRefusalError<O> for Result<O, DriveError> {
+    fn map_client_refusal_error(
         self,
         proof: &Proof,
         mtd: &ResponseMetadata,
@@ -166,6 +171,13 @@ impl<O> MapProvedBudgetError<O> for Result<O, DriveError> {
                 Err(Error::UnusableVerifiedResult {
                     reason: format!("decoded value budget exceeded: {reason}"),
                 })
+            }
+            Err(DriveError::Proof(ProofError::DocumentHoldsUnknownProperties {
+                root_hash,
+                contract_id,
+            })) => {
+                verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
+                Err(Error::StaleDataContract { contract_id })
             }
             result => result.map_drive_error(proof, mtd),
         }
@@ -952,22 +964,54 @@ mod tests {
             }))
         };
         assert!(matches!(
-            refused(root).map_proved_budget_error(&proof, &metadata, &provider),
+            refused(root).map_client_refusal_error(&proof, &metadata, &provider),
             Err(Error::UnusableVerifiedResult { ref reason })
                 if reason.contains("decoded value budget exceeded")
         ));
         let mut other_root = root;
         other_root[0] ^= 1;
         assert!(matches!(
-            refused(other_root).map_proved_budget_error(&proof, &metadata, &provider),
+            refused(other_root).map_client_refusal_error(&proof, &metadata, &provider),
             Err(Error::InvalidSignature { .. })
         ));
         assert_eq!(
             Ok::<u64, DriveError>(42)
-                .map_proved_budget_error(&proof, &metadata, &provider)
+                .map_client_refusal_error(&proof, &metadata, &provider)
                 .expect("expected ok value"),
             42
         );
+    }
+
+    /// A Drive verifier refuses a document its client's contract does not know in full with
+    /// the root its proof reconstructs. Under a signature that authenticates that root, the
+    /// document is in state and the client's contract is out of date; under one that does
+    /// not, the node may have made the document up, and stays at fault.
+    #[test]
+    fn should_authenticate_a_document_with_unknown_properties_before_blaming_the_contract() {
+        let metadata = test_metadata();
+        let provider = ValidKeyContextProvider::new();
+        let (key, _) = test_keypair();
+        let root = [9; 32];
+        let contract = Identifier::new([5; 32]);
+        let proof = signed_proof(&key, &metadata, root);
+        let refused = |root_hash| -> Result<u64, DriveError> {
+            Err(DriveError::Proof(
+                ProofError::DocumentHoldsUnknownProperties {
+                    root_hash,
+                    contract_id: contract,
+                },
+            ))
+        };
+        assert!(matches!(
+            refused(root).map_client_refusal_error(&proof, &metadata, &provider),
+            Err(Error::StaleDataContract { contract_id }) if contract_id == contract
+        ));
+        let mut other_root = root;
+        other_root[0] ^= 1;
+        assert!(matches!(
+            refused(other_root).map_client_refusal_error(&proof, &metadata, &provider),
+            Err(Error::InvalidSignature { .. })
+        ));
     }
 
     #[test]

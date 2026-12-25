@@ -185,6 +185,16 @@ interface IdentityDao {
     )
     suspend fun updateBalance(identityId: ByteArray, balance: Long, nowMillis: Long): Int
 
+    /**
+     * Set the user's own label for the identity, or clear it with null (← the
+     * alias write of SwiftExampleApp's `EditAliasView`). Local to the device.
+     */
+    @Query(
+        "UPDATE identities SET alias = :alias, lastUpdated = :nowMillis " +
+            "WHERE identityId = :identityId"
+    )
+    suspend fun updateAlias(identityId: ByteArray, alias: String?, nowMillis: Long): Int
+
     /** Mirror of `PersistentIdentity.updateDpnsName`. */
     @Query(
         "UPDATE identities SET dpnsName = :dpnsName, lastUpdated = :nowMillis " +
