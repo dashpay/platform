@@ -180,6 +180,13 @@ impl QueryService {
 
                 if platform_state.last_committed_block_height() != committed_block_height_guard {
                     if wait_counter >= MAX_COMMITTED_STATE_WAITS {
+                        tracing::warn!(
+                            endpoint_name,
+                            state_block_height = platform_state.last_committed_block_height(),
+                            committed_block_height = committed_block_height_guard,
+                            "query refused: the platform state and the committed Drive state \
+                             stayed at different blocks",
+                        );
                         return Err(query_error_into_status(QueryError::NotServiceable(
                             "platform is saturated (did not attempt query)".to_string(),
                         )));
