@@ -284,20 +284,7 @@ impl Account {
 
     /// The key that signs changes of data contracts.
     fn contract_key(&self) -> Result<&IdentityPublicKey> {
-        self.identity
-            .public_keys()
-            .values()
-            .find(|key| {
-                key.purpose() == Purpose::AUTHENTICATION
-                    && key.security_level() == SecurityLevel::CRITICAL
-                    && key.contract_bounds().is_none()
-                    && !key.is_disabled()
-                    && self.signer.can_sign_with(key)
-            })
-            .context(
-                "deploying takes a CRITICAL authentication key of the identity, and the private \
-                 key is of none",
-            )
+        deployment_key(&self.identity, &self.signer)
     }
 
     /// Creates the contract of a package. Its id is known, and printed, before that is asked for:
@@ -409,6 +396,28 @@ impl Account {
         eprintln!("the version activates once the evonodes are ready to run it");
         print(&json!({ "contractId": contract_id, "outcome": outcome }))
     }
+}
+
+/// The key that signs a data contract and can also sign its code, which a HIGH key cannot. A
+/// contract that such a key registered would be paid for and left without code.
+fn deployment_key<'a>(
+    identity: &'a Identity,
+    signer: &IdentityKeySigner,
+) -> Result<&'a IdentityPublicKey> {
+    identity
+        .public_keys()
+        .values()
+        .find(|key| {
+            key.purpose() == Purpose::AUTHENTICATION
+                && key.security_level() == SecurityLevel::CRITICAL
+                && key.contract_bounds().is_none()
+                && !key.is_disabled()
+                && signer.can_sign_with(key)
+        })
+        .context(
+            "deploying takes a CRITICAL authentication key of the identity, and the private \
+             key is of none",
+        )
 }
 
 /// Tries again while the node that is asked does not know the contract. One that is a block behind
@@ -883,5 +892,50 @@ mod tests {
         for unknown in [hex::encode([3; 32]), "no key".to_string()] {
             assert!(identity_signer(&identity, &unknown, network).is_err());
         }
+    }
+
+    /// A HIGH key registers a data contract, and cannot store or deploy its code.
+    #[test]
+    fn should_not_deploy_with_a_key_that_cannot_sign_the_code() {
+        let platform_version = PlatformVersion::latest();
+        let mut rng = StdRng::seed_from_u64(11);
+        let keys: Vec<_> = [SecurityLevel::HIGH, SecurityLevel::CRITICAL]
+            .into_iter()
+            .zip(0..)
+            .map(|(level, id)| {
+                IdentityPublicKey::random_key_with_known_attributes(
+                    id,
+                    &mut rng,
+                    Purpose::AUTHENTICATION,
+                    level,
+                    KeyType::ECDSA_SECP256K1,
+                    None,
+                    platform_version,
+                )
+                .expect("expected a key")
+            })
+            .collect();
+        let public_keys = keys.iter().map(|(key, _)| (key.id(), key.clone()));
+        let identity = Identity::new_with_id_and_keys(
+            Identifier::default(),
+            public_keys.collect(),
+            platform_version,
+        )
+        .expect("expected an identity");
+        let signer_of = |private_key: &[u8]| {
+            identity_signer(&identity, &hex::encode(private_key), CoreNetwork::Testnet)
+                .expect("expected a signer")
+        };
+        let [(_, high), (critical_key, critical)] = &keys[..] else {
+            unreachable!("two keys were made");
+        };
+
+        let error = deployment_key(&identity, &signer_of(high))
+            .expect_err("expected a HIGH key to be refused before anything is paid for");
+        assert!(error.to_string().contains("CRITICAL"), "{error}");
+        assert_eq!(
+            deployment_key(&identity, &signer_of(critical)).expect("expected a key"),
+            critical_key
+        );
     }
 }

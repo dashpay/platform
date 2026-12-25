@@ -80,3 +80,20 @@ impl Job {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dashvm_abi::codec::decode;
+
+    /// The entry of a method decodes its arguments as a list, also when it takes none.
+    #[test]
+    fn should_schedule_a_method_without_arguments_with_an_empty_list() {
+        let job = Job::new("tick", 1, 1);
+        let arguments: Vec<Value> =
+            decode(&job.0.arguments).expect("expected the arguments to decode as a list");
+        assert!(arguments.is_empty());
+        let explicit = job.clone().arguments(vec![]).expect("expected a job");
+        assert_eq!(explicit, job);
+    }
+}

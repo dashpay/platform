@@ -331,3 +331,54 @@ pub fn is_context(ty: &Type) -> bool {
         .last()
         .is_some_and(|segment| segment.ident == "Context"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    /// Callers name the document of a stored method `id`. A second `id` would take its place in
+    /// the wrapper and in the generated clients.
+    #[test]
+    fn should_refuse_a_method_argument_named_like_its_document() {
+        for method in [
+            parse_quote! {
+                pub fn link(&mut self, id: DocumentId) -> Result<()> { Ok(()) }
+            },
+            parse_quote! {
+                pub fn linked(&self, ctx: &Context, r#id: DocumentId) -> Result<bool> { Ok(true) }
+            },
+        ] {
+            let error = expand(TokenStream::new(), method)
+                .expect_err("expected the argument to be refused");
+            assert!(error.to_string().contains("needs another name"), "{error}");
+        }
+
+        // A function has no document of its own.
+        let function = parse_quote! {
+            pub fn find(ctx: &Context, id: DocumentId) -> Result<bool> { Ok(true) }
+        };
+        expand(TokenStream::new(), function).expect("expected a function to take an `id`");
+    }
+
+    /// The wrapper reads each argument into a name of its own, so that no name an author chose
+    /// stands for something else in it.
+    #[test]
+    fn should_not_let_the_name_of_an_argument_hide_what_the_wrapper_uses() {
+        let method = parse_quote! {
+            pub fn add(&mut self, ctx: &mut Context, arguments: u64, receiver: u64) -> Result<()> {
+                Ok(())
+            }
+        };
+        let wrapper = expand(TokenStream::new(), method)
+            .expect("expected the method to expand")
+            .to_string();
+        for name in ["arguments", "receiver"] {
+            assert!(
+                !wrapper.contains(&format!("let {name} = arguments . take")),
+                "{name} is read into its own name: {wrapper}"
+            );
+        }
+        assert!(wrapper.contains("let argument_1 = arguments . take"));
+    }
+}
