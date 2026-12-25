@@ -70,6 +70,7 @@ pub(crate) use loading::FoldStoreFailure;
 mod master_key_lookup;
 mod multiple_choice_proposal;
 mod new_identity_keys;
+mod proposals_contract;
 #[cfg(feature = "shielded")]
 pub(crate) use new_identity_keys::seed_verified_key_ids;
 pub use new_identity_keys::{

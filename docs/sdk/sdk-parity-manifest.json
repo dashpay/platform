@@ -9608,9 +9608,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManagerTrackedMasternodes.swift and PlatformWalletManagerMasternodeLocator.swift wrap the calls, and the handler stores the set in PersistentTrackedMasternode and attests TRACKED_MASTERNODES. SwiftExampleApp has no screen for it on this branch (TEST_PLAN CORE-42 is checked from a test); the screens are in dashpay/platform#7743. No Swift test cited here builds a manager again on the same store and reads the set back."
+          "reason": "PlatformWalletManagerTrackedMasternodes.swift and PlatformWalletManagerMasternodeLocator.swift wrap the calls, and the handler stores the set in PersistentTrackedMasternode and attests TRACKED_MASTERNODES. SwiftExampleApp has TrackedMasternodesView and TrackedMasternodeDetailView (TEST_PLAN CORE-42), reached from the Identities tab. Partial because the screens were compiled but not run on a simulator or device, and no Swift test cited here builds a manager again on the same store and reads the set back."
         },
         "kotlin": {
           "sdk": "partial",
@@ -9745,9 +9745,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.trackedMasternodeWithdraw, verifyMasternodeKey and MasternodeCapabilities(holding:) wrap the calls. SwiftExampleApp has no form for it on this branch; it is in dashpay/platform#7743."
+          "reason": "PlatformWalletManager.trackedMasternodeWithdraw, verifyMasternodeKey and MasternodeCapabilities(holding:) wrap the calls. SwiftExampleApp's withdrawal sheet on TrackedMasternodeDetailView (TEST_PLAN CORE-44) calls verifyMasternodeKey first and uses only what it throws, keeps the typed key in the sheet's state for the one attempt, and releases a hold after a possibly sent withdrawal on a successful balance read. Partial because the sheet was compiled but not run on a simulator or device and no funded withdrawal was made with this build."
         },
         "kotlin": {
           "sdk": "partial",
@@ -9787,6 +9787,29 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TrackedMasternodeTests.swift",
           "id": "testCapabilitiesFollowHeldRoles",
           "command": "swift test --package-path packages/swift-sdk --filter TrackedMasternodeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/MasternodeCreditsTests.swift",
+          "id": "testShouldSayNothingWasSentWhenTheKeyCheckFails",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/MasternodeCreditsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/MasternodeCreditsTests.swift",
+          "id": "testShouldHoldAndSayRefreshAfterAnUnconfirmedWithdrawal",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/MasternodeCreditsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "CORE-44",
           "covers_restart": false
         },
         {
@@ -11279,7 +11302,7 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "required",
-          "reason": "IdentityRegistration.identityNeedsClassicalDashPayKeys and classicalDashPayKeys marshal only, over platform_wallet_classical_dashpay_keys_with_private_keys and sharing one JNI helper each with the calls for the key exchange keys: platform-wallet decides which keys the identity lacks, their key ids and their bounds, and Kotlin stores each private key in the Keystore. KotlinExampleApp's DashPay tab offers them on a card, one update at a time with the key exchange keys. Partial, and restart required, until TEST_PLAN DP-60 is run on a network with its relaunch. Nothing in progress is kept: after a restart the wallet reads the identity from Platform again and derives what is still missing. The React Native SDK bridges both hosts' calls as identityNeedsClassicalDashPayKeys and prepareClassicalDashPayKeys, and its example app adds the keys on Add or disable keys."
+          "reason": "IdentityRegistration.identityNeedsClassicalDashPayKeys and classicalDashPayKeys marshal only, over platform_wallet_classical_dashpay_keys_with_private_keys and sharing one JNI helper each with the calls for the key exchange keys: platform-wallet decides which keys the identity lacks, their key ids and their bounds, and Kotlin stores each private key in the Keystore. KotlinExampleApp's DashPay tab offers them on a card, one update at a time with the key exchange keys. Partial, and restart required, until TEST_PLAN DP-60 is run on a network with its relaunch. Nothing in progress is kept: after a restart the wallet reads the identity from Platform again and derives what is still missing. The React Native SDK bridges both hosts' calls as identityNeedsClassicalDashPayKeys and prepareClassicalDashPayKeys, and its example app adds the keys on Add or disable keys, one update at a time with the key exchange keys (identityNeedsKeyExchangeKeys, prepareKeyExchangeKeys)."
         }
       },
       "verification": [
@@ -11339,13 +11362,13 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "KeyExchangeContactRequests.swift wraps the read (counted as a native manager operation; Rust reads the key exchanges first) and ContactRequest.cameThroughKeyExchange() the accessor; KeyExchangeTests cover the marshalling, the accessor and the admission. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh, and lists what the wallet tracked; KeyExchangeContactRequestsTests cover what it says of a read. Accepting one is refused before anything is signed: the wallet cannot send such a request yet."
+          "reason": "KeyExchangeContactRequests.swift wraps the read (counted as a native manager operation; Rust reads the key exchanges first) and ContactRequest.cameThroughKeyExchange() the accessor; KeyExchangeTests cover the marshalling, the accessor and the admission. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh, and lists what the wallet tracked; KeyExchangeContactRequestsTests cover what it says of a read. Accepting one replies with a privateContactRequest paid from the shielded pool: the wallet cannot send such a request through a key exchange yet."
         },
         "kotlin": {
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first); KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. contact_request_came_through_key_exchange has no Kotlin wrapper. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh. Accepting one is refused before anything is signed: the wallet cannot send such a request yet."
+          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first); KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. contact_request_came_through_key_exchange has no Kotlin wrapper. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh. Accepting one replies with a privateContactRequest paid from the shielded pool: the wallet cannot send such a request through a key exchange yet. The React Native SDK bridges both hosts' read as syncKeyExchangeContactRequests, and its example app runs it when Contacts and requests is refreshed."
         }
       },
       "verification": [
@@ -11405,7 +11428,7 @@
           "sdk": "partial",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "No JNI wrapper calls the sync on its own (the contact request read runs it), the list or the shielded send yet. The Android Keystore store answers the wrapping-key callbacks (KeyExchangeWrappingKeysTest), a removed wallet's key is deleted with it (WalletRemovalTest), and lockWallet makes Rust forget the key it holds. Codes 120 to 127 are typed and pinned in DashSdkErrorTest."
+          "reason": "No JNI wrapper calls the sync on its own (the contact request read runs it), the list or the shielded send yet. The Android Keystore store answers the wrapping-key callbacks (KeyExchangeWrappingKeysTest), a removed wallet's key is deleted with it (WalletRemovalTest), and lockWallet makes Rust forget the key it holds. Codes 120 to 127 are typed and pinned in DashSdkErrorTest. The React Native SDK passes them on from both hosts and names them in KEY_EXCHANGE_ERROR_CODES."
         }
       },
       "verification": [

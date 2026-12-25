@@ -315,6 +315,16 @@ export interface Spec extends TurboModule {
     walletId: string,
     identityId: string,
   ): Promise<Array<NativeIdentityKey>>;
+  identityNeedsKeyExchangeKeys(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<boolean>;
+  prepareKeyExchangeKeys(
+    managerId: string,
+    walletId: string,
+    identityId: string,
+  ): Promise<Array<NativeIdentityKey>>;
   updateIdentity(
     managerId: string,
     walletId: string,

@@ -7,6 +7,7 @@ import com.facebook.react.bridge.ReadableMap
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import org.dashfoundation.dashsdk.identity.AddedIdentityKeySet
 import org.dashfoundation.dashsdk.identity.identityWithdrawals
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 
@@ -549,9 +550,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     /**
      * `identityRegistration.classicalDashPayKeys(walletHandle, mnemonicResolverHandle, identityId)`,
-     * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`
-     * for each key, as the Kotlin SDK asks its caller to, then `close()`, which zeroes the private
-     * keys. The rows are those `updateIdentity` takes as `addPublicKeys`.
+     * then [storeAddedKeys].
      */
     override fun prepareClassicalDashPayKeys(
         managerId: String?,
@@ -563,20 +562,64 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
         val entry = entry(managerId)
         val walletBytes = walletIdBytes(walletId)
         val wallet = entry.wallet(walletBytes)
-        entry.manager.identityRegistration
+        val keys = entry.manager.identityRegistration
             .classicalDashPayKeys(wallet.handle, entry.manager.mnemonicResolverHandle, id)
-            .use { keys ->
-                for (key in keys.keys) {
-                    entry.walletStorage.storePrivateKey(
-                        key.publicKeyHex,
-                        key.privateKey,
-                        ownerWalletId = walletBytes,
-                        forIdentityId = id,
-                    )
-                }
-                array(keys.identityUpdateRows().map { map(IdentitiesMarshal.identityKey(it)) })
-            }
+        storeAddedKeys(entry, walletBytes, id, keys)
     }
+
+    /** `identityRegistration.identityNeedsKeyExchangeKeys(walletHandle, identityId)`. */
+    override fun identityNeedsKeyExchangeKeys(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val id = identityIdBytes(identityId, "identityId")
+        val wallet = wallet(managerId, walletId)
+        manager(managerId).identityRegistration.identityNeedsKeyExchangeKeys(wallet.handle, id)
+    }
+
+    /**
+     * `identityRegistration.keyExchangeKeys(walletHandle, mnemonicResolverHandle, identityId)`, then
+     * [storeAddedKeys], as for the classical keys.
+     */
+    override fun prepareKeyExchangeKeys(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val id = identityIdBytes(identityId, "identityId")
+        val entry = entry(managerId)
+        val walletBytes = walletIdBytes(walletId)
+        val wallet = entry.wallet(walletBytes)
+        val keys = entry.manager.identityRegistration
+            .keyExchangeKeys(wallet.handle, entry.manager.mnemonicResolverHandle, id)
+        storeAddedKeys(entry, walletBytes, id, keys)
+    }
+
+    /**
+     * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)` for
+     * each of [keys], as the Kotlin SDK asks its caller to, then `close()`, which zeroes the private
+     * keys. The rows are those `updateIdentity` takes as `addPublicKeys`.
+     */
+    private suspend fun ModuleCalls.storeAddedKeys(
+        entry: ManagerEntry,
+        walletBytes: ByteArray,
+        identityId: ByteArray,
+        keys: AddedIdentityKeySet,
+    ) =
+        keys.use {
+            for (key in it.keys) {
+                entry.walletStorage.storePrivateKey(
+                    key.publicKeyHex,
+                    key.privateKey,
+                    ownerWalletId = walletBytes,
+                    forIdentityId = identityId,
+                )
+            }
+            array(it.identityUpdateRows().map { row -> map(IdentitiesMarshal.identityKey(row)) })
+        }
 
     /**
      * `identityUpdates.update(walletHandle, identityId, addPublicKeys, disablePublicKeyIds, signerHandle,

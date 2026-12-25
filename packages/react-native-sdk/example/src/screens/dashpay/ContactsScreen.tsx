@@ -13,6 +13,7 @@ import {
   sendContactRequest,
   sendPrivateContactRequest,
   syncContactRequests,
+  syncKeyExchangeContactRequests,
   syncPrivateContactRequests,
 } from '@dashevo/react-native-sdk';
 import type {
@@ -156,6 +157,12 @@ export function ContactsScreen() {
           onChangeText={setMaxPages}
         />
       </Action>
+
+      <Action
+        call="syncKeyExchangeContactRequests"
+        note="Uses managerId and walletId. Requests that came through a key exchange (protocol version 16), of every identity of the wallet; reads the key exchanges first. An identity created earlier needs the keys for key exchanges: Identities > Identity > Keys > Add or disable keys."
+        run={() => syncKeyExchangeContactRequests(managerId, walletId)}
+      />
 
       <Section
         title="Contacts"
