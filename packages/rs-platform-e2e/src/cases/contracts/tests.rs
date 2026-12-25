@@ -22,7 +22,10 @@ fn assert_registration_budget(
     updates: &[&DataContract],
     pv: &PlatformVersion,
 ) {
-    let case = cases().into_iter().find(|c| c.name == name).unwrap();
+    let case = cases()
+        .into_iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no contract case is named {name}"));
     let &[Funding::AssetLock(duffs)] = case.funding else {
         panic!("Expected one asset lock for {}", case.name);
     };
