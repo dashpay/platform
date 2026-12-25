@@ -30,6 +30,19 @@ export const RESULTS: Readonly<Record<string, unknown>> = {
     takesClassicalDashPayKeys: true,
     fundingMinimumCredits: null,
   },
+  prepareClassicalDashPayKeys: [
+    {
+      ...KEY,
+      keyId: 6,
+      purpose: 1,
+      securityLevel: 3,
+      contractBounds: {
+        kind: 'singleContractDocumentType',
+        id: 'cc'.repeat(32),
+        documentTypeName: 'contactRequest',
+      },
+    },
+  ],
   deriveAndStoreIdentityKey: {
     publicKey: '03'.concat('cd'.repeat(32)),
     derivationPath: "m/9'/1'/5'/0'/0'/0'/1'",
