@@ -36,6 +36,7 @@ mod generated_from_random_tests {
         BatchedTransitionMutRef, BatchedTransitionRef,
     };
     use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
+    use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
     use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
     use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -138,6 +139,18 @@ mod generated_from_random_tests {
                 next_nonce: 1,
                 split: false,
             }
+        }
+
+        /// Has the next transitions come from another identity. Returns the one before it.
+        fn sign_as(
+            &mut self,
+            (identity, signer, key): (Identity, SimpleSigner, IdentityPublicKey),
+        ) -> (Identity, SimpleSigner, IdentityPublicKey) {
+            (
+                std::mem::replace(&mut self.identity, identity),
+                std::mem::replace(&mut self.signer, signer),
+                std::mem::replace(&mut self.key, key),
+            )
         }
 
         fn card_data(rarity: Option<u8>, note: Option<&str>) -> BTreeMap<String, Value> {
@@ -251,7 +264,10 @@ mod generated_from_random_tests {
                 None,
                 &self.signer,
                 platform_version,
-                None,
+                Some(StateTransitionCreationOptions {
+                    signer_identity_id: Some(self.identity.id()),
+                    ..Default::default()
+                }),
             )
             .await
             .expect("expected the replace transition");
@@ -325,6 +341,22 @@ mod generated_from_random_tests {
                     None,
                 )
                 .expect("expected to process the state transitions")
+        }
+
+        /// `transition` signed for its split form.
+        async fn signed_for_split_form(&self, transition: &StateTransition) -> StateTransition {
+            let mut transition = transition.clone();
+            transition
+                .sign_external_split(
+                    &self.key,
+                    &self.signer,
+                    Some(|_, _| Ok(SecurityLevel::HIGH)),
+                    Default::default(),
+                    PlatformVersion::latest(),
+                )
+                .await
+                .expect("expected to sign the split form");
+            transition
         }
 
         fn split_form_of(&self, transition: &StateTransition) -> RawStateTransition {
@@ -678,7 +710,7 @@ mod generated_from_random_tests {
                 core_rpc: &fixture.platform.core_rpc,
             };
             let legacy = transition.serialize_to_bytes().expect("expected bytes");
-            let split = fixture.split_form_of(&transition);
+            let split = fixture.split_form_of(&fixture.signed_for_split_form(&transition).await);
             let mut of_this_one = vec![];
             for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
                 for input in [
@@ -816,6 +848,56 @@ mod generated_from_random_tests {
         let drawn = fixture.stored_cards().remove(0);
         assert!(rarity_of(&drawn).is_some());
         assert_eq!(drawn.get("note"), Some(&Value::Text("kept".to_string())));
+    }
+
+    /// Document permissions let the contract owner annotate another's card. Its replace neither
+    /// names the rarity, which it could not be granted, nor touches it, drawn or not.
+    #[tokio::test]
+    async fn should_keep_the_value_on_a_replace_by_an_identity_that_does_not_own_the_document() {
+        let mut schema = card_schema();
+        schema
+            .insert(
+                "permissions".to_string(),
+                platform_value!({
+                    "anyoneCreates": {
+                        "roles": "$authenticated", "actions": ["create"], "fields": ["*"]
+                    },
+                    "contractOwnerAnnotates": {
+                        "roles": "$contractOwner", "actions": ["replace"], "fields": ["note"]
+                    }
+                }),
+            )
+            .expect("the schema is a map");
+        let mut fixture = CardFixture::with_card(schema);
+        let holder = setup_identity(&mut fixture.platform, 959, dash_to_credits!(5));
+        let contract_owner = fixture.sign_as(holder);
+        let transition = fixture
+            .create_transition(CardFixture::card_data(None, None), 9)
+            .await;
+        assert_success(&fixture.process(&transition));
+        let pending = fixture.stored_cards().remove(0);
+        fixture.sign_as(contract_owner);
+
+        let transition = fixture
+            .replace_transition(&pending, CardFixture::card_data(None, Some("waiting")))
+            .await;
+        assert_success(&fixture.process(&transition));
+        let annotated = fixture.stored_cards().remove(0);
+        assert_eq!(annotated.owner_id(), pending.owner_id());
+        assert_ne!(annotated.owner_id(), fixture.identity.id());
+        assert_eq!(rarity_of(&annotated), None);
+
+        fixture.draw(&annotated);
+        let drawn = fixture.stored_cards().remove(0);
+        let rarity = rarity_of(&drawn).expect("a drawn rarity");
+        let transition = fixture
+            .replace_transition(&drawn, CardFixture::card_data(None, Some("drawn")))
+            .await;
+        assert_success(&fixture.process(&transition));
+        let annotated = fixture.stored_cards().remove(0);
+        assert_eq!(annotated.get("note"), Some(&Value::from("drawn")));
+        assert_eq!(annotated.owner_id(), pending.owner_id());
+        assert_eq!(rarity_of(&annotated), Some(rarity));
     }
 
     /// The block that switches to protocol version 17 still runs under the Tenderdash consensus
@@ -987,18 +1069,18 @@ mod generated_from_random_tests {
             "the cards fill the block"
         );
 
-        let mut creates = vec![];
+        let (mut legacy, mut split) = (vec![], vec![]);
         for number in 0..fitting as u64 + 2 {
-            creates.push(
-                fixture
-                    .create_transition(CardFixture::card_data(None, None), 100 + number)
-                    .await,
-            );
+            let create = fixture
+                .create_transition(CardFixture::card_data(None, None), 100 + number)
+                .await;
+            split.push(fixture.signed_for_split_form(&create).await);
+            legacy.push(create);
         }
-        let creates: Vec<&StateTransition> = creates.iter().collect();
         let state = fixture.platform.state.load().as_ref().clone();
-        for split in [false, true] {
+        for (split, creates) in [(false, legacy), (true, split)] {
             fixture.split = split;
+            let creates: Vec<&StateTransition> = creates.iter().collect();
             for block_info in blocks() {
                 let drawn = fixture.assert_block_leaves_out(
                     &creates,

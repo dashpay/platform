@@ -365,6 +365,11 @@ pub struct SystemLimits {
     ///   then start refusing batches that fee validation would have executed. Recheck the
     ///   inequality rather than assuming it.
     ///
+    /// * A batch asks for the random draws of all its creates, each of up to
+    ///   `max_random_draw_work_per_document`. With a cap above one, a batch asking for more than
+    ///   `max_random_draw_work_per_block` would wait in the mempool without ever fitting a
+    ///   block, unless check tx and the basic structure validation refuse it.
+    ///
     /// Five cases in `rs-drive`'s `batched_group_drain` suite are `#[ignore]`d for exactly this
     /// reason; the rest of that suite runs. Anyone raising this cap should un-ignore those five
     /// first and make them pass.
@@ -878,7 +883,7 @@ pub struct SystemLimits {
     pub max_random_draw_work_per_block: Option<u32>,
     /// The most of that work one document may take, held at registration (full validation
     /// only) well under `max_random_draw_work_per_block`, so that every create of a drawing
-    /// type fits a block. `None` in the tables of protocol versions before 17.
+    /// type fits a block (see `max_transitions_in_documents_batch` for batches of several). `None` in the tables of protocol versions before 17.
     pub max_random_draw_work_per_document: Option<u32>,
 }
 

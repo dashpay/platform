@@ -24,8 +24,9 @@ mod tests {
     use dpp::identifier::Identifier;
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-    use dpp::identity::{KeyType, Purpose, SecurityLevel};
+    use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
     use dpp::platform_value::{platform_value, Bytes32, Value};
+    use dpp::prelude::IdentityNonce;
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
     use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
@@ -36,6 +37,7 @@ mod tests {
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
     use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
     use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
+    use dpp::state_transition::split_form::RawStateTransition;
     use dpp::state_transition::StateTransition;
     use dpp::version::mocks::v10_test::TEST_PROTOCOL_VERSION_10;
     use dpp::version::mocks::v8_test::TEST_PROTOCOL_VERSION_8;
@@ -61,6 +63,7 @@ mod tests {
         ResponseProcessProposal,
     };
     use tenderdash_abci::proto::google::protobuf::Timestamp;
+    use tenderdash_abci::proto::types::PartSetHeader;
     use tenderdash_abci::proto::version::Consensus;
     use tenderdash_abci::Application;
 
@@ -818,15 +821,7 @@ mod tests {
         outcome: &ChainExecutionOutcome<'_>,
     ) -> (DataContract, StateTransition, StateTransition) {
         let platform_version = PlatformVersion::latest();
-        let identity = outcome.identities.first().expect("expected an identity");
-        let key = identity
-            .get_first_public_key_matching(
-                Purpose::AUTHENTICATION,
-                [SecurityLevel::CRITICAL].into(),
-                KeyType::all_key_types().into(),
-                false,
-            )
-            .expect("expected a key to sign with");
+        let (identity, key) = card_owner(outcome);
         let identity_nonce = outcome
             .identity_nonce_counter
             .get(&identity.id())
@@ -849,12 +844,37 @@ mod tests {
         )
         .await
         .expect("expected the contract create transition");
+        // Registering the contract takes its owner's first nonce for it
+        let create = card_creation(outcome, &contract, 2).await;
+        (contract, register, create)
+    }
+
+    /// The first identity of `outcome`, with the key it signs with.
+    fn card_owner<'a>(outcome: &'a ChainExecutionOutcome) -> (&'a Identity, &'a IdentityPublicKey) {
+        let identity = outcome.identities.first().expect("expected an identity");
+        let key = identity
+            .get_first_public_key_matching(
+                Purpose::AUTHENTICATION,
+                [SecurityLevel::CRITICAL].into(),
+                KeyType::all_key_types().into(),
+                false,
+            )
+            .expect("expected a key to sign with");
+        (identity, key)
+    }
+
+    /// The transition with which the owner of `contract` creates a card.
+    async fn card_creation(
+        outcome: &ChainExecutionOutcome<'_>,
+        contract: &DataContract,
+        contract_nonce: IdentityNonce,
+    ) -> StateTransition {
+        let platform_version = PlatformVersion::latest();
+        let (identity, key) = card_owner(outcome);
         let card = contract
             .document_type_for_name("card")
             .expect("expected the card document type");
-        // Registering the contract takes its owner's first nonce for it
-        let contract_nonce = 2;
-        let mut rng = StdRng::seed_from_u64(17);
+        let mut rng = StdRng::seed_from_u64(15 + contract_nonce);
         let entropy = Bytes32::random_with_rng(&mut rng);
         let mut document = card
             .random_document_with_identifier_and_entropy(
@@ -869,8 +889,8 @@ mod tests {
         document
             .set_id_for_creation(card, &entropy.0, contract_nonce, platform_version)
             .expect("expected to set the card id");
-        let create = BatchTransition::new_document_creation_transition_from_document(
-            document.clone(),
+        BatchTransition::new_document_creation_transition_from_document(
+            document,
             card,
             entropy.0,
             key,
@@ -882,8 +902,7 @@ mod tests {
             None,
         )
         .await
-        .expect("expected the create transition");
-        (contract, register, create)
+        .expect("expected the create transition")
     }
 
     /// Has the chain of `outcome` propose and validate its next block, `offset` blocks after its
@@ -976,6 +995,79 @@ mod tests {
         assert!((1..=100).contains(&drawn));
     }
 
+    /// Tenderdash may ask again about a block with witnesses it has a verdict on. The answer
+    /// kept from the first time says whether the block asks for a seed, and is only given for
+    /// the seed the block carries.
+    #[tokio::test]
+    async fn should_answer_a_repeated_split_proposal_for_the_seed_it_carries() {
+        let mut platform = platform_at_16();
+        let outcome = chain_before_activation(&mut platform).await;
+        let (contract, register, create) = card_transitions(&outcome).await;
+        let (_, key) = card_owner(&outcome);
+        run_block(&outcome, 1, 2, vec![register]);
+
+        let app = &outcome.abci_app;
+        let height = app.platform.state.load().last_committed_block_height();
+        let split_proposal = async |blocks_after_end: u64, mut create: StateTransition| {
+            create
+                .sign_external_split(
+                    key,
+                    &outcome.signer,
+                    Some(|_, _| Ok(SecurityLevel::CRITICAL)),
+                    Default::default(),
+                    PlatformVersion::latest(),
+                )
+                .await
+                .expect("expected to sign the split form");
+            let pair =
+                RawStateTransition::split(&create, Some(key.key_type()), PlatformVersion::latest())
+                    .expect("expected the split form");
+            let time_ms = outcome.end_time_ms + blocks_after_end * BLOCK_SPACING_MS;
+            RequestProcessProposal {
+                txs: vec![pair.transaction],
+                witnesses: vec![pair.witness.expect("expected a witness")],
+                witness_part_set_header: Some(PartSetHeader {
+                    total: 1,
+                    hash: vec![1; 32],
+                }),
+                time: Some(Timestamp {
+                    seconds: (time_ms / 1000) as i64,
+                    nanos: ((time_ms % 1000) * 1_000_000) as i32,
+                }),
+                ..next_block(&outcome, 0)
+            }
+        };
+        let process = |proposal: &RequestProcessProposal| {
+            take_seed_required();
+            let response = app
+                .process_proposal(proposal.clone())
+                .expect("a proposal is judged");
+            assert_eq!(response.status, ProposalStatus::Accept as i32);
+            assert_eq!(response.tx_results[0].code, 0);
+            assert_eq!(
+                take_seed_required(),
+                Some(true),
+                "the block asks for a seed, the first time and when asked again"
+            );
+            response
+        };
+
+        let first_request = split_proposal(2, create.clone()).await;
+        assert_eq!(process(&first_request), process(&first_request));
+        // The mimic takes an open transaction for the one of the genesis block
+        app.block_execution_context.write().unwrap().take();
+        app.transaction.write().unwrap().take();
+        run_block(&outcome, 2, 2, vec![create]);
+
+        let drawing = split_proposal(3, card_creation(&outcome, &contract, 3).await).await;
+        set_last_block_seed(height + 2, Some([7; 96]));
+        let drawn = process(&drawing);
+        assert_eq!(process(&drawing), drawn);
+        set_last_block_seed(height + 2, Some([9; 96]));
+        assert_ne!(process(&drawing).app_hash, drawn.app_hash);
+        set_last_block_seed(height + 2, None);
+    }
+
     /// Has this thread behave as a build without the seed fields until it is dropped.
     struct WithoutSeeds;
 
@@ -1022,11 +1114,11 @@ mod tests {
             .expect("check tx answers");
         assert_ne!(checked.code, 0, "check tx refuses the create");
 
-        // The same block passes without the create
+        // The block passes without the create alone
         let time_ms = outcome.end_time_ms + 4 * BLOCK_SPACING_MS;
         for (round, txs, status) in [
-            (0, vec![transaction], ProposalStatus::Reject),
-            (1, vec![], ProposalStatus::Accept),
+            (0, vec![], ProposalStatus::Accept),
+            (1, vec![transaction], ProposalStatus::Reject),
         ] {
             let proposal = RequestProcessProposal {
                 txs,

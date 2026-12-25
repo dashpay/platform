@@ -519,10 +519,19 @@ fn should_refuse_a_role_or_a_rule_reading_a_property_drawn_at_random() {
     contract["config"]["roles"]["maintainer"]["where"] = json!({ "rank": { "const": 7 } });
     refused(&contract, "the referenced property is drawn at random");
 
-    let mut contract = forge_with_ranked_maintainers();
-    contract["documentSchemas"]["maintainer"]["permissions"]["remove"]["when"] =
-        json!({ "present": "rank" });
-    refused(&contract, "\"rank\"");
+    // Whether it only asks if the value is there, or reads it once it is
+    for when in [
+        json!({ "present": "rank" }),
+        json!({ "allOf": [{ "present": "rank" }, { "greaterThan": ["rank", 50] }] }),
+    ] {
+        let mut contract = forge_with_ranked_maintainers();
+        contract["documentSchemas"]["maintainer"]["permissions"]["removeRanked"] = json!({
+            "roles": "$contractOwner",
+            "actions": ["delete"],
+            "when": when
+        });
+        refused(&contract, "\"rank\", which the platform draws at random");
+    }
 }
 
 /// A role's `findBy` reads each acted-on property for one key at most: two keys bound to one

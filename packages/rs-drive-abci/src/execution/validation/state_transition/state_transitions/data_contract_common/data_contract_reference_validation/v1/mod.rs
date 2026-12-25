@@ -1571,3 +1571,59 @@ fn validate_reference_target_declaration_v1(
 
     Ok(SimpleConsensusValidationResult::new())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::platform_value::{platform_value, Value};
+
+    #[test]
+    fn should_refuse_a_where_entry_comparing_a_property_drawn_at_random() {
+        let platform_version = PlatformVersion::latest();
+        let contract = DataContract::from_value(
+            platform_value!({
+                "$formatVersion": "1",
+                "id": Value::Identifier([7; 32]),
+                "ownerId": Value::Identifier([8; 32]),
+                "version": 1,
+                "documentSchemas": {
+                    "card": {
+                        "type": "object",
+                        "documentsMutable": false,
+                        "canBeDeleted": false,
+                        "properties": {
+                            "name": { "type": "string", "maxLength": 32, "position": 0 },
+                            "rarity": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 100,
+                                "generatedFrom": { "function": "sys.random.uniform", "params": [] },
+                                "position": 1,
+                            },
+                        },
+                        "required": ["name"],
+                        "additionalProperties": false,
+                    },
+                },
+            }),
+            false,
+            platform_version,
+        )
+        .expect("the contract parses");
+        let card = contract
+            .document_type_for_name("card")
+            .expect("the card type");
+        let error = referenced_side_error(&contract, card, "rarity", platform_version)
+            .expect("the check runs");
+        assert!(
+            error.is_some_and(|reason| reason.contains("drawn at random")),
+            "a where entry comparing the drawn rarity is refused"
+        );
+        assert_eq!(
+            referenced_side_error(&contract, card, "name", platform_version)
+                .expect("the check runs"),
+            None
+        );
+    }
+}
