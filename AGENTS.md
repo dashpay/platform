@@ -6,7 +6,7 @@ Guidance for AI coding agents (Claude Code, Codex, etc.) working in this reposit
 - Monorepo using Yarn workspaces and a Rust Cargo workspace.
 - Source packages live in `packages/*` (JS/TS and Rust crates). Examples: `packages/js-dash-sdk`, `packages/rs-drive`, `packages/rs-dpp`.
 - End-to-end tests and helpers: `packages/rs-platform-e2e`.
-- Docs in `docs/`, scripts in `scripts/`, Docker config at repo root, local fixtures in `db/`.
+- Docs in `docs/`, scripts in `scripts/`, Docker config at repo root.
 
 ## Architecture
 
@@ -60,7 +60,7 @@ Platform uses data contracts to define application data schemas:
 - Test net config: `yarn configure:tests:network`
 
 ### Testing
-- Run recursive JavaScript package tests with `yarn test`. This runs no live Platform suite.
+- Run recursive JavaScript package tests with `yarn test`. This skips Platform E2E, but dashmate tests build images and start local and testnet nodes in Docker.
 - Test specific suites: `yarn test:suite` (live Rust suite in `packages/rs-platform-e2e`, requires a running network), `yarn test:dapi` (DAPI components), `yarn test:sdk` (JavaScript SDK), `yarn test:dpp` (Dash Platform Protocol), `yarn test:drive` (Drive storage layer), `yarn test:wallet-lib` (wallet library), `yarn test:dapi-client` (DAPI client)
 - Test specific workspace: `yarn workspace <package_name> test`
 
