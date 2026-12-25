@@ -123,14 +123,21 @@ internal class WalletManagerCache<S, M>(
  * @param biometricGate optional auth gate forwarded to each manager.
  * @param storesP2pqkhAddresses whether each manager stores the wallets' own
  *   post-quantum (P2PQKH) Platform addresses; see [PlatformWalletManager].
- *   Off by default.
+ *   Off in the constructor without it.
  */
 class WalletManagerStore(
     private val database: DashDatabase,
     private val walletStorage: WalletStorage,
-    private val biometricGate: BiometricGate? = null,
-    private val storesP2pqkhAddresses: Boolean = false,
+    private val biometricGate: BiometricGate?,
+    private val storesP2pqkhAddresses: Boolean,
 ) {
+    /** Its own constructor, not a default value, so callers compiled against it keep working. */
+    constructor(
+        database: DashDatabase,
+        walletStorage: WalletStorage,
+        biometricGate: BiometricGate? = null,
+    ) : this(database, walletStorage, biometricGate, storesP2pqkhAddresses = false)
+
     private val cache = WalletManagerCache<Sdk, PlatformWalletManager>(
         isClosedOf = { it.isClosed },
         // closeSuspending, not close(): the switch arrives on Compose Main

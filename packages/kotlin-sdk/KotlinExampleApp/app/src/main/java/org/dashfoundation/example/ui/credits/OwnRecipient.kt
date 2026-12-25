@@ -21,13 +21,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.wallet.deriveP2pqkhAddresses
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.util.OwnFundingRecipient
+import org.dashfoundation.example.util.toHex
 
 /**
  * Rust's answer to which of the wallet's own Platform addresses can be
@@ -77,7 +81,9 @@ class OwnRecipientState internal constructor(
 
 /**
  * Ask Rust which address of [walletId] in [accountIndex] can be credited,
- * while [enabled]. Asked anew once the wallet is loaded. A null [accountIndex] is Rust's default account.
+ * while [enabled]. Asked anew once the wallet is loaded, and when one of its
+ * post-quantum addresses was derived or used: Rust then offers the next one.
+ * The last answer stays on screen meanwhile. A null [accountIndex] is Rust's default account.
  */
 @Composable
 fun rememberOwnRecipient(
@@ -100,9 +106,14 @@ fun rememberOwnRecipient(
             wallet.deriveP2pqkhAddresses(manager.mnemonicResolverHandle)
         }
     }
-    LaunchedEffect(state, state.epoch, enabled) {
+    val storedAndUsed by remember(walletId?.toHex()) {
+        container.database.platformP2pqkhAddressDao().observeByWallet(walletId ?: ByteArray(0))
+            .map { rows -> rows.size to rows.count { it.isUsed } }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = null)
+    LaunchedEffect(state, state.epoch, enabled, storedAndUsed) {
         if (!enabled || wallet == null) return@LaunchedEffect
-        state.recipient = OwnFundingRecipient.Asking
+        if (state.recipient is OwnFundingRecipient.Unavailable) state.recipient = OwnFundingRecipient.Asking
         state.recipient = if (accountIndex == null) {
             OwnFundingRecipient.ask(wallet)
         } else {

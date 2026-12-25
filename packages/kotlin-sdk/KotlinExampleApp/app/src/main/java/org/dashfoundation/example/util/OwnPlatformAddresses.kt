@@ -211,8 +211,10 @@ data class PlatformAccountFunds(val accountIndex: Int, val classical: Long, val 
 
     companion object {
         /**
-         * The accounts holding credits, by index. A P2PKH address below
-         * [minInput] is left out: Rust's selection does not spend from it.
+         * The accounts holding credits, by index. An address of either type
+         * below [minInput] is left out: Rust's selection does not spend from
+         * it. Neither does one whose balance is not proven yet, which counts
+         * with the next sync, as a P2PKH address does.
          */
         fun of(
             classical: List<PlatformAddressEntity>,
@@ -221,7 +223,8 @@ data class PlatformAccountFunds(val accountIndex: Int, val classical: Long, val 
         ): List<PlatformAccountFunds> {
             val classicalSums = classical.filter { it.balance >= minInput }
                 .groupBy({ it.accountIndex }, { it.balance })
-            val postQuantumSums = postQuantum.groupBy({ it.accountIndex.toInt() }, { it.balance ?: 0L })
+            val postQuantumSums = postQuantum.filter { (it.balance ?: 0L) >= minInput }
+                .groupBy({ it.accountIndex.toInt() }, { it.balance ?: 0L })
             return (classicalSums.keys + postQuantumSums.keys).sorted()
                 .map { PlatformAccountFunds(it, classicalSums[it].orEmpty().sum(), postQuantumSums[it].orEmpty().sum()) }
                 .filter { it.total > 0 }

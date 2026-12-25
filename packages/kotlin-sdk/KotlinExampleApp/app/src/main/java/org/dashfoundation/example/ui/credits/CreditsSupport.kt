@@ -40,7 +40,7 @@ fun rememberManagedWalletFor(walletId: ByteArray?): ManagedPlatformWallet? {
 /**
  * The Platform payment accounts of [walletId] that hold credits, on P2PKH and
  * post-quantum addresses together, live from Room. None for a null wallet. Empty while [minInput],
- * the least a P2PKH address must hold to be spent from, is not known (null).
+ * the least an address must hold to be spent from, is not known (null).
  */
 @Composable
 fun rememberPlatformAccountFunds(walletId: ByteArray?, minInput: Long? = 0L): List<PlatformAccountFunds> {
