@@ -385,8 +385,9 @@ impl Error {
 /// it is a configuration error that is not retried and bans no node. A data contract the
 /// client's context cannot give as the request needs it fails every node's answer alike,
 /// and is not retried either. A verified result no node can return as the requested type
-/// is the request's to change ([`Error::InvalidRequest`]); every other verifier failure
-/// stays `Proof`.
+/// is the request's to change ([`Error::InvalidRequest`]). A block seed at a protocol version
+/// newer than this build knows needs a newer SDK, not another node ([`Error::Config`]). Every
+/// other verifier failure stays `Proof`.
 impl From<drive_proof_verifier::Error> for Error {
     fn from(value: drive_proof_verifier::Error) -> Self {
         match value {
@@ -419,6 +420,9 @@ impl From<drive_proof_verifier::Error> for Error {
             // Every honest node proves the same result, so it is the request's to change.
             drive_proof_verifier::Error::UnusableVerifiedResult { reason } => {
                 Self::InvalidRequest(reason)
+            }
+            error @ drive_proof_verifier::Error::BlockSeedNotSupported { .. } => {
+                Self::Config(format!("{error}; update the SDK"))
             }
             error => Self::Proof(error),
         }

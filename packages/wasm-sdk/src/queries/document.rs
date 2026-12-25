@@ -1298,7 +1298,8 @@ impl WasmSdk {
 
     /// Fetch a document with the values Platform draws for it at random (`sys.random`), as
     /// soon as they can be known, which is before the next block writes them. Fails when they
-    /// cannot be read within `timeoutMs`.
+    /// cannot be read within `timeoutMs`, and when they are not written yet and the network
+    /// runs a protocol version newer than this SDK knows.
     #[wasm_bindgen(js_name = "waitForRandomValues")]
     pub async fn wait_for_random_values(
         &self,

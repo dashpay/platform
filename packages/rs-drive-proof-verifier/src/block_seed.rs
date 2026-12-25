@@ -9,6 +9,7 @@ use crate::{ContextProvider, Error};
 use dapi_grpc::platform::v0::get_block_seed_response::Version;
 use dapi_grpc::platform::v0::{GetBlockSeedResponse, Proof, ResponseMetadata};
 use dpp::util::hash::{hash_double, hash_single};
+use dpp::version::PlatformVersion;
 
 /// The length of a block seed: a compressed BLS signature.
 pub const BLOCK_SEED_LENGTH: usize = 96;
@@ -16,29 +17,52 @@ pub const BLOCK_SEED_LENGTH: usize = 96;
 const REQUEST_ID_PREFIX: &[u8] = b"dpbseed";
 const SIGN_BYTES_DOMAIN: &[u8] = b"dash-platform-block-seed-v1";
 
+/// The version of the block that a verified answer with `metadata` is about: the rules its seed
+/// is verified and its values are drawn by. [`Error::BlockSeedNotSupported`] if this build does
+/// not know it; a node is then not to be asked for the seed.
+pub fn block_seed_platform_version(
+    metadata: &ResponseMetadata,
+) -> Result<&'static PlatformVersion, Error> {
+    PlatformVersion::get(metadata.protocol_version).map_err(|_| Error::BlockSeedNotSupported {
+        block: metadata.protocol_version,
+        supported: PlatformVersion::latest().protocol_version,
+    })
+}
+
 /// Verify the answer of `getBlockSeed` for the block that `proof` and `metadata` are about,
 /// and return the seed.
 ///
 /// `proof` and `metadata` must be those of an answer that is already verified: they name the
-/// chain, the height and the quorum, whose key the provider gave then. Nothing the seed's
-/// answer says about these is used.
+/// chain, the height, the block and the quorum, whose key the provider gave then.
 ///
-/// Its block ID hash is used, and is not compared with the proof's. A quorum signs one seed
-/// for a height: a member signs only for the block it stored, and a valid seed needs more
-/// members that follow the rules than could have signed another. So a signature that verifies
-/// comes with the one block ID hash the quorum signed, whoever names it, also where that is
-/// not the hash a proof carries.
+/// The seed must be the one of that very block. A chain that was rolled back and went on has two
+/// blocks at a height, and the quorum may have signed a seed for each: only the one of the block
+/// the proof is about gives the values the next block writes. So an answer that names another
+/// block ID hash than the proof is refused. What it says about height and quorum is not used.
+///
+/// All of this holds at the protocol versions this build knows
+/// ([`block_seed_platform_version`]). A later one may name the block of a seed differently.
 pub fn verify_block_seed(
     response: &GetBlockSeedResponse,
     proof: &Proof,
     metadata: &ResponseMetadata,
     provider: &dyn ContextProvider,
 ) -> Result<[u8; BLOCK_SEED_LENGTH], Error> {
+    block_seed_platform_version(metadata)?;
     let Some(Version::V0(answer)) = &response.version else {
         return Err(Error::EmptyVersion);
     };
     let quorum_hash: [u8; 32] = exact("quorum hash", &proof.quorum_hash)?;
-    let block_id_hash: [u8; 32] = exact("block ID hash", &answer.block_id_hash)?;
+    let block_id_hash: [u8; 32] = exact("block ID hash", &proof.block_id_hash)?;
+    if answer.block_id_hash != block_id_hash {
+        return Err(Error::ResponseDecodeError {
+            error: format!(
+                "the seed is of block {}, not of block {} that the proof is about",
+                hex::encode(&answer.block_id_hash),
+                hex::encode(block_id_hash),
+            ),
+        });
+    }
     let seed: [u8; BLOCK_SEED_LENGTH] = exact("block seed", &answer.signature)?;
     let quorum_type = u8::try_from(proof.quorum_type).map_err(|_| Error::ResponseDecodeError {
         error: format!("quorum type out of range: {}", proof.quorum_type),
@@ -110,7 +134,6 @@ mod tests {
     use dash_context_provider::ContextProviderError;
     use dpp::data_contract::TokenConfiguration;
     use dpp::prelude::{CoreBlockHeight, DataContract, Identifier};
-    use dpp::version::PlatformVersion;
     use serde::Deserialize;
     use std::sync::Arc;
 
@@ -193,8 +216,7 @@ mod tests {
     }
 
     impl Fixture {
-        /// The answer for a vector's block, with a verified proof about it that carries
-        /// another block ID hash: a client must not need the two to be the same.
+        /// The answer for a vector's block, with a verified proof about it.
         fn new(vector: &Vector) -> Self {
             let quorum_hash = bytes(&vector.quorum_hash);
             Fixture {
@@ -208,12 +230,13 @@ mod tests {
                 proof: Proof {
                     quorum_hash: quorum_hash.clone(),
                     quorum_type: vector.quorum_type,
-                    block_id_hash: vec![0x11; 32],
+                    block_id_hash: bytes(&vector.block_id_hash),
                     ..Default::default()
                 },
                 metadata: ResponseMetadata {
                     height: vector.height,
                     chain_id: vector.chain_id.clone(),
+                    protocol_version: 17,
                     ..Default::default()
                 },
                 provider: OneQuorum {
@@ -252,18 +275,50 @@ mod tests {
     }
 
     #[test]
-    fn should_verify_a_seed_whose_block_id_hash_is_not_the_proofs() {
+    fn should_verify_the_seed_of_the_block_the_proof_is_about() {
         for vector in vectors() {
-            let mut fixture = Fixture::new(&vector);
-            assert_ne!(fixture.proof.block_id_hash, fixture.response.block_id_hash);
             assert_eq!(
-                fixture.verify().expect("verifies").to_vec(),
+                Fixture::new(&vector).verify().expect("verifies").to_vec(),
                 bytes(&vector.seed),
                 "{}",
                 vector.name
             );
-            fixture.proof.block_id_hash = fixture.response.block_id_hash.clone();
-            fixture.verify().expect("verifies with the same hash too");
+        }
+    }
+
+    /// The seed the quorum signed for a block that a rollback took back, served with a proof
+    /// about the block that replaced it at that height.
+    #[test]
+    fn should_refuse_a_signed_seed_whose_block_id_hash_is_not_the_proofs() {
+        for vector in vectors() {
+            let mut fixture = Fixture::new(&vector);
+            fixture.proof.block_id_hash = vec![0x11; 32];
+            let error = fixture.verify().expect_err("another block");
+            assert!(
+                matches!(error, Error::ResponseDecodeError { .. }),
+                "{}: {error}",
+                vector.name
+            );
+        }
+    }
+
+    /// Whatever block ID hash the answer names: which one is right is not known.
+    #[test]
+    fn should_not_judge_a_seed_at_a_protocol_version_it_does_not_know() {
+        let supported = PlatformVersion::latest().protocol_version;
+        let mut fixture = Fixture::new(&vectors()[0]);
+        fixture.metadata.protocol_version = supported + 1;
+        for proven_hash in [fixture.proof.block_id_hash.clone(), vec![0x11; 32]] {
+            fixture.proof.block_id_hash = proven_hash;
+            let error = fixture.verify().expect_err("an unknown version");
+            assert!(
+                matches!(
+                    error,
+                    Error::BlockSeedNotSupported { block, supported: known }
+                        if block == supported + 1 && known == supported
+                ),
+                "{error}"
+            );
         }
     }
 
@@ -274,8 +329,9 @@ mod tests {
             ("another block ID hash", |f| {
                 f.response.block_id_hash[0] ^= 1
             }),
-            ("the proof's block ID hash", |f| {
-                f.response.block_id_hash = f.proof.block_id_hash.clone()
+            ("another block ID hash in the proof too", |f| {
+                f.response.block_id_hash[0] ^= 1;
+                f.proof.block_id_hash = f.response.block_id_hash.clone();
             }),
             ("a short block ID hash", |f| {
                 f.response.block_id_hash.pop();

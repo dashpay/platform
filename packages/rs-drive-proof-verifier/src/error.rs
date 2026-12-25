@@ -122,6 +122,19 @@ pub enum Error {
         verifier: u32,
     },
 
+    /// The block whose seed is asked for ran at a protocol version newer than this build
+    /// knows, which may tie a seed to its block in another way. No node is at fault, and none
+    /// can help.
+    #[error(
+        "the seed of a block is not supported at this protocol version: the block ran at {block}, and this build knows versions up to {supported}"
+    )]
+    BlockSeedNotSupported {
+        /// Protocol version of the block
+        block: u32,
+        /// Newest protocol version this build knows
+        supported: u32,
+    },
+
     /// Invalid version of object in response
     #[error("invalid version of message")]
     InvalidVersion(#[from] dpp::version::PlatformVersionError),

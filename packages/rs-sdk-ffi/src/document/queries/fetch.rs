@@ -85,7 +85,8 @@ pub unsafe extern "C" fn dash_sdk_document_fetch_by_contract_id(
 
 /// Fetch a document with the values Platform draws for it at random (`sys.random`), as soon
 /// as they can be known, which is before the next block writes them. Fails when they cannot
-/// be read within `timeout_ms`.
+/// be read within `timeout_ms`, and when they are not written yet and the network runs a
+/// protocol version newer than this SDK knows.
 ///
 /// # Safety
 /// - `sdk_handle`, `contract_id`, `document_type`, and `document_id` must be valid, non-null pointers.

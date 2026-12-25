@@ -17,7 +17,9 @@ use dpp::document::{Document, DocumentV0Getters};
 use dpp::prelude::{DataContract, Identifier};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
-use drive_proof_verifier::block_seed::{verify_block_seed, BLOCK_SEED_LENGTH};
+use drive_proof_verifier::block_seed::{
+    block_seed_platform_version, verify_block_seed, BLOCK_SEED_LENGTH,
+};
 use rs_dapi_client::transport::sleep;
 use rs_dapi_client::RequestSettings;
 use rs_dapi_client::{DapiRequest, ExecutionError, ExecutionResponse, InnerInto, IntoInner};
@@ -40,10 +42,13 @@ impl Sdk {
     /// is proved. While it still waits for its values, they are drawn here from the seed of
     /// the block it was created in, which is checked with the key of the quorum that signed
     /// the document's proof. They are the ones the next block writes. If no node gives the
-    /// seed, or the network runs a protocol version this build does not know, the values are
-    /// read once the next block has written them.
+    /// seed, the values are read once the next block has written them.
     ///
     /// # Errors
+    /// [`Error::Config`] if the document still waits for its values and its block ran at a
+    /// protocol version newer than this build knows, whose seeds it cannot verify. Fetch the
+    /// document again after the next block, or update the SDK.
+    ///
     /// [`Error::TimeoutReached`] if the document, or its values, cannot be read within
     /// `timeout`: it does not exist, for example. Any error of reading the document.
     pub async fn wait_for_random_values(
@@ -80,8 +85,9 @@ impl Sdk {
 
     /// Fetch the seed of the block that a verified answer is about, given its `proof` and
     /// `metadata`, and verify it ([`verify_block_seed`]). `None` if the node knows none: the
-    /// block has no seed, or the quorum has not signed it yet.
-    pub async fn fetch_block_seed(
+    /// block has no seed, or the quorum has not signed it yet. The caller must have verified
+    /// the answer: the seed is checked against what these two say.
+    pub(crate) async fn fetch_block_seed(
         &self,
         proof: &Proof,
         metadata: &ResponseMetadata,
@@ -155,17 +161,20 @@ where
                 return Ok(document);
             }
             // The values are pending at the height of the proof only in the state the
-            // creating block left: the next block starts with drawing them
-            let protocol_version = metadata.protocol_version;
+            // creating block left: the next block starts with drawing them. They are drawn at
+            // the version of the creating block. No node is asked for a seed at a version this
+            // build does not know: it would be blamed for an answer nobody here can judge
+            let platform_version = block_seed_platform_version(&metadata)?;
             match read_seed(proof, metadata).await {
-                Ok(Some(seed)) => match draw_at(document_type, document, &seed, protocol_version) {
-                    Ok(drawn) => return Ok(drawn),
-                    Err(error) => tracing::debug!(
-                        %error,
-                        protocol_version,
-                        "cannot draw at the protocol version of the block",
-                    ),
-                },
+                Ok(Some(seed)) => {
+                    let mut drawn = document;
+                    document_type.draw_pending_random_properties(
+                        &mut drawn,
+                        &seed,
+                        platform_version,
+                    )?;
+                    return Ok(drawn);
+                }
                 Ok(None) => {}
                 // The next block writes the values without anybody's help
                 Err(error) => tracing::debug!(%error, "cannot read the seed of the block"),
@@ -174,19 +183,6 @@ where
         sleep(delay).await;
         delay = (delay * 5 / 4).min(MAX_RETRY_DELAY);
     }
-}
-
-/// `document` with its values, drawn as the block that created it, which ran at
-/// `protocol_version`, has them drawn.
-fn draw_at(
-    document_type: DocumentTypeRef<'_>,
-    mut document: Document,
-    seed: &[u8],
-    protocol_version: u32,
-) -> Result<Document, ProtocolError> {
-    let platform_version = PlatformVersion::get(protocol_version)?;
-    document_type.draw_pending_random_properties(&mut document, seed, platform_version)?;
-    Ok(document)
 }
 
 #[cfg(test)]
@@ -271,7 +267,14 @@ mod tests {
     fn drawn_early() -> Option<u8> {
         let contract = contract();
         let document_type = contract.document_type_for_name("card").expect("the type");
-        let drawn = draw_at(document_type, card(None), &SEED, 17).expect("the draw");
+        let mut drawn = card(None);
+        document_type
+            .draw_pending_random_properties(
+                &mut drawn,
+                &SEED,
+                PlatformVersion::get(17).expect("a version"),
+            )
+            .expect("the draw");
         let rarity = drawn.properties().get("rarity").expect("a rarity");
         Some(rarity.to_integer().expect("a number"))
     }
@@ -298,22 +301,36 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn should_wait_for_the_next_block_when_no_seed_can_be_used() {
-        let failure = || Error::Generic("no node answers".to_string());
-        for (protocol_version, seed) in [
-            (17, Err(failure())),
-            // The version of the block decides how to draw, and this build does not know it
-            (u32::MAX, Ok(Some(SEED))),
-        ] {
-            let (rarity, left, _) = poll(
-                protocol_version,
-                vec![Ok(Some(card(None))), Ok(Some(card(Some(42))))],
-                vec![seed],
-            )
-            .await;
-            assert_eq!(rarity.expect("the document"), Some(42));
-            assert_eq!(left, (0, 0));
-        }
+    async fn should_wait_for_the_next_block_when_no_node_gives_the_seed() {
+        let (rarity, left, _) = poll(
+            17,
+            vec![Ok(Some(card(None))), Ok(Some(card(Some(42))))],
+            vec![Err(Error::Generic("no node answers".to_string()))],
+        )
+        .await;
+        assert_eq!(rarity.expect("the document"), Some(42));
+        assert_eq!(left, (0, 0));
+    }
+
+    /// A later version may tie a seed to its block in another way. No node is asked for one,
+    /// so none is banned for an answer that is right there.
+    #[tokio::test(start_paused = true)]
+    async fn should_not_ask_for_a_seed_at_a_protocol_version_it_does_not_know() {
+        let unknown = PlatformVersion::latest().protocol_version + 1;
+        let (rarity, left, _) =
+            poll(unknown, vec![Ok(Some(card(None)))], vec![Ok(Some(SEED))]).await;
+        let error = rarity.expect_err("an unknown version");
+        assert_eq!(left, (0, 1), "no seed is asked for");
+        assert!(!error.can_retry());
+        assert!(
+            matches!(&error, Error::Config(text)
+                if text.contains("not supported at this protocol version")),
+            "{error}"
+        );
+
+        // Values that are written need no seed
+        let (rarity, _, _) = poll(unknown, vec![Ok(Some(card(Some(42))))], vec![]).await;
+        assert_eq!(rarity.expect("the document"), Some(42));
     }
 
     #[tokio::test(start_paused = true)]
@@ -331,12 +348,33 @@ mod tests {
         rarity.expect_err("the error of the read");
     }
 
-    /// `retry` asks another node, and bans this one, only for such an error.
+    /// `retry` asks another node, and bans this one, only for an error that can be retried.
     #[test]
-    fn should_ask_another_node_for_a_seed_that_does_not_verify() {
-        let error = drive_proof_verifier::Error::InvalidSignature {
-            error: "not the seed".to_string(),
-        };
-        assert!(Error::from(error).can_retry());
+    fn should_blame_the_node_only_for_a_seed_this_build_can_judge() {
+        use drive_proof_verifier::Error as VerifierError;
+        for (error, blames) in [
+            (
+                VerifierError::InvalidSignature {
+                    error: "not the seed".to_string(),
+                },
+                true,
+            ),
+            (
+                VerifierError::ResponseDecodeError {
+                    error: "the seed of another block".to_string(),
+                },
+                true,
+            ),
+            (
+                VerifierError::BlockSeedNotSupported {
+                    block: 18,
+                    supported: 17,
+                },
+                false,
+            ),
+        ] {
+            let error = Error::from(error);
+            assert_eq!(error.can_retry(), blames, "{error}");
+        }
     }
 }

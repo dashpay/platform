@@ -17015,8 +17015,8 @@ GPB_FINAL @interface GetBlockSeedResponse_GetBlockSeedResponseV0 : GPBMessage
 @property(nonatomic, readwrite, copy, null_resettable) NSData *quorumHash;
 
 /**
- * The block ID hash the quorum signed, 32 bytes. Build the signed message
- * with it, and with the chain ID, height and quorum of a verified proof.
+ * The block ID hash the quorum signed, 32 bytes. A client refuses an answer
+ * whose hash is not the one of the verified proof that it reads the seed for.
  **/
 @property(nonatomic, readwrite, copy, null_resettable) NSData *blockIdHash;
 
