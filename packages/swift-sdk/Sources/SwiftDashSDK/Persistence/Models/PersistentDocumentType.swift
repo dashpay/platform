@@ -262,7 +262,10 @@ extension PersistentDocumentType {
         return serialization
     }
 
+    /// How many documents of this type are stored. Counted through the parent
+    /// contract: `documents` misses rows stored before the app linked them to
+    /// their type.
     public var documentCount: Int {
-        documents?.count ?? 0
+        dataContract?.documents.filter { $0.documentType == name }.count ?? 0
     }
 }

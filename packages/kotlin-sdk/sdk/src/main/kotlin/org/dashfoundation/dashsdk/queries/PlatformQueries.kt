@@ -485,7 +485,9 @@ class Evonodes internal constructor(private val sdk: Sdk) {
 
     /**
      * Proposed-block counts for [epoch] by pro-tx-hash list. [idsJson] is a
-     * JSON array of pro-tx-hash strings. Returns JSON, or null.
+     * JSON array of pro-tx-hash strings. Epoch 0 is the first epoch; for the
+     * running one take `index` from [SystemQueries.currentEpoch]. Returns
+     * JSON, or null.
      */
     suspend fun proposedEpochBlocksByIds(epoch: Int, idsJson: String): String? =
         sdk.queryGate.op {
@@ -496,7 +498,8 @@ class Evonodes internal constructor(private val sdk: Sdk) {
 
     /**
      * Proposed-block counts for [epoch], paginated by range.
-     * [startAfter]/[startAt] (pro-tx-hash) may be null. Returns JSON, or null.
+     * [startAfter]/[startAt] (pro-tx-hash) may be null. Epoch 0 is the first
+     * epoch, as in [proposedEpochBlocksByIds]. Returns JSON, or null.
      */
     suspend fun proposedEpochBlocksByRange(
         epoch: Int,

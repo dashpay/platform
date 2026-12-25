@@ -2349,6 +2349,7 @@ pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
         }
         dash_sdk::Error::Config(_)
         | dash_sdk::Error::InvalidRequest(_)
+        | dash_sdk::Error::StaleDataContract { .. }
         | dash_sdk::Error::Drive(_)
         | dash_sdk::Error::DriveProofError(..)
         | dash_sdk::Error::Protocol(_)

@@ -51,6 +51,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.WalletTransactionDetail
 import org.dashfoundation.example.ui.theme.appStatusColors
 import org.dashfoundation.example.util.formatRelative
+import org.dashfoundation.example.util.toDisplayHashHex
 import java.util.Date
 import kotlin.math.absoluteValue
 
@@ -142,7 +143,7 @@ fun TransactionListScreen(
                     val txidHex = tx.record.txid.toHexString()
                     // asset_locks keys by *display-order* txid; the entity
                     // stores wire order, so flip before the lookup.
-                    val lockedDuffs = assetLockAmounts[tx.record.txid.reversedArray().toHexString()]
+                    val lockedDuffs = assetLockAmounts[tx.record.txid.toDisplayHashHex()]
                     Card(
                         onClick = {
                             navController.navigate(
@@ -330,16 +331,30 @@ internal fun transactionTypeLabel(tx: TransactionEntity): String? = when {
  * the linked `asset_locks.amountDuffs`, the DASH turned into Platform
  * credits, because the wallet's own net amount for one is its Core debit,
  * which also includes the network fee. When the row is a known asset lock but its tracking row is gone
- * (e.g. consumed by identity registration before retention shipped), say so
- * instead of showing the debit as the amount. A masternode transaction that
- * moved none of the wallet's coins shows its name, not a zero.
+ * (e.g. a restored wallet, which gets none for a lock already used), the amount
+ * comes from the wallet's accounting ([accountedLockAmount]), and without that
+ * it says so instead of showing the debit as the amount. A masternode
+ * transaction that moved none of the wallet's coins shows its name, not a zero.
  */
 internal fun displayAmount(tx: WalletTransaction, assetLockAmountDuffs: Long?): String = when {
-    tx.record.isAssetLock && assetLockAmountDuffs != null ->
-        "-%.8f DASH".format(assetLockAmountDuffs.toDouble() / 100_000_000.0)
-    tx.record.isAssetLock -> "Asset Lock (amount unavailable)"
+    tx.record.isAssetLock ->
+        (assetLockAmountDuffs ?: accountedLockAmount(tx))
+            ?.let { "-%.8f DASH".format(it.toDouble() / 100_000_000.0) }
+            ?: "Asset Lock (amount unavailable)"
     tx.netAmount == 0L -> tx.record.providerSpecialName ?: formattedNetAmount(tx)
     else -> formattedNetAmount(tx)
+}
+
+/**
+ * The duffs an asset lock turned into credits, from Rust's accounting for this wallet: its
+ * debit without the fee. Exact only where Rust says that nothing left the wallet
+ * ([WalletTransaction.DIRECTION_INTERNAL]) and that it paid the whole fee; null otherwise.
+ */
+private fun accountedLockAmount(tx: WalletTransaction): Long? {
+    val net = tx.netAmount ?: return null
+    val fee = tx.fee ?: return null
+    if (tx.direction != WalletTransaction.DIRECTION_INTERNAL) return null
+    return (-net - fee).takeIf { it > 0 }
 }
 
 /** ← `typeColor`; a side Rust has not worked out yet is grey. */

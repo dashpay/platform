@@ -30,7 +30,7 @@ internal object FundingNative {
         acknowledgePossibleExecution: Boolean,
     )
 
-    /** Kick the ~30s Halo 2 proving-key build onto a background thread. Idempotent. */
+    /** Build the Halo 2 proving key (~30s); blocks the calling thread until it is built. */
     external fun warmUpProver()
 
     /** Whether the Halo 2 proving key is already built (UI "preparing prover…" gate). */
