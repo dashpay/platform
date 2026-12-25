@@ -277,7 +277,7 @@ class LiveEventsViewModelTest {
         val answers = ArrayDeque(listOf(listOf("h1" to "q1"), listOf("h1" to "q1"), listOf("h1" to "q1", "h2" to "q2")))
         val shown = mutableListOf<List<String>?>()
         readUntilComplete(setOf("h1", "h2"), { answers.removeFirst() }) { shown += it?.getOrThrow() }
-        assertEquals("an incomplete list is never offered", listOf(null, null, listOf("q1", "q2")), shown)
+        assertEquals("neither an earlier nor an incomplete list is offered", listOf(null, listOf("q1", "q2")), shown)
         assertEquals(2 * ADDRESS_READ_INTERVAL_MILLIS, testScheduler.currentTime)
 
         var reads = 0

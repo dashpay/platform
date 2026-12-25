@@ -340,14 +340,16 @@ internal const val ADDRESS_READ_ATTEMPTS = 20
 /**
  * [read] the wallet's list (address hash in hex to address) until it has every one of the
  * [stored] hashes, and hand it to [onRead]. The wallet stores a derived address before its own
- * list has it, so a read that a stored row triggered can come too early: [onRead] gets null
- * then, for "not known yet", and a failure when the list stays incomplete.
+ * list has it, so a read that a stored row triggered can come too early. [onRead] gets null
+ * first, for "not known yet", so an earlier list is not used meanwhile, and a failure when the
+ * list stays incomplete.
  */
 internal suspend fun readUntilComplete(
     stored: Set<String>,
     read: suspend () -> List<Pair<String, String>>,
     onRead: (Result<List<String>>?) -> Unit,
 ) {
+    onRead(null)
     repeat(ADDRESS_READ_ATTEMPTS) {
         val found = try {
             read()
@@ -361,7 +363,6 @@ internal suspend fun readUntilComplete(
             onRead(Result.success(found.map { it.second }))
             return
         }
-        onRead(null)
         delay(ADDRESS_READ_INTERVAL_MILLIS)
     }
     onRead(Result.failure(IllegalStateException("the wallet does not list every address that is stored for it")))
