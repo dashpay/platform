@@ -320,7 +320,8 @@ suspend fun ManagedPlatformWallet.withdrawWithP2pqkh(
  * plans the withdrawal again when it runs, and one that would keep more for
  * its fee throws
  * [org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AddressFeeAboveLimit]
- * with nothing signed or sent. Port of the `maxFeeCredits` argument of Swift's
+ * with nothing signed or sent. The signer and the mnemonic resolver are those
+ * of the manager this wallet came from. Port of the `maxFeeCredits` argument of Swift's
  * `withdrawWithP2pqkh(accountIndex:coreAddress:coreFeePerByte:maxFeeCredits:signer:storage:)`.
  */
 suspend fun ManagedPlatformWallet.withdrawWithP2pqkh(
@@ -328,8 +329,6 @@ suspend fun ManagedPlatformWallet.withdrawWithP2pqkh(
     coreAddress: String,
     coreFeePerByte: Int,
     maxFeeCredits: Long,
-    signerHandle: Long,
-    resolverHandle: Long,
 ): List<ManagedPlatformWallet.UpdatedBalance> = gate.opReturningCompletedResult {
     val blob = mapNativeErrors {
         P2pqkhNative.withdrawWithinFeeLimit(
@@ -338,8 +337,8 @@ suspend fun ManagedPlatformWallet.withdrawWithP2pqkh(
             coreAddress,
             coreFeePerByte,
             maxFeeCredits,
-            signerHandle,
-            resolverHandle,
+            checkNotNull(managerSignerHandle) { "this wallet has no manager signer" }(),
+            checkNotNull(managerMnemonicResolverHandle) { "this wallet has no manager resolver" }(),
         )
     }
     readingPaidOutput("the address changeset") { decodeChangesetRows(blob) }

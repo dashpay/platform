@@ -202,7 +202,7 @@ Most Platform actions have hard preconditions. Establish these fixtures before s
 | ADDR-24 | A payment to a P2PKH Platform address is refused before signing at protocol version 16 | Platform | Thorough | ✅ | devnet, negative | `TransferPlatformAddressScreen` (`ADDR-02`), `TransferIdentityToAddressScreen` (`ID-11`), the Send flow Shielded→Platform (`SH-06`) and `FundFromAssetLockScreen` (`ADDR-09`). From protocol version 16 Platform credits only post-quantum Platform addresses; a P2PKH or P2SH address may still be spent from. The wallet checks the credited address type before anything is signed and answers with Platform's own error (#7139, #7442, #7448). **Prerequisites:** a protocol version 16 network (a local or devnet network) and a wallet with Platform address credits, an identity and a shielded balance. **Steps & pass:** (1) `ADDR-02` to a pasted P2PKH address, as `tdash1k…` text or a 40-hex hash (`transferPlatform.externalHash`, `transferPlatform.submit`); the wallet's own P2PKH addresses are not offered there: the alert shows the refusal, which names the P2PKH address and says it may not receive credits from protocol version 16 (consensus error 10830, `DeprecatedPlatformAddressTypeError`). (2) `ID-11` the same way (`transferToAddress.externalHash`, `transferToAddress.submit`): the same; the identity's balance and nonce are unchanged. (3) `SH-06` to a P2PKH `tdash1k…` address: the same; no note is spent. (4) `ADDR-09`: refused before an asset lock is built, so no Core transaction is broadcast and the Core balance is unchanged. By Platform's rule a P2PKH address stays spendable as an input; this row checks only the credited side. The first three flows pay a post-quantum address there instead; `ADDR-09` cannot yet. *Rust: `should_refuse_a_p2pkh_recipient_before_building_an_asset_lock_on_a_network_proven_at_protocol_version_16`. Not yet run on an emulator.* |
 | ADDR-19 | Complete an interrupted payment to someone else's Platform address, only to its recorded payees | Cross | Thorough | ✅ | funding, restart | Needs a type-4 lock that records its recipients: start one with `ManagedPlatformWallet.fundFromAssetLockExternalToDestinations` from a test build (no screen starts one) and kill the app before it completes, once before the lock is sent (status Built) and once after. Relaunch → Identities tab → **PENDING PLATFORM TOP UPS**: the row (`resumableAssetLock.row.<outpoint>`) reads "Payment to someone else". **Resume** opens **Complete External Payment**, which lists every payee (`fundFromAssetLock.payee.<n>`, selectable) with its full `tdash1…`/`dash1…` address and exact credits, and the remainder as "Remainder (this wallet)"; no address of this wallet is offered and the form works on a wallet with no unused Platform address. **Complete External Payment** (`fundFromAssetLock.submit`) → `resumeFundFromAssetLockToRecordedRecipients` → `platform_address_wallet_resume_fund_from_asset_lock_to_recorded_recipients_signer`. Pass: "Payment completed" with no balance, the payee's address holds the credits (`ADDR-01`), and this wallet gains only the remainder. A failed read of the payees offers **Retry** (`fundFromAssetLock.payees.retry`) and submits nothing. After an attempt whose outcome is unknown the button is off and a note says so (`fundFromAssetLock.payees.held`). *(Implemented; not yet run on a device.)* |
 | ADDR-20 | Pay someone else's Platform address from Core | Cross | Uncommon | 🔌 | funding | `ManagedPlatformWallet.fundFromAssetLockExternal(…)`, `fundFromAssetLockExternalToDestinations(…)` and `resumeFundFromAssetLockExternal(…)` → JNI `WalletManagerNative.walletFundFromAssetLockExternal` / `walletFundFromAssetLockExternalTyped` → `platform_address_wallet_fund_from_asset_lock_external_signer`, `platform_address_wallet_fund_from_asset_lock_external_signer_typed` (#5797). Builds a Core asset lock from this wallet's balance and credits Platform addresses that belong to someone else. The wallet records who such a lock pays (#6519) and its payment intent (#5930), and finishes an interrupted one only to those payees. Android stores that record in Room and hands it back after a restart (#6273). **Steps & pass:** from a test build, pay a friend's address from Core: the friend is credited and this wallet gets only the remainder. Finishing such a payment after an interruption is `ADDR-19`; a lock that names no payee asks for one more confirmation (`ADDR-03`). The calls take `maxFeeDuffs`: a selection that would pay a higher Core fee is refused before broadcast (`AssetLockFeeAboveCeiling`, native code 94, #6530). **Not bridged:** giving the sender back a payment that protocol version 16 made impossible (#7519: `platform_address_wallet_external_funding_is_unpayable`, `platform_address_wallet_refund_unpayable_external_funding_signer`); the Kotlin part is tracked in issue #7515. No screen pays someone else's address today. *Binding: `FundFromAssetLockBindingTest`.* |
-| ADDR-25 | Hold a transfer, withdrawal or shield from Platform addresses to a fee limit | Platform | Uncommon | 🚫 | fees | `platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver` (the C export), with `platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver`, `platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver` and `platform_wallet_manager_shielded_shield_within_fee_limit` (#7259, #7502). A transfer, a withdrawal or a shield from Platform addresses can be held to the fee the user approved: one whose fee would be higher is refused with `ErrorAddressFeeAboveLimit` (native code 116). Not on Android: no JNI export and no Kotlin wrapper takes the limit, code 116 has no typed error and would reach Kotlin as a generic wallet error, and no screen shows a fee to approve (`ADDR-02`, `ADDR-04` and `SH-03` send without one). The Swift SDK passes it as `maxFeeCredits`. When it is bridged, test both sides: a payment whose fee is above the limit is refused with nothing sent, and one within it goes through. |
+| ADDR-25 | Hold a transfer, withdrawal or shield from Platform addresses to a fee limit | Platform | Uncommon | ✅ | fees | `platform_address_wallet_transfer_typed_within_fee_limit_with_mnemonic_resolver` (the C export), with `platform_address_wallet_withdraw_to_address_within_fee_limit_with_mnemonic_resolver`, `platform_address_wallet_withdraw_amount_to_address_within_fee_limit_with_mnemonic_resolver` and `platform_wallet_manager_shielded_shield_within_fee_limit` (#7259, #7502). A transfer, a withdrawal or a shield from Platform addresses can be held to the fee the user approved: one whose fee would be higher is refused with `ErrorAddressFeeAboveLimit` (native code 116). On Android the limit is the fee the screen shows: **Withdraw to Core** (`ADDR-04`, `withdrawWithP2pqkh(…, maxFeeCredits)`) and **Send** Platform → Shielded (`SH-03`, `shieldedShieldWithP2pqkh`). Code 116 is `DashSdkError.PlatformWallet.AddressFeeAboveLimit`; the alert names both fees and says that nothing was sent. Not bridged: the limit of a transfer (`ADDR-02` sends without one) and of a withdrawal of a chosen amount. Test both sides: a payment whose fee is above the limit is refused with nothing sent, and one within it goes through. *Unit: `DashSdkErrorTest`, `PlatformShieldQuoteTest`. Not run on an emulator.* |
 
 ### 4.4 DPNS (usernames) — `Domain=DPNS`
 
@@ -465,16 +465,16 @@ Shielded notes/balance/activity have **no read-side FFI** by design — Rust pus
 
 ## 5. Summary matrix
 
-Recounted from the catalog: 302 rows. Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`🚫`/stub rows are excluded. `Tier=Manual` rows are reachable but **not automatable**: counted separately, excluded from by-layer automatable totals.
+Recounted from the catalog: 303 rows. Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`🚫`/stub rows are excluded. `Tier=Manual` rows are reachable but **not automatable**: counted separately, excluded from by-layer automatable totals.
 
 **By tier:**
 
 | Tier | Count | Automatable? |
 |---|---|---|
 | Essential | 23 | yes |
-| Common | 58 | yes |
-| Thorough | 83 | yes |
-| Uncommon | 88 | yes |
+| Common | 59 | yes |
+| Thorough | 85 | yes |
+| Uncommon | 89 | yes |
 | Manual | 3 (`CORE-08`, `ID-17`, `DP-10`) | no, physical device |
 
 **By layer (automatable only):**
@@ -482,7 +482,7 @@ Recounted from the catalog: 302 rows. Counts are of rows reachable in the app (S
 | Layer | Count |
 |---|---|
 | Core | 24 |
-| Platform | 166 |
+| Platform | 170 |
 | Cross | 22 |
 | Shielded | 39 |
 
@@ -492,11 +492,11 @@ Recounted from the catalog: 302 rows. Counts are of rows reachable in the app (S
 
 | Status | Count |
 |---|---|
-| ✅ | 243 |
+| ✅ | 248 |
 | 🧪 | 7 |
-| ⚠️ | 5 |
-| 🔌 | 34 |
-| 🚫 | 4 |
+| ⚠️ | 4 |
+| 🔌 | 32 |
+| 🚫 | 3 |
 | ➖ | 6 |
 | other (🚧, ⬜) | 3 |
 

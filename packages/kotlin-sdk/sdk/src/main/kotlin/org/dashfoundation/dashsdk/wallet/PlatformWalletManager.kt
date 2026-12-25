@@ -1422,6 +1422,8 @@ class PlatformWalletManager(
             handle = outHandle[0],
             walletId = walletId,
             gate = teardownGate,
+            managerSignerHandle = { signerHandle },
+            managerMnemonicResolverHandle = { mnemonicResolverHandle },
         )
         var mnemonicStored = false
         try {
@@ -1793,6 +1795,8 @@ class PlatformWalletManager(
                 handle = handle,
                 walletId = walletId,
                 gate = teardownGate,
+                managerSignerHandle = { signerHandle },
+                managerMnemonicResolverHandle = { mnemonicResolverHandle },
             )
             restored.add(managed)
             // Publish into [wallets] BEFORE unlocking (Swift's per-wallet
