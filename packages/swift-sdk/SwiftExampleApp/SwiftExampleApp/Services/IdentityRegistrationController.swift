@@ -75,7 +75,22 @@ final class IdentityRegistrationController: ObservableObject {
         /// held (see `isActive`) and the entry must linger in Pending
         /// Registrations until the identity row appears via the next
         /// sync and the user dismisses it.
-        case unconfirmed(identityId: Data, message: String)
+        ///
+        /// `refused`: Rust marked it as Platform's refusal. The slot is held
+        /// all the same, and `unconfirmedGuidance(refused:)` says so.
+        case unconfirmed(identityId: Data, message: String, refused: Bool = false)
+
+        /// What the views say below an `.unconfirmed` result.
+        static func unconfirmedGuidance(refused: Bool) -> String {
+            if refused {
+                return "Nothing proves that the refused transition never reached the network, so the "
+                    + "slot stays held. Do NOT re-submit: a duplicate registration could burn funds."
+            }
+            return "The transition may have reached the network, but its result couldn't be confirmed. "
+                + "If it went through, the identity above will appear in the Identities tab after a "
+                + "later sync. Do NOT re-submit: the slot is held to prevent burning funds against a "
+                + "duplicate registration."
+        }
 
         /// Whether the controller is currently holding its slot
         /// against a fresh registration. Used by the Resumable
@@ -271,7 +286,9 @@ final class IdentityRegistrationController: ObservableObject {
                     self?.terminalAt = Date()
                     self?.phase = .unconfirmed(
                         identityId: unconfirmed.identityId,
-                        message: unconfirmed.message
+                        // Starts with Platform's refusal when Rust marked it as one.
+                        message: PlatformRefusalText.ownDescription(of: unconfirmed),
+                        refused: PlatformRefusalText.isPlatformRefusal(unconfirmed)
                     )
                 }
             } catch {

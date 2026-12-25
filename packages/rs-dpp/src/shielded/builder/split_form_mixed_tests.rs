@@ -423,11 +423,22 @@ fn identity_create_keys() -> (Vec<IdentityPublicKeyInCreation>, KeySigner) {
     )
 }
 
-/// An identity with a critical transfer key, the key, and a signer that returns high-S
-/// signatures with it.
+/// An identity with two critical transfer keys, the second one, and a signer that holds only
+/// that one and returns high-S signatures with it.
 fn shielding_identity() -> (Identity, IdentityPublicKey, KeySigner) {
     let version = PlatformVersion::latest();
     let mut identity = Identity::random_identity(0, Some(1), version).expect("identity");
+    let (not_held, _) = IdentityPublicKey::random_key_with_known_attributes(
+        2,
+        &mut StdRng::seed_from_u64(8),
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ECDSA_SECP256K1,
+        None,
+        version,
+    )
+    .expect("transfer key");
+    identity.add_public_key(not_held);
     let (key, private_key) = IdentityPublicKey::random_key_with_known_attributes(
         3,
         &mut StdRng::seed_from_u64(7),
@@ -876,6 +887,26 @@ fn should_prove_possession_of_every_unique_key_of_a_shielded_identity_creation()
             assert!(key.signature().is_empty(), "a hash key has no proof");
         }
     }
+}
+
+#[test]
+fn should_sign_a_shield_from_identity_with_the_first_transfer_key_the_signer_holds() {
+    let (identity, held, signer) = shielding_identity();
+    let first = identity
+        .public_keys()
+        .values()
+        .find(|key| key.purpose() == Purpose::TRANSFER)
+        .expect("a transfer key");
+    assert_ne!(first.id(), held.id());
+    assert!(!signer.can_sign_with(first));
+
+    let full = complete_and_pruned(&built_kind(21).raw, "ShieldFromIdentity");
+    assert_eq!(
+        full.slots[0],
+        SlotDeclaration::IdentityKey {
+            signing_key_id: held.id()
+        }
+    );
 }
 
 #[test]

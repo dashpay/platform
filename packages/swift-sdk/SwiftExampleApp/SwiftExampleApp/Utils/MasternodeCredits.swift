@@ -45,8 +45,10 @@ enum MasternodeCredits {
 
     /// Shown while a withdrawal whose outcome is unknown holds the form.
     static func unconfirmedText(for error: Error) -> String {
-        "The withdrawal may have reached the network, but its result couldn't be "
-            + "confirmed: it may have gone through. Refresh the balance before trying again."
-            + "\n\n\(PlatformRefusalText.detail(for: error))"
+        PlatformRefusalText.maybeSentMessage(
+            "The withdrawal may have reached the network, but its result couldn't be "
+                + "confirmed: it may have gone through. Refresh the balance before trying again.",
+            for: error
+        )
     }
 }

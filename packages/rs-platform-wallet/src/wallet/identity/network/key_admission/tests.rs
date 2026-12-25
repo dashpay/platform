@@ -489,14 +489,43 @@ async fn should_check_temporary_bounds_before_funding_registration() {
     refuse_keys_the_network_refuses_now(&sdk, [&master, &valid])
         .await
         .unwrap();
-    for expiry in [now, now - 1] {
+    let refusal = |reason: &str| {
+        format!(
+            "Platform at protocol version {} would refuse these identity keys: key 1 {reason}",
+            version.protocol_version
+        )
+    };
+    for (expiry, date) in [
+        (now, "2027-01-15 08:00:00"),
+        (now - 1, "2027-01-15 07:59:59"),
+    ] {
         let expired = session.clone().with_limits(Some(100), Some(expiry));
         let error = refuse_keys_the_network_refuses_now(&sdk, [&master, &expired])
             .await
             .unwrap_err();
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert_matches!(error.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
-            if message.contains("key 1") && message.contains("expired") && message.contains(&expiry.to_string()));
+        if *message == refusal(&format!(
+            "expires at {date} UTC, which is not later than 2027-01-15 08:00:00 UTC, the time \
+             of the last proved block"
+        )));
+    }
+    let most = version
+        .system_limits
+        .max_temporary_classical_key_budget
+        .unwrap();
+    for (budget, carried) in [
+        (Some(most + 1), "not 10.00000000001 DASH"),
+        (None, "and it has none"),
+    ] {
+        let unbounded = session.clone().with_limits(budget, Some(latest));
+        let error = refuse_keys_the_network_refuses_now(&sdk, [&master, &unbounded])
+            .await
+            .unwrap_err();
+        assert_matches!(error.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
+        if *message == refusal(&format!(
+            "is a temporary key and must carry a total budget of at most 10 DASH, {carried}"
+        )));
     }
     let late = session.with_limits(Some(100), Some(latest + 1));
     let error = refuse_keys_the_network_refuses_now(&sdk, [&master, &late])
@@ -504,7 +533,10 @@ async fn should_check_temporary_bounds_before_funding_registration() {
         .unwrap_err();
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_matches!(error.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
-        if message.contains("key 1") && message.contains("expiry") && message.contains(&latest.to_string()));
+    if *message == refusal(
+        "is a temporary key and must expire at 2027-01-29 08:00:00.000 UTC at the latest, not \
+         2027-01-29 08:00:00.001 UTC"
+    ));
     refuse_keys_the_network_refuses_now(&sdk_at(15, Some(15)), [&secp256k1_master(), &late])
         .await
         .unwrap();
