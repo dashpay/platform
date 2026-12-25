@@ -87,6 +87,9 @@ struct DashPayKeysCard: View {
     /// update runs at a time: the wallet picks both kinds' key ids after the
     /// identity's highest, so two at once would take the same ones.
     @Binding var adding: DashPayKeysKind?
+    /// Whether another card shows too: two cards leave out their texts, to
+    /// stay in view together (`DashPayKeysCardsArea`).
+    let isCompact: Bool
     /// Called once the identity holds the keys.
     let onAdded: () -> Void
 
@@ -96,37 +99,14 @@ struct DashPayKeysCard: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(kind.title, systemImage: "key.horizontal")
-                .font(.subheadline)
-                .fontWeight(.medium)
-            Text(kind.message)
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundColor(.red)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("\(kind.identifierPrefix).error")
-            }
-            if adding == kind {
-                ProgressView()
-                    .accessibilityIdentifier("\(kind.identifierPrefix).busy")
-            } else {
-                Button("Add Keys", action: add)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(adding != nil)
-                    .accessibilityIdentifier("\(kind.identifierPrefix).add")
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color.blue.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal)
-        .padding(.vertical, 8)
+        DashPayKeysCardContent(
+            kind: kind,
+            isCompact: isCompact,
+            isAdding: adding == kind,
+            canAdd: adding == nil,
+            errorMessage: errorMessage,
+            onAdd: add
+        )
     }
 
     private func add() {
@@ -167,5 +147,118 @@ struct DashPayKeysCard: View {
                 errorMessage = PlatformRefusalText.describe(error)
             }
         }
+    }
+}
+
+/// What a `DashPayKeysCard` shows.
+struct DashPayKeysCardContent: View {
+    let kind: DashPayKeysKind
+    let isCompact: Bool
+    let isAdding: Bool
+    let canAdd: Bool
+    let errorMessage: String?
+    let onAdd: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if isCompact {
+                HStack(spacing: 8) {
+                    title
+                    Spacer(minLength: 0)
+                    addButton
+                }
+            } else {
+                title
+                caption(kind.message)
+            }
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("\(kind.identifierPrefix).error")
+            }
+            if !isCompact {
+                addButton
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(isCompact ? 8 : 12)
+        .background(Color.blue.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal)
+        .padding(.vertical, isCompact ? 3 : 8)
+    }
+
+    @ViewBuilder
+    private var title: some View {
+        if isCompact {
+            VStack(alignment: .leading, spacing: 2) {
+                titleLabel
+                caption("Paid from the identity's credits.")
+            }
+        } else {
+            titleLabel
+        }
+    }
+
+    private var titleLabel: some View {
+        Label(kind.title, systemImage: "key.horizontal")
+            .font(.subheadline)
+            .fontWeight(.medium)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var addButton: some View {
+        if isAdding {
+            ProgressView()
+                .accessibilityIdentifier("\(kind.identifierPrefix).busy")
+        } else {
+            Button("Add Keys", action: onAdd)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!canAdd)
+                .accessibilityIdentifier("\(kind.identifierPrefix).add")
+        }
+    }
+}
+
+/// Holds the cards in the tab's header, which does not scroll: they take their
+/// own height up to `maxHeight`, about that of one card, and scroll inside it
+/// beyond that, so that no text size pushes the contacts and requests away.
+struct DashPayKeysCardsArea<Cards: View>: View {
+    static var maxHeight: CGFloat { 180 }
+
+    @ViewBuilder let cards: Cards
+
+    var body: some View {
+        HeightLimit(maxHeight: Self.maxHeight) {
+            ScrollView {
+                VStack(spacing: 0) { cards }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
+/// Gives its one child the height it asks for, `maxHeight` at most.
+/// `frame(maxHeight:)` would give a scroll view all of it.
+private struct HeightLimit: Layout {
+    let maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let ideal = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, maxHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

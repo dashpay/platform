@@ -771,19 +771,25 @@ struct DashPayTabView: View {
     /// both again.
     @ViewBuilder
     private func missingKeysCards(identity: PersistentIdentity) -> some View {
-        ForEach(dashPayKeysAnswers[identity.identityId]?.missing ?? [], id: \.self) { kind in
-            DashPayKeysCard(
-                kind: kind,
-                identity: identity,
-                adding: $dashPayKeysAdding[identity.identityId],
-                onAdded: { [added = identity.identityId] in
-                    dashPayKeysAnswers[added]?.record(false, for: kind)
-                    let identity = eligibleIdentities.first { $0.identityId == added }
-                    Task { await resolveMissingKeys(for: identity) }
+        let missing = dashPayKeysAnswers[identity.identityId]?.missing ?? []
+        if !missing.isEmpty {
+            DashPayKeysCardsArea {
+                ForEach(missing, id: \.self) { kind in
+                    DashPayKeysCard(
+                        kind: kind,
+                        identity: identity,
+                        adding: $dashPayKeysAdding[identity.identityId],
+                        isCompact: missing.count > 1,
+                        onAdded: { [added = identity.identityId] in
+                            dashPayKeysAnswers[added]?.record(false, for: kind)
+                            let identity = eligibleIdentities.first { $0.identityId == added }
+                            Task { await resolveMissingKeys(for: identity) }
+                        }
+                    )
+                    // Another identity or kind starts without this one's error.
+                    .id("\(kind.identifierPrefix).\(identity.identityIdBase58)")
                 }
-            )
-            // Another identity or kind starts without this one's error.
-            .id("\(kind.identifierPrefix).\(identity.identityIdBase58)")
+            }
         }
     }
 

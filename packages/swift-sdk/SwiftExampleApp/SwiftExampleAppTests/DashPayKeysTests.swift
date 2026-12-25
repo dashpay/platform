@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 import SwiftDashSDK
 @testable import SwiftExampleApp
@@ -46,6 +47,41 @@ final class DashPayKeysTests: XCTestCase {
         XCTAssertEqual(DashPayKeysKind.classical.identifierPrefix, "dashpay.classicalKeys")
         XCTAssertEqual(DashPayKeysKind.keyExchange.title, "Get ready for private key exchanges")
         XCTAssertEqual(DashPayKeysKind.keyExchange.identifierPrefix, "dashpay.keyExchangeKeys")
+    }
+
+    /// The tab's header does not scroll: the cards may not push the contacts
+    /// and requests away, whatever the text size.
+    func testShouldKeepTheCardsWithinTheirHeightAtEveryTextSize() {
+        let limit = DashPayKeysCardsArea<EmptyView>.maxHeight
+        for size in [DynamicTypeSize.large, .xxxLarge, .accessibility5] {
+            for kinds in [[DashPayKeysKind.classical], DashPayKeysKind.allCases] {
+                let shown = height(of: cards(kinds, size: size))
+                XCTAssertGreaterThan(shown, 0, "\(size), \(kinds)")
+                XCTAssertLessThanOrEqual(shown, limit, "\(size), \(kinds)")
+            }
+        }
+    }
+
+    /// At the default text size both cards show whole, with nothing to scroll.
+    func testShouldShowBothCardsWholeAtTheDefaultTextSize() {
+        let area = height(of: cards(DashPayKeysKind.allCases, size: .large))
+        XCTAssertLessThan(area, DashPayKeysCardsArea<EmptyView>.maxHeight)
+    }
+
+    private func cards(_ kinds: [DashPayKeysKind], size: DynamicTypeSize) -> some View {
+        DashPayKeysCardsArea {
+            ForEach(kinds, id: \.self) { kind in
+                DashPayKeysCardContent(
+                    kind: kind, isCompact: kinds.count > 1, isAdding: false, canAdd: true,
+                    errorMessage: nil, onAdd: {})
+            }
+        }
+        .dynamicTypeSize(size)
+    }
+
+    private func height(of view: some View) -> CGFloat {
+        UIHostingController(rootView: view)
+            .sizeThatFits(in: CGSize(width: 375, height: CGFloat.greatestFiniteMagnitude)).height
     }
 
     func testShouldAddExactlyTheKeysTheWalletGives() async throws {
