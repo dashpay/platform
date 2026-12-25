@@ -11121,15 +11121,28 @@ async fn should_report_a_failed_store_read_as_not_sent_unless_an_earlier_request
         .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
         .await
         .unwrap_err();
+    let request = public_request(&bob, &alice, 0);
     let accepted = view
-        .accept_contact_request_with_external_signer(
-            &public_request(&bob, &alice, 0),
-            &alice_signer,
-            &alice_crypto,
-        )
+        .accept_contact_request_with_external_signer(&request, &alice_signer, &alice_crypto)
         .await
         .unwrap_err();
-    for error in [public, private, accepted] {
+    let accepted_privately = view
+        .accept_private_contact_request(&request, &alice_signer, &alice_crypto, no_payment)
+        .await
+        .unwrap_err();
+    let accepted_in_kind = view
+        .accept_contact_request_replying_in_kind(&request, &alice_signer, &alice_crypto, no_payment)
+        .await
+        .unwrap_err();
+    // An accept asked about the pair the wrong way round, for a sender the wallet does not
+    // hold, could not say nothing was sent.
+    for error in [
+        public,
+        private,
+        accepted,
+        accepted_privately,
+        accepted_in_kind,
+    ] {
         assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
         assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
     }
@@ -11207,5 +11220,35 @@ async fn should_keep_a_failed_store_read_possibly_sent_while_a_private_request_i
     ] {
         assert_matches!(&error, PlatformWalletError::Sdk(_));
         assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
+    }
+}
+
+/// A payment only the shielded store's journal still holds the pair for keeps it possibly
+/// sent too, in the direction it was paid.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_keep_a_failed_store_read_possibly_sent_while_only_the_journal_holds_the_pair() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let alice_signer = signer(ALICE_PHRASE, &alice);
+    for (pair, delivery) in [
+        ((alice.id(), bob.id()), crate::PaymentDelivery::MaybeSent),
+        ((bob.id(), alice.id()), crate::PaymentDelivery::NotSent),
+    ] {
+        let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+        alice_wallet
+            .persister()
+            .note_journaled_private_payments([([0x4A; 32], pair.0, pair.1)]);
+        assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
+        fail_store_reads(&alice_wallet).await;
+
+        let error = alice_wallet
+            .test_dashpay()
+            .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
+            .await
+            .unwrap_err();
+
+        assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
+        assert_eq!(error.payment_delivery(), delivery, "{pair:?}");
     }
 }
