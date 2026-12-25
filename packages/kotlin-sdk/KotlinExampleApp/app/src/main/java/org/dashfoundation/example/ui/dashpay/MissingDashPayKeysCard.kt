@@ -49,6 +49,16 @@ enum class MissingDashPayKeys(val title: String, val text: String, val testTag: 
             "Adding them is paid from the identity's credits.",
         testTag = "dashpay.keyExchangeKeys",
     ),
+    ;
+
+    /**
+     * What a screen shows where a contact request waits for these keys: it
+     * names the card that adds them. Says nothing about whether anything was
+     * sent. ← Swift `DashPayKeysKind.addFirstMessage`.
+     */
+    val addFirstMessage: String
+        get() = "This identity needs new keys for this contact request. Add them with " +
+            "\"$title\" on the DashPay tab, then try again."
 }
 
 /**

@@ -27,15 +27,34 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.tokens.InvitationAmountCheck
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
+import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.services.NewIdentityKeyStore
 import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.toHex
+
+/**
+ * The "Add <username>?" question after a claim: who the inviter is and how the
+ * new identity reaches them, so that it says when the request is paid for.
+ */
+private class InviterPrompt(
+    val username: String,
+    val newIdentityId: ByteArray,
+    val inviterId: ByteArray,
+    val route: Dashpay.ContactRequestRoute,
+)
 
 /**
  * Claim-invitation sheet — port of `ClaimInvitationSheet.swift`. Paste (or
@@ -57,12 +76,12 @@ import org.dashfoundation.example.util.toHex
  * ENCRYPTION/DECRYPTION pair at the next two key ids, so the new identity can
  * send contact requests immediately. From protocol version 16
  * the own keys already include the two keys for key exchanges and no pair is
- * added; such an identity cannot send the public contact request the
- * "Add <username>?" prompt sends (it has no classical DashPay key), so the
- * wallet refuses it. Offering the prompt from Rust's answer on what the
- * identity can send is tracked in dashpay/platform#6988. On success, a link
- * that carried a `du` username prompts "Add <username>?" — confirm resolves the inviter via DPNS and
- * sends a normal contact request from the new identity.
+ * added. On success, a link that carried a `du` username resolves the inviter
+ * via DPNS, asks Rust how the new identity reaches them
+ * ([readContactRequestRoute]) and prompts "Add <username>?", saying when the
+ * request is private and paid for. Confirm asks for the route again and sends
+ * the request it names. Where the new identity lacks keys for it, the sheet
+ * names the card that adds them instead of asking.
  *
  * The URI is a bearer credential; it is never logged. The claim runs in
  * the application scope (dismissal-safe); back/dismiss is gated while
@@ -103,8 +122,15 @@ fun ClaimInvitationSheet(
     var isAdding by remember { mutableStateOf(false) }
     val isBusy = isClaiming || isAdding
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    // Post-claim "Add <username>?" prompt payload: (username, new identity id).
-    var contactPrompt by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    var contactPrompt by remember { mutableStateOf<InviterPrompt?>(null) }
+    // The request to the inviter may be on its way or paid for, or they have it
+    // already: the sheet only offers to close.
+    var closingNotice by remember { mutableStateOf<ContactRequestClosingNotice?>(null) }
+    // The first proof does not wait for the prover's key then.
+    rememberProverReady(
+        active = container.shieldedService.isAvailable &&
+            contactPrompt?.route == Dashpay.ContactRequestRoute.KEY_EXCHANGE,
+    )
 
     // Claim wallet: the DashPay tab's ACTIVE identity's wallet (passed by
     // the host — the user's actual selection, matching iOS), else the first
@@ -155,7 +181,44 @@ fun ClaimInvitationSheet(
         }
     }
 
-    val canClaim = !isBusy && claimWallet != null &&
+    // Asks whether to add the inviter, once it is known who that is and how they
+    // are reached. The identity is claimed by now, so whatever stops this is
+    // shown and changes nothing about it. ← Swift `offerContact`.
+    suspend fun offerContact(
+        username: String,
+        newIdentityId: ByteArray,
+        wallet: ManagedPlatformWallet,
+        mgr: PlatformWalletManager,
+    ) {
+        try {
+            // The link carries the inviter's username, not their identity id.
+            val inviterId = wallet.dashpay.resolveDpnsName(username)
+            if (inviterId == null) {
+                errorMessage = "Identity claimed, but $username couldn't be found to add."
+                return
+            }
+            when (val state = readContactRequestRoute(wallet, mgr, newIdentityId, inviterId)) {
+                is ContactRequestRouteState.Failed ->
+                    errorMessage = "Identity claimed, but $username can't be added now: ${state.message}"
+                is ContactRequestRouteState.Loaded -> {
+                    val missing = state.route.missingKeys
+                    if (missing == null) {
+                        contactPrompt = InviterPrompt(username, newIdentityId, inviterId, state.route)
+                    } else {
+                        errorMessage = "Identity claimed, but $username can't be added yet. Choose the new " +
+                            "identity on the DashPay tab. ${missing.addFirstMessage}"
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            errorMessage = "Identity claimed, but $username can't be added now: " +
+                (errorMessageWithCode(e) ?: "unknown error")
+        }
+    }
+
+    val canClaim = !isBusy && claimWallet != null && closingNotice == null &&
         previewedUri != null && previewedUri == uriText.trim()
 
     fun claim() {
@@ -222,7 +285,7 @@ fun ClaimInvitationSheet(
                 }
                 val username = preview.inviterUsername
                 if (username != null) {
-                    contactPrompt = username to newIdentityId
+                    offerContact(username, newIdentityId, wallet, mgr)
                 } else {
                     onClose()
                 }
@@ -242,42 +305,76 @@ fun ClaimInvitationSheet(
         }
     }
 
-    fun sendContact(username: String, newIdentityId: ByteArray) {
+    fun sendContact(prompt: InviterPrompt) {
         val wallet = claimWallet ?: return
         val mgr = manager ?: return
         // The sheet stays until this ends: only the sheet can say how it ended.
         isAdding = true
         appUiState.invitationClaimInFlight.value = true
+        errorMessage = null
         container.applicationScope.launch {
+            // The route the send takes, once it is one
+            var sendingOn: Dashpay.ContactRequestRoute? = null
             try {
-                // The link carries the inviter's username, not their identity
-                // id. ← Swift `ClaimInvitationSheet.sendContact`.
-                val inviterId = wallet.dashpay.resolveDpnsName(username)
-                if (inviterId == null) {
-                    errorMessage = "Identity claimed, but $username couldn't be found to add."
+                val step = readContactRequestRoute(wallet, mgr, prompt.newIdentityId, prompt.inviterId)
+                    .nextStep(agreedTo = prompt.route)
+                if (step is ContactRequestStep.Stop) {
+                    errorMessage = "Identity claimed. ${step.message}"
                     return@launch
                 }
-                wallet.dashpay.sendContactRequest(
-                    senderIdentityId = newIdentityId,
-                    recipientIdentityId = inviterId,
-                    signerHandle = mgr.signerHandle,
-                    coreSignerHandle = mgr.mnemonicResolverHandle,
-                ).close()
-                onClose()
-            } catch (t: Throwable) {
-                // One that may have gone through (18, 20), or that the wallet
-                // refused while an earlier one awaits its outcome (76), is not
-                // a failure: the DashPay sync settles it.
-                // ← Swift `ClaimInvitationSheet.sendContact`.
-                errorMessage = when (ContactRequestSubmissionOutcome.of(t)) {
-                    ContactRequestSubmissionOutcome.MayHaveGoneThrough,
-                    ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
-                    -> {
-                        kickDashPaySync(container.applicationScope, mgr)
-                        "Identity claimed. " +
-                            ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE
+                sendingOn = prompt.route
+                if (prompt.route == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
+                    val outcome = mgr.sendKeyExchangeContactRequest(
+                        walletId = wallet.walletId,
+                        senderIdentityId = prompt.newIdentityId,
+                        recipientIdentityId = prompt.inviterId,
+                        intent = KeyExchangeRequestIntent.FIRST,
+                    ).use { it.outcome }
+                    if (outcome == KeyExchangeRequestOutcome.ALREADY_SENT) {
+                        closingNotice = ContactRequestClosingNotice.ALREADY_SENT
+                        return@launch
                     }
-                    else -> t.message ?: "Sending the contact request failed."
+                } else {
+                    wallet.dashpay.sendContactRequest(
+                        senderIdentityId = prompt.newIdentityId,
+                        recipientIdentityId = prompt.inviterId,
+                        signerHandle = mgr.signerHandle,
+                        coreSignerHandle = mgr.mnemonicResolverHandle,
+                    ).close()
+                }
+                onClose()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // One that may have gone through (18, 20), is paid for and not
+                // read back (71), or that the wallet refused while an earlier
+                // one is not settled (71, 76, 124) is not a failure: a sync
+                // settles it. ← Swift `ClaimInvitationSheet.sendContact`.
+                val outcome = ContactRequestSubmissionOutcome.of(t, sendingOn)
+                closingNotice = ContactRequestClosingNotice.after(
+                    outcome,
+                    t,
+                    if (sendingOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
+                        ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
+                    } else {
+                        ContactRequestSubmissionOutcome.PUBLIC_REQUEST_UNCONFIRMED_MESSAGE
+                    },
+                )
+                when (outcome) {
+                    ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+                    ContactRequestSubmissionOutcome.PaidNotReadBack,
+                    -> kickDashPaySync(container.applicationScope, mgr)
+                    ContactRequestSubmissionOutcome.PublicRequestUnconfirmed -> {
+                        kickDashPaySync(container.applicationScope, mgr)
+                        errorMessage = "Identity claimed. ${outcome.text(t)}"
+                    }
+                    ContactRequestSubmissionOutcome.PrivateRequestPending,
+                    ContactRequestSubmissionOutcome.KeyExchangePending,
+                    -> errorMessage = "Identity claimed. ${outcome.text(t)}"
+                    ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored,
+                    ContactRequestSubmissionOutcome.PrivateStoreNotRead,
+                    is ContactRequestSubmissionOutcome.Failed,
+                    -> errorMessage = "Identity claimed, but the contact request was not sent: ${outcome.text(t)}"
                 }
             } finally {
                 isAdding = false
@@ -368,15 +465,36 @@ fun ClaimInvitationSheet(
         ) { Text("Cancel") }
     }
 
-    contactPrompt?.let { (username, newIdentityId) ->
+    closingNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = onClose,
+            title = { Text(notice.title) },
+            text = { Text("Identity claimed. ${notice.message}") },
+            confirmButton = {
+                TextButton(
+                    onClick = onClose,
+                    modifier = Modifier.testTag("dashpay.invite.claim.contactNotice.done"),
+                ) { Text("Done") }
+            },
+        )
+    }
+
+    contactPrompt?.let { prompt ->
         AlertDialog(
             onDismissRequest = { /* explicit choice required */ },
-            title = { Text("Add $username?") },
-            text = { Text("Send a contact request to the person who invited you.") },
+            title = { Text("Add ${prompt.username}?") },
+            text = {
+                Text(
+                    listOfNotNull(
+                        "Send a contact request to the person who invited you.",
+                        prompt.route.note,
+                    ).joinToString(" "),
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     contactPrompt = null
-                    sendContact(username, newIdentityId)
+                    sendContact(prompt)
                 }) { Text("Add") }
             },
             dismissButton = {

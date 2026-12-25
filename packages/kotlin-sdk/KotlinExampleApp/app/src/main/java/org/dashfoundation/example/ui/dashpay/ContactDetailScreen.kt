@@ -65,6 +65,9 @@ import org.dashfoundation.example.util.toHex
  * `dashpay.setContactInfo` — surfacing the DIP-15 deferred / watch-only
  * publish outcomes as notices.
  *
+ * A contact this identity's request went to through a key exchange can be given
+ * a new shielded address ([KeyExchangeRotationSection]).
+ *
  * Below the header, the contact's last known payment addresses from its
  * cached profile row (`DashPayPublishedPaymentAddressesSection`, hidden when
  * the contact publishes none, noting they may have changed since), as
@@ -340,6 +343,23 @@ fun ContactDetailScreen(
                         color = MaterialTheme.colorScheme.tertiary,
                     )
                 }
+            }
+
+            // Another request through a key exchange follows one that went that
+            // way, so it is offered only then.
+            val contactWallet = remember(manager, walletId) {
+                walletId?.let { manager?.wallet(forWalletId = it) }
+            }
+            if (pairRows.any { it.isOutgoing && it.cameThroughKeyExchange } && contactWallet != null) {
+                KeyExchangeRotationSection(
+                    manager = manager!!,
+                    wallet = contactWallet,
+                    identityId = idBytes,
+                    contactId = contactBytes,
+                    displayName = displayName,
+                    coordinator = container.contactRequestRotationCoordinator,
+                    hasShielded = container.shieldedService.isAvailable,
+                )
             }
 
             // Payments

@@ -313,6 +313,10 @@
     "platform_wallet_forget_key_exchange_wrapping_key": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "platform_wallet_sync_private_contact_requests_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs",
+    "platform_wallet_get_contact_request_route": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_manager_send_private_contact_request_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "platform_wallet_manager_accept_contact_request_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
+    "managed_identity_is_key_exchange_request_pending": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
     "platform_wallet_manager_track_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_untrack_masternode": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
     "platform_wallet_manager_set_tracked_masternode_label": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
@@ -11350,11 +11354,15 @@
     },
     {
       "id": "dashpay.key_exchange_contact_requests",
-      "title": "DashPay contact requests through a key exchange (protocol version 16): read them and track them as contacts",
+      "title": "DashPay contact requests through a key exchange (protocol version 16): which kind an identity sends, send, accept, rotate, pending, read them and track them as contacts",
       "area": "correctness",
       "shared_apis": [
         "platform_wallet_sync_private_contact_requests_v2",
-        "contact_request_came_through_key_exchange"
+        "contact_request_came_through_key_exchange",
+        "platform_wallet_get_contact_request_route",
+        "platform_wallet_manager_send_private_contact_request_v2",
+        "platform_wallet_manager_accept_contact_request_v2",
+        "managed_identity_is_key_exchange_request_pending"
       ],
       "required_persistence_capabilities": [],
       "hosts": {
@@ -11368,7 +11376,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first); KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. contact_request_came_through_key_exchange has no Kotlin wrapper. No test reads a request: that needs a protocol version 16 network. The contact rows such a request becomes are stored and restored by the existing contact callbacks. The example app reads them when the Requests screen is pulled to refresh. Accepting one replies with a privateContactRequest paid from the shielded pool: the wallet cannot send such a request through a key exchange yet. The React Native SDK bridges both hosts' read as syncKeyExchangeContactRequests, and its example app runs it when Contacts and requests is refreshed."
+          "reason": "PlatformWalletManager.syncKeyExchangeContactRequests bridges the read (Rust reads the key exchanges first), Dashpay.contactRequestRoute the route, PlatformWalletManager.sendKeyExchangeContactRequest the send (the caller says first or rotation, and learns whether this call paid), acceptContactRequestThroughKeyExchange the accept and Dashpay.keyExchangeRequestsPending the pending read. KeyExchangeWrappingKeysTest covers the Keystore-backed store that answers the wrapping-key callbacks, KeyExchangeContactRequestResultTest and KeyExchangeContactSyncResultTest the numbers that cross, the JNI tests the marshalling and the pinned signatures, and FfiSmokeTest the bound symbols. contact_request_came_through_key_exchange is not bridged: DashpayContactRequestEntity.cameThroughKeyExchange reads the same mark from the stored row. The example app reads, then asks for the route, then sends, in Add Contact, the accept, a contact QR scan and after an invitation claim, and offers a rotation on a contact. The pending mark is the wallet's. No test sends or reads a request: that needs a protocol version 16 network and shielded funds. After a restart the wallet refuses a second payment from its saved spend, but does not show the contact as pending (#7030). The contact rows such a request becomes are stored and restored by the existing contact callbacks. The React Native SDK bridges both hosts' read as syncKeyExchangeContactRequests; it has no send or accept yet."
         }
       },
       "verification": [
@@ -11403,6 +11411,22 @@
           "id": "should read every counter from its place",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeyExchangeContactSyncResultTest'",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/wallet/KeyExchangeContactRequestResultTest.kt",
+          "id": "should tell a request paid for now from one sent before",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeyExchangeContactRequestResultTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/ui/dashpay/ContactRequestRoutesTest.kt",
+          "id": "should read the requests through key exchanges before it asks for the route",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*ContactRequestRoutesTest'",
+          "covers_restart": false
         }
       ]
     },
@@ -11428,7 +11452,7 @@
           "sdk": "partial",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "No JNI wrapper calls the sync on its own (the contact request read runs it), the list or the shielded send yet. The Android Keystore store answers the wrapping-key callbacks (KeyExchangeWrappingKeysTest), a removed wallet's key is deleted with it (WalletRemovalTest), and lockWallet makes Rust forget the key it holds. Codes 120 to 127 are typed and pinned in DashSdkErrorTest. The React Native SDK passes them on from both hosts and names them in KEY_EXCHANGE_ERROR_CODES."
+          "reason": "No JNI wrapper calls the sync on its own (the contact request read runs it), the list or the shielded send yet. The Android Keystore store answers the wrapping-key callbacks (KeyExchangeWrappingKeysTest), a removed wallet's key is deleted with it (WalletRemovalTest), and lockWallet makes Rust forget the key it holds. A contact request writes its own exchange. Codes 120 to 127 are typed and pinned in DashSdkErrorTest. The React Native SDK passes them on from both hosts and names them in KEY_EXCHANGE_ERROR_CODES."
         }
       },
       "verification": [

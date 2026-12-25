@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformWalletManager
+import org.dashfoundation.dashsdk.wallet.acceptContactRequestThroughKeyExchange
 import org.dashfoundation.example.util.toHex
 
 /**
@@ -38,11 +39,12 @@ fun kickDashPaySync(scope: CoroutineScope, manager: PlatformWalletManager) {
 }
 
 /**
- * The wallet's two holds on [ourIdentityId]'s pairs with [contactIds], as
+ * The wallet's holds on [ourIdentityId]'s pairs with [contactIds], as
  * hex ids, one read of each per contact: held for a private request, as a
  * send decides it (`Dashpay.privateRepliesPending`: a private request in
  * flight, paid and not yet read back, or kept by the shielded store's
- * journal), and held for a public request whose broadcast may have been
+ * journal), whether that is one through a key exchange
+ * (`Dashpay.keyExchangeRequestsPending`), and held for a public request whose broadcast may have been
  * delivered (`Dashpay.publicContactRequestsUnconfirmed`), which a DashPay
  * sync settles. While either holds a pair, Rust refuses another send or
  * reply to it, so the screens offer neither. Empty when the identity is not
@@ -61,6 +63,9 @@ suspend fun contactRequestHolds(
     return contactRequestHolds(
         readPrivatelyHeld = {
             wallet.dashpay.privateRepliesPending(ourIdentityId, contactIds).map { it.toHex() }.toSet()
+        },
+        readThroughKeyExchange = {
+            wallet.dashpay.keyExchangeRequestsPending(ourIdentityId, contactIds).map { it.toHex() }.toSet()
         },
         readPublicUnconfirmed = {
             wallet.dashpay.publicContactRequestsUnconfirmed(ourIdentityId, contactIds)
@@ -148,16 +153,34 @@ suspend fun syncKeyExchangeContactRequests(
 }
 
 /**
- * Accept the incoming request from [senderId] to [ourIdentityId], signed by
- * the manager's identity signer. By default ([CollisionAccept.ReplyInKind])
- * with the wallet's one accept, which replies the way the request came:
+ * Read both private stores, the older one and the one of requests through a
+ * key exchange, as another sync ends a pending request of each. Returns what
+ * the refresh should tell the user, or null.
+ * ← Swift `syncAllPrivateContactRequests` (`ContactsView.swift`).
+ */
+suspend fun syncAllPrivateContactRequests(
+    wallet: ManagedPlatformWallet,
+    manager: PlatformWalletManager,
+): String? = listOfNotNull(
+    syncPrivateContactRequests(wallet, manager),
+    syncKeyExchangeContactRequests(wallet, manager),
+).joinToString("\n").ifEmpty { null }
+
+/**
+ * Accept the incoming request from [senderId] to [ourIdentityId] the way
+ * [accept] says. Ask Rust for the route first ([readContactRequestRoute]):
+ * [CollisionAccept.ThroughKeyExchange] is for a contact it says is reached
+ * through a key exchange, and pays for the reply from the shielded balance;
+ * no identity signer signs it. The other two are the older accepts, signed by
+ * the manager's identity signer. [CollisionAccept.ReplyInKind] is
+ * the wallet's one older accept, which replies the way the request came:
  * privately (paid from the wallet's shielded balance) or with a document; the
  * wallet decides and the app makes one call. [CollisionAccept.PrivateReply]
  * replies privately, paid from the shielded balance, even to a request that
  * came publicly: Add Contact's collision accept with "Send privately" on.
  * Returns false when the request is not in local state.
- * ← Swift `PlatformWalletManager.acceptContactRequestReplyingInKind` and
- * `acceptPrivateContactRequest`, as `ContactRequestsView.swift` and
+ * ← Swift `PlatformWalletManager.acceptContactRequestReplyingInKind`,
+ * `acceptPrivateContactRequest` and `acceptThroughKeyExchange`, as `ContactRequestsView.swift` and
  * `AddContactView.swift` call them.
  */
 suspend fun acceptIncomingContactRequest(
@@ -165,13 +188,14 @@ suspend fun acceptIncomingContactRequest(
     manager: PlatformWalletManager,
     ourIdentityId: ByteArray,
     senderId: ByteArray,
-    accept: CollisionAccept = CollisionAccept.ReplyInKind,
+    accept: CollisionAccept,
 ): Boolean {
     val request = wallet.dashpay.incomingContactRequest(ourIdentityId, senderId) ?: return false
     request.use {
         when (accept) {
             CollisionAccept.PrivateReply -> manager.acceptPrivateContactRequest(wallet.walletId, it)
             CollisionAccept.ReplyInKind -> manager.acceptContactRequestReplyingInKind(wallet.walletId, it)
+            CollisionAccept.ThroughKeyExchange -> manager.acceptContactRequestThroughKeyExchange(wallet.walletId, it)
         }.close()
     }
     return true

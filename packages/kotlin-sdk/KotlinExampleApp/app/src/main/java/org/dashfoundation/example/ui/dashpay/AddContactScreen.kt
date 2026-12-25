@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,17 +47,25 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.tokens.Dashpay
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent
+import org.dashfoundation.dashsdk.wallet.KeyExchangeRequestOutcome
+import org.dashfoundation.dashsdk.wallet.sendKeyExchangeContactRequest
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.navigation.QrScanner
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
 private enum class AddMode { DPNS, IDENTITY_ID }
+
+/** A scanned contact QR and the username it names. */
+private data class ScannedCode(val code: String, val username: String)
 
 private sealed interface SearchState {
     data object Idle : SearchState
@@ -72,9 +81,16 @@ private sealed interface SearchState {
  * preview card that gates Send; sending a request the target already sent
  * *you* surfaces a collision dialog (Accept vs Continue anyway). A QR entry
  * scans a DIP-15 auto-accept code and sends the request it describes.
- * "Send privately" sends a private request paid from the wallet's shielded
- * balance (`sendPrivateContactRequest`) and makes the collision accept reply
- * privately too ([CollisionAccept]).
+ *
+ * Rust says how the picked recipient is reached ([readContactRequestRoute]):
+ * read when they are picked, for the form to show, and again right before a
+ * send. Where the older requests go out, "Send privately" sends a private one
+ * paid from the wallet's shielded balance (`sendPrivateContactRequest`) and
+ * makes the collision accept reply privately too ([CollisionAccept]). Where it
+ * is a key exchange, the request is private and paid for anyway: the form says
+ * so, and it goes out as a first request, so one already sent is found and not
+ * paid for again. A scanned code whose owner is reached that way sends an
+ * ordinary first request, after asking, and the owner accepts it by hand.
  *
  * Deviation from Swift: the DPNS hint recorded on success is written to the
  * device-local meta store directly here (Swift funnels it through the tab's
@@ -111,10 +127,21 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     var sendPrivately by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    // Set when a private send or reply may have gone through (its result
-    // could not be confirmed): the screen only offers to close, never to
-    // submit again, as the send screen does for an unconfirmed spend.
-    var unconfirmedNotice by remember { mutableStateOf<String?>(null) }
+    // Set when nothing is left to submit: a private send or reply may have
+    // gone through (its result could not be confirmed) or is paid for and not
+    // read back yet, or the contact has the request already. The screen only
+    // offers to close, never to submit again, as the send screen does for an
+    // unconfirmed spend.
+    var closingNotice by remember { mutableStateOf<ContactRequestClosingNotice?>(null) }
+    // How Rust says the resolved recipient is reached.
+    var routeState by remember { mutableStateOf<ContactRequestRouteState>(ContactRequestRouteState.Loading) }
+    var routeReadVersion by remember { mutableStateOf(0) }
+    // The scanned code while the user is asked whether to send, and pay for, a
+    // request through a key exchange to its owner.
+    var keyExchangeCode by remember { mutableStateOf<ScannedCode?>(null) }
+    // The last send or accept that was refused, by its recipient, for the
+    // notice of one the wallet refused as pending but reads as free.
+    var refusal by remember { mutableStateOf<Pair<String, ContactRequestSubmissionOutcome>?>(null) }
     // Whether the wallet holds the pair with the resolved recipient for a
     // private request, as a send decides it (in flight, paid and not yet
     // read back, or kept by the shielded store's journal until the payment is
@@ -145,8 +172,10 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         AddMode.IDENTITY_ID -> parsedIdentityId
     }
     val recipientIsSelf = resolvedRecipient?.contentEquals(idBytes) == true
+    val loadedRoute = (routeState as? ContactRequestRouteState.Loaded)?.route
     val canSend = resolvedRecipient != null && !recipientIsSelf && !isSending &&
-        unconfirmedNotice == null && recipientPending.allowsSubmission(resolvedRecipient.toHex())
+        loadedRoute != null && loadedRoute.missingKeys == null &&
+        closingNotice == null && recipientPending.allowsSubmission(resolvedRecipient.toHex())
     val recipientBlocked = resolvedRecipient != null &&
         (
             recipientPending.isRestoringPrivatePayments ||
@@ -155,40 +184,130 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 recipientPending.isUnavailable
             )
 
+    // "Send privately" is the choice between the two older kinds: offered where
+    // they go out, and kept while it is on with no recipient picked, so the user
+    // can turn it off again, which Scan QR needs.
+    val offersSendPrivately = if (resolvedRecipient == null) {
+        sendPrivately
+    } else {
+        loadedRoute == Dashpay.ContactRequestRoute.CLASSICAL
+    }
+
+    // Send a request to the owner of a scanned QR, the way Rust says they are
+    // reached. One through a key exchange is paid for, so the user is asked
+    // first, and this runs again once they agreed ([agreedTo]), with the route
+    // read again.
+    fun sendFromQr(code: String, agreedTo: Dashpay.ContactRequestRoute? = null) {
+        val w = wallet ?: return
+        val m = manager ?: return
+        if (isSending) return
+        errorMessage = null
+        val username = ContactQrCode.username(code)
+        if (username == null) {
+            errorMessage = ContactQrCode.UNREADABLE_MESSAGE
+            return
+        }
+        isSending = true
+        scope.launch {
+            // The route the send takes, once it is one
+            var sendingOn: Dashpay.ContactRequestRoute? = null
+            try {
+                val ownerId = w.dashpay.resolveDpnsName(username)
+                if (ownerId == null) {
+                    errorMessage = "$username couldn't be found. Nothing was sent."
+                    return@launch
+                }
+                val step = readContactRequestRoute(w, m, idBytes, ownerId).nextStep(agreedTo)
+                when {
+                    step is ContactRequestStep.Stop -> {
+                        errorMessage = step.message
+                        return@launch
+                    }
+                    step == ContactRequestStep.AskFirst -> {
+                        // Never offered while the wallet holds their pair.
+                        val owner = ownerId.toHex()
+                        val holds = PrivateRepliesPendingSnapshot()
+                            .recorded(contactRequestHolds(w, idBytes, listOf(ownerId)), listOf(owner))
+                        if (holds.allowsSubmission(owner)) {
+                            keyExchangeCode = ScannedCode(code, username)
+                        } else {
+                            errorMessage = ContactRequestSubmissionOutcome.rowMessage(
+                                pending = holds.isPending(owner),
+                                awaitingOutcome = holds.isAwaitingOutcome(owner),
+                                unavailable = holds.isUnavailable,
+                                keyExchangePending = holds.isKeyExchangePending(owner),
+                                error = null,
+                            )
+                        }
+                        return@launch
+                    }
+                    step == ContactRequestStep.Go(Dashpay.ContactRequestRoute.KEY_EXCHANGE) -> {
+                        sendingOn = Dashpay.ContactRequestRoute.KEY_EXCHANGE
+                        val outcome = m.sendKeyExchangeContactRequest(
+                            walletId = w.walletId,
+                            senderIdentityId = idBytes,
+                            recipientIdentityId = ownerId,
+                            intent = KeyExchangeRequestIntent.FIRST,
+                        ).use { it.outcome }
+                        if (outcome == KeyExchangeRequestOutcome.ALREADY_SENT) {
+                            closingNotice = ContactRequestClosingNotice.ALREADY_SENT
+                            return@launch
+                        }
+                    }
+                    // The older QR send is public: never with "Send privately"
+                    // on (the scan action is off then; this covers a result
+                    // that arrives after the switch was turned on).
+                    sendPrivately -> {
+                        errorMessage = "A scanned QR sends a public request. Turn off Send privately to use it."
+                        return@launch
+                    }
+                    else -> {
+                        sendingOn = Dashpay.ContactRequestRoute.CLASSICAL
+                        w.dashpay.sendContactRequestFromQr(
+                            senderIdentityId = idBytes,
+                            uri = code,
+                            signerHandle = m.signerHandle,
+                            coreSignerHandle = m.mnemonicResolverHandle,
+                        ).close()
+                    }
+                }
+                kickDashPaySync(scope, m)
+                navController.popBackStack()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val outcome = ContactRequestSubmissionOutcome.of(e, sendingOn)
+                val mayHaveGoneThrough = if (sendingOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
+                    ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
+                } else {
+                    ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE
+                }
+                closingNotice = ContactRequestClosingNotice.after(outcome, e, mayHaveGoneThrough)
+                if (closingNotice == null) {
+                    errorMessage = "QR request failed: ${outcome.text(e)}"
+                } else {
+                    kickDashPaySync(scope, m)
+                }
+            } finally {
+                isSending = false
+            }
+        }
+    }
+
     // Scan-to-send: consume the QR string handed back by the scanner screen
     // (the house pattern — observe the saved-state flow, then null it out).
     val savedStateHandle = navController.currentBackStackEntry?.savedStateHandle
     LaunchedEffect(savedStateHandle, wallet, manager) {
+        // Back from the scanner this screen starts anew, and its wallet is not
+        // loaded yet: leave the result in the handle until it is (this effect
+        // then runs again).
+        if (wallet == null || manager == null) return@LaunchedEffect
         savedStateHandle
             ?.getStateFlow<String?>(QrScanner.RESULT_KEY, null)
             ?.collect { raw ->
                 if (raw == null) return@collect
                 savedStateHandle[QrScanner.RESULT_KEY] = null
-                val w = wallet ?: return@collect
-                val m = manager ?: return@collect
-                // The QR send is public: never with "Send privately" on (the
-                // scan action is off then; this covers a result that arrives
-                // after the switch was turned on).
-                if (sendPrivately) {
-                    errorMessage = "A scanned QR sends a public request. Turn off Send privately to use it."
-                    return@collect
-                }
-                isSending = true
-                errorMessage = null
-                try {
-                    w.dashpay.sendContactRequestFromQr(
-                        senderIdentityId = idBytes,
-                        uri = raw.trim(),
-                        signerHandle = m.signerHandle,
-                        coreSignerHandle = m.mnemonicResolverHandle,
-                    ).close()
-                    kickDashPaySync(scope, m)
-                    navController.popBackStack()
-                } catch (e: Exception) {
-                    errorMessage = "QR request failed: ${e.message ?: "unknown error"}"
-                } finally {
-                    isSending = false
-                }
+                sendFromQr(raw.trim())
             }
     }
 
@@ -221,6 +340,13 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     // Cache-only profile for the preview card (local read; most unknown
     // identities won't have one).
     val recipientHex = resolvedRecipient?.toHex()
+    // The one on the form now, for what a running send reads meanwhile.
+    val shownRecipientHex by rememberUpdatedState(recipientHex)
+    // A send or accept to this recipient the wallet refused as pending, where
+    // its read since holds nothing for them.
+    val unheldNotice = refusal
+        ?.takeIf { it.first == recipientHex }
+        ?.let { (contact, outcome) -> recipientPending.unheldNotice(outcome, contact) }
     LaunchedEffect(recipientHex, wallet, pendingReadVersion) {
         val contactIds = listOfNotNull(resolvedRecipient)
         // Recovery first: the readiness shown is read after the wallet was
@@ -247,6 +373,22 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             readinessRechecks = 0
         }
     }
+    // How the recipient is reached, for the form. A read for a recipient no
+    // longer picked is cancelled with this effect, so it is never shown.
+    LaunchedEffect(recipientHex, wallet, manager, routeReadVersion) {
+        routeState = ContactRequestRouteState.Loading
+        val recipient = resolvedRecipient
+        val w = wallet
+        val m = manager
+        if (recipient != null && !recipientIsSelf && w != null && m != null) {
+            routeState = readContactRequestRoute(w, m, idBytes, recipient)
+        }
+    }
+    // The first proof does not wait for the prover's key then.
+    rememberProverReady(
+        active = container.shieldedService.isAvailable &&
+            (loadedRoute == Dashpay.ContactRequestRoute.KEY_EXCHANGE || keyExchangeCode != null),
+    )
     // Binding the shielded account restores the wallet's private payments:
     // read the readiness again then.
     LaunchedEffect(container.shieldedService) {
@@ -286,6 +428,23 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         }
     }
 
+    // Asks for the route again right before a send or accept the user decided
+    // on seeing [agreedTo]. Whether it still holds; otherwise the form shows
+    // why not, and nothing is sent.
+    suspend fun confirmRoute(recipient: ByteArray, agreedTo: Dashpay.ContactRequestRoute): Boolean {
+        val w = wallet ?: return false
+        val m = manager ?: return false
+        val now = readContactRequestRoute(w, m, idBytes, recipient)
+        val step = now.nextStep(agreedTo)
+        val isShown = recipient.toHex() == shownRecipientHex
+        if (isShown) routeState = now
+        // The form's own note says why it failed and which keys are missing.
+        if (step is ContactRequestStep.Stop && (!isShown || step.message == ROUTE_CHANGED_MESSAGE)) {
+            errorMessage = step.message
+        }
+        return step is ContactRequestStep.Go
+    }
+
     /** Send [submission]'s request, as it was chosen at the tap. */
     fun send(submission: ContactRequestSubmission) {
         val w = wallet ?: return
@@ -294,15 +453,35 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         val label = submission.accountLabel
         isSending = true
         errorMessage = null
+        refusal = null
         scope.launch {
             // Records the DPNS name the recipient was found by, once a request
             // to them went (or may have gone) out.
             fun recordDpnsHint() {
                 submission.dpnsLabel?.let { metaStore.setDpnsHint(it, network, idBytes, recipient) }
             }
+            // The route the send takes, once it is one
+            var sendingOn: Dashpay.ContactRequestRoute? = null
             try {
-                // Both sends sign with the manager's identity signer.
-                if (submission.sendPrivately) {
+                if (!confirmRoute(recipient, agreedTo = submission.route)) return@launch
+                sendingOn = submission.route
+                if (submission.route == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
+                    // Adding a contact is a first request: one already sent is
+                    // found and not paid for again.
+                    val outcome = m.sendKeyExchangeContactRequest(
+                        walletId = w.walletId,
+                        senderIdentityId = idBytes,
+                        recipientIdentityId = recipient,
+                        intent = KeyExchangeRequestIntent.FIRST,
+                        accountLabel = label,
+                    ).use { it.outcome }
+                    if (outcome == KeyExchangeRequestOutcome.ALREADY_SENT) {
+                        recordDpnsHint()
+                        closingNotice = ContactRequestClosingNotice.ALREADY_SENT
+                        return@launch
+                    }
+                    // Both older sends sign with the manager's identity signer.
+                } else if (submission.sendPrivately) {
                     m.sendPrivateContactRequest(
                         walletId = w.walletId,
                         senderIdentityId = idBytes,
@@ -321,14 +500,21 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                 recordDpnsHint()
                 kickDashPaySync(scope, m)
                 navController.popBackStack()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.of(e)
+                val outcome = ContactRequestSubmissionOutcome.of(e, sendingOn)
                 recipientPending = recipientPending.withOutcome(outcome, recipient.toHex())
+                refusal = recipient.toHex() to outcome
+                closingNotice =
+                    ContactRequestClosingNotice.after(outcome, e, submission.mayHaveGoneThroughMessage)
                 when (outcome) {
                     // Nothing was sent: the wallet holds the pair. The screen
                     // shows it as pending, with the private sync, until the
                     // per-contact read says it is free.
-                    ContactRequestSubmissionOutcome.PrivateRequestPending -> Unit
+                    ContactRequestSubmissionOutcome.PrivateRequestPending,
+                    ContactRequestSubmissionOutcome.KeyExchangePending,
+                    -> Unit
                     // Nothing was sent: the screen shows the wallet setting up
                     // its private payments until its readiness says restored.
                     ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored -> Unit
@@ -341,10 +527,11 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     ContactRequestSubmissionOutcome.PrivateStoreNotRead ->
                         errorMessage = ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE
                     // Pending, not failed: the next sync settles it.
-                    ContactRequestSubmissionOutcome.MayHaveGoneThrough -> {
+                    ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+                    ContactRequestSubmissionOutcome.PaidNotReadBack,
+                    -> {
                         recordDpnsHint()
                         kickDashPaySync(scope, m)
-                        unconfirmedNotice = submission.mayHaveGoneThroughMessage
                     }
                     is ContactRequestSubmissionOutcome.Failed -> errorMessage = outcome.message
                 }
@@ -356,7 +543,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     }
 
     /**
-     * Read the private store, which settles a pending private request, then
+     * Read the private stores, which settles a pending private request, then
      * re-read the recipient's pending state: Send comes back once nothing is
      * pending, for the user to try again.
      */
@@ -366,7 +553,9 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         isSyncingPrivate = true
         scope.launch {
             try {
-                syncPrivateContactRequests(w, m)?.let { errorMessage = it }
+                errorMessage = syncAllPrivateContactRequests(w, m)
+                // Read now: the user may try again, and the wallet decides.
+                refusal = null
             } finally {
                 isSyncingPrivate = false
                 pendingReadVersion++
@@ -405,8 +594,13 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         val accept = submission.collisionAccept
         isSending = true
         errorMessage = null
+        refusal = null
         scope.launch {
+            // The route the accept takes, once it is one
+            var acceptingOn: Dashpay.ContactRequestRoute? = null
             try {
+                if (!confirmRoute(recipient, agreedTo = submission.route)) return@launch
+                acceptingOn = submission.route
                 val ok = acceptIncomingContactRequest(
                     wallet = w,
                     manager = m,
@@ -421,20 +615,26 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     errorMessage = "Their request isn't in local state — pull to refresh and " +
                         "accept it from Requests."
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.of(e)
+                val outcome = ContactRequestSubmissionOutcome.of(e, acceptingOn)
                 recipientPending = recipientPending.withOutcome(outcome, recipient.toHex())
+                refusal = recipient.toHex() to outcome
+                closingNotice =
+                    ContactRequestClosingNotice.after(outcome, e, submission.acceptMayHaveGoneThroughMessage)
                 when (outcome) {
-                    ContactRequestSubmissionOutcome.MayHaveGoneThrough -> {
-                        // Pending, not failed: the next sync settles it.
-                        kickDashPaySync(scope, m)
-                        unconfirmedNotice = submission.acceptMayHaveGoneThroughMessage
-                    }
+                    // Pending, not failed: the next sync settles it.
+                    ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+                    ContactRequestSubmissionOutcome.PaidNotReadBack,
+                    -> kickDashPaySync(scope, m)
                     // Nothing was signed: the screen shows the pair being
                     // checked, with the DashPay sync, never a retry.
                     ContactRequestSubmissionOutcome.PublicRequestUnconfirmed -> kickDashPaySync(scope, m)
                     // Nothing was sent: the screen offers the private sync.
-                    ContactRequestSubmissionOutcome.PrivateRequestPending -> Unit
+                    ContactRequestSubmissionOutcome.PrivateRequestPending,
+                    ContactRequestSubmissionOutcome.KeyExchangePending,
+                    -> Unit
                     ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored -> Unit
                     ContactRequestSubmissionOutcome.PrivateStoreNotRead ->
                         errorMessage = ContactRequestSubmissionOutcome.PRIVATE_STORE_NOT_READ_MESSAGE
@@ -450,12 +650,14 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
 
     fun attemptSend() {
         val recipient = resolvedRecipient ?: return
+        val route = loadedRoute ?: return
         if (isSending) return
         // Fix the submission at the tap: the lookup below is asynchronous, and
         // what the user changes on the form meanwhile must not change what
         // goes out. Send and the switch are off until it returns.
         val submission = ContactRequestSubmission.of(
             recipient = recipient,
+            route = route,
             sendPrivately = sendPrivately,
             accountLabel = accountLabel,
             dpnsLabel = if (mode == AddMode.DPNS) selectedResult?.label else null,
@@ -492,20 +694,21 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                     ) { Text("Cancel") }
                 },
                 actions = {
-                    // A scanned QR sends a public request at once (Rust's QR
-                    // send has no private form), so it is off while "Send
-                    // privately" is on.
+                    // A scanned QR sends a public request at once where the
+                    // older requests go out (Rust's QR send has no private
+                    // form), so it is off while "Send privately" is on. Before
+                    // one that is private and paid for, the user is asked.
                     IconButton(
                         onClick = { navController.navigate(QrScanner) },
-                        enabled = !isSending && !sendPrivately,
+                        enabled = !isSending && !(offersSendPrivately && sendPrivately),
                         modifier = Modifier.testTag("dashpay.addViaQR"),
                     ) {
                         Icon(
                             Icons.Default.QrCodeScanner,
-                            contentDescription = if (sendPrivately) {
+                            contentDescription = if (offersSendPrivately && sendPrivately) {
                                 "Scan QR (sends a public request; turn off Send privately to use it)"
                             } else {
-                                "Scan QR (sends a public request)"
+                                "Scan QR (sends a public request, or asks before a private one)"
                             },
                         )
                     }
@@ -546,9 +749,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             }
 
             val recipient = resolvedRecipient
-            if (recipient == null && sendPrivately) {
-                // Kept while it is on with no recipient picked, so the user can
-                // turn it off again, which Scan QR needs.
+            if (recipient == null && offersSendPrivately) {
                 SendPrivatelySection(sendPrivately, enabled = !isSending) { sendPrivately = it }
             }
             if (recipient != null) {
@@ -567,14 +768,23 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                         singleLine = true,
                     )
                 }
-                SendPrivatelySection(sendPrivately, enabled = !isSending) { sendPrivately = it }
+                if (offersSendPrivately) {
+                    SendPrivatelySection(sendPrivately, enabled = !isSending) { sendPrivately = it }
+                }
+                if (!recipientIsSelf) {
+                    ContactRequestRouteNote(
+                        state = routeState,
+                        testTagPrefix = "dashpay.addContact.route",
+                        onRetry = { routeReadVersion++ },
+                    )
+                }
                 SubmitButton(
                     text = "Send Request",
                     isLoading = isSending,
                     enabled = canSend,
                     modifier = Modifier.fillMaxWidth().testTag("dashpay.addContact.send"),
                 ) { attemptSend() }
-                if (recipientBlocked) {
+                if (recipientBlocked || unheldNotice != null) {
                     Text(
                         ContactRequestSubmissionOutcome.rowMessage(
                             pending = recipientPending.isPending(recipient.toHex()),
@@ -583,13 +793,14 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
                             restoreFailure = recipientPending.restoreFailure,
                             shieldedStoreFailure = shieldedStoreFailure,
                             unavailable = recipientPending.isUnavailable,
-                            error = null,
+                            keyExchangePending = recipientPending.isKeyExchangePending(recipient.toHex()),
+                            error = unheldNotice,
                         ).orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.testTag("dashpay.addContact.pending"),
                     )
                     // A DashPay sync settles a public request awaiting its
-                    // outcome, and a private sync a pending private request;
+                    // outcome, and the private syncs a pending private request;
                     // neither restores private payments, so neither is offered
                     // for that.
                     when {
@@ -647,7 +858,35 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         )
     }
 
-    unconfirmedNotice?.let { notice ->
+    keyExchangeCode?.let { scanned ->
+        AlertDialog(
+            onDismissRequest = { keyExchangeCode = null },
+            title = { Text("Send a private request?") },
+            text = {
+                Text(
+                    "$PRIVATE_AND_PAID_NOTE ${scanned.username} has to accept it by hand: this code " +
+                        "does not accept a private request.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        keyExchangeCode = null
+                        sendFromQr(scanned.code, agreedTo = Dashpay.ContactRequestRoute.KEY_EXCHANGE)
+                    },
+                    modifier = Modifier.testTag("dashpay.qr.keyExchange.send"),
+                ) { Text("Send") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { keyExchangeCode = null },
+                    modifier = Modifier.testTag("dashpay.qr.keyExchange.cancel"),
+                ) { Text("Cancel") }
+            },
+        )
+    }
+
+    closingNotice?.let { notice ->
         // Leaves once: the dialog can report several dismissals before it is
         // gone, and each further pop would close the screen below this one.
         // The notice stays set, since it also keeps Send off.
@@ -659,8 +898,8 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         }
         AlertDialog(
             onDismissRequest = { leave() },
-            title = { Text("Submitted") },
-            text = { Text(notice) },
+            title = { Text(notice.title) },
+            text = { Text(notice.message) },
             confirmButton = {
                 TextButton(
                     onClick = { leave() },

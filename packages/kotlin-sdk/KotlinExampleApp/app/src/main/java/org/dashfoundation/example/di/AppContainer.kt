@@ -147,6 +147,15 @@ class AppContainer(private val context: Context) {
         )
 
     /**
+     * The further contact requests through a key exchange being sent. Each one
+     * pays, so it is held past the screen that started it.
+     */
+    val contactRequestRotationCoordinator =
+        org.dashfoundation.example.services.shielded.ContactRequestRotationCoordinator(
+            applicationScope,
+        )
+
+    /**
      * In-flight creates of private document entries (type 29) and the requests that may have
      * gone through, held past the screen that started them so going back or a rotation cannot
      * lose a create's outcome or start the same create again.
