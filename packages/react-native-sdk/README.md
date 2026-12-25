@@ -598,7 +598,19 @@ broadcasts the lock through the manager's SPV client: start it with
 
 The post-quantum (P2PQKH) address calls of `addresses.ts` need a manager
 opened with `storesPostQuantumAddresses: true`; without it neither SDK
-stores such addresses.
+stores such addresses. From protocol version 16 they are the only addresses
+of the wallet that can receive credits.
+
+`transferPlatformCreditsToDestinations`, `withdrawPlatformCredits`,
+`withdrawPlatformCreditsAmount` and the withdrawal preflights spend from the
+account's P2PKH and post-quantum addresses alike. To sign for a post-quantum
+address Rust reads the wallet's mnemonic, so a `hostHeld` wallet must be
+unlocked first; otherwise the transfer or withdrawal rejects as described in
+[Where the mnemonic lives](#where-the-mnemonic-lives), with nothing sent. The
+balances these calls resolve with are those of P2PKH addresses: the list is
+empty when only post-quantum addresses changed, and `postQuantumAddresses`
+has the new balances. Identity top-up, identity registration and shielding
+from Platform addresses still spend from P2PKH addresses only.
 
 ## Event subscriptions
 
