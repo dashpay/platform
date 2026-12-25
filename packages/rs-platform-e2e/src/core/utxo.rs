@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 use tokio::task::spawn_blocking;
+use ureq::Body;
 
 #[derive(Clone, Debug)]
 pub struct Utxo {
@@ -58,8 +59,8 @@ pub(super) async fn mature<F: Future<Output = Result<Option<bool>>>>(
                     v
                 }
             };
-            // Core can be ahead of the DAPI node. Until that node knows the
-            // transaction we cannot rule out an immature coinbase.
+            // Insight or Core can be ahead of the DAPI node. Until that node
+            // knows the transaction we cannot rule out an immature coinbase.
             if coinbase != Some(false) {
                 continue;
             }
@@ -157,6 +158,12 @@ struct InsightOutput {
     confirmations: u32,
 }
 
+fn read_insight_body(body: &mut Body) -> Result<Vec<InsightOutput>> {
+    // A miner paying the faucet can accumulate over 40,000 outputs in a few months.
+    let bytes = body.with_config().limit(64 * 1024 * 1024).read_to_vec()?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 async fn insight_outputs(url: String) -> Result<Vec<Utxo>> {
     let endpoint = url.clone();
     spawn_blocking(move || -> Result<Vec<Utxo>> {
@@ -165,8 +172,7 @@ async fn insight_outputs(url: String) -> Result<Vec<Utxo>> {
             .timeout_global(Some(Duration::from_secs(30)))
             .build()
             .call()?;
-        let records: Vec<InsightOutput> =
-            serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
+        let records = read_insight_body(response.body_mut())?;
         records
             .into_iter()
             .filter(|o| o.confirmations > 0)
@@ -244,5 +250,20 @@ mod tests {
                 records[0]["scriptPubKey"]
             );
         }
+    }
+
+    #[test]
+    fn should_read_large_insight_responses_from_a_mining_faucet() {
+        let record = include_str!("../fixtures/insight-utxo.json")
+            .trim()
+            .trim_matches(['[', ']']);
+        let body = format!("[{}]", vec![record; 40_000].join(","));
+        assert!(body.len() > 10 * 1024 * 1024);
+        assert_eq!(
+            read_insight_body(&mut Body::builder().data(body))
+                .unwrap()
+                .len(),
+            40_000
+        );
     }
 }

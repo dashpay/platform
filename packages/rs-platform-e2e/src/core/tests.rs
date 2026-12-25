@@ -349,3 +349,22 @@ async fn should_require_a_broadcast_reply_even_if_the_payment_is_found() {
     assert_eq!(api.sent.load(Relaxed), 1);
     assert_eq!(api.reads.load(Relaxed), 1);
 }
+
+#[tokio::test]
+async fn should_skip_recent_outputs_absent_from_a_lagging_node_but_propagate_errors() {
+    let recent = coin(0, 1000);
+    let mut old = coin(1, 2000);
+    old.confirmations = 101;
+    old.outpoint.txid = Txid::from_byte_array([3; 32]);
+    let coins = mature(vec![recent.clone(), old.clone()], |_| async { Ok(None) })
+        .await
+        .unwrap();
+    assert_eq!(coins.len(), 1);
+    assert_eq!(coins[0].outpoint, old.outpoint);
+    let err = mature(vec![recent], |_| async {
+        anyhow::bail!("transport failed")
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(err.to_string(), "transport failed");
+}
