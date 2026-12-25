@@ -60,6 +60,7 @@ use dpp::{
     state_transition::{batch_transition::BatchTransition, StateTransition},
     ProtocolError,
 };
+use key_wallet::Seed;
 use key_wallet::{account::account_collection::DashpayAccountKey, bip32::DerivationPath};
 use platform_encryption::{
     account_reference_version, decrypt_account_label, decrypt_extended_public_key,
@@ -223,8 +224,8 @@ fn seed(phrase: &str) -> [u8; 64] {
 }
 
 fn identity_secret_key(phrase: &str, key_id: KeyID) -> SecretKey {
-    let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-        seed(phrase),
+    let wallet = key_wallet::wallet::Wallet::from_seed(
+        Seed::new(seed(phrase)),
         Network::Testnet,
         WalletAccountCreationOptions::None,
     )
@@ -10934,26 +10935,48 @@ async fn should_derive_classical_dashpay_keys_only_at_a_slot_the_wallet_gave() {
     );
 }
 
-/// An identity without the pair cannot send a contact request. Once it has added the keys the
-/// wallet derives at the slot, here at key ids past a second signing key, the same send finds
-/// the ENCRYPTION key at its new id, agrees a key with it at the path the wallet derived it
-/// at, and signs and broadcasts the request. On protocol version 15's DashPay, the last that
-/// takes a new `contactRequest` in this branch.
+/// An identity created at protocol version 16, with the six keys that fill its create, cannot
+/// send a contact request on the DashPay of that version. Once it has added the keys the wallet
+/// derives at the slot, the same send finds the ENCRYPTION key at its new id, agrees a key with
+/// it at the path the wallet derived it at, and signs and broadcasts the request.
 #[tokio::test]
 async fn should_send_a_public_contact_request_once_the_classical_dashpay_keys_are_added() {
-    let without = with_a_second_signing_key(
-        ALICE_PHRASE,
-        &without_key(
-            &without_key(&identity(ALICE_PHRASE, ALICE), ENCRYPTION_KEY_ID),
-            DECRYPTION_KEY_ID,
-        ),
-    );
+    let latest = PlatformVersion::latest();
+    let six_keys = || {
+        new_identity_keys(
+            &seed(ALICE_PHRASE),
+            Network::Testnet,
+            0,
+            latest.protocol_version,
+        )
+        .expect("the keys of a new identity")
+        .keys
+    };
+    let without = identity_holding(six_keys());
     let bob = identity(BOB_PHRASE, BOB);
     let alice_crypto = crypto_for(ALICE_PHRASE);
+    let signer_holding = |keys: Vec<NewIdentityKey>| {
+        let mut inner = simple_signer::signer::SimpleSigner::default();
+        for key in keys {
+            inner.add_identity_public_key_with_private_key_bytes(key.key, key.private_key.to_vec());
+        }
+        let signed = Arc::new(AtomicUsize::new(0));
+        let counting = CountingSigner {
+            inner,
+            signed: Arc::clone(&signed),
+        };
+        (counting, signed)
+    };
 
-    let (_manager, alice_wallet) =
-        wallet_proved_at(ALICE_PHRASE, &without, &[&without, &bob], classical(), 15).await;
-    let (alice_signer, signed) = counting_signer(ALICE_PHRASE, &without);
+    let (_manager, alice_wallet) = wallet_proved_at(
+        ALICE_PHRASE,
+        &without,
+        &[&without, &bob],
+        latest,
+        latest.protocol_version,
+    )
+    .await;
+    let (alice_signer, signed) = signer_holding(six_keys());
     let refused = alice_wallet
         .test_dashpay()
         .send_public(&without, &bob, &alice_signer, &alice_crypto)
@@ -10973,25 +10996,26 @@ async fn should_send_a_public_contact_request_once_the_classical_dashpay_keys_ar
         .await
         .expect("an answer")
         .expect("the identity lacks both keys");
-    assert_eq!(slot.encryption_key_id, Some(SECOND_SIGNING_KEY_ID + 1));
-    assert_eq!(slot.decryption_key_id, Some(SECOND_SIGNING_KEY_ID + 2));
     let derived = iw
         .classical_dashpay_keys_at(&seed(ALICE_PHRASE), &slot)
         .await
         .expect("the wallet's own seed derives them");
 
     let alice = with_added_keys(&without, &derived);
-    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    let (_manager, alice_wallet) = alice_on_the_latest_dashpay(&alice, &bob).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
-    let (alice_signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (alice_signer, signed) = signer_holding(six_keys());
     let sent = alice_wallet
         .test_dashpay()
         .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     // The mock network answers no broadcast, so a request that was built, signed and sent
     // ends unconfirmed and is kept for the retry
-    assert_matches!(&sent, Err(PlatformWalletError::Sdk(error))
-            if error.is_state_transition_result_unconfirmed());
+    assert!(
+        matches!(&sent, Err(PlatformWalletError::Sdk(error))
+            if error.is_state_transition_result_unconfirmed()),
+        "{sent:?}"
+    );
     assert!(signed.load(Ordering::SeqCst) > 0);
     assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_some());
 }

@@ -1,10 +1,11 @@
 name: Build and test Kotlin SDK
 
-# A pull request runs this for the Kotlin sources and the JNI crate. A change to
-# any other Rust crate that breaks the JNI crate's build fails the Rust workspace
-# job, which compiles it too; the nightly run covers the rest. Like the Tests
-# workflow, it skips drafts and pull requests into feature branches.
+# A pull request builds for the Kotlin sources and the JNI crate, and also when
+# it sets a new platform version or carries the full-ci label;
+# .github/scripts/ci-tier.py decides. Like the Tests workflow, it skips drafts and
+# pull requests into feature branches.
 on:
+  # full-ci.yml, when a pull request gets the full-ci label.
   workflow_call:
   workflow_dispatch:
   schedule:
@@ -16,31 +17,53 @@ on:
       - master
       - 'v*-dev'
       - 'ci/*'
-    paths:
-      - 'packages/kotlin-sdk/**'
-      - '!packages/kotlin-sdk/**/*.md'
-      - 'packages/rs-unified-sdk-jni/**'
-      - '.github/workflows/kotlin-sdk-build.yml'
-      - '.github/scripts/kotlin-instrumented-tests.sh'
-      - '.github/actions/rust/**'
-      - '.github/runner-requirements.json'
-      - '.github/scripts/runner-image.py'
 
 permissions:
   contents: read
 
+# Not named after the calling workflow, so that the build full-ci.yml starts
+# replaces the one already running for the pull request. The ref, not the branch
+# name, which forks and pull requests into other bases share.
 concurrency:
-  group: kotlin-sdk-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: kotlin-sdk-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  select-runner:
-    name: Select compatible runner image
+  changes:
+    name: Decide whether to build
     if: >-
       github.event_name != 'pull_request'
       || (!github.event.pull_request.draft
       && (github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'))
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # A pull request is compared with its base; see `changes` in tests.yml.
+          fetch-depth: 0
+          filter: blob:none
+      - name: Decide whether to build
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: python3 .github/scripts/ci-tier.py kotlin
+
+  select-runner:
+    name: Select compatible runner image
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     # The Kotlin build cannot start until this job finishes, so the first attempt
     # runs on the light pool, which does not queue for a GitHub-hosted slot. It
     # never waits there: a pull request that changes runner-requirements.json
@@ -208,11 +231,46 @@ jobs:
             packages/kotlin-sdk/sdk/build/outputs/androidTest-results
             packages/kotlin-sdk/KotlinExampleApp/app/build/reports
 
+  # The evidence release.yml asks for; see `record-full-ci` in tests.yml.
+  record-full-ci:
+    name: Record a full Kotlin SDK pass
+    needs:
+      - changes
+      - select-runner
+      - kotlin-sdk-build
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Name the record after the tested tree
+        id: record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/check-release-full-ci.py record --kind kotlin --needs "$NEEDS"
+
+      - name: Keep the record
+        if: steps.record.outputs.name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.record.outputs.name }}
+          path: ${{ steps.record.outputs.path }}
+          if-no-files-found: error
+          retention-days: 90
+
   report-nightly-failure:
     name: Report a failed nightly run
     needs:
+      - changes
       - select-runner
       - kotlin-sdk-build
+      - record-full-ci
     if: ${{ failure() }}
     secrets: inherit
     uses: ./.github/workflows/report-nightly-failure.yml

@@ -9,6 +9,7 @@ use crate::common;
 use common::{ensure_wallet_meta, fresh_persister, wid};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
+use key_wallet::Seed;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
@@ -21,8 +22,8 @@ use platform_wallet_storage::{LoadCtx, LoadSite, SqlitePersister, WalletStorageE
 fn xpub_from_seed(seed: u8) -> key_wallet::bip32::ExtendedPubKey {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::Wallet;
-    let w = Wallet::from_seed_bytes(
-        [seed; 64],
+    let w = Wallet::from_seed(
+        Seed::new([seed; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

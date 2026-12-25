@@ -1,8 +1,9 @@
 /**
- * The balance history of the wallet's P2PKH Platform addresses: recent
- * changes, and compacted ranges when asked for. After a read, the minimum
- * proved height follows the read's `provedHeight`, so the next read never
- * uses an older page, as the reference apps do.
+ * The balance history of the wallet's Platform addresses, its own
+ * post-quantum (P2PQKH) ones included: recent changes, and compacted ranges
+ * when asked for. After a read, the minimum proved height follows the read's
+ * `provedHeight`, so the next read never uses an older page, as the
+ * reference apps do.
  */
 import React, { useState } from 'react';
 import { platformAddressBalanceHistory } from '@dashevo/react-native-sdk';
