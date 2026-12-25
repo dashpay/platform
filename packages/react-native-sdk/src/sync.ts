@@ -2,7 +2,8 @@
  * Sync: Core SPV sync and Platform sync status: starting and stopping the
  * sync loops, their progress and its events (the Sync tab of the reference
  * apps), the state transition watch that wakes them, the DAPI address ban
- * list, and the masternodes a wallet owns.
+ * list, the masternodes a wallet owns, and the masternodes a user follows
+ * without a wallet that owns them (tracked masternodes).
  *
  * The calls go over the native module `DashSdkSync`
  * (`NativeDashSdkSync.ts`). The calls that start, stop and run the shielded
@@ -155,12 +156,17 @@ export interface PlatformAddressSyncEvent {
   walletResults: PlatformAddressWalletSyncResult[];
 }
 
-/** Where a {@link Masternode} record comes from. */
+/**
+ * Where a {@link Masternode} record comes from: a wallet's provider
+ * transactions ({@link masternodes}) or the tracked masternodes
+ * ({@link trackedMasternodes}).
+ */
 export type MasternodeSource = 'wallet' | 'tracked';
 
 /**
- * One masternode of a wallet, as Rust aggregates it from the wallet's
- * provider transactions (Swift `PlatformMasternode`). `proTxHash` and the
+ * One masternode, as Rust aggregates it from a wallet's provider
+ * transactions or keeps it for a tracked masternode (`PlatformMasternode` in
+ * both SDKs). `proTxHash` and the
  * key hashes keep their stored byte order: `proTxHash` is the wire order
  * the voting and withdrawal calls take, and its display (explorer) order,
  * like the masternode's identity id, is the bytes reversed.
@@ -255,6 +261,138 @@ export interface MasternodeWithdrawArgs {
   destinationAddress?: string;
   /** The owner key index the host already knows; the SDK checks it before using it. */
   ownerKeyIndexHint?: number;
+}
+
+/**
+ * A private key's job on a masternode (`MasternodeKeyRole` in both SDKs).
+ *
+ * - `owner`: secp256k1; signs ProUpRegTx and is the owner key of the
+ *   masternode's Platform identity, so it can sign a withdrawal.
+ * - `voting`: secp256k1; governance and contested-resource votes.
+ * - `operator`: BLS12-381; signs ProUpServTx.
+ * - `platformNode`: ed25519; the Tenderdash node key of an evonode. It
+ *   signs nothing a wallet does.
+ * - `ownerPayout`: the secp256k1 key of the owner payout address: the
+ *   transfer key of the Platform identity, which withdraws owner rewards.
+ * - `operatorPayout`: the secp256k1 key of the operator payout address.
+ */
+export type MasternodeKeyRole =
+  | 'owner'
+  | 'voting'
+  | 'operator'
+  | 'platformNode'
+  | 'ownerPayout'
+  | 'operatorPayout';
+
+/** How {@link locateMasternode} found a masternode; `key` is a private key (see `matchedKeys`). */
+export type MasternodeLocatorMatchKind = 'proTxHash' | 'serviceAddress' | 'key';
+
+/**
+ * What became of the Platform step of {@link locateMasternode}.
+ *
+ * - `notNeeded`: the text held no secp256k1 key, so Platform had nothing to add.
+ * - `notRequested`: a secp256k1 key was given and `searchPlatform` was off.
+ * - `done`: it ran to completion.
+ * - `unavailable`: it was tried and failed. The local matches stand, and
+ *   the owner and payout roles were not checked;
+ *   {@link MasternodeLocateResult.platformError} says why. Both SDKs also
+ *   report a value they do not know as this.
+ */
+export type MasternodePlatformLookup = 'notNeeded' | 'notRequested' | 'done' | 'unavailable';
+
+/**
+ * One masternode a locator text names: what the masternode list knows of it
+ * and how it was matched (`MasternodeLocateMatch` in both SDKs). Every field
+ * is Rust's.
+ */
+export interface MasternodeLocateMatch {
+  /** 32 bytes, wire order, as {@link Masternode.proTxHash}. */
+  proTxHash: Hex;
+  /** `ip:port` of the Core P2P endpoint; `null` for an entry reachable over Tor or I2P only. */
+  serviceAddress: string | null;
+  /** Evonodes only: the Platform HTTP (DAPI) port. */
+  platformHTTPPort: number | null;
+  /** 48 bytes: the operator's BLS public key, as the list serializes it. */
+  operatorPublicKey: Hex;
+  /** 20 bytes: HASH160 of the voting public key. */
+  votingKeyId: Hex;
+  /** 20 bytes, evonodes only: the Tenderdash node id. */
+  platformNodeId: Hex | null;
+  /** `false` when the masternode is PoSe-banned. */
+  isValid: boolean;
+  isEvonode: boolean;
+  matchedBy: MasternodeLocatorMatchKind;
+  /**
+   * The roles the given key fills on this masternode, in the order of
+   * {@link MasternodeKeyRole}; empty unless `matchedBy` is `key`. Usually
+   * one; a key used as both owner and voting key gives two.
+   */
+  matchedKeys: MasternodeKeyRole[];
+  /** The loaded wallet this masternode is already one of, or `null`. */
+  inWalletId: WalletId | null;
+  /** Whether it was tracked already when the search ran. */
+  alreadyTracked: boolean;
+}
+
+/** What {@link locateMasternode} found. */
+export interface MasternodeLocateResult {
+  /** In the list's order, one per proTxHash. Empty: nothing on the list answers the text. */
+  matches: MasternodeLocateMatch[];
+  platformLookup: MasternodePlatformLookup;
+  /** The reason when `platformLookup` is `unavailable`, else `null`. */
+  platformError: string | null;
+}
+
+/**
+ * The result of {@link verifyMasternodeKey}. `unverifiable` means the
+ * reference for the role is not known (for example the owner key hash of a
+ * masternode no loaded wallet owns, before its registration details were
+ * fetched): it is not a pass. Both SDKs also report a value they do not know
+ * as `unverifiable`.
+ */
+export type MasternodeKeyVerification = 'matches' | 'doesNotMatch' | 'unverifiable';
+
+/**
+ * What a host can do with a masternode given the key roles it holds for it,
+ * from {@link masternodeCapabilities}. Rust decides each one.
+ */
+export interface MasternodeCapabilities {
+  /** Withdraw the claimable balance of the masternode's Platform identity. */
+  canWithdraw: boolean;
+  /** Cast governance and contested-resource votes. */
+  canVote: boolean;
+  /** Sign ProUpServTx. */
+  canUpdateService: boolean;
+  /** Prove which Tenderdash node this is; no wallet action uses it. */
+  identifiesPlatformNode: boolean;
+}
+
+/** Arguments of {@link trackedMasternodeWithdraw}. */
+export interface TrackedMasternodeWithdrawArgs {
+  /** The tracked masternode: 32 bytes, wire order, as {@link Masternode.proTxHash}. */
+  proTxHash: Hex;
+  /** The credits to withdraw. */
+  amountCredits: Credits;
+  /**
+   * Whose key `key` is. `owner`: Platform pays the registered payout
+   * address. `ownerPayout`: `destinationAddress`, or the payout address
+   * without one. Rust refuses every other role.
+   */
+  role: MasternodeKeyRole;
+  /**
+   * The private key as the user holds it: WIF or 64 hex characters. A
+   * secret used for this one call: never log or store it, and drop every
+   * reference to it when the call returns (see
+   * {@link trackedMasternodeWithdraw}).
+   */
+  key: string;
+  /**
+   * A Core address of the manager's network. Only with `ownerPayout`;
+   * omitted: the registered payout address. Rust refuses it with `owner`.
+   * On iOS one that contains a NUL character is refused with a `bridge`
+   * error, as {@link MasternodeWithdrawArgs.destinationAddress} is.
+   */
+  destinationAddress?: string;
 }
 
 /**
@@ -720,4 +858,255 @@ export function masternodeWithdraw(
  */
 export function masternodeProTxHashes(managerId: ManagerId, votingKeyId: Hex): Promise<Hex[]> {
   return call(() => NativeDashSdkSync.masternodeProTxHashes(managerId, votingKeyId));
+}
+
+// ---------------------------------------------------------------------------
+// Tracked masternodes
+// ---------------------------------------------------------------------------
+//
+// A tracked masternode is one the user follows without a wallet that owns
+// it. Rust reads the locator text, keeps the set, and decides what a key is
+// and what it may sign; these calls copy values.
+//
+// Secrets. `locateMasternode`'s `query` can be a private key, and
+// `verifyMasternodeKey` and `trackedMasternodeWithdraw` take one. Neither
+// native module logs such a text, puts it in an error message, caches it or
+// stores it, and no SDK below does: an owner or payout key is used for the
+// one call it is passed to. What happens to the copies:
+//
+// - JavaScript: a string cannot be zeroed. Keep it in memory only for the
+//   one call (never in navigation state, a store, a log or the clipboard)
+//   and drop every reference when the call returns.
+// - Android: the text crosses React Native as a `java.lang.String`, which
+//   cannot be zeroed either. The Kotlin SDK copies it to UTF-8 bytes and
+//   zeroes that copy before the call returns, and the JNI layer reads those
+//   bytes into a buffer it zeroes after the one C call. The wallet function
+//   behind it makes one more copy of the text for the call and does not zero
+//   it.
+// - iOS: the text crosses React Native as an `NSString` and reaches the
+//   wallet function as a C string. The Swift SDK zeroes nothing, and the
+//   wallet function's own copy is not zeroed either.
+//
+// On iOS a text that contains a NUL character is refused with a `bridge`
+// error before the SDK call, as the Swift SDK passes it to Rust as a C
+// string, which ends at the first NUL; on Android the SDK refuses a key or a
+// locator text with one. A refusal never repeats the text.
+
+/**
+ * Whether tracked masternodes are still tracked after the app restarts, with
+ * the persistence the manager was built on. When `false`, tracking works but
+ * ends with the process.
+ *
+ * The stored set is read back by `loadWallets` (`core.ts`), with or without
+ * a stored wallet. Call it on a newly opened manager before tracking,
+ * renaming, refreshing or untracking anything: each change stores the whole
+ * set the manager holds in place of the stored one.
+ *
+ * `trackedMasternodesAreDurable` of `PlatformWalletManager` in both SDKs.
+ */
+export function trackedMasternodesAreDurable(managerId: ManagerId): Promise<boolean> {
+  return call(() => NativeDashSdkSync.trackedMasternodesAreDurable(managerId));
+}
+
+/**
+ * Finds the masternodes `query` names: an IP (`1.2.3.4`, `1.2.3.4:9999`, a
+ * DAPI URL), a proTxHash (hex in display order, as explorers print it) or a
+ * private key (owner, voting or payout key in WIF or hex, operator BLS key
+ * in hex, Tenderdash node key in dashmate's base64 or in hex). For a key
+ * each match says which roles it fills. Rust reads the text.
+ *
+ * `searchPlatform` also asks Platform for the owner and payout roles of a
+ * secp256k1 key, one query per key. **That shows a node which key hash the
+ * user holds**, so pass `true` only when the user asked for it.
+ * `platformLookup` of the result reports that step; the local matches stand
+ * either way.
+ *
+ * `query` may be a private key: hold it like one (see the secrets note
+ * above).
+ *
+ * Rejects with Rust's reason when the text cannot be read (empty, none of
+ * the forms, a WIF of another network, a node key whose halves do not
+ * match; wallet code 2) and before the masternode list has synced (wallet
+ * code 46).
+ *
+ * iOS: `PlatformWalletManager.locateMasternode(_:searchPlatform:)`.
+ * Android: `PlatformWalletManager.locateMasternode(query, searchPlatform)`.
+ */
+export function locateMasternode(
+  managerId: ManagerId,
+  query: string,
+  searchPlatform: boolean,
+): Promise<MasternodeLocateResult> {
+  return call(() => NativeDashSdkSync.locateMasternode(
+    managerId,
+    query,
+    searchPlatform,
+  ) as Promise<MasternodeLocateResult>);
+}
+
+/**
+ * Tracks the masternode `proTxHash` (32 bytes, wire order, as
+ * {@link MasternodeLocateMatch.proTxHash} gives it) independently of any
+ * wallet, with an optional label (omitted, `null` or blank: none), and
+ * returns its new record (`source` `tracked`). Local: the record is seeded
+ * from the current masternode list; {@link refreshTrackedMasternode} then
+ * learns its Platform and registration details. Rejects when it is tracked
+ * already.
+ *
+ * iOS: `PlatformWalletManager.trackMasternode(proTxHash:label:)`.
+ * Android: `PlatformWalletManager.trackMasternode(proTxHash, label)`.
+ */
+export function trackMasternode(
+  managerId: ManagerId,
+  proTxHash: Hex,
+  label?: string | null,
+): Promise<Masternode> {
+  return call(() => NativeDashSdkSync.trackMasternode(managerId, proTxHash, label ?? null) as Promise<Masternode>);
+}
+
+/**
+ * Stops tracking the masternode `proTxHash` (wire order). Resolves whether
+ * a record existed. The masternode itself is not changed.
+ *
+ * iOS: `PlatformWalletManager.untrackMasternode(proTxHash:)`.
+ * Android: `PlatformWalletManager.untrackMasternode(proTxHash)`.
+ */
+export function untrackMasternode(managerId: ManagerId, proTxHash: Hex): Promise<boolean> {
+  return call(() => NativeDashSdkSync.untrackMasternode(managerId, proTxHash));
+}
+
+/**
+ * Renames the tracked masternode `proTxHash` (wire order); `null` or a
+ * blank label clears it.
+ *
+ * iOS: `PlatformWalletManager.setTrackedMasternodeLabel(proTxHash:label:)`.
+ * Android: `PlatformWalletManager.setTrackedMasternodeLabel(proTxHash, label)`.
+ */
+export function setTrackedMasternodeLabel(
+  managerId: ManagerId,
+  proTxHash: Hex,
+  label: string | null,
+): Promise<void> {
+  return call(() => NativeDashSdkSync.setTrackedMasternodeLabel(managerId, proTxHash, label));
+}
+
+/**
+ * Every tracked masternode (`source` `tracked`), its status resolved against
+ * the current masternode list, in the order they were tracked. The same
+ * record {@link masternodes} returns, so one list can show both. Local; no
+ * network. A failed read: iOS returns an empty list, Android rejects.
+ *
+ * iOS: `PlatformWalletManager.trackedMasternodes()`.
+ * Android: `PlatformWalletManager.trackedMasternodes()`.
+ */
+export function trackedMasternodes(managerId: ManagerId): Promise<Masternode[]> {
+  return call(() => NativeDashSdkSync.trackedMasternodes(managerId) as Promise<Masternode[]>);
+}
+
+/**
+ * Refreshes everything the wallet layer can learn about the tracked
+ * masternode `proTxHash` (wire order) and returns its record: its list
+ * entry, its Platform owner and operator identities (the owner and payout
+ * key hashes) and, once, its registration transaction (registration height,
+ * collateral). Asks the network. What a step learned is kept even when a
+ * later step fails and the call rejects: read {@link trackedMasternodes}
+ * again then.
+ *
+ * iOS: `PlatformWalletManager.refreshTrackedMasternode(proTxHash:)`.
+ * Android: `PlatformWalletManager.refreshTrackedMasternode(proTxHash)`.
+ */
+export function refreshTrackedMasternode(managerId: ManagerId, proTxHash: Hex): Promise<Masternode> {
+  return call(() => NativeDashSdkSync.refreshTrackedMasternode(managerId, proTxHash) as Promise<Masternode>);
+}
+
+/**
+ * Checks `key` (a private key as the user holds it) against the `role` key
+ * of the masternode `proTxHash` (wire order). Local; no network, and nothing
+ * is sent or stored.
+ *
+ * The reference is the masternode's list entry (voting, operator, platform
+ * node) merged with the owning wallet's record (owner, payout) when the
+ * masternode is one of a loaded wallet's. `unverifiable` means the reference
+ * for the role is not known: it is not a pass. While the masternode list
+ * does not follow the chain (sync is catching up), voting, operator and
+ * platform node are `unverifiable` for every masternode.
+ *
+ * Rejects with Rust's reason when `key` is not a key of the role's curve or
+ * is a WIF of another network (wallet code 2); when the masternode list, the
+ * loaded wallets and the tracked masternodes all lack the masternode (wallet
+ * code 98); and, for a masternode neither a wallet nor the tracked
+ * masternodes know while the list does not follow the chain, wallet code 46,
+ * which ends once sync catches up.
+ *
+ * `key` is a secret: see the secrets note above.
+ *
+ * iOS: `PlatformWalletManager.verifyMasternodeKey(proTxHash:role:key:)`.
+ * Android: `PlatformWalletManager.verifyMasternodeKey(proTxHash, role, key)`.
+ */
+export function verifyMasternodeKey(
+  managerId: ManagerId,
+  proTxHash: Hex,
+  role: MasternodeKeyRole,
+  key: string,
+): Promise<MasternodeKeyVerification> {
+  return call(() => NativeDashSdkSync.verifyMasternodeKey(
+    managerId,
+    proTxHash,
+    role,
+    key,
+  ) as Promise<MasternodeKeyVerification>);
+}
+
+/**
+ * Withdraws credits from the Platform identity of the tracked masternode
+ * `args.proTxHash` to Core, signed with a private key the user supplies for
+ * this one call, and returns the identity's remaining balance.
+ *
+ * - `role` `owner`: Platform pays the registered payout address;
+ *   `destinationAddress` must be left out (Rust refuses one).
+ * - `role` `ownerPayout`: `destinationAddress` is paid, or the payout
+ *   address without one.
+ *
+ * Rust refuses every other role, and an owner-key withdrawal of a masternode
+ * whose owner key hash is not known yet ({@link refreshTrackedMasternode}
+ * learns it).
+ *
+ * **This pays. Only a rejection whose `delivery` is `notSent` may be tried
+ * again.** Once the withdrawal may have reached a node, any outcome short of
+ * the proved balance rejects with wallet code 42
+ * (`masternodeWithdrawalUnconfirmed`): the withdrawal may have executed.
+ * After that error, after a rejection whose `delivery` is `maybeSent`, and
+ * after one that carries no `delivery` at all, do not withdraw again before
+ * checking whether the withdrawal went through. The claimable balance alone
+ * does not prove it, since other activity on the identity changes it too.
+ *
+ * A key that is not the role's key of this masternode is refused before
+ * anything is sent (`notSent`). Text that is not a key at all, or a WIF of
+ * another network, is refused before anything is sent too, but without a
+ * `delivery`: call {@link verifyMasternodeKey} first, which rejects for such
+ * a text and sends nothing.
+ *
+ * `args.key` is a secret, used for this call and kept nowhere: see the
+ * secrets note above.
+ *
+ * iOS: `PlatformWalletManager.trackedMasternodeWithdraw(proTxHash:amountCredits:role:key:destinationAddress:)`.
+ * Android: `PlatformWalletManager.trackedMasternodeWithdraw(proTxHash, amountCredits, role, key, destinationAddress)`.
+ */
+export function trackedMasternodeWithdraw(
+  managerId: ManagerId,
+  args: TrackedMasternodeWithdrawArgs,
+): Promise<Credits> {
+  return call(() => NativeDashSdkSync.trackedMasternodeWithdraw(managerId, args));
+}
+
+/**
+ * What a host that holds the keys of `roles` can do with a masternode, as
+ * Rust decides it. Local: no manager and no network. Ask Rust with this
+ * call; do not derive a capability from a role.
+ *
+ * iOS: `MasternodeCapabilities(holding:)`.
+ * Android: `MasternodeCapabilities.holding(roles)`.
+ */
+export function masternodeCapabilities(roles: MasternodeKeyRole[]): Promise<MasternodeCapabilities> {
+  return call(() => NativeDashSdkSync.masternodeCapabilities(roles) as Promise<MasternodeCapabilities>);
 }
