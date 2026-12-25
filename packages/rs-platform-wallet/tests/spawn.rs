@@ -57,7 +57,11 @@ fn spawn_platform_address_wallet(
     coordinator: Arc<PlatformAddressSyncManager>,
     wallet_id: WalletId,
 ) {
-    tokio::spawn(async move { coordinator.sync_wallet(&wallet_id).await });
+    // Drop the result here: as the task's output, its error type gives rustc a shorter proof
+    // that hides how deep the other passes are.
+    tokio::spawn(async move {
+        let _ = coordinator.sync_wallet(&wallet_id).await;
+    });
 }
 
 fn spawn_pending_operations_pass<P: PlatformWalletPersistence + 'static>(
