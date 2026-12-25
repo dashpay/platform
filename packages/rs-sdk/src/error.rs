@@ -450,7 +450,7 @@ impl Error {
     ///   the node's own lie, such as a proof signed by a quorum of a lower threshold, however
     ///   many nodes send it;
     /// * for a Core chain-locked height no Core block can have (above [`MAX_CORE_HEIGHT`]),
-    ///   which no source will ever give a key for;
+    ///   which an honest node cannot report;
     /// * for a source that gave no answer ([`ContextProviderError::QuorumSourceUnavailable`])
     ///   and for a provider that is not set up to give keys ([`ContextProviderError::Config`]),
     ///   which [`From<drive_proof_verifier::Error>`] turns into errors that are not `Proof`
