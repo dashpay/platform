@@ -4,6 +4,8 @@
  * argument object or array to native. The forwarding of every call is in
  * `cases/addresses.ts`.
  */
+import { readFileSync } from 'fs';
+import * as path from 'path';
 import type {
   NativeAddressBranchState,
   NativeAddressCompactedBlockRange,
@@ -140,5 +142,38 @@ describe('addresses arguments', () => {
 
     await expect(failure).rejects.toBeInstanceOf(api.DashSdkError);
     await expect(failure).rejects.toMatchObject({ domain: 'bridge', retryable: false, message });
+  });
+});
+
+describe('native spends from the wallet\'s Platform addresses', () => {
+  const ROOT = path.join(__dirname, '..');
+  const KOTLIN = readFileSync(path.join(
+    ROOT,
+    'android/src/main/java/org/dashfoundation/dashsdk/reactnative/DashSdkAddressesModule.kt',
+  ), 'utf8');
+  const SWIFT = readFileSync(path.join(ROOT, 'ios/DashSdkAddressesImpl.swift'), 'utf8');
+
+  /** The source of one method, from its declaration to the next one. */
+  const body = (source: string, declaration: string, method: string) => {
+    const [, rest] = source.split(new RegExp(`${declaration} ${method}\\(`));
+    return (rest ?? '').split(new RegExp(declaration))[0];
+  };
+
+  // Each SDK also has a call of nearly the same name that spends from P2PKH
+  // addresses alone. From protocol version 16 no such address can receive
+  // credits, so with that call the wallet's credits cannot be moved. The
+  // native modules run on a device only, hence the check of their source.
+  it.each([
+    ['transferPlatformCreditsToDestinations', 'transferWithP2pqkh', true],
+    ['preflightPlatformWithdrawal', 'preflightWithdrawalWithP2pqkh', true],
+    ['preflightPlatformWithdrawalAmount', 'preflightWithdrawalWithP2pqkh', true],
+    ['preflightPlatformWithdrawalReason', 'preflightWithdrawalWithP2pqkh', false],
+    ['withdrawPlatformCredits', 'withdrawWithP2pqkh', true],
+    ['withdrawPlatformCreditsAmount', 'withdrawWithP2pqkh', true],
+  ])('should have %s count the post-quantum addresses, through %s', (method, sdkCall, onIOS) => {
+    expect(body(KOTLIN, 'override fun', method)).toContain(`.${sdkCall}(`);
+    if (onIOS) {
+      expect(body(SWIFT, 'public func', method)).toContain(`.${sdkCall}(`);
+    }
   });
 });
