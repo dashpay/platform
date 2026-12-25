@@ -54,17 +54,6 @@ import org.dashfoundation.example.util.hexToBytes
 import java.text.DateFormat
 import java.util.Date
 
-private sealed interface MarketplaceAction {
-    val name: String
-    data class SetPrice(override val name: String) : MarketplaceAction
-    data class Delist(override val name: String) : MarketplaceAction
-    data class Transfer(override val name: String) : MarketplaceAction
-    data class Purchase(
-        override val name: String,
-        val expectedPriceCredits: ULong,
-    ) : MarketplaceAction
-}
-
 /** End-to-end DPNS marketplace example using only wallet-level SDK APIs. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -96,9 +85,7 @@ fun DpnsMarketplaceScreen(identityIdHex: String, navController: NavHostControlle
     val tradesPermitted = dpnsTradePermittedAfter(tradeFailure)
     var lastSyncMs by remember { mutableStateOf(0L) }
     var syncMessage by remember { mutableStateOf<String?>(null) }
-    var pendingAction by remember { mutableStateOf<MarketplaceAction?>(null) }
-    var actionPrice by remember { mutableStateOf("") }
-    var actionRecipient by remember { mutableStateOf("") }
+    val form = remember { MarketplaceTradeForm() }
     val histories = remember { mutableStateMapOf<String, List<DpnsNameHistoryEvent>>() }
 
     LaunchedEffect(manager) {
@@ -114,8 +101,8 @@ fun DpnsMarketplaceScreen(identityIdHex: String, navController: NavHostControlle
                 block()
             } catch (t: Throwable) {
                 if (trade) {
-                    // A throwable that is not an SDK error (the screen's own
-                    // input check) keeps an earlier failure's hold.
+                    // A throwable that is not an SDK error keeps an earlier
+                    // failure's hold.
                     tradeFailure = PaymentFailure.keptAfter(tradeFailure, t)
                     error = dpnsTradeErrorMessage(t)
                 } else {
@@ -205,7 +192,7 @@ fun DpnsMarketplaceScreen(identityIdHex: String, navController: NavHostControlle
                         isMine = row.ownerId.contentEquals(identityId),
                         tradesEnabled = tradesPermitted,
                         onPurchase = row.priceCredits?.let { price ->
-                            { pendingAction = MarketplaceAction.Purchase(row.label, price) }
+                            { form.open(MarketplaceAction.Purchase(row.label, price)) }
                         },
                     )
                 }
@@ -223,9 +210,9 @@ fun DpnsMarketplaceScreen(identityIdHex: String, navController: NavHostControlle
                         row = row,
                         history = histories[row.normalizedLabel],
                         tradesEnabled = tradesPermitted,
-                        onSetPrice = { pendingAction = MarketplaceAction.SetPrice(row.label) },
-                        onDelist = { pendingAction = MarketplaceAction.Delist(row.label) },
-                        onTransfer = { pendingAction = MarketplaceAction.Transfer(row.label) },
+                        onSetPrice = { form.open(MarketplaceAction.SetPrice(row.label)) },
+                        onDelist = { form.open(MarketplaceAction.Delist(row.label)) },
+                        onTransfer = { form.open(MarketplaceAction.Transfer(row.label)) },
                         onHistory = history@{
                             val activeManager = manager ?: return@history
                             val activeWallet = wallet ?: return@history
@@ -249,65 +236,63 @@ fun DpnsMarketplaceScreen(identityIdHex: String, navController: NavHostControlle
         }
     }
 
-    pendingAction?.let { action ->
+    form.action?.let { action ->
         MarketplaceConfirmationDialog(
             action = action,
-            price = actionPrice,
-            recipient = actionRecipient,
-            confirmEnabled = tradesPermitted,
-            onPriceChange = { actionPrice = it.filter(Char::isDigit) },
-            onRecipientChange = { actionRecipient = it },
-            onDismiss = { pendingAction = null },
+            price = form.price,
+            recipient = form.recipient,
+            // A trade confirmed while another operation runs would not be sent
+            confirmEnabled = tradesPermitted && !busy,
+            onPriceChange = { form.price = it.filter(Char::isDigit) },
+            onRecipientChange = { form.recipient = it },
+            onDismiss = form::dismiss,
             onConfirm = {
                 val activeManager = manager
                 val activeWallet = wallet
                 if (activeManager == null || activeWallet == null) {
                     error = "The wallet manager is unavailable"
-                    pendingAction = null
+                    form.dismiss()
+                    return@MarketplaceConfirmationDialog
+                }
+                // Read before the launch: its block runs after this one has returned
+                val trade = try {
+                    form.trade(action)
+                } catch (e: IllegalArgumentException) {
+                    error = e.message
                     return@MarketplaceConfirmationDialog
                 }
                 launch(trade = true) {
-                    when (action) {
-                        is MarketplaceAction.SetPrice -> {
-                            val credits = actionPrice.toULongOrNull()
-                                ?: throw IllegalArgumentException("Enter a price in credits")
-                            activeManager.dpnsMarketplace.setPrice(
-                                activeWallet.handle, identityId, action.name, credits,
-                                activeManager.signerHandle,
-                            )
-                        }
-                        is MarketplaceAction.Delist -> activeManager.dpnsMarketplace.delist(
-                            activeWallet.handle, identityId, action.name, activeManager.signerHandle,
+                    val marketplace = activeManager.dpnsMarketplace
+                    val signer = activeManager.signerHandle
+                    when (trade) {
+                        is MarketplaceTrade.SetPrice -> marketplace.setPrice(
+                            activeWallet.handle, identityId, trade.name, trade.priceCredits, signer,
                         )
-                        is MarketplaceAction.Transfer -> {
-                            val recipient = Base58.decodeIdentifier(actionRecipient)
-                                ?: throw IllegalArgumentException("Enter a valid recipient identity")
-                            activeManager.dpnsMarketplace.transfer(
-                                activeWallet.handle, identityId, action.name, recipient,
-                                activeManager.signerHandle,
-                            )
-                        }
-                        is MarketplaceAction.Purchase -> activeManager.dpnsMarketplace.purchase(
-                            activeWallet.handle, identityId, action.name, action.expectedPriceCredits,
-                            activeManager.signerHandle,
+                        is MarketplaceTrade.Delist -> marketplace.delist(
+                            activeWallet.handle, identityId, trade.name, signer,
+                        )
+                        is MarketplaceTrade.Transfer -> marketplace.transfer(
+                            activeWallet.handle, identityId, trade.name, trade.recipientId, signer,
+                        )
+                        is MarketplaceTrade.Purchase -> marketplace.purchase(
+                            activeWallet.handle, identityId, trade.name, trade.expectedPriceCredits, signer,
                         )
                     }
                     tradeFailure = null
+                    form.finished(action)
                     // The trade is done; a failed refresh after it must not
                     // read as a failed trade.
                     try {
-                        val summary = activeManager.dpnsMarketplace.sync(activeWallet.handle)
+                        val summary = marketplace.sync(activeWallet.handle)
                         lastSyncMs = summary.syncUnixMs
                         if (results.isNotEmpty()) {
-                            results = activeManager.dpnsMarketplace.search(activeWallet.handle, prefix.trim(), 50)
+                            results = marketplace.search(activeWallet.handle, prefix.trim(), 50)
                         }
                     } catch (t: Throwable) {
                         syncMessage = "Trade submitted; refreshing the marketplace failed: ${t.message}"
                     }
                 }
-                pendingAction = null
-                actionPrice = ""
-                actionRecipient = ""
+                form.dismiss()
             },
         )
     }
