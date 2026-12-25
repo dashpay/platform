@@ -21,18 +21,17 @@
 //! that names the thread the request's line names.
 //!
 //! `core_height` comes from the proposal of the block, and `tx` and `proposal_sha256` from the
-//! replay's answer to it. The replay takes a proposal for the block's only in one case: the last
-//! request it executed before `FinalizeBlock`, `info` requests and votes (`ExtendVote`,
+//! replay's answer to it. The replay takes a proposal for the block's only in one case: the
+//! last request it executed before `FinalizeBlock`, `info` requests and votes (`ExtendVote`,
 //! `VerifyVoteExtension`) aside, was a `ProcessProposal` of the same height, round and block
-//! hash, and it accepted the proposal. Those three are passed over, whichever block a vote
-//! is for, because their handlers read and can replace nothing of a block's execution. In
-//! every other
-//! case (another request in between, another round or block, a refused proposal) the replay
-//! cannot tell that the proposal it holds is of the execution that is finalized: the three
-//! fields are then `null` and
-//! `held_against_log` is `false`. So a report says that every block's fees were compared only
-//! where no line has a `null`, and that they were held against the log only where every line
-//! has `held_against_log` true; the run's last log lines count both.
+//! hash, and it accepted the proposal. Those three are passed over, whichever block a vote is
+//! for, because their handlers read and can replace nothing of a block's execution. In every
+//! other case (another request in between, another round or block, a refused proposal) the
+//! replay cannot tell that the proposal it holds is of the execution that is finalized: the
+//! three fields are then `null` and `held_against_log` is `false`. So a report says that every
+//! block's fees were compared only where no line has a `null`, and that they were held against
+//! the log only where every line has `held_against_log` true; the run's last log lines count
+//! both.
 
 use crate::replay::chain_answer::{ChainProposalAnswer, LoggedAnswer, TxOutcome};
 use crate::replay::core_answers::CoreAnswers;
@@ -832,9 +831,9 @@ impl ReplayChecks {
         response: &ResponseFinalizeBlock,
     ) -> Result<(), String> {
         self.core_answers_failed()?;
-        // The answer kept is of the request before this one, `info` requests and votes aside. It is the
-        // block's only if that request was the very proposal that is finalized, and was
-        // accepted.
+        // The answer kept is of the request before this one, `info` requests and votes aside.
+        // It is the block's only if that request was the very proposal that is finalized, and
+        // was accepted.
         let proposal = self.proposal.take().filter(|proposal| {
             proposal.accepted
                 && proposal.height == block.height
