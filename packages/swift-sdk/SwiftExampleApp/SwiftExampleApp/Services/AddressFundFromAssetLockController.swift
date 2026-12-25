@@ -140,6 +140,13 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// lock is not known until it is built.
     private(set) var resumedLock: AssetLockBuiltOutPoint?
 
+    /// The lock this funding is known to use: the one its failure holds, else
+    /// the one it resumed. `nil` for a fresh funding that named none.
+    var knownLock: AssetLockBuiltOutPoint? {
+        if case .failed(let failure) = phase, let held = failure.heldLock { return held }
+        return resumedLock
+    }
+
     /// Whether an earlier attempt of this slot, a payment or a refund, left
     /// the lock possibly used (`Phase.mayHaveUsedLock`). A later refund that
     /// sent nothing does not settle that, so the payment stays blocked and the

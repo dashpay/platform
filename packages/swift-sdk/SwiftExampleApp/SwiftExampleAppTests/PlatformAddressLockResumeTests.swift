@@ -160,6 +160,63 @@ final class PlatformAddressLockResumeTests: XCTestCase {
         }
     }
 
+    // MARK: - How the list shows a payment
+
+    /// The list uses the words of the payment's page, and shows "failed" only
+    /// for a payment that sent nothing.
+    func testShouldListAFailureInTheWordsOfItsPage() async throws {
+        for (delivery, label, mark) in [
+            (PlatformPaymentDelivery.maybeSent, "May have gone through", FailureMark.unsettled),
+            (.lockHeld(lock), "Funds held in an asset lock", .unsettled),
+            (.notSent, "Not sent", .failed),
+        ] {
+            let controller = AddressFundFromAssetLockCoordinator().startFunding(
+                walletId: walletId, destination: .recordedPayees(of: lock), resuming: lock
+            ) {
+                throw PlatformWalletError.walletOperation(
+                    "lost", payment: PlatformPaymentClass(delivery: delivery, isRetryable: false))
+            }
+            try await waitUntil { if case .failed = controller.phase { return true }; return false }
+            guard case .failed(let failure) = controller.phase else { return XCTFail("\(controller.phase)") }
+            XCTAssertEqual(controller.listLabel, label)
+            XCTAssertEqual(failure.mark, mark)
+            XCTAssertEqual(controller.knownLock, lock)
+        }
+        XCTAssertEqual(PaymentFailure(payment: nil, detail: "").mark, .unsettled)
+        XCTAssertEqual(RefundFailure.unknown(detail: "").mark, .unsettled)
+        XCTAssertEqual(RefundFailure.lockUsed.mark, .unsettled)
+        XCTAssertEqual(RefundFailure.notSent(detail: "").mark, .failed)
+        XCTAssertNotEqual(FailureMark.unsettled.icon, FailureMark.failed.icon)
+        XCTAssertNotEqual(FailureMark.unsettled.tint, FailureMark.failed.tint)
+    }
+
+    /// A fresh funding does not name its lock until a failure holds one.
+    func testShouldKnowTheLockAFreshFundingHolds() async throws {
+        let controller = AddressFundFromAssetLockCoordinator().startFunding(
+            walletId: walletId, destination: ownAddress
+        ) { [lock] in
+            throw PlatformWalletError.walletOperation(
+                "lost", payment: PlatformPaymentClass(delivery: .lockHeld(lock), isRetryable: false))
+        }
+        XCTAssertNil(controller.knownLock)
+        try await waitUntil { controller.knownLock == lock }
+    }
+
+    /// An attempt and the lock it names are one payment, listed together.
+    func testShouldCountAPaymentAndItsLockOnce() {
+        func payments(_ attempts: [(name: String, lock: String?)], _ locks: [String]) -> [[String]] {
+            PendingPlatformFundFromAssetLocksList.payments(
+                attempts, knownLock: \.lock, locks: locks, outPoint: { $0 }
+            ).map { $0.controllers.map(\.name) + $0.locks }
+        }
+        XCTAssertEqual(payments([("a", "L1")], ["L1"]), [["a", "L1"]])
+        XCTAssertEqual(payments([("a", "L1"), ("b", nil)], ["L2", "L1"]), [["a", "L1"], ["b"], ["L2"]])
+        XCTAssertEqual(payments([("a", "L1"), ("b", "L1")], ["L1"]), [["a", "b", "L1"]], "two tries of one lock")
+        XCTAssertEqual(payments([("a", nil), ("b", nil)], []), [["a"], ["b"]])
+        XCTAssertEqual(payments([], ["L1", "L2"]), [["L1"], ["L2"]])
+        XCTAssertTrue(payments([], []).isEmpty)
+    }
+
     /// The first attempt's sweep ends at the failure, so the retry has its
     /// own: a payment that completes then leaves the list by itself.
     func testShouldDropAPaymentThatCompletedOnARetry() async throws {
