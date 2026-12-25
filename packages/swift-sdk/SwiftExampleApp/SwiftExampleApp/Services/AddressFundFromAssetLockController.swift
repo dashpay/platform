@@ -140,11 +140,15 @@ final class AddressFundFromAssetLockController: ObservableObject {
     /// lock is not known until it is built.
     private(set) var resumedLock: AssetLockBuiltOutPoint?
 
-    /// The lock this funding is known to use: the one its failure holds, else
-    /// the one it resumed. `nil` for a fresh funding that named none.
-    var knownLock: AssetLockBuiltOutPoint? {
-        if case .failed(let failure) = phase, let held = failure.heldLock { return held }
-        return resumedLock
+    /// The lock a fresh funding built, reported before its row is stored.
+    private var builtLock: BuiltOutPointRecorder?
+
+    /// `PersistentAssetLock.outPointHex` of the lock this funding uses: the one
+    /// its failure holds, the one it resumed, or the one it built. `nil` while
+    /// a fresh funding has built none.
+    var knownLockOutPoint: String? {
+        if case .failed(let failure) = phase, let held = failure.heldLock { return held.outPointHex }
+        return resumedLock?.outPointHex ?? builtLock?.outPointHex
     }
 
     /// Whether an earlier attempt of this slot, a payment or a refund, left
@@ -263,8 +267,9 @@ final class AddressFundFromAssetLockController: ObservableObject {
     ///     only of the lock a held failure names.
     ///
     /// `resuming` names the lock `body` resumes, `nil` for a fresh
-    /// funding. `preSubmitConsumedOutpoints` is stored with the attempt it
-    /// starts. `body` performs the actual FFI call. It runs detached on a
+    /// funding, whose `body` records the lock it builds in `builtLock`.
+    /// `builtLock` and `preSubmitConsumedOutpoints` are stored with the attempt
+    /// it starts. `body` performs the actual FFI call. It runs detached on a
     /// background priority and reports the new credit balance on
     /// success or rethrows on failure. The controller flips `phase`
     /// to `.completed(balance)` / `.failed(failure)` accordingly, or to
@@ -273,6 +278,7 @@ final class AddressFundFromAssetLockController: ObservableObject {
         _ operation: Operation = .funding,
         resuming: AssetLockBuiltOutPoint? = nil,
         preSubmitConsumedOutpoints: Set<String>? = nil,
+        builtLock: BuiltOutPointRecorder? = nil,
         body: @escaping () async throws -> UInt64?
     ) {
         guard permitsSubmit(operation, resuming: resuming) else { return }
@@ -280,6 +286,7 @@ final class AddressFundFromAssetLockController: ObservableObject {
         refundBody = operation == .refund ? body : nil
         resumedLock = resuming
         self.preSubmitConsumedOutpoints = preSubmitConsumedOutpoints
+        self.builtLock = builtLock
         phase = .inFlight
         lastSubmittedAt = Date()
         task = Task { [weak self] in

@@ -64,7 +64,7 @@ struct PendingPlatformFundFromAssetLocksList: View {
         // Whether any funding is currently in flight on this wallet (a
         // controller in `.inFlight`). Resume is suppressed on EVERY row
         // while one is, for two reasons. A fresh funding does not say which
-        // lock it is driving: its own lock passes through Broadcast →
+        // lock it is driving until it built one, and its own lock passes through Broadcast →
         // InstantSendLocked during its (unbounded) finality wait + ST
         // submit, indistinguishable here from an unrelated proof-ready
         // orphan, and resuming it would race a second consume of the same
@@ -105,7 +105,7 @@ struct PendingPlatformFundFromAssetLocksList: View {
         hasActiveFunding: Bool
     ) -> some View {
         let payments = Self.payments(
-            controllers, knownLock: { $0.knownLock?.outPointHex }, locks: locks, outPoint: { $0.outPointHex })
+            controllers, knownLock: \.knownLockOutPoint, locks: locks, outPoint: { $0.outPointHex })
         if !payments.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {

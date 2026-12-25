@@ -180,7 +180,7 @@ final class PlatformAddressLockResumeTests: XCTestCase {
             guard case .failed(let failure) = controller.phase else { return XCTFail("\(controller.phase)") }
             XCTAssertEqual(controller.listLabel, label)
             XCTAssertEqual(failure.mark, mark)
-            XCTAssertEqual(controller.knownLock, lock)
+            XCTAssertEqual(controller.knownLockOutPoint, lock.outPointHex)
         }
         XCTAssertEqual(PaymentFailure(payment: nil, detail: "").mark, .unsettled)
         XCTAssertEqual(RefundFailure.unknown(detail: "").mark, .unsettled)
@@ -190,16 +190,39 @@ final class PlatformAddressLockResumeTests: XCTestCase {
         XCTAssertNotEqual(FailureMark.unsettled.tint, FailureMark.failed.tint)
     }
 
-    /// A fresh funding does not name its lock until a failure holds one.
-    func testShouldKnowTheLockAFreshFundingHolds() async throws {
-        let controller = AddressFundFromAssetLockCoordinator().startFunding(
-            walletId: walletId, destination: ownAddress
-        ) { [lock] in
-            throw PlatformWalletError.walletOperation(
-                "lost", payment: PlatformPaymentClass(delivery: .lockHeld(lock), isRetryable: false))
+    /// A fresh funding knows its lock once it is built, also when its failure
+    /// names none, and a retry does not keep the lock of the attempt before it.
+    func testShouldKnowTheLockAFreshFundingBuilt() async throws {
+        let coordinator = AddressFundFromAssetLockCoordinator()
+        func start(builds outPoint: String?, _ delivery: PlatformPaymentDelivery)
+            -> AddressFundFromAssetLockController {
+            let built = BuiltOutPointRecorder()
+            return coordinator.startFunding(walletId: walletId, destination: ownAddress, builtLock: built) {
+                if let outPoint { built.record(outPoint) }
+                throw PlatformWalletError.walletOperation(
+                    "lost", payment: PlatformPaymentClass(delivery: delivery, isRetryable: false))
+            }
         }
-        XCTAssertNil(controller.knownLock)
-        try await waitUntil { controller.knownLock == lock }
+        func failed(_ controller: AddressFundFromAssetLockController) -> Bool {
+            if case .failed = controller.phase { return true }
+            return false
+        }
+        let controller = start(builds: "aa:0", .notSent)
+        XCTAssertNil(controller.knownLockOutPoint)
+        try await waitUntil { failed(controller) }
+        XCTAssertEqual(controller.knownLockOutPoint, "aa:0")
+
+        XCTAssertTrue(start(builds: nil, .notSent) === controller)
+        XCTAssertNil(controller.knownLockOutPoint)
+        try await waitUntil { failed(controller) }
+        XCTAssertNil(controller.knownLockOutPoint)
+
+        XCTAssertTrue(start(builds: "bb:0", .maybeSent) === controller)
+        try await waitUntil { failed(controller) }
+        XCTAssertEqual(controller.knownLockOutPoint, "bb:0")
+
+        XCTAssertTrue(start(builds: "cc:0", .maybeSent) === controller)
+        XCTAssertEqual(controller.knownLockOutPoint, "bb:0", "an attempt that was refused changes nothing")
     }
 
     /// An attempt and the lock it names are one payment, listed together.
