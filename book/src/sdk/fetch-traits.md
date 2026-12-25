@@ -149,9 +149,9 @@ parsing the proof, verifying metadata. All you need to provide is the request ty
 ### Documents and an Out-of-Date Contract
 
 Documents depend on a data contract for deserialization, and the query carries the one the
-caller holds. A contract update can add properties, and a document stored after it cannot be
-read with the contract from before: the SDK refuses it rather than drop the properties it does
-not know.
+caller holds. A contract update can add properties to a document type, and a document stored
+after it in serialization version 3 (from protocol version 14) cannot be read with the contract
+from before: the SDK refuses it rather than drop the properties it does not know.
 
 Every honest node proves the same document, so this is not the node's fault. Once the proof and
 its quorum signature are verified and the answer is shown fresh, the request fails with
@@ -167,6 +167,10 @@ match Document::fetch_many(&sdk, query.clone()).await {
     result => { /* ... */ }
 }
 ```
+
+A member added inside an object property is not caught this way. The document is read without
+that member, and no error is raised. To notice it, compare the document's `contract_version()`,
+the version of the contract it was written under, with the version of the contract you hold.
 
 A document in an answer whose signature does not verify proves nothing about the contract: a
 node may have made it up. That answer stays a proof error, and its node is banned.

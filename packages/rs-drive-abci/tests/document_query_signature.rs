@@ -24,7 +24,7 @@ use drive::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use drive::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use drive::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use drive_proof_verifier::types::Documents;
-use drive_proof_verifier::{Error, FromProof};
+use drive_proof_verifier::{DocumentCount, Error, FromProof};
 use signed_response::{signed, Provider, NEWER_PROTOCOL_VERSION};
 
 const DOCUMENT_TYPE: &str = "preorder";
@@ -271,6 +271,24 @@ fn should_tell_an_outdated_contract_from_a_forged_document() {
         "{error:?}"
     );
 
+    // A count read from the same page is refused alike
+    let count = |response| {
+        <DocumentCount as FromProof<DriveDocumentQuery>>::maybe_from_proof_with_metadata(
+            query(&outdated),
+            response,
+            Network::Testnet,
+            producer,
+            &Provider,
+        )
+        .map(|(count, _, _)| count)
+        .map_err(Box::new)
+    };
+    let error = count(response.clone()).unwrap_err();
+    assert!(
+        matches!(*error, Error::StaleDataContract { contract_id } if contract_id == outdated.id()),
+        "{error:?}"
+    );
+
     let mut forged = response;
     let Some(Version::V0(v0)) = forged.version.as_mut() else {
         panic!("v0 response")
@@ -280,11 +298,15 @@ fn should_tell_an_outdated_contract_from_a_forged_document() {
     };
     // A signature of the same quorum, over another root
     proof.signature = signed(Vec::new(), v0.metadata.as_ref().unwrap(), [7; 32]).signature;
-    let error = verify(&outdated, forged, producer).unwrap_err();
-    assert!(
-        matches!(*error, Error::InvalidSignature { .. }),
-        "{error:?}"
-    );
+    for error in [
+        verify(&outdated, forged.clone(), producer).unwrap_err(),
+        count(forged).unwrap_err(),
+    ] {
+        assert!(
+            matches!(*error, Error::InvalidSignature { .. }),
+            "{error:?}"
+        );
+    }
 }
 
 /// Writes the signed answers the SDK tests replay as a node answering at the SDK's protocol
