@@ -1188,9 +1188,11 @@ pub enum PlatformWalletError {
 
     /// The data contract the network holds closes this document type to new documents (its
     /// `creationRestrictionMode` is "no creation allowed"), so the network would refuse the
-    /// create: DashPay's `contactRequest` and `privateContactRequest` from protocol version
-    /// 16, where a `contactRequest` create is a refusal the network charges for. The wallet
-    /// reads the rule from the contract and refuses before anything is signed, paid or sent.
+    /// create, and a create of a public type is a refusal the network charges for. DashPay
+    /// keeps `contactRequest` and `privateContactRequest` open at protocol version 16 and is
+    /// expected to close them in a later version, once Core pays post-quantum addresses. The
+    /// wallet reads the rule from the contract and refuses before anything is signed, paid or
+    /// sent.
     /// A retry meets the same refusal for as long as the contract closes the type.
     #[error(
         "document type {document_type_name} of data contract {contract_id} takes no new \

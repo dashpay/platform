@@ -16,8 +16,9 @@
 //! - A profile without either payment address or both, on create and on replace:
 //!   accepted by the trigger and by the rules alike.
 //!
-//! Both are judged at protocol version 15, the last whose DashPay is v3. From 16,
-//! DashPay v4 takes no new `contactRequest` at all, gives a profile a post-quantum
+//! The contact request checks are judged at the latest protocol version, whose
+//! DashPay keeps them. The profile checks are judged at protocol version 15, the
+//! last whose DashPay is v3: from 16, DashPay v4 gives a profile a post-quantum
 //! Platform address and takes no new one of the two earlier types (`dashpay_v4`).
 
 use super::*;
@@ -82,10 +83,6 @@ pub(super) mod dashpay_v3_tests {
             }
         }
 
-        pub(in super::super) fn recipient_id(&self) -> Identifier {
-            self.recipient.id()
-        }
-
         pub(in super::super) fn latest() -> Self {
             Self::new(PlatformVersion::latest().protocol_version)
         }
@@ -129,7 +126,7 @@ pub(super) mod dashpay_v3_tests {
 
         /// A contact request from the sender to `to_user_id` whose account label
         /// is `label_length` bytes.
-        pub(in super::super) fn contact_request(
+        fn contact_request(
             &self,
             to_user_id: Identifier,
             label_length: usize,
@@ -267,7 +264,7 @@ pub(super) mod dashpay_v3_tests {
 
     #[tokio::test]
     async fn should_create_a_contact_request_to_another_identity() {
-        for fixture in [Fixture::with_triggers(), Fixture::with_dashpay_v3()] {
+        for fixture in [Fixture::with_triggers(), Fixture::latest()] {
             let (document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
 
             assert_matches!(
@@ -287,7 +284,7 @@ pub(super) mod dashpay_v3_tests {
         let error = paid_error(fixture.create("contactRequest", document, entropy, 2).await);
         assert!(is_data_trigger_condition_error(&error), "{error:?}");
 
-        let fixture = Fixture::with_dashpay_v3();
+        let fixture = Fixture::latest();
         let (document, entropy) = fixture.contact_request(fixture.sender.id(), 48);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -309,7 +306,7 @@ pub(super) mod dashpay_v3_tests {
         let error = paid_error(fixture.create("contactRequest", document, entropy, 2).await);
         assert!(is_data_trigger_condition_error(&error), "{error:?}");
 
-        let fixture = Fixture::with_dashpay_v3();
+        let fixture = Fixture::latest();
         let (document, entropy) = fixture.contact_request(missing, 48);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -331,7 +328,7 @@ pub(super) mod dashpay_v3_tests {
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
 
-        let fixture = Fixture::with_dashpay_v3();
+        let fixture = Fixture::latest();
         let (document, entropy) = fixture.contact_request(fixture.recipient.id(), 50);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -345,7 +342,7 @@ pub(super) mod dashpay_v3_tests {
     #[tokio::test]
     async fn should_create_a_contact_request_carrying_an_encrypted_shielded_address() {
         for length in [64, 80] {
-            let fixture = Fixture::with_dashpay_v3();
+            let fixture = Fixture::latest();
             let (mut document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
             document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; length]));
 
@@ -361,7 +358,7 @@ pub(super) mod dashpay_v3_tests {
     /// bytes only an IV plus whole AES blocks is accepted.
     #[tokio::test]
     async fn should_refuse_a_shielded_address_that_is_not_an_iv_plus_whole_blocks() {
-        let fixture = Fixture::with_dashpay_v3();
+        let fixture = Fixture::latest();
         let (mut document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
         document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; 70]));
 
