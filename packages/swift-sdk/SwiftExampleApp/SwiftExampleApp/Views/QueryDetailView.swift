@@ -45,7 +45,7 @@ struct QueryDetailView: View {
                     Text("Parameters")
                         .font(.headline)
 
-                    ForEach(inputFields(for: query.name), id: \.name) { input in
+                    ForEach(Self.inputFields(for: query.name), id: \.name) { input in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
                                 Text(input.label)
@@ -218,7 +218,7 @@ struct QueryDetailView: View {
     ]
 
     private func hasRequiredInputs() -> Bool {
-        let fields = inputFields(for: query.name)
+        let fields = Self.inputFields(for: query.name)
         for field in fields where field.required {
             if (queryInputs[field.name] ?? "").isEmpty {
                 return false
@@ -1157,7 +1157,7 @@ struct QueryDetailView: View {
     /// empty input is left out.
     private func submittedInputs() -> [String: String] {
         var inputs: [String: String] = [:]
-        for field in inputFields(for: query.name) {
+        for field in Self.inputFields(for: query.name) {
             if let value = moderationInput(field.name) {
                 inputs[field.name] = value
             }
@@ -1198,7 +1198,9 @@ struct QueryDetailView: View {
         return PreformattedJSON(text: text)
     }
 
-    private func inputFields(for queryName: String) -> [QueryInput] {
+    /// The inputs the form of `queryName` offers. A query reads each by the
+    /// name declared here (`QueryInputNamesTests`).
+    nonisolated static func inputFields(for queryName: String) -> [QueryInput] {
         switch queryName {
         // Identity Queries
         case "getIdentity":
@@ -1543,7 +1545,7 @@ struct QueryDetailView: View {
 
         case "getTokenContractInfo":
             return [
-                QueryInput(name: "dataContractId", label: "Token ID", required: true)
+                QueryInput(name: "tokenId", label: "Token ID", required: true)
             ]
 
         case "getTokenPerpetualDistributionLastClaim":
