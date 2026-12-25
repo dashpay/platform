@@ -40,10 +40,13 @@ use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::key::rand::{CryptoRng, RngCore};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::data_contract::document_type::encode_private_document_payload;
 use dpp::data_contract::DataContract;
 use dpp::platform_value::{BinaryData, Identifier, Value};
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use platform_encryption::PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN;
+use zeroize::Zeroizing;
 
 use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
 
@@ -132,6 +135,18 @@ impl PrivateContactRequestV2 {
             properties.insert(SHIELDED_ADDRESS.to_string(), Value::Bytes(address.to_vec()));
         }
         properties
+    }
+
+    /// What the request's entry opens to (`ExchangeEntryOutcome::Opened`): the type's properties of
+    /// `contract` (DashPay v4), encoded, without the envelope's version, length or padding.
+    pub fn to_payload(&self, contract: &DataContract) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let document_type = contract
+            .document_type_for_name(PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
+            .map_err(ProtocolError::from)?;
+        Ok(Zeroizing::new(encode_private_document_payload(
+            document_type,
+            self.to_properties(),
+        )?))
     }
 
     /// Checks the request against the type's schema in `contract`, as sealing does: for a writer
@@ -306,8 +321,11 @@ pub fn private_contact_request_v2_buckets_to_read(
 /// `contract`'s `privateContactRequestV2` store, keyed by `exchange`, for the exchange's own
 /// bucket ([`private_contact_request_v2_bucket`] of `exchange_bucket`), at the writer's
 /// `counter` there: its next one after reading the bucket to the current height
-/// (`ExchangeDocumentReader::next_counter` of its own channel). `salt` must be 16 fresh random
-/// bytes for every entry, never reused. Seal only once a proof shows the exchange appended.
+/// (`ExchangeDocumentReader::next_counter` of its own channel). `salt` is the one the sender's
+/// `platform_encryption::ContactRequestV2Keys::entry_salt` gives for the exchange, the bucket, the
+/// counter and the SHA-256 of [`PrivateContactRequestV2::to_payload`]: with any other, the sender's
+/// own wallet does not take the request for its own. The same request sealed again at the same
+/// counter is the same entry. Seal only once a proof shows the exchange appended.
 ///
 /// Refused as `seal_private_document_with_exchange` refuses: a contract without the private
 /// type, or properties its schema refuses (a field out of its bounds).

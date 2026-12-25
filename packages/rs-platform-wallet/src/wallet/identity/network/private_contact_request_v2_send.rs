@@ -8,14 +8,17 @@
 //!   (`docs/protocol/key-exchange.md`, "What the chain stores"). If a key the exchange names is
 //!   disabled right before that block, both readers refuse the exchange and the request with
 //!   it, and the fee is spent.
-//! - **What it carries.** No extended public key, and no auto-accept proof. Its Core address
-//!   roots, its account reference and the salt of its entry are
-//!   `provisional_contact_request_rules`'. The shielded address is the one way to pay the sender
-//!   now, so a request without it is refused before anything is paid.
-//! - **A rotation** is another request to the same contact, with the next account reference, which
-//!   gives the contact a fresh shielded address.
+//! - **What it carries.** No extended public key, and no auto-accept proof. Its account reference
+//!   and the salt of its entry are `platform_encryption::ContactRequestV2Keys`', from keys the
+//!   signer derives, and its Core address roots `provisional_contact_request_rules`'. The shielded
+//!   address is the one way to pay the sender now, so a request without it is refused before
+//!   anything is paid.
+//! - **A rotation** is another request to the same contact, with the next version in its account
+//!   reference, which gives the contact a fresh shielded address. The version numbers 16 requests;
+//!   what follows the last is not decided.
 //! - **What the wallet sent** is read back from the store, as everything written under an exchange
-//!   is, and told from what the contact wrote in the same direction (`key_exchange_contacts`).
+//!   is, and told from what the contact wrote in the same direction by the salt
+//!   (`key_exchange_contacts`).
 //!
 //! A second send while the first is unresolved is refused: by the wallet's saved spends until the
 //! payment settles, and then until the requests are read to the block it settled in
@@ -23,7 +26,8 @@
 //! dashpay/platform#7030).
 
 use dash_sdk::platform::dashpay::{
-    private_contact_request_v2_reader, seal_private_contact_request_v2, PrivateContactRequestV2,
+    private_contact_request_v2_reader, seal_private_contact_request_v2, AddressRoot,
+    PrivateContactRequestV2, PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS,
     PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
 };
 use dash_sdk::platform::private_document_exchange::{
@@ -33,16 +37,15 @@ use dpp::dashcore::hashes::sha256;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::prelude::Identifier;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
-use platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN;
+use platform_encryption::{
+    account_reference_version, ContactRequestV2Keys, KEY_EXCHANGE_SHARED_SECRET_LEN,
+};
 
 use super::contact_claim::ContactClaim;
 use super::contact_shielded_address::ContactShieldedAddress;
 use super::private_contact_requests::PaymentStarted;
 use super::private_contact_requests_v2::{request_bucket, requests_read_with};
-use super::provisional_contact_request_rules::{
-    provisional_account_reference, provisional_address_roots, provisional_entry_salt,
-    OwnRequestKeys,
-};
+use super::provisional_contact_request_rules::provisional_address_roots;
 use super::{dashpay_contract, IdentityWallet};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -82,12 +85,34 @@ impl KeyExchangeRequestOutcome {
     }
 }
 
+/// The one DashPay account of an identity the wallet uses: the account number its requests give.
+const DASHPAY_ACCOUNT_NUMBER: u32 = 0;
+
+/// The account reference of the request to `recipient_id` after `previous`, the latest one sent:
+/// the next version. `None` once there is none left.
+fn next_request_account_reference(
+    keys: &ContactRequestV2Keys,
+    recipient_id: &Identifier,
+    address_roots: &[AddressRoot; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
+    previous: Option<&ContactRequest>,
+) -> Option<u32> {
+    let version = previous.map_or(0, |previous| {
+        account_reference_version(previous.account_reference) + 1
+    });
+    keys.account_reference(
+        recipient_id.as_bytes(),
+        address_roots,
+        DASHPAY_ACCOUNT_NUMBER,
+        version,
+    )
+}
+
 /// Where an entry of a request sits: what names it, whoever writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RequestPlace {
     /// The id of the exchange it is written under.
     pub(crate) exchange_id: [u8; 32],
-    /// The exchange's bucket.
+    /// The bucket of the exchange, which its requests go to.
     pub(crate) bucket: u8,
     /// The writer's counter there: 0 for the first under an exchange.
     pub(crate) counter: u64,
@@ -97,7 +122,7 @@ pub(crate) struct RequestPlace {
 pub(crate) struct PreparedRequest {
     request: PrivateContactRequestV2,
     pub(crate) shielded_address: ContactShieldedAddress,
-    keys: OwnRequestKeys,
+    keys: ContactRequestV2Keys,
 }
 
 /// A request sealed for the store it is appended to.
@@ -186,8 +211,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// The latest request through a key exchange from `sender_id` to `recipient_id`, once the
     /// wallet has read every one: those of a payment settled at `settled_at_height`, the latest
     /// block one was, among them. Before that it is refused, retryably
-    /// ([`PlatformWalletError::KeyExchangeScanBehind`]), and while the wallet cannot tell its own
-    /// requests from the contact's ([`PlatformWalletError::ShieldedNotBound`]).
+    /// ([`PlatformWalletError::KeyExchangeScanBehind`]).
     pub(crate) async fn latest_sent_request(
         &self,
         sender_id: &Identifier,
@@ -202,14 +226,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         if requests_read_with(managed, recipient_id)?.is_none_or(|read| read < settled_at_height) {
             return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
         }
-        let dashpay = managed.dashpay();
-        if !dashpay
-            .key_exchange_requests_read()
-            .tells_own_requests_to(recipient_id)
-        {
-            return Err(PlatformWalletError::ShieldedNotBound);
-        }
-        Ok(dashpay
+        Ok(managed
+            .dashpay()
             .outgoing_request(recipient_id)
             .filter(|request| request.came_through_key_exchange())
             .cloned())
@@ -289,15 +307,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         recipient_id: &Identifier,
         previous: Option<&ContactRequest>,
         account_label: Option<String>,
-        keys: OwnRequestKeys,
+        keys: ContactRequestV2Keys,
         identity_account: u32,
     ) -> WalletResult<PreparedRequest> {
+        let address_roots = provisional_address_roots();
         let account_reference =
-            provisional_account_reference(previous.map(|previous| previous.account_reference))
-                .ok_or(PlatformWalletError::KeyExchangeRequestsUsedUp {
+            next_request_account_reference(&keys, recipient_id, &address_roots, previous).ok_or(
+                PlatformWalletError::KeyExchangeRequestsUsedUp {
                     sender: *sender_id,
                     recipient: *recipient_id,
-                })?;
+                },
+            )?;
         let shielded_address = self
             .contact_shielded_address_of_account(
                 sender_id,
@@ -309,7 +329,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .ok_or(PlatformWalletError::ShieldedNotBound)?;
         let request = PrivateContactRequestV2 {
             account_reference,
-            address_roots: provisional_address_roots(),
+            address_roots,
             account_label,
             auto_accept_proof: None,
             shielded_address: Some(shielded_address.address),
@@ -358,7 +378,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         shared_secret: &[u8; KEY_EXCHANGE_SHARED_SECRET_LEN],
     ) -> WalletResult<SealedRequest> {
         let contract = dashpay_contract()?;
-        let salt = provisional_entry_salt(&prepared.keys, place, &prepared.request)?;
+        let payload = prepared.request.to_payload(&contract)?;
+        let salt = prepared.keys.entry_salt(
+            &place.exchange_id,
+            place.bucket,
+            place.counter,
+            &sha256::Hash::hash(&payload).to_byte_array(),
+        );
         let entry = seal_private_contact_request_v2(
             &contract,
             ExchangeSecret::new(shared_secret),

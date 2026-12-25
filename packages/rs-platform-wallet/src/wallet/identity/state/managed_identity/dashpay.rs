@@ -67,9 +67,6 @@ pub(crate) struct KeyExchangeRequestsRead {
     exchanges_to: Option<u64>,
     /// Per bucket of DashPay's store read to its end, the block every request in it is read to.
     buckets_to: BTreeMap<u16, u64>,
-    /// The contacts with a request in the identity's own direction that the wallet cannot tell
-    /// for its own or theirs yet.
-    not_told: BTreeSet<Identifier>,
 }
 
 impl KeyExchangeRequestsRead {
@@ -82,12 +79,6 @@ impl KeyExchangeRequestsRead {
             .fold(self.exchanges_to, Ord::min)
     }
 
-    /// Whether the wallet can tell which requests in the identity's direction to `contact` are
-    /// its own.
-    pub(crate) fn tells_own_requests_to(&self, contact: &Identifier) -> bool {
-        !self.not_told.contains(contact)
-    }
-
     /// Adds what a later read got to. Nothing moves back.
     pub(crate) fn advance(&mut self, exchanges_to: Option<u64>, buckets_to: BTreeMap<u16, u64>) {
         self.exchanges_to = self.exchanges_to.max(exchanges_to);
@@ -95,10 +86,6 @@ impl KeyExchangeRequestsRead {
             let read_to = self.buckets_to.entry(bucket).or_default();
             *read_to = height.max(*read_to);
         }
-    }
-
-    pub(crate) fn set_not_told(&mut self, contacts: BTreeSet<Identifier>) {
-        self.not_told = contacts;
     }
 }
 

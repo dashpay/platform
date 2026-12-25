@@ -619,7 +619,7 @@ impl MnemonicResolverCoreSigner {
     /// SDK's one definition of the path (`dash_sdk::platform::identity_keys::sender_recovery_path`)
     /// for this signer's network. Private: the secret opens every key exchange the identity
     /// wrote, so it is only ever used inside this signer ([`Self::key_exchange_row`],
-    /// [`Self::open_key_exchange_recovery`]).
+    /// [`Self::open_key_exchange_recovery`], [`Self::contact_request_v2_keys`]).
     fn sender_recovery_secret(
         &self,
         identity_index: u32,
@@ -641,6 +641,18 @@ impl MnemonicResolverCoreSigner {
     ) -> Result<u8, MnemonicResolverSignerError> {
         let secret = self.sender_recovery_secret(identity_index)?;
         Ok(platform_encryption::key_exchange_row(&secret, identity_id))
+    }
+
+    /// The keys the identity at `identity_index` makes its DashPay contact requests through key
+    /// exchanges with, and knows them by (`platform_encryption::ContactRequestV2Keys`), derived from
+    /// its sender recovery secret. The secret never leaves the signer, and the two keys, one-way
+    /// hashes of it, give nothing of it away. They stay in Rust: no C function returns them.
+    pub fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<platform_encryption::ContactRequestV2Keys, MnemonicResolverSignerError> {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        Ok(platform_encryption::ContactRequestV2Keys::derive(&secret))
     }
 
     /// The secret of the key exchange `entry`, opened with the sender recovery secret of the
@@ -1432,6 +1444,15 @@ mod tests {
             signer.key_exchange_row(2, &identity_id).expect("a row"),
             platform_encryption::key_exchange_row(&secret, &identity_id)
         );
+        // The keys of the identity's contact requests are of the same secret
+        let salt = |keys: platform_encryption::ContactRequestV2Keys| {
+            keys.entry_salt(&[0x55; 32], 3, 1, &[0x66; 32])
+        };
+        assert_eq!(
+            salt(signer.contact_request_v2_keys(2).expect("keys")),
+            salt(platform_encryption::ContactRequestV2Keys::derive(&secret))
+        );
+        assert!(signer.contact_request_v2_keys(1 << 31).is_err());
         // The ECDSA identity key at slot 8 of the identity, an identity key slot with the same
         // number, is not the secret
         let slot_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/8'").expect("path");
