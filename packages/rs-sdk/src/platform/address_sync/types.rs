@@ -11,7 +11,8 @@ use std::hash::Hash;
 /// the address-funds tree.
 ///
 /// The server stores address-funds entries keyed by
-/// `PlatformAddress::to_bytes()` (1-byte variant tag + 20-byte hash).
+/// `PlatformAddress::to_bytes()` (1-byte variant tag + the hash: 20 bytes
+/// for a P2PKH or a P2SH address, 32 for a P2PQKH or a P2PQSH address).
 /// Any provider type used as
 /// [`AddressProvider::Address`](super::provider::AddressProvider::Address)
 /// must encode to those same bytes — regardless of what the provider
@@ -75,8 +76,13 @@ pub struct AddressFunds {
     /// downward* (nonces only advance on outgoing ops, so they cannot
     /// order receive-only state).
     ///
-    /// `0` means "unknown provenance" (legacy rows persisted before the
-    /// pin existed): every delta applies, matching pre-pin behavior.
+    /// `0` means "unknown provenance": a row persisted before the pin
+    /// existed, or a balance handed in without one. A pass takes such a
+    /// balance from the provider as current up to the block before
+    /// [`AddressProvider::last_sync_height`](super::provider::AddressProvider::last_sync_height)
+    /// (see [`AddressProvider::current_balances`](super::provider::AddressProvider::current_balances)).
+    /// An address with no recorded funds at all starts at 0 and takes every
+    /// delta.
     pub as_of_height: u64,
 }
 /// Configuration for address synchronization.
@@ -119,6 +125,23 @@ pub struct AddressSyncConfig {
     /// Default: 604800 (7 days)
     pub full_rescan_after_time_s: u64,
 
+    /// Scan the address tree in this pass, whatever `last_sync_timestamp`
+    /// says.
+    ///
+    /// For a caller that knows an address of its own has no proven state
+    /// yet: one it derived since the last pass, or one an earlier scan left
+    /// unresolved ([`AddressSyncResult::unresolved`]). The stream of balance
+    /// changes an incremental pass follows says how a balance changed, not
+    /// what it was, so only a scan establishes it.
+    ///
+    /// Such a caller decides for itself when to scan, so it also has to
+    /// keep, with its cursor, the fact that a scan left addresses
+    /// unresolved: the timestamp it holds is still recent and would not ask
+    /// for one.
+    ///
+    /// Default: `false`
+    pub force_full_scan: bool,
+
     /// Request settings for undergoing address sync queries.
     pub request_settings: RequestSettings,
 }
@@ -130,6 +153,7 @@ impl Default for AddressSyncConfig {
             max_concurrent_requests: 10,
             max_iterations: 50,
             full_rescan_after_time_s: 6 * 24 * 3600 + 23 * 3600 + 45 * 60, // 6 days 23 hours 45 minutes
+            force_full_scan: false,
             request_settings: RequestSettings::default(),
         }
     }
@@ -196,6 +220,40 @@ pub struct AddressSyncResult<Tag, Address> {
     /// Raw GroveDB proof bytes from the most recent query (for debugging).
     /// Empty if no proof was captured.
     pub recent_proof: Vec<u8>,
+
+    /// Whether this pass scanned the address tree. `false` for an
+    /// incremental-only pass and for a pass that had nothing pending.
+    pub scanned: bool,
+
+    /// The pending addresses of the provider that a pass which scanned has no
+    /// proven state for: the tree scan was asked for them and could neither
+    /// find them nor prove them absent (a branch query kept failing, or the
+    /// scan reached its iteration limit), or the provider came by them only
+    /// after the scan. Empty for a pass that did not scan.
+    ///
+    /// Such an address is in neither [`found`](Self::found) nor
+    /// [`absent`](Self::absent): the pass reports no balance for it, not
+    /// even the one the provider handed in, and applies no balance change to
+    /// it. The caller keeps what it had for the address, as a balance it can
+    /// no longer vouch for, and has to scan again before it follows balance
+    /// changes for it: a change says how a balance moved, not what it was.
+    ///
+    /// When this is not empty, [`new_sync_timestamp`](Self::new_sync_timestamp)
+    /// is 0, so that a caller handing the timestamp of its results back gets
+    /// another scan on its next pass. That covers a caller whose scan was due
+    /// by time or was its first. A caller that asked for the scan itself
+    /// ([`AddressSyncConfig::force_full_scan`]) while it holds a recent
+    /// timestamp has to remember, with its cursor, that another is needed.
+    pub unresolved: BTreeSet<(Tag, Address)>,
+
+    /// The addresses this pass saw used: holding credits or having spent (a
+    /// nonce above zero) in the provider's own balance or at the scan, or
+    /// the subject of any balance change the pass was handed, whatever
+    /// balance it leaves. An address funded and emptied again within the
+    /// pass is here although it ends the pass at zero, and so is one a
+    /// compacted range reports as set to zero, or one the scan left
+    /// unresolved that a change names.
+    pub seen_used: BTreeSet<(Tag, Address)>,
 }
 
 impl<Tag, Address> AddressSyncResult<Tag, Address>
@@ -214,6 +272,9 @@ where
             new_sync_timestamp: 0,
             last_known_recent_block: 0,
             recent_proof: Vec::new(),
+            scanned: false,
+            unresolved: BTreeSet::new(),
+            seen_used: BTreeSet::new(),
         }
     }
 

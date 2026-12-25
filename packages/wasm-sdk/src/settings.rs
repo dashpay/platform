@@ -71,7 +71,11 @@ impl From<RequestSettingsInput> for RequestSettings {
             timeout: input.timeout_ms.map(Duration::from_millis),
             connect_timeout: input.connect_timeout_ms.map(Duration::from_millis),
             ban_failed_address: input.ban_failed_address,
+            // Not a setting of the JavaScript SDK: each request keeps its own default.
+            ban_busy_address: None,
             max_decoding_message_size: input.max_decoding_message_size.map(|v| v as usize),
+            // Chosen per request by the Rust code that makes it, not by JavaScript.
+            outside_active_set: None,
         }
     }
 }
@@ -141,6 +145,15 @@ export interface PutSettings {
   waitTimeoutMs?: number;
 
   /**
+   * Whether a wait asks the node to also prove the state of the transition's keys at the
+   * block before the one that executed it, returned as `stateBeforeBlock` on a
+   * `StateTransitionWaitResult`. From protocol version 16; below it no wait asks.
+   * `false` saves the node that work when the caller does not read it.
+   * @default true
+   */
+  proveStateBeforeBlock?: boolean;
+
+  /**
    * Fee increase multiplier (0-65535) to prioritize transaction processing.
    * Higher values result in higher fees and faster processing.
    * @default 0
@@ -194,6 +207,7 @@ pub struct PutSettingsInput {
     request: RequestSettingsInput,
     // Put-specific fields
     wait_timeout_ms: Option<u64>,
+    prove_state_before_block: Option<bool>,
     user_fee_increase: Option<u16>,
     identity_nonce_stale_time_s: Option<u64>,
     state_transition_creation_options: Option<StateTransitionCreationOptionsInput>,
@@ -230,6 +244,8 @@ impl From<PutSettingsInput> for PutSettings {
             user_fee_increase: input.user_fee_increase,
             identity_nonce_stale_time_s: input.identity_nonce_stale_time_s,
             state_transition_creation_options,
+            // Left out, the SDK's default applies: from protocol version 16 a wait asks
+            prove_state_before_block: input.prove_state_before_block,
         }
     }
 }
@@ -267,4 +283,31 @@ pub fn get_user_fee_increase(
     settings
         .and_then(|s| s.user_fee_increase)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn put_settings(value: serde_json::Value) -> PutSettings {
+        serde_json::from_value::<PutSettingsInput>(value)
+            .unwrap()
+            .into()
+    }
+
+    #[test]
+    fn should_pass_prove_state_before_block_through_and_leave_it_to_the_sdk_when_absent() {
+        assert_eq!(
+            put_settings(json!({ "retries": 1 })).prove_state_before_block,
+            None
+        );
+        assert_eq!(
+            put_settings(json!({ "proveStateBeforeBlock": true })).prove_state_before_block,
+            Some(true)
+        );
+        let settings = put_settings(json!({ "proveStateBeforeBlock": false, "retries": 2 }));
+        assert_eq!(settings.prove_state_before_block, Some(false));
+        assert_eq!(settings.request_settings.retries, Some(2));
+    }
 }

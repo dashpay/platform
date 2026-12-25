@@ -1,100 +1,60 @@
 //! Mutate an identity's public-key set.
 
-use async_trait::async_trait;
-use dpp::address_funds::AddressWitness;
+use super::signing_key::SignerRef;
+use crate::WalletResult;
 use dpp::identity::accessors::IdentityGettersV0;
 
 use dpp::identity::accessors::IdentitySettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::{
+    IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+};
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
+use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::Identity;
-use dpp::identity::IdentityPublicKey;
-use dpp::identity::KeyType;
-use dpp::identity::Purpose;
-use dpp::identity::SecurityLevel;
-use dpp::platform_value::BinaryData;
+use dpp::identity::{IdentityPublicKey, KeyID, Purpose, TimestampMillis};
 use dpp::prelude::Identifier;
-use dpp::ProtocolError;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
+use dpp::version::PlatformVersion;
+use std::future::ready;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dpp::identity::signer::Signer;
 
 use dash_sdk::platform::transition::put_settings::PutSettings;
 
-use crate::error::PlatformWalletError;
+use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
+use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::signing_key::AvailableSigningKey;
+use super::key_limits::refuse_outside_temporary_classical_key_bounds;
+use super::key_selection::WALLET_SIGNING_KEY_TYPES;
+use super::signing_key::{
+    master_signing_key, reports_key_unavailable, SigningAttempts, MASTER_SIGNING_LEVELS,
+};
 use super::*;
-
-// Borrowed-signer adapter — see `dpns.rs` for the same pattern.
-pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Identity update (add/disable keys)
-// ---------------------------------------------------------------------------
+use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 
 impl IdentityWallet {
     /// Update an identity using an externally-supplied signer.
     ///
-    /// Signing is routed through the supplied `&S: Signer<IdentityPublicKey>`.
-    /// Required for external-signable wallets.
+    /// `external_key_ids` names the added keys that are not the key the wallet derives at the
+    /// identity's index and the key's id: a key generated or received outside the wallet, such as
+    /// a browser's login key, or one derived at another path, such as a DashConnect session key.
+    /// They are stored without derivation coordinates. Every other added key on DIP-9's ECDSA
+    /// identity path is stored with the coordinates of that slot.
     ///
-    /// The identity is still looked up from the in-process
-    /// `IdentityManager` so we can pick the MASTER auth key the
-    /// identity-update state transition requires (DPP gates this on
-    /// MASTER specifically — HIGH/CRITICAL aren't accepted).
-    ///
-    /// NOTE: callers that ADD keys via `add_public_keys` are
-    /// responsible for pre-persisting the new keys' private material
-    /// to whatever store the supplied signer reads from (iOS Keychain
-    /// in the typical case). The signer here only signs the update
-    /// transition itself; it does not derive the new keys.
-    ///
-    /// CACHE INVARIANT: this function does NOT refresh the in-process
-    /// `IdentityManager` after a successful broadcast. The local
-    /// cached `Identity` keeps the pre-update revision and key set
-    /// until the caller invokes [`Self::refresh_identity`] (or the
-    /// next sync round). A subsequent call to this function for the
-    /// same identity without an intervening refresh will reuse the
-    /// stale revision and Platform will reject the duplicate. It is
-    /// documented here rather than fixed because the refresh requires
-    /// a wallet-manager write lock that may already be held higher in
-    /// the call stack.
+    /// The caller has to say it, because the wallet cannot tell: the path is hardened, so
+    /// checking a key against its slot needs the seed, which this call does not take. An id that
+    /// names no added key is refused as [`PlatformWalletError::InvalidParameter`] before anything
+    /// is read from the network or signed.
     pub async fn update_identity_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
         add_public_keys: Vec<IdentityPublicKey>,
+        external_key_ids: &[KeyID],
         disable_public_keys: Vec<u32>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -103,14 +63,13 @@ impl IdentityWallet {
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
         use dpp::state_transition::proof_result::StateTransitionProofResult;
 
-        // Snapshot the local identity + its `identity_index` (needed
-        // for the derivation breadcrumb on the post-broadcast apply
-        // pass below). Read lock only — the broadcast itself doesn't
-        // touch local state.
+        refuse_external_ids_not_added(&add_public_keys, external_key_ids)?;
+
+        self.refresh_identity(identity_id).await?;
+
         let (mut identity, identity_index) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
+            let info = self.core.ledger().read().await.map_err(|_| {
+                PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
             })?;
@@ -119,39 +78,46 @@ impl IdentityWallet {
                 .identity(identity_id)
                 .map(|m| m.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            // `identity_index` may be `None` for out-of-wallet
-            // identities (third-party identities the user added by
-            // id). Tolerated here — we'll skip the breadcrumb on
-            // the local-apply pass and the persister callback still
-            // gets the new key, just without `(wallet_id,
-            // identity_index, key_index)` derivation metadata for
-            // the iOS Keychain re-derivation path.
             let index = manager.identity_index(identity_id);
             (identity, index)
         };
 
-        // Increment revision for the update transition.
-        let original_revision = identity.revision();
-        identity.set_revision(original_revision + 1);
+        // The added keys are checked against the identity as the network holds it now,
+        // refreshed above: a plan made from an older view (another device added a key since,
+        // or an earlier update that landed without its confirmation already added this one)
+        // is refused before anything is signed, and nothing is sent. check_tx does not read
+        // the identity's keys, so Platform would find it only in a block, in validation or
+        // when the write fails, depending on the keys and the protocol version.
+        refuse_keys_the_identity_already_holds(&identity, &add_public_keys)?;
 
-        // Pick the MASTER signing key — DPP requires identity update
-        // transitions to be authorized by MASTER specifically.
-        let master_key_id = identity
-            .available_signing_key(
-                signer,
-                Purpose::AUTHENTICATION,
-                &[SecurityLevel::MASTER],
-                &[KeyType::ECDSA_SECP256K1],
-                true,
-            )?
-            .map(|key| key.id())
-            .ok_or_else(|| {
-                PlatformWalletError::InvalidIdentityData(
-                    "No signable master key found on identity".to_string(),
-                )
-            })?;
+        // What Platform's own rules refuse of the added keys is refused here too, before
+        // anything is signed: the network charges for some of those refusals. An update that
+        // adds no key asks the network nothing more.
+        if !add_public_keys.is_empty() {
+            let platform_version = self.network_platform_version_now().await?;
+            let (_, proved_time) = self.held_identity(identity_id).await?;
+            refuse_added_keys_the_network_refuses(&add_public_keys, proved_time, platform_version)?;
+        }
+
+        let transition_revision = update_revision(identity_id, identity.revision())?;
+        identity.set_revision(transition_revision);
+
+        let signer = &SigningAttempts::new(signer);
+        let select_master_key = || -> WalletResult<IdentityPublicKey> {
+            master_signing_key(&identity, signer, &self.core.sdk.stopped_key_types())?
+                .cloned()
+                .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+                    identity_id: *identity_id,
+                    purposes: vec![Purpose::AUTHENTICATION],
+                    security_levels: MASTER_SIGNING_LEVELS.to_vec(),
+                    key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+                    transition: "an identity update".to_string(),
+                })
+        };
+        let first_master_key = select_master_key()?;
 
         let identity_nonce = self
+            .core
             .sdk
             .get_identity_nonce(identity.id(), true, settings)
             .await?;
@@ -160,120 +126,202 @@ impl IdentityWallet {
             .and_then(|s| s.user_fee_increase)
             .unwrap_or_default();
 
-        // `try_from_identity_with_signer` consumes the keys vec, so
-        // clone before handing it off — we need the originals to
-        // apply locally after the broadcast succeeds.
         let added_keys_for_local_apply = add_public_keys.clone();
         let disabled_ids_for_local_apply = disable_public_keys.clone();
 
-        let state_transition = IdentityUpdateTransition::try_from_identity_with_signer(
+        let (identity, add_public_keys, disable_public_keys, select_master_key) = (
             &identity,
-            &master_key_id,
-            add_public_keys,
-            disable_public_keys,
-            identity_nonce,
-            user_fee_increase,
-            &SignerRef(signer),
-            self.sdk.version(),
-            None,
-        )
-        .await
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to create identity update transition: {}",
-                e
-            ))
-        })?;
-
-        state_transition
-            .broadcast_and_wait::<StateTransitionProofResult>(&self.sdk, settings)
-            .await
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to broadcast identity update: {}",
-                    e
-                ))
-            })?;
-
-        // Post-broadcast local apply.
-        //
-        // Drive accepted the transition, so the on-chain identity
-        // now carries the new keys / disabled flags. If we leave
-        // the local `ManagedIdentity` cache untouched here:
-        //   - The next state transition for this identity reuses
-        //     the stale revision and Platform rejects it as a
-        //     duplicate.
-        //   - The Swift `PersistentPublicKey` rows never receive
-        //     the new keys (rows arrive via the
-        //     `IdentityKeysChangeSet` persister callback that
-        //     `add_key` fires).
-        //   - The Identity Keys list in the iOS app keeps showing
-        //     only the pre-update key set.
-        //
-        // `ManagedIdentity::add_key` handles both the in-memory
-        // mutation AND the `IdentityKeysChangeSet` upsert. Run it
-        // on each new key under a write lock; the breadcrumb lets
-        // the iOS Keychain re-derive the matching private bytes
-        // from the wallet seed + DIP-9 path.
-        if !added_keys_for_local_apply.is_empty() || !disabled_ids_for_local_apply.is_empty() {
-            let mut wm = self.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
-                // Bump the cached revision so a subsequent update
-                // doesn't reuse the pre-broadcast value.
-                let cached_revision = managed.identity.revision();
-                managed.identity.set_revision(cached_revision + 1);
-
-                for key in added_keys_for_local_apply {
-                    let breadcrumb = identity_index.map(|idx| (self.wallet_id, idx, key.id()));
-                    managed
-                        .add_key(key, breadcrumb, &self.persister)
-                        .map_err(|e| {
-                            PlatformWalletError::Persistence(format!(
-                                "identity key not persisted after update: {e}"
+            &add_public_keys,
+            &disable_public_keys,
+            &select_master_key,
+        );
+        let state_transition = signer
+            .sign_with_a_usable_key_after(
+                first_master_key,
+                || ready(select_master_key()),
+                |master_key| async move {
+                    IdentityUpdateTransition::try_from_identity_with_signer(
+                        identity,
+                        &master_key.id(),
+                        add_public_keys.clone(),
+                        disable_public_keys.clone(),
+                        identity_nonce,
+                        user_fee_increase,
+                        &SignerRef(signer),
+                        self.core.sdk.version(),
+                        None,
+                    )
+                    .await
+                    .map_err(|e| {
+                        if reports_key_unavailable(&e) {
+                            PlatformWalletError::Sdk(e.into())
+                        } else {
+                            PlatformWalletError::InvalidIdentityData(format!(
+                                "Failed to create identity update transition: {}",
+                                e
                             ))
-                        })?;
-                }
+                        }
+                    })
+                },
+            )
+            .await?;
 
-                if !disabled_ids_for_local_apply.is_empty() {
-                    // Disable-side counterpart to the `add_key` loop
-                    // above: stamp `disabled_at` on the matching cached
-                    // keys and fire the persister so the Swift
-                    // `PersistentPublicKey.disabledAt` rows flip without
-                    // a network re-fetch. The local wall-clock timestamp
-                    // is a placeholder — the next Platform refresh
-                    // reconciles it to the authoritative on-chain block
-                    // time. `disable_keys` reuses the same derivation
-                    // breadcrumb `add_key` carries, so the disabled key
-                    // keeps its private-key linkage.
-                    let disabled_at = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or_default();
-                    managed.disable_keys(
-                        &disabled_ids_for_local_apply,
-                        disabled_at,
-                        &self.persister,
-                    );
-                }
+        if let Err(e) = state_transition
+            .broadcast_and_wait::<StateTransitionProofResult>(&self.core.sdk, settings)
+            .await
+        {
+            if e.is_state_transition_result_unconfirmed() {
+                return Err(PlatformWalletError::Sdk(e));
             }
+            self.take_rejected_revision(identity_id, transition_revision, &e)
+                .await;
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "Failed to broadcast identity update: {}",
+                e
+            )));
         }
 
-        Ok(())
+        self.apply_landed_update(
+            identity_id,
+            identity_index,
+            transition_revision,
+            added_keys_for_local_apply,
+            external_key_ids,
+            disabled_ids_for_local_apply,
+        )
+        .await
+    }
+
+    async fn apply_landed_update(
+        &self,
+        identity_id: &Identifier,
+        identity_index: Option<u32>,
+        transition_revision: u64,
+        added_keys: Vec<IdentityPublicKey>,
+        external_key_ids: &[KeyID],
+        disabled_ids: Vec<u32>,
+    ) -> WalletResult<()> {
+        let mut info = self.core.ledger().write().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound(
+                "Wallet info not found in wallet manager".to_string(),
+            )
+        })?;
+        let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
+            return Ok(());
+        };
+        let breadcrumb_of = |key: &IdentityPublicKey| {
+            identity_index
+                .filter(|_| {
+                    takes_a_derivation_breadcrumb(key.key_type())
+                        && !external_key_ids.contains(&key.id())
+                })
+                .map(|idx| (self.core.wallet_id, idx, key.id()))
+        };
+
+        if managed.identity.revision() >= transition_revision {
+            let added_ids: Vec<u32> = added_keys.iter().map(|key| key.id()).collect();
+            let mut keys: Vec<KeyWithBreadcrumb> = added_keys
+                .into_iter()
+                .map(|key| KeyWithBreadcrumb {
+                    breadcrumb: breadcrumb_of(&key),
+                    key: managed
+                        .identity
+                        .public_keys()
+                        .get(&key.id())
+                        .cloned()
+                        .unwrap_or(key),
+                })
+                .collect();
+            keys.extend(
+                disabled_ids
+                    .iter()
+                    .filter(|id| !added_ids.contains(id))
+                    .filter_map(|id| managed.identity.public_keys().get(id).cloned())
+                    .map(|key| KeyWithBreadcrumb {
+                        key,
+                        breadcrumb: None,
+                    }),
+            );
+            return managed
+                .store_keys_with_snapshot(keys, &self.persister)
+                .map_err(landed_but_not_stored);
+        }
+
+        // The identity is at the transition's revision now, so a
+        // subsequent update must not reuse the pre-broadcast value.
+        managed.identity.set_revision(transition_revision);
+
+        let added_ids: Vec<u32> = added_keys.iter().map(|key| key.id()).collect();
+        let mut keys: Vec<KeyWithBreadcrumb> = added_keys
+            .into_iter()
+            .map(|key| KeyWithBreadcrumb {
+                breadcrumb: breadcrumb_of(&key),
+                key,
+            })
+            .collect();
+        let disabled_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or_default();
+        keys.extend(
+            disabled_ids
+                .iter()
+                .filter(|id| !added_ids.contains(id))
+                .filter_map(|id| managed.identity.public_keys().get(id).cloned())
+                .map(|mut key| {
+                    key.set_disabled_at(disabled_at);
+                    KeyWithBreadcrumb {
+                        key,
+                        breadcrumb: None,
+                    }
+                }),
+        );
+        managed
+            .store_keys_with_snapshot(keys, &self.persister)
+            .map_err(landed_but_not_stored)
+    }
+
+    async fn take_rejected_revision(
+        &self,
+        identity_id: &Identifier,
+        transition_revision: u64,
+        error: &dash_sdk::Error,
+    ) {
+        let Some(rejection) = as_identity_revision_invalid(error) else {
+            return;
+        };
+        if rejection.identity_id() != identity_id {
+            return;
+        }
+        let current = *rejection.current_revision();
+        let mut state = self.core.ledger().write().await;
+        let Some(managed) = state
+            .as_mut()
+            .ok()
+            .and_then(|info| info.identity_manager.managed_identity_mut(identity_id))
+        else {
+            return;
+        };
+        let built_from = transition_revision.saturating_sub(1);
+        if managed.identity.revision() != built_from || built_from <= current {
+            return;
+        }
+        managed.identity.set_revision(current);
+        if let Err(e) = managed.store_keys_with_snapshot(vec![], &self.persister) {
+            tracing::error!(
+                identity = %identity_id,
+                revision = current,
+                "identity revision from Drive not persisted: {e}"
+            );
+        }
     }
 
     /// Update an identity using an externally-provided identity and signer.
     ///
-    /// Unlike [`Self::update_identity_with_external_signer`], this method does
-    /// **not** look up the identity in the internal `IdentityManager`. The
-    /// caller supplies the `Identity`, master key ID, and a `Signer` directly.
-    ///
-    /// Returns the [`StateTransitionProofResult`] from the broadcast so callers
-    /// can inspect proof-verified outcomes (e.g. updated keys, balance).
+    /// Builds and sends the update from `identity` as the caller gives it: it neither refreshes
+    /// the identity nor refuses a key the identity already holds, so such an update is refused
+    /// only by Platform, in a block. [`Self::update_identity_with_external_signer`] (the one the
+    /// FFI and the hosts use) does both before anything is signed.
     pub async fn update_identity_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: &Identity,
@@ -288,8 +336,8 @@ impl IdentityWallet {
         use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 
-        // Get identity nonce from Platform.
         let identity_nonce = self
+            .core
             .sdk
             .get_identity_nonce(identity.id(), true, settings)
             .await?;
@@ -298,7 +346,6 @@ impl IdentityWallet {
             .and_then(|s| s.user_fee_increase)
             .unwrap_or_default();
 
-        // Build the update transition.
         let state_transition = IdentityUpdateTransition::try_from_identity_with_signer(
             identity,
             master_key_id,
@@ -307,17 +354,184 @@ impl IdentityWallet {
             identity_nonce,
             user_fee_increase,
             signer,
-            self.sdk.version(),
+            self.core.sdk.version(),
             None,
         )
         .await
         .map_err(dash_sdk::Error::Protocol)?;
 
-        // Broadcast and wait for confirmation.
         let result = state_transition
-            .broadcast_and_wait(&self.sdk, settings)
+            .broadcast_and_wait(&self.core.sdk, settings)
             .await?;
 
         Ok(result)
     }
 }
+
+/// Refuses an update whose external key ids name a key it does not add: the caller mistook an
+/// id, and the key it meant would be stored as one the wallet derives.
+fn refuse_external_ids_not_added(
+    add_public_keys: &[IdentityPublicKey],
+    external_key_ids: &[KeyID],
+) -> WalletResult<()> {
+    match external_key_ids
+        .iter()
+        .find(|id| !add_public_keys.iter().any(|key| key.id() == **id))
+    {
+        Some(id) => Err(PlatformWalletError::InvalidParameter(format!(
+            "external key id {id} names no key this update adds"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuses an update that adds a key `identity` cannot take: a key id it already holds, or a
+/// key it already holds under another id: the same type and data, or the same hash in
+/// another representation (Drive indexes an identity's keys by that hash, so an
+/// `ECDSA_HASH160` key carrying the hash of a held `ECDSA_SECP256K1` key is the same key), as
+/// [`PlatformWalletError::IdentityUpdateKeysAlreadyHeld`], made before anything was sent.
+pub(super) fn refuse_keys_the_identity_already_holds(
+    identity: &Identity,
+    add_public_keys: &[IdentityPublicKey],
+) -> WalletResult<()> {
+    let held = identity.public_keys();
+    let held_hashes: Vec<[u8; 20]> = held
+        .values()
+        .filter_map(|key| key.public_key_hash().ok())
+        .collect();
+    let key_ids: Vec<KeyID> = add_public_keys
+        .iter()
+        .filter(|added| {
+            held.contains_key(&added.id())
+                || held
+                    .values()
+                    .any(|key| key.key_type() == added.key_type() && key.data() == added.data())
+                || added
+                    .public_key_hash()
+                    .is_ok_and(|hash| held_hashes.contains(&hash))
+        })
+        .map(|added| added.id())
+        .collect();
+    if key_ids.is_empty() {
+        return Ok(());
+    }
+    Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
+        identity_id: identity.id(),
+        key_ids,
+    })
+}
+
+/// Refuses an update that adds a key Platform's rules for an identity's keys refuse at
+/// `platform_version`, the version the network runs, as
+/// [`PlatformWalletError::IdentityKeysUpdateRefused`], made before anything was signed or sent.
+///
+/// The verdict is Platform's own, not a copy of it:
+/// - dpp's key structure check, the one the network runs on the keys an identity update adds
+///   (`IdentityPublicKeyInCreation::validate_identity_public_keys_structure`): from protocol
+///   version 16 it refuses a key of a classical type that may no longer be added, such as
+///   `ECDSA_HASH160` (consensus error 10541), and a temporary classical key with no total
+///   budget or one above `SystemLimits::max_temporary_classical_key_budget` (10542);
+/// - the bounds a key limits update holds a temporary classical key to
+///   ([`refuse_outside_temporary_classical_key_bounds`]), for the expiry: at most
+///   `SystemLimits::max_temporary_classical_key_lifetime_ms` after `proved_time`, the last
+///   block time the wallet proved for the identity. The network counts from the block that
+///   takes the update and charges for refusing a later expiry (40223). With no proved time
+///   such a key is refused;
+/// - an expiry of any added key that is not later than `proved_time`
+///   (`IdentityPublicKey::is_expired_at`): the block that takes the update is no earlier, and
+///   the network refuses to add a key that has already expired, and charges for it.
+///
+/// Before protocol version 16 no key is a temporary classical key and the structure check is
+/// the earlier one, so nothing is refused there that the network takes.
+pub(super) fn refuse_added_keys_the_network_refuses(
+    add_public_keys: &[IdentityPublicKey],
+    proved_time: Option<TimestampMillis>,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
+    let keys_in_creation: Vec<IdentityPublicKeyInCreation> = add_public_keys
+        .iter()
+        .map(IdentityPublicKeyInCreation::from)
+        .collect();
+    let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+        &keys_in_creation,
+        false,
+        platform_version,
+    )
+    .map_err(|e| {
+        // The check itself failed: no verdict on the keys, and nothing was sent.
+        PlatformWalletError::InvalidIdentityData(format!(
+            "could not check the keys the identity update adds: {e}"
+        ))
+        .before_dispatch()
+    })?;
+    if let Some(error) = result.errors.first() {
+        return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
+            "Platform at protocol version {} would refuse a key this identity update adds: \
+             {error}",
+            platform_version.protocol_version
+        )));
+    }
+    add_public_keys.iter().try_for_each(|key| {
+        if let Some(proved_time) = proved_time.filter(|proved_time| key.is_expired_at(*proved_time))
+        {
+            return Err(PlatformWalletError::IdentityKeysUpdateRefused(format!(
+                "key {} expires at {:?}, which is not later than the block time {proved_time} \
+                 the wallet already proved: the network refuses to add a key that has already \
+                 expired",
+                key.id(),
+                key.expires_at()
+            )));
+        }
+        refuse_outside_temporary_classical_key_bounds(
+            key,
+            key.total_budget(),
+            None,
+            proved_time,
+            platform_version,
+        )
+    })
+}
+
+fn update_revision(identity_id: &Identifier, cached: u64) -> WalletResult<u64> {
+    cached.checked_add(1).ok_or_else(|| {
+        PlatformWalletError::InvalidIdentityData(format!(
+            "identity {identity_id} is at the last revision"
+        ))
+    })
+}
+
+/// The error for a landed update the wallet could not store. The update is on Platform and in the
+/// cache either way, so the caller must not resubmit it.
+fn landed_but_not_stored(e: PersistenceError) -> PlatformWalletError {
+    PlatformWalletError::Persistence(format!(
+        "identity update landed on Platform and is in the wallet's cache, but the wallet could not \
+         store it ({e}); do not resubmit it"
+    ))
+}
+
+#[cfg(test)]
+mod update_revision_tests {
+    use super::*;
+
+    #[test]
+    fn should_carry_one_above_the_cached_revision() {
+        let id = Identifier::from([7u8; 32]);
+        assert_eq!(update_revision(&id, 4).unwrap(), 5);
+    }
+
+    #[test]
+    fn should_refuse_an_identity_at_the_last_revision() {
+        let id = Identifier::from([7u8; 32]);
+        std::assert_matches!(
+            update_revision(&id, u64::MAX),
+            Err(PlatformWalletError::InvalidIdentityData(_))
+        );
+    }
+}
+
+#[cfg(test)]
+mod update_identity_tests;
+
+#[cfg(test)]
+#[path = "lagging_fetch_tests.rs"]
+mod lagging_fetch_tests;

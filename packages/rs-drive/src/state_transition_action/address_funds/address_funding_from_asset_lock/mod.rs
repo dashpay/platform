@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::state_transition_action::address_funds::address_funding_from_asset_lock::v0::AddressFundingFromAssetLockTransitionActionV0;
 use crate::state_transition_action::address_funds::restore_input_spends_for_failed_transition;
 use derive_more::From;
-use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategy, AddressPublicKey, PlatformAddress};
 use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
 use dpp::fee::Credits;
 use dpp::platform_value::Bytes36;
@@ -22,6 +22,14 @@ pub enum AddressFundingFromAssetLockTransitionAction {
 }
 
 impl AddressFundingFromAssetLockTransitionAction {
+    /// The public keys to store for input addresses, by address
+    pub fn input_public_keys_to_store(&self) -> &BTreeMap<PlatformAddress, AddressPublicKey> {
+        match self {
+            AddressFundingFromAssetLockTransitionAction::V0(transition) => {
+                &transition.input_public_keys_to_store
+            }
+        }
+    }
     /// Get inputs with remaining balance
     pub fn inputs_with_remaining_balance(
         &self,
@@ -204,6 +212,7 @@ mod tests {
             asset_lock_value_to_be_consumed: make_asset_lock_value(5000),
             asset_lock_outpoint: Bytes36([0xDD; 36]),
             inputs_with_remaining_balance: inputs,
+            input_public_keys_to_store: BTreeMap::new(),
             outputs,
             input_contributions_total: 2000,
             fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
@@ -284,6 +293,7 @@ mod tests {
             asset_lock_value_to_be_consumed: make_asset_lock_value(5000),
             asset_lock_outpoint: Bytes36([0x00; 36]),
             inputs_with_remaining_balance: BTreeMap::new(),
+            input_public_keys_to_store: BTreeMap::new(),
             outputs,
             input_contributions_total: 2000,
             fee_strategy: vec![],

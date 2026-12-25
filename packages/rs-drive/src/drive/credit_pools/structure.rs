@@ -1,11 +1,11 @@
 use crate::drive::credit_pools::epochs::epoch_key_constants::{
-    KEY_FEE_MULTIPLIER, KEY_FINISHED_EPOCH_INFO, KEY_POOL_PROCESSING_FEES, KEY_POOL_STORAGE_FEES,
-    KEY_PROPOSERS, KEY_PROTOCOL_VERSION, KEY_START_BLOCK_CORE_HEIGHT, KEY_START_BLOCK_HEIGHT,
-    KEY_START_TIME,
+    KEY_FEE_MULTIPLIER, KEY_FINISHED_EPOCH_INFO, KEY_POOL_ARCHIVE_FEES, KEY_POOL_PROCESSING_FEES,
+    KEY_POOL_STORAGE_FEES, KEY_PROPOSERS, KEY_PROTOCOL_VERSION, KEY_START_BLOCK_CORE_HEIGHT,
+    KEY_START_BLOCK_HEIGHT, KEY_START_TIME,
 };
 use crate::drive::credit_pools::epochs::epochs_root_tree_key_constants::{
-    KEY_LIFETIME_STORAGE_FEE_POOLS, KEY_PENDING_EPOCH_REFUNDS, KEY_STORAGE_FEE_POOL,
-    KEY_UNPAID_EPOCH_INDEX,
+    KEY_ARCHIVE_FEE_POOL, KEY_LIFETIME_STORAGE_FEE_POOLS, KEY_PENDING_EPOCH_REFUNDS,
+    KEY_STORAGE_FEE_POOL, KEY_UNPAID_EPOCH_INDEX,
 };
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, KeyEncoding, KeyMatcher, StructureNode};
@@ -14,7 +14,7 @@ const ROOT_KEYS: &str =
     "packages/rs-drive/src/drive/credit_pools/epochs/epochs_root_tree_key_constants.rs";
 const EPOCH_KEYS: &str = "packages/rs-drive/src/drive/credit_pools/epochs/epoch_key_constants.rs";
 
-/// The credit pools: the storage fee pool and one tree per epoch
+/// Distribution pools and one tree per epoch.
 pub(crate) fn structure() -> StructureNode {
     StructureNode::fixed(
         "pools",
@@ -28,6 +28,19 @@ pub(crate) fn structure() -> StructureNode {
     .describe(
         "Credits collected as fees and not yet paid out. A sum tree, so its total is every \
          credit held by the pools.",
+    )
+    .child(
+        StructureNode::fixed(
+            "archive_fee_pool",
+            KEY_ARCHIVE_FEE_POOL,
+            "ArchiveFeePool",
+            "KEY_ARCHIVE_FEE_POOL",
+        )
+        .kind(ElementKind::SumItem)
+        .since(16)
+        .source(ROOT_KEYS)
+        .value("credits")
+        .describe("Archive fees waiting to be spread over the coming epochs."),
     )
     .child(
         StructureNode::fixed(
@@ -142,7 +155,7 @@ pub(crate) fn structure() -> StructureNode {
             "future",
             "Future",
             "Created at genesis with every epoch of the next 50 eras, so that storage fees \
-             can be spread forward to it. It holds only its share of those fees.",
+             can be spread forward to it. It may also hold a nonzero share of archive fees.",
             &["storage_fees"],
         )
         .state(
@@ -151,8 +164,9 @@ pub(crate) fn structure() -> StructureNode {
             "Started by its first block, which in one batch writes the start fields, the \
              protocol version, the fee multiplier and the proposers tree, and pays the \
              block's processing fees in. The epoch stays like this after it ends, until \
-             its proposers are paid.",
+             its proposers are paid. Archive fees are present only for a nonzero share.",
             &[
+                "archive_fees",
                 "start_block_core_height",
                 "start_block_height",
                 "proposers",
@@ -166,7 +180,7 @@ pub(crate) fn structure() -> StructureNode {
         .state(
             "paid",
             "Paid out",
-            "One batch pays the proposers, deletes the proposers tree and both fee items, \
+            "One batch pays the proposers, deletes the proposers tree and the fee items, \
              and writes the finished epoch info. The summary exists since protocol \
              version 9; before that a paid epoch kept its start fields only.",
             &[
@@ -179,6 +193,18 @@ pub(crate) fn structure() -> StructureNode {
             ],
         )
         .children(vec![
+            StructureNode::fixed(
+                "archive_fees",
+                KEY_POOL_ARCHIVE_FEES,
+                "ArchiveFees",
+                "KEY_POOL_ARCHIVE_FEES",
+            )
+            .ascii()
+            .kind(ElementKind::SumItem)
+            .since(16)
+            .lazy()
+            .value("credits")
+            .describe("Archive fees distributed to this epoch. Removed on payout or recycling."),
             StructureNode::fixed(
                 "start_block_core_height",
                 KEY_START_BLOCK_CORE_HEIGHT,

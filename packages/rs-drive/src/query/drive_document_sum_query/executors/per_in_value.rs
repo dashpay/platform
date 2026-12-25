@@ -24,7 +24,7 @@ impl Drive {
     /// (deduplicated by key bytes) and emits per-In-value `SumEntry`
     /// where `in_key: None`, `key: serialized_value`, `sum: Some(i64)`.
     #[allow(clippy::too_many_arguments)]
-    pub fn execute_document_sum_per_in_value_no_proof(
+    pub(crate) fn execute_document_sum_per_in_value_no_proof(
         &self,
         contract_id: [u8; 32],
         document_type: DocumentTypeRef,
@@ -61,7 +61,7 @@ impl Drive {
 
         use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
         use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
-        let mut merged: std::collections::BTreeMap<Vec<u8>, i64> =
+        let mut merged: std::collections::BTreeMap<Vec<u8>, i128> =
             std::collections::BTreeMap::new();
         for value in in_values.iter() {
             let key_bytes = document_type.serialize_value_for_key(
@@ -85,6 +85,7 @@ impl Drive {
                 &clauses_for_value,
                 &sum_property,
                 resolved_time_ranges,
+                platform_version,
             )
             .ok_or_else(|| {
                 Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(

@@ -32,16 +32,11 @@ struct TokenUpdateMaxSupplyActionView: View {
     @State private var removeCap: Bool = false
     @State private var publicNote: String = ""
     @State private var isSubmitting: Bool = false
-    @State private var submitError: AlertMessage?
+    @State private var formAlert: FormAlert?
     /// Generation counter so a late `MainActor.run` from a previous
     /// `submit()` Task can't write back to a re-entered view instance
     /// after the user pops + repushes mid-broadcast.
     @State private var submitGeneration: Int = 0
-
-    private struct AlertMessage: Identifiable {
-        let id = UUID()
-        let message: String
-    }
 
     var body: some View {
         Form {
@@ -110,13 +105,7 @@ struct TokenUpdateMaxSupplyActionView: View {
         }
         .navigationTitle("Update Max Supply")
         .navigationBarTitleDisplayMode(.inline)
-        .alert(item: $submitError) { msg in
-            Alert(
-                title: Text("Update failed"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK"))
-            )
-        }
+        .formAlert($formAlert) { dismiss() }
     }
 
     // MARK: - Derived state
@@ -176,7 +165,7 @@ struct TokenUpdateMaxSupplyActionView: View {
 
     private func submit() {
         guard let wallet = managedWallet else {
-            submitError = .init(message: "The wallet that owns this identity isn't loaded.")
+            formAlert = FormAlert(title: "Update failed", message: "The wallet that owns this identity isn't loaded.")
             return
         }
 
@@ -185,21 +174,21 @@ struct TokenUpdateMaxSupplyActionView: View {
             change = .maxSupply(newValue: nil)
         } else {
             guard let parsed = parsedNewMaxSupply, parsed > 0 else {
-                submitError = .init(message: "New max supply is invalid.")
+                formAlert = FormAlert(title: "Update failed", message: "New max supply is invalid.")
                 return
             }
             change = .maxSupply(newValue: parsed)
         }
 
         guard let position = UInt16(exactly: token.position) else {
-            submitError = .init(message: "Invalid token position.")
+            formAlert = FormAlert(title: "Update failed", message: "Invalid token position.")
             return
         }
 
         let groupAction: GroupActionMode
         if let rawGroupPosition = inferredGroupPosition {
             guard let groupPosition = UInt16(exactly: rawGroupPosition) else {
-                submitError = .init(message: "Group position is out of range.")
+                formAlert = FormAlert(title: "Update failed", message: "Group position is out of range.")
                 return
             }
             groupAction = .propose(position: groupPosition)
@@ -210,23 +199,16 @@ struct TokenUpdateMaxSupplyActionView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
+        let network = identity.network
         let contractId = token.contractId
         let note = publicNote.trimmingCharacters(in: .whitespacesAndNewlines)
         let publicNoteOrNil: String? = note.isEmpty ? nil : note
-        // `PersistentToken.maxSupply` is a string-encoded raw u64 (see
-        // `currentMaxSupplyDisplay` — it parses via `UInt64(raw)`),
-        // with `nil` representing "no cap" / Unlimited. Materialize the
-        // post-success target value here so the Task closure can write
-        // it back without re-touching @State from a non-main context.
-        let newMaxSupplyValue: String? = removeCap
-            ? nil
-            : parsedNewMaxSupply.map(String.init)
 
         Task {
             do {
-                try await wallet.tokenUpdateConfig(
+                let outcome = try await wallet.tokenUpdateConfig(
                     identityId: identityId,
                     contractId: contractId,
                     tokenPosition: position,
@@ -238,33 +220,31 @@ struct TokenUpdateMaxSupplyActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    // Single-signer submissions execute on this call —
-                    // flip the local maxSupply so the view (and any
-                    // surfaces reading `token.maxSupply`) reflects the
-                    // new cap without waiting for a manual contract
-                    // refetch. Propose-mode just stores a pending
-                    // group action; the chain config doesn't change
-                    // until the threshold-crossing co-signer submits,
-                    // so leave the field alone in that branch.
-                    if case .none = groupAction {
-                        token.maxSupply = newMaxSupplyValue
-                        // The chain action has already succeeded, so a
-                        // SwiftData persistence hiccup isn't user-facing
-                        // (worst case the in-memory write survives until
-                        // the next contract re-parse reconciles). Log
-                        // for diagnosability instead of swallowing.
-                        do {
-                            try modelContext.save()
-                        } catch {
-                            print("⚠️ TokenUpdateMaxSupplyActionView: failed to persist maxSupply: \(error)")
-                        }
+                    // Rust says whether the update took effect and hands back
+                    // the contract it produced; storing that shows the new cap
+                    // and advances the stored contract version with it. A
+                    // pending group action changes nothing yet.
+                    if let reason = ContractDownloader.storeConfigUpdateOutcome(
+                        outcome,
+                        contractId: contractId,
+                        network: network,
+                        modelContext: modelContext
+                    ) {
+                        self.formAlert = FormAlert(
+                            title: "Max supply updated",
+                            message: "The update was confirmed, but the updated contract could not be "
+                                + "saved on this device (\(reason)). It keeps showing the old max "
+                                + "supply until the contract is refreshed.",
+                            closesForm: true
+                        )
+                    } else {
+                        self.dismiss()
                     }
-                    self.dismiss()
                 }
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Update failed", message: error.localizedDescription)
                     self.isSubmitting = false
                 }
             }

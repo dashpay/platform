@@ -4,9 +4,9 @@ mod tests {
     use crate::execution::validation::state_transition::state_transitions::shielded_common::compute_platform_sighash;
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
         create_dummy_serialized_action, create_dummy_witness, create_platform_address,
-        get_proving_key, process_transition, serialize_authorized_bundle_with_flags,
-        setup_address_with_balance, setup_address_with_balance_and_system_credits, setup_platform,
-        TestAddressSigner,
+        get_proving_key, process_transition, proved_transfer_fee,
+        serialize_authorized_bundle_with_flags, setup_address_with_balance,
+        setup_address_with_balance_and_system_credits, setup_platform, TestAddressSigner,
     };
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
     use assert_matches::assert_matches;
@@ -1402,6 +1402,662 @@ mod tests {
     }
 
     // ==========================================
+    // NULLIFIER TESTS (every revealed nullifier is recorded once)
+    // ==========================================
+
+    mod nullifiers {
+        use super::*;
+        use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+        use crate::execution::validation::state_transition::shield::StateTransitionShieldTransitionActionTransformer;
+        use crate::execution::validation::state_transition::state_transitions::test_helpers::{
+            build_outputs_only_bundle, build_outputs_only_bundle_bound, has_recorded_nullifier,
+            process_transition_and_commit, setup_platform_at_protocol_version,
+            shielded_transfer_errors_revealing, OutputsOnlyBundle,
+        };
+        use crate::execution::validation::state_transition::state_transitions::test_helpers::{
+            insert_anchor_into_state, serialize_authorized_bundle_u64,
+        };
+        use crate::platform_types::platform::PlatformRef;
+        use crate::platform_types::platform_state::PlatformState;
+        use crate::platform_types::platform_state::PlatformStateV0Methods;
+        use crate::rpc::core::MockCoreRPCLike;
+        use crate::test::helpers::setup::TempPlatform;
+        use dpp::block::block_info::BlockInfo;
+        use dpp::state_transition::shielded_transfer_transition::{
+            v0::ShieldedTransferTransitionV0, ShieldedTransferTransition,
+        };
+        use dpp::validation::ConsensusValidationResult;
+        use dpp::version::DefaultForPlatformVersion;
+        use drive::drive::shielded::paths::{shielded_credit_pool_path, SHIELDED_NOTES_KEY};
+        use drive::grovedb::Transaction;
+        use drive::state_transition_action::StateTransitionAction;
+        use grovedb_commitment_tree::{
+            ClientMemoryCommitmentTree, Note, Position, Retention, SpendAuthorizingKey,
+        };
+        use rand::{rngs::StdRng, SeedableRng};
+        use std::sync::OnceLock;
+
+        /// One proven, unbound bundle, shared by the protocol-version-13 test: 13 binds nothing,
+        /// so there a single bundle still verifies under any input set, which is what that test
+        /// submits twice.
+        fn unbound_bundle() -> &'static OutputsOnlyBundle {
+            static BUNDLE: OnceLock<OutputsOnlyBundle> = OnceLock::new();
+            BUNDLE.get_or_init(|| build_outputs_only_bundle(5_000))
+        }
+
+        /// A bundle proved against the addresses that fund the shield. `shield_funding_digest_v0`
+        /// hashes the input addresses and nothing else — neither the nonce nor the credits — so the
+        /// bundle verifies under no other set of funders, while one bundle still serves several
+        /// shields from the same funder.
+        fn bound_bundle(
+            address: PlatformAddress,
+            platform_version: &PlatformVersion,
+        ) -> OutputsOnlyBundle {
+            // `signed_shield` derives the inputs from the amount the bundle pays, so the amount is
+            // fixed here rather than read back off a bundle that would have to exist first. The
+            // nonce below reaches no hash; it is here because the map the digest reads is keyed
+            // this way.
+            const SHIELDED: u64 = 5_000;
+            let mut inputs = BTreeMap::new();
+            inputs.insert(
+                address,
+                (1 as AddressNonce, SHIELDED + dash_to_credits!(0.01)),
+            );
+            let extra_sighash_data = shield_extra_sighash_data(&inputs, platform_version)
+                .expect("the binding of the funding inputs");
+            build_outputs_only_bundle_bound(SHIELDED, &extra_sighash_data)
+        }
+
+        /// Rebuilds the same Orchard actions while signing their binding in the requested
+        /// protocol context. The randomness deliberately does not depend on that context.
+        fn historical_bundle(extra_sighash_data: &[u8], seed: u64) -> OutputsOnlyBundle {
+            historical_bundle_with_notes(5_000, extra_sighash_data, seed).0
+        }
+
+        fn historical_bundle_with_notes(
+            value: u64,
+            extra_sighash_data: &[u8],
+            seed: u64,
+        ) -> (OutputsOnlyBundle, Vec<(usize, Note)>) {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let sk = SpendingKey::from_bytes([0u8; 32]).expect("spending key");
+            let recipient = FullViewingKey::from(&sk).address_at(0u32, Scope::External);
+            let mut builder = Builder::<DashMemo>::new(
+                BundleType::Transactional {
+                    flags: OrchardFlags::SPENDS_DISABLED,
+                    bundle_required: false,
+                },
+                Anchor::empty_tree(),
+            );
+            builder
+                .add_output(None, recipient, NoteValue::from_raw(value), [0u8; 36])
+                .expect("output");
+            let (unauthorized, _) = builder
+                .build::<i64>(&mut rng)
+                .expect("bundle")
+                .expect("nonempty bundle");
+            let commitment: [u8; 32] = unauthorized.commitment().into();
+            let sighash = compute_platform_sighash(&commitment, extra_sighash_data);
+            let bundle = unauthorized
+                .create_proof(get_proving_key(), &mut rng)
+                .expect("proof")
+                .apply_signatures(rng, sighash, &[])
+                .expect("binding signature");
+            let (actions, _, value_balance, anchor, proof, binding_signature) =
+                serialize_authorized_bundle_with_flags(&bundle);
+            let notes = bundle
+                .decrypt_outputs_with_keys(&[FullViewingKey::from(&sk).to_ivk(Scope::External)])
+                .into_iter()
+                .map(|(index, _, note, _, _)| (index, note))
+                .collect();
+            (
+                OutputsOnlyBundle {
+                    actions,
+                    amount: value_balance.unsigned_abs(),
+                    anchor,
+                    proof,
+                    binding_signature,
+                },
+                notes,
+            )
+        }
+
+        fn spend_historical_note(
+            note: Note,
+            position: u64,
+            tree: &ClientMemoryCommitmentTree,
+            seed: u64,
+            pv: &PlatformVersion,
+        ) -> (StateTransition, Vec<SerializedAction>, Vec<(usize, Note)>) {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let sk = SpendingKey::from_bytes([0; 32]).expect("key");
+            let fvk = FullViewingKey::from(&sk);
+            let anchor = tree.anchor().expect("anchor");
+            let witness = tree
+                .witness(Position::from(position), 0)
+                .expect("witness")
+                .expect("marked note");
+            let amount = note.value().inner() - proved_transfer_fee(2, pv);
+            let mut builder = Builder::<DashMemo>::new(BundleType::DEFAULT, anchor);
+            builder
+                .add_spend(fvk.clone(), note, witness)
+                .expect("spend");
+            builder
+                .add_output(
+                    None,
+                    fvk.address_at(0u32, Scope::External),
+                    NoteValue::from_raw(amount),
+                    [0; 36],
+                )
+                .expect("output");
+            let (unsigned, _) = builder
+                .build::<i64>(&mut rng)
+                .expect("bundle")
+                .expect("nonempty");
+            let commitment: [u8; 32] = unsigned.commitment().into();
+            let sighash = compute_platform_sighash(&commitment, &[]);
+            let bundle = unsigned
+                .create_proof(get_proving_key(), &mut rng)
+                .expect("proof")
+                .apply_signatures(rng, sighash, &[SpendAuthorizingKey::from(&sk)])
+                .expect("spend signatures");
+            let notes = bundle
+                .decrypt_outputs_with_keys(&[fvk.to_ivk(Scope::External)])
+                .into_iter()
+                .map(|(index, _, note, _, _)| (index, note))
+                .collect();
+            let (actions, value_balance, anchor, proof, binding_signature) =
+                serialize_authorized_bundle_u64(&bundle);
+            let transition = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
+                ShieldedTransferTransitionV0 {
+                    actions: actions.clone(),
+                    value_balance,
+                    anchor,
+                    proof,
+                    binding_signature,
+                },
+            ));
+            (transition, actions, notes)
+        }
+
+        #[tokio::test]
+        async fn should_backfill_real_mixed_history_and_allow_a_legitimate_spend_of_a_historical_output(
+        ) {
+            let old = PlatformVersion::get(13).expect("PV13");
+            let latest = PlatformVersion::latest();
+            let mut platform = setup_platform_at_protocol_version(13).with_no_core_masternodes();
+            let (signer, address) = funded_address(&mut platform);
+            let (historical, mut notes) = historical_bundle_with_notes(1_000_000_000, &[], 13014);
+            let shield = signed_shield(&signer, address, 1, &historical).await;
+            assert_matches!(
+                process_transition_and_commit(&platform, shield, old)
+                    .execution_results()
+                    .as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+            );
+            let mut tree = ClientMemoryCommitmentTree::new(100);
+            for action in &historical.actions {
+                tree.append(action.cmx, Retention::Marked)
+                    .expect("historical commitment");
+            }
+            tree.checkpoint(0).expect("checkpoint");
+            insert_anchor_into_state(&platform, &tree.anchor().expect("anchor").to_bytes());
+            let (position, note) = notes.pop().expect("decrypted historical output");
+            let (spend, actions, mut outputs) =
+                spend_historical_note(note, position as u64, &tree, 13015, old);
+            assert_matches!(
+                process_transition_and_commit(&platform, spend, old)
+                    .execution_results()
+                    .as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+            );
+            for action in &actions {
+                tree.append(action.cmx, Retention::Marked)
+                    .expect("spend-created commitment");
+            }
+            tree.checkpoint(1).expect("checkpoint");
+            insert_anchor_into_state(&platform, &tree.anchor().expect("anchor").to_bytes());
+            let tx = platform.drive.grove.start_transaction();
+            let mut state = platform.state.load().as_ref().clone();
+            state.set_current_protocol_version_in_consensus(latest.protocol_version);
+            platform
+                .perform_events_on_first_block_of_protocol_change(
+                    &state,
+                    &mut PlatformState::clone(&state),
+                    &BlockInfo::default(),
+                    &tx,
+                    13,
+                    latest,
+                )
+                .expect("migration over output-only and spend-created notes");
+            for action in historical.actions.iter().chain(&actions) {
+                assert!(platform
+                    .drive
+                    .has_nullifier(&action.nullifier, Some(&tx), &mut vec![], latest)
+                    .expect("historical rho union"));
+            }
+            let (output_index, note) = outputs.pop().expect("decrypted spend-created output");
+            let (legitimate, _, _) = spend_historical_note(
+                note,
+                historical.actions.len() as u64 + output_index as u64,
+                &tree,
+                13016,
+                latest,
+            );
+            let result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[legitimate
+                        .serialize_to_bytes()
+                        .expect("legitimate spend bytes")],
+                    &state,
+                    &BlockInfo::default(),
+                    &tx,
+                    latest,
+                    false,
+                    None,
+                )
+                .expect("legitimate spend processing");
+            assert_matches!(
+                result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "backfilled public rho must not prevent spending a note with its derived nullifier"
+            );
+        }
+
+        #[tokio::test]
+        async fn should_refuse_historical_credit_rho_reuse_on_first_pv14_candidate() {
+            let old_version = PlatformVersion::get(13).expect("protocol 13");
+            let new_version = PlatformVersion::latest();
+            let mut platform = setup_platform_at_protocol_version(13).with_no_core_masternodes();
+            let (signer, address) = funded_address(&mut platform);
+            let historical = historical_bundle(&[], 14013);
+            let first = signed_shield(&signer, address, 1, &historical).await;
+            assert_matches!(
+                process_transition_and_commit(&platform, first, old_version)
+                    .execution_results()
+                    .as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+            );
+            let page = platform
+                .drive
+                .grove
+                .commitment_tree_get_range(
+                    shielded_credit_pool_path().as_slice(),
+                    &[SHIELDED_NOTES_KEY],
+                    0,
+                    10,
+                    None,
+                    &old_version.drive.grove_version,
+                )
+                .unwrap()
+                .expect("stored historical notes");
+            assert_eq!(page.entries.len(), historical.actions.len());
+            for ((_, row), action) in page.entries.iter().zip(&historical.actions) {
+                assert_eq!(&row[..32], &action.cmx);
+                assert_eq!(&row[32..64], &action.nullifier);
+                assert!(!has_recorded_nullifier(&platform, &action.nullifier));
+            }
+
+            let mut inputs = BTreeMap::new();
+            inputs.insert(address, (2, historical.amount + dash_to_credits!(0.01)));
+            let binding = shield_extra_sighash_data(&inputs, new_version).expect("PV14 binding");
+            let rebound = historical_bundle(&binding, 14013);
+            for (old, new) in historical.actions.iter().zip(&rebound.actions) {
+                assert_eq!(old.nullifier, new.nullifier);
+                assert_eq!(old.cmx, new.cmx);
+            }
+            assert_ne!(historical.binding_signature, rebound.binding_signature);
+            let reuse = signed_shield(&signer, address, 2, &rebound).await;
+            let mut candidate_state = platform.state.load().as_ref().clone();
+            candidate_state.set_current_protocol_version_in_consensus(new_version.protocol_version);
+            let process = |transition: &StateTransition, transaction: &Transaction| {
+                platform
+                    .platform
+                    .process_raw_state_transitions(
+                        &[transition.serialize_to_bytes().expect("transition bytes")],
+                        &candidate_state,
+                        &BlockInfo::default(),
+                        transaction,
+                        new_version,
+                        false,
+                        None,
+                    )
+                    .expect("transition processing")
+            };
+            let control = platform.drive.grove.start_transaction();
+            assert_matches!(
+                process(&reuse, &control).execution_results().as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "the freshly signed PV14 reuse is otherwise valid without the migration"
+            );
+            drop(control);
+            platform.drive.cache.data_contracts.clear_block_cache();
+
+            let candidate = platform.drive.grove.start_transaction();
+            platform
+                .perform_events_on_first_block_of_protocol_change(
+                    &candidate_state,
+                    &mut PlatformState::clone(&candidate_state),
+                    &BlockInfo::default(),
+                    &candidate,
+                    13,
+                    new_version,
+                )
+                .expect("first PV14 events");
+            let result = process(&reuse, &candidate);
+            assert_matches!(
+                result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::StateError(StateError::NullifierAlreadySpentError(e))
+                )] if e.nullifier() == rebound.nullifiers()[0],
+                "activation must reject historical rho reuse specifically as nullifier reuse"
+            );
+            let fresh = historical_bundle(&binding, 14014);
+            let fresh_transition = signed_shield(&signer, address, 2, &fresh).await;
+            assert_matches!(
+                process(&fresh_transition, &candidate)
+                    .execution_results()
+                    .as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "activation must still allow a fresh rho"
+            );
+        }
+
+        /// A shield of `bundle` from `address` at `nonce`, signed by `signer`.
+        async fn signed_shield(
+            signer: &TestAddressSigner,
+            address: PlatformAddress,
+            nonce: AddressNonce,
+            bundle: &OutputsOnlyBundle,
+        ) -> StateTransition {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(address, (nonce, bundle.amount + dash_to_credits!(0.01)));
+
+            let mut st = StateTransition::Shield(ShieldTransition::V0(ShieldTransitionV0 {
+                inputs: inputs.clone(),
+                actions: bundle.actions.clone(),
+                amount: bundle.amount,
+                anchor: bundle.anchor,
+                proof: bundle.proof.clone(),
+                binding_signature: bundle.binding_signature,
+                fee_strategy: AddressFundsFeeStrategy::from(vec![
+                    AddressFundsFeeStrategyStep::DeductFromInput(0),
+                ]),
+                user_fee_increase: 0,
+                input_witnesses: vec![],
+            }));
+            let signable_bytes = st.signable_bytes().expect("should compute signable bytes");
+            let mut witnesses: Vec<AddressWitness> = Vec::with_capacity(inputs.len());
+            for input in inputs.keys() {
+                witnesses.push(
+                    signer
+                        .sign_create_witness(input, &signable_bytes)
+                        .await
+                        .expect("should sign"),
+                );
+            }
+            if let StateTransition::Shield(ShieldTransition::V0(ref mut v0)) = st {
+                v0.input_witnesses = witnesses;
+            }
+            st
+        }
+
+        /// A funded address on `platform` and the signer for it.
+        fn funded_address(
+            platform: &mut TempPlatform<MockCoreRPCLike>,
+        ) -> (TestAddressSigner, PlatformAddress) {
+            let mut signer = TestAddressSigner::new();
+            let address = signer.add_p2pkh([1u8; 32]);
+            setup_address_with_balance(platform, address, 0, dash_to_credits!(1.0));
+            (signer, address)
+        }
+
+        /// Runs the shield transform directly on a shield whose two actions reveal the same
+        /// nullifier. Block processing verifies the proof in the stateless step before this
+        /// transform, and no Orchard builder emits a bundle that repeats a nullifier, so the
+        /// check is reached here directly, as block processing reaches it after the proof.
+        fn transform_shield_revealing(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            nullifiers: &[[u8; 32]],
+            platform_version: &PlatformVersion,
+        ) -> ConsensusValidationResult<StateTransitionAction> {
+            let address = create_platform_address(1);
+            let requested = dash_to_credits!(0.1);
+            let mut inputs = BTreeMap::new();
+            inputs.insert(address, (1 as AddressNonce, requested));
+            let transition = ShieldTransition::V0(ShieldTransitionV0 {
+                inputs,
+                actions: nullifiers
+                    .iter()
+                    .map(|nullifier| SerializedAction {
+                        nullifier: *nullifier,
+                        ..create_dummy_serialized_action()
+                    })
+                    .collect(),
+                amount: 1_000,
+                anchor: [0u8; 32],
+                proof: vec![0u8; 100],
+                binding_signature: [0u8; 64],
+                fee_strategy: AddressFundsFeeStrategy::from(vec![
+                    AddressFundsFeeStrategyStep::DeductFromInput(0),
+                ]),
+                user_fee_increase: 0,
+                input_witnesses: vec![],
+            });
+            // The address held exactly `requested`, all of it debited by the balance check.
+            let mut remaining = BTreeMap::new();
+            remaining.insert(address, (1 as AddressNonce, 0));
+
+            let platform_state = platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &platform.drive,
+                state: &platform_state,
+                config: &platform.config,
+                core_rpc: &platform.core_rpc,
+            };
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("execution context");
+            transition
+                .transform_into_action_for_shield_transition(
+                    &platform_ref,
+                    remaining,
+                    &BlockInfo::default(),
+                    &mut execution_context,
+                    None,
+                )
+                .expect("expected the shield transform to run")
+        }
+
+        #[tokio::test]
+        async fn should_record_the_nullifiers_a_shield_reveals() {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = setup_platform();
+            let (signer, address) = funded_address(&mut platform);
+
+            let bundle = bound_bundle(address, platform_version);
+            let st = signed_shield(&signer, address, 1, &bundle).await;
+            let result = process_transition_and_commit(&platform, st, platform_version);
+
+            assert_matches!(
+                result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+            );
+            for nullifier in bundle.nullifiers() {
+                assert!(
+                    has_recorded_nullifier(&platform, &nullifier),
+                    "every nullifier the shield reveals must be recorded"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn should_refuse_a_shield_repeating_a_recorded_nullifier() {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = setup_platform();
+            let (signer, address) = funded_address(&mut platform);
+
+            let bundle = bound_bundle(address, platform_version);
+            let first = signed_shield(&signer, address, 1, &bundle).await;
+            let result = process_transition_and_commit(&platform, first, platform_version);
+            assert_matches!(
+                result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+            );
+
+            // The same bundle again under the next address nonce: the same note, the same
+            // nullifiers. The binding does not stop this — it covers the funding addresses, not
+            // the transition carrying them — so the repeat travels the whole block path and the
+            // recorded nullifier is what refuses it.
+            let repeat = signed_shield(&signer, address, 2, &bundle).await;
+            let result = process_transition_and_commit(&platform, repeat, platform_version);
+
+            let first_nullifier = bundle.nullifiers()[0];
+            assert_matches!(
+                result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::StateError(StateError::NullifierAlreadySpentError(e))
+                )] if e.nullifier() == first_nullifier
+            );
+        }
+
+        #[test]
+        fn should_refuse_a_nullifier_repeated_inside_the_bundle() {
+            let platform_version = PlatformVersion::latest();
+            let platform = setup_platform();
+
+            let repeated = create_dummy_serialized_action().nullifier;
+            let result =
+                transform_shield_revealing(&platform, &[repeated, repeated], platform_version);
+
+            assert!(!result.has_data(), "no action for a refused shield");
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::StateError(StateError::NullifierAlreadySpentError(e))]
+                    if e.nullifier() == create_dummy_serialized_action().nullifier
+            );
+        }
+
+        #[tokio::test]
+        async fn should_refuse_a_shield_repeating_a_nullifier_in_the_same_block() {
+            let pv = PlatformVersion::latest();
+            let mut platform = setup_platform();
+            let (signer, address) = funded_address(&mut platform);
+            let bundle = bound_bundle(address, pv);
+            let first = signed_shield(&signer, address, 1, &bundle).await;
+            let repeat = signed_shield(&signer, address, 2, &bundle).await;
+            let state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+            let result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[
+                        first.serialize_to_bytes().expect("first shield"),
+                        repeat.serialize_to_bytes().expect("repeated shield"),
+                    ],
+                    &state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    pv,
+                    false,
+                    None,
+                )
+                .expect("block processing");
+            assert_matches!(
+                result.execution_results().as_slice(),
+                [
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::StateError(StateError::NullifierAlreadySpentError(error))
+                    )
+                ] if error.nullifier() == bundle.nullifiers()[0]
+            );
+            assert_eq!(
+                platform
+                    .drive
+                    .read_shielded_pool_total_balance(Some(&transaction), &mut vec![], pv)
+                    .expect("pool balance"),
+                bundle.amount,
+                "the repeated shield adds no credits"
+            );
+            assert_eq!(
+                platform
+                    .drive
+                    .fetch_balance_and_nonce(&address, Some(&transaction), pv)
+                    .expect("address")
+                    .expect("funded address")
+                    .0,
+                1,
+                "the nullifier refusal does not consume another nonce"
+            );
+        }
+
+        #[tokio::test]
+        async fn should_refuse_a_spend_revealing_a_nullifier_a_shield_recorded() {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = setup_platform();
+            let (signer, address) = funded_address(&mut platform);
+
+            let bundle = bound_bundle(address, platform_version);
+            let st = signed_shield(&signer, address, 1, &bundle).await;
+            let result = process_transition_and_commit(&platform, st, platform_version);
+            assert_matches!(
+                result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+            );
+
+            assert!(
+                shielded_transfer_errors_revealing(&platform, [0xEE; 32]).is_empty(),
+                "a spend revealing an unrecorded nullifier passes the spend-side check"
+            );
+            let recorded = bundle.nullifiers()[1];
+            assert_matches!(
+                shielded_transfer_errors_revealing(&platform, recorded).as_slice(),
+                [ConsensusError::StateError(StateError::NullifierAlreadySpentError(e))]
+                    if e.nullifier() == recorded
+            );
+        }
+
+        #[tokio::test]
+        async fn should_neither_record_nor_check_nullifiers_before_protocol_version_14() {
+            let platform_version = PlatformVersion::get(13).expect("protocol version 13");
+            let mut platform = setup_platform_at_protocol_version(13);
+            let (signer, address) = funded_address(&mut platform);
+            let bundle = unbound_bundle();
+
+            let first = signed_shield(&signer, address, 1, bundle).await;
+            let result = process_transition_and_commit(&platform, first, platform_version);
+            assert_matches!(
+                result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+            );
+            for nullifier in bundle.nullifiers() {
+                assert!(
+                    !has_recorded_nullifier(&platform, &nullifier),
+                    "protocol version 13 records no shield nullifier"
+                );
+            }
+
+            let repeat = signed_shield(&signer, address, 2, bundle).await;
+            let result = process_transition_and_commit(&platform, repeat, platform_version);
+            assert_matches!(
+                result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::SuccessfulExecution { .. }],
+                "protocol version 13 accepts a repeated shield"
+            );
+
+            let repeated = create_dummy_serialized_action().nullifier;
+            let result =
+                transform_shield_revealing(&platform, &[repeated, repeated], platform_version);
+            assert!(
+                result.is_valid_with_data(),
+                "protocol version 13 does not check a nullifier repeated inside the bundle"
+            );
+        }
+    }
+
+    // ==========================================
     // CREDIT CONSERVATION TESTS (sum-tree balance)
     // ==========================================
 
@@ -2682,7 +3338,7 @@ mod tests {
                 &TestOrchardProver,
                 [0u8; 36],
                 None,
-                Some(PlatformAddress::P2pkh([0x33; 20])),
+                Some(PlatformAddress::P2pqkh([0x33; 32])),
                 0,
                 platform_version,
             )
@@ -2742,6 +3398,140 @@ mod tests {
                 let bound = builder_made_shield(inputs, &signer, PlatformVersion::latest()).await;
                 assert_refused_for_its_proof(&platform, &bound, platform_version);
             }
+        }
+    }
+
+    /// Protocol version 16: a `Shield` funded from post-quantum addresses, alone and beside a
+    /// classical one, built by the builder a wallet uses.
+    mod post_quantum_inputs {
+        use super::*;
+        use crate::execution::validation::state_transition::state_transitions::test_helpers::{
+            check_tx_errors, process_transition_and_commit, test_orchard_recipient,
+            TestOrchardProver,
+        };
+        use crate::rpc::core::MockCoreRPCLike;
+        use crate::test::helpers::setup::TempPlatform;
+        use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
+        use dpp::fee::fee_result::FeeResult;
+        use dpp::shielded::builder::build_shield_transition;
+        use dpp::shielded::compute_shielded_verification_fee;
+
+        /// One Dash, in credits.
+        const BALANCE: Credits = 100_000_000_000;
+
+        fn balance_of(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            address: &PlatformAddress,
+        ) -> Credits {
+            platform
+                .drive
+                .fetch_balance_and_nonce(address, None, PlatformVersion::latest())
+                .expect("expected to read the address")
+                .map_or(0, |(_, balance)| balance)
+        }
+
+        /// Shields `amount` from `inputs`, the fee taken from the first of them, and returns the
+        /// transition's size and the fee the block charged.
+        async fn shield(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            signer: &TestAddressSigner,
+            inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+            amount: Credits,
+        ) -> (usize, FeeResult) {
+            let platform_version = PlatformVersion::latest();
+            let transition = build_shield_transition(
+                &test_orchard_recipient(),
+                amount,
+                inputs,
+                AddressFundsFeeStrategy::from(vec![AddressFundsFeeStrategyStep::DeductFromInput(
+                    0,
+                )]),
+                signer,
+                0,
+                &TestOrchardProver,
+                [0u8; 36],
+                None,
+                platform_version,
+            )
+            .await
+            .expect("client-built shield");
+            let size = transition
+                .serialize_to_bytes()
+                .expect("should serialize")
+                .len();
+            assert_eq!(check_tx_errors(platform, &transition), vec![]);
+            let fee = match process_transition_and_commit(platform, transition, platform_version)
+                .into_execution_results()
+                .remove(0)
+            {
+                StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } => {
+                    fee_result
+                }
+                other => panic!("expected the shield to be applied, got {other:?}"),
+            };
+            (size, fee)
+        }
+
+        /// What the block charged in all, and the archive fee of `size` bytes inside it.
+        fn total_and_archive(size: usize, fee: &FeeResult) -> (Credits, Credits) {
+            let archive = archive_fee(ArchiveBytes::legacy(size as u64), PlatformVersion::latest())
+                .expect("archive fee");
+            assert!(archive > 0, "protocol version 16 charges the archive fee");
+            assert_eq!(fee.archive_fee, archive);
+            (
+                fee.storage_fee + fee.processing_fee + fee.archive_fee,
+                archive,
+            )
+        }
+
+        #[tokio::test]
+        async fn should_shield_from_a_post_quantum_address_that_pays_the_fee_itself() {
+            let mut platform = setup_platform();
+            let mut signer = TestAddressSigner::new();
+            let address = signer.add_p2pqkh([61; 32]);
+            setup_address_with_balance(&mut platform, address, 0, BALANCE);
+
+            let amount = dash_to_credits!(0.5);
+            let compute = compute_shielded_verification_fee(2, PlatformVersion::latest()).unwrap();
+            let inputs = BTreeMap::from([(address, (1, amount + compute))]);
+            let (size, fee) = shield(&platform, &signer, inputs, amount).await;
+
+            let (total, _) = total_and_archive(size, &fee);
+            assert_eq!(balance_of(&platform, &address), BALANCE - amount - total);
+        }
+
+        #[tokio::test]
+        async fn should_take_the_fee_from_the_classical_address_that_sorts_first() {
+            let mut platform = setup_platform();
+            let mut signer = TestAddressSigner::new();
+            let classical = signer.add_p2pkh([62; 32]);
+            let post_quantum = [signer.add_p2pqkh([63; 32]), signer.add_p2pqkh([64; 32])];
+            for address in [classical, post_quantum[0], post_quantum[1]] {
+                setup_address_with_balance(&mut platform, address, 0, BALANCE);
+            }
+
+            // Both post-quantum addresses are emptied; the classical one gives the rest and
+            // pays the whole fee out of what it keeps.
+            let from_classical = dash_to_credits!(0.2);
+            let amount = 2 * BALANCE + from_classical;
+            let compute = compute_shielded_verification_fee(2, PlatformVersion::latest()).unwrap();
+            let inputs = BTreeMap::from([
+                (classical, (1, from_classical + compute)),
+                (post_quantum[0], (1, BALANCE)),
+                (post_quantum[1], (1, BALANCE)),
+            ]);
+            assert_eq!(inputs.keys().next(), Some(&classical));
+            let (size, fee) = shield(&platform, &signer, inputs, amount).await;
+
+            // Two ML-DSA-65 witnesses of some 5.2 kB each make most of the bytes charged for.
+            let (total, archive) = total_and_archive(size, &fee);
+            assert!(archive > total / 2, "{archive} of {total}");
+            assert_eq!(balance_of(&platform, &post_quantum[0]), 0);
+            assert_eq!(balance_of(&platform, &post_quantum[1]), 0);
+            assert_eq!(
+                balance_of(&platform, &classical),
+                BALANCE - from_classical - total
+            );
         }
     }
 }

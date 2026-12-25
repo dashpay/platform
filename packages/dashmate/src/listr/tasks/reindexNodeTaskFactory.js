@@ -102,7 +102,7 @@ export default function reindexNodeTaskFactory(
           const isNodeRunning = await dockerCompose.isNodeRunning(config);
 
           if (isNodeRunning) {
-            return restartNodeTask(config);
+            return restartNodeTask(config, { skipPullMissingImages: true });
           }
 
           // start node in case nothing is running

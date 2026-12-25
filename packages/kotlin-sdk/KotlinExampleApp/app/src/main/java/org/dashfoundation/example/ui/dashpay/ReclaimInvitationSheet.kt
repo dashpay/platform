@@ -28,20 +28,23 @@ import org.dashfoundation.dashsdk.persistence.entities.InvitationEntity
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
-import org.dashfoundation.example.services.DashpayKeyProvisioning
+import org.dashfoundation.example.services.NewIdentityKeyStore
 import org.dashfoundation.example.ui.components.AccessiblePicker
+import org.dashfoundation.example.ui.components.EmissionKey
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.dashpay.InvitationReclaimLogic.ReclaimOutcome
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDuffs
-import org.dashfoundation.example.util.toHex
 
 /**
  * Reclaim-invitation sheet — port of `ReclaimInvitationSheet.swift`. The
  * inviter consumes a still-unclaimed voucher into a Platform identity of
  * their own; the DASH was OP_RETURN-burned at create, so the value is
  * **recovered as identity credits**, never L1 Dash. Two targets: top up an
- * existing identity, or register a new one (base 4-key set — a reclaim
- * sends no contact request).
+ * existing identity, or register a new one the wallet provisions
+ * (`IdentityRegistration.provisionNewIdentity`: the next free identity slot,
+ * and its own keys only, the set for the network's protocol version; a
+ * reclaim sends no contact request, so no DashPay pair).
  *
  * Crash-safety contract (verbatim from iOS):
  * - In-memory [isReclaiming] single-flights submit AND dismissal — the
@@ -70,18 +73,17 @@ fun ReclaimInvitationSheet(
     val network by appState.currentNetwork.collectAsStateWithLifecycle()
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
 
-    // Identities on THIS wallet (the reclaim targets for top-up, and the
-    // used-slot set for the register arm's next-unused index).
+    // Identities on THIS wallet: the reclaim targets for top-up.
     val walletOwned by remember(network) {
         container.database.identityDao().observeWalletOwnedByNetwork(network.ffiValue)
-    }.collectAsStateWithLifecycle(emptyList())
-    val walletIdentities = remember(walletOwned) {
+    }.collectEachAsStateWithLifecycle(emptyList())
+    val walletIdentities = remember(EmissionKey(walletOwned)) {
         walletOwned.filter { it.walletId?.contentEquals(invitation.walletId) == true }
     }
 
     var targetTopUp by remember { mutableStateOf(true) }
     var selectedIdentityB58 by remember { mutableStateOf<String?>(null) }
-    val selectedIdentity = remember(walletIdentities, selectedIdentityB58) {
+    val selectedIdentity = remember(EmissionKey(walletIdentities), selectedIdentityB58) {
         walletIdentities.firstOrNull { Base58.encode(it.identityId) == selectedIdentityB58 }
             ?: walletIdentities.firstOrNull()
     }
@@ -140,43 +142,45 @@ fun ReclaimInvitationSheet(
                             coreSignerHandle = mgr.mnemonicResolverHandle,
                         )
                     } else {
-                        // Spans committed identities AND slots held by
-                        // in-flight registrations on the app-scoped
-                        // coordinator (no Room row exists for those yet).
-                        val heldByCoordinator = container.registrationCoordinator
-                            .controllers.value.keys
-                            .filter { it.walletIdHex == wallet.walletId.toHex() }
-                            .map { it.identityIndex }
-                        val identityIndex = InvitationReclaimLogic.nextUnusedIdentityIndex(
-                            walletIdentities.map { it.identityIndex } + heldByCoordinator,
-                        )
                         // Pre-broadcast local work — BEFORE the marker, so a
-                        // failure here leaves no in-flight marker. Base 4-key
-                        // set: a reclaim sends no contact request (iOS
-                        // authKeyCount = 4).
-                        val previews = mgr.identityRegistration.previewRegistrationKeySet(
+                        // failure here leaves no in-flight marker. The wallet
+                        // picks the slot and decides the own keys only, the set
+                        // for the network's protocol version, registered as
+                        // they come: a reclaim sends no contact request, so no
+                        // DashPay pair (as on iOS).
+                        val releaseSlot = NewIdentityKeyStore.SlotRelease { slot ->
+                            mgr.identityRegistration.releaseProvisionedIdentitySlot(wallet.handle, slot)
+                        }
+                        val keySet = mgr.identityRegistration.provisionNewIdentity(
                             walletHandle = wallet.handle,
                             mnemonicResolverHandle = mgr.mnemonicResolverHandle,
-                            identityIndex = identityIndex,
-                            count = org.dashfoundation.dashsdk.identity.RegistrationKeys
-                                .keyCount(includeDashPayKeys = false),
-                        )
-                        val keySet = DashpayKeyProvisioning.provision(
-                            previews = previews,
-                            includeDashPayKeys = false,
-                            walletId = wallet.walletId,
-                            persister = { keyHex, priv, owner ->
-                                container.walletStorage.storePrivateKey(
-                                    keyHex, priv, ownerWalletId = owner,
-                                )
-                            },
-                        )
-                        markInFlight()
+                            withClassicalDashPayKeys = false,
+                        ).use { provisioned ->
+                            NewIdentityKeyStore.storeProvisioned(
+                                keys = provisioned,
+                                walletId = wallet.walletId,
+                                persister = { keyHex, priv, owner ->
+                                    container.walletStorage.storePrivateKey(
+                                        keyHex, priv, ownerWalletId = owner,
+                                    )
+                                },
+                                releaseSlot = releaseSlot,
+                            )
+                        }
+                        // A failed store (above) or marker write gives the slot
+                        // back: nothing registers there. The reclaim, once
+                        // asked, ends the hold itself when nothing is sent.
+                        try {
+                            markInFlight()
+                        } catch (failure: Throwable) {
+                            NewIdentityKeyStore.giveBack(keySet.identityIndex, releaseSlot)
+                            throw failure
+                        }
                         mgr.identityRegistration.reclaimInvitationAsNewIdentity(
                             walletHandle = wallet.handle,
                             outPointTxid = txid,
                             outPointVout = vout,
-                            identityIndex = identityIndex,
+                            identityIndex = keySet.identityIndex,
                             keys = keySet,
                             signerHandle = mgr.signerHandle,
                             coreSignerHandle = mgr.mnemonicResolverHandle,

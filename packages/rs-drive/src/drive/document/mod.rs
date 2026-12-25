@@ -13,11 +13,23 @@ use crate::error::Error;
 #[cfg(any(feature = "server", feature = "verify"))]
 use crate::util::storage_flags::StorageFlags;
 #[cfg(any(feature = "server", feature = "verify"))]
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+#[cfg(any(feature = "server", feature = "verify"))]
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+#[cfg(any(feature = "server", feature = "verify"))]
+use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+#[cfg(any(feature = "server", feature = "verify"))]
+use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 #[cfg(any(feature = "server", feature = "verify"))]
 use dpp::data_contract::document_type::DocumentPropertyType;
 #[cfg(any(feature = "server", feature = "verify"))]
 use dpp::data_contract::document_type::DocumentTypeRef;
+#[cfg(any(feature = "server", feature = "verify"))]
+use dpp::data_contract::document_type::{typed_array_property, where_list_elements};
+#[cfg(any(feature = "server", feature = "verify"))]
+use dpp::data_contract::document_type::{DocumentType, Index, PreallocationBinding};
+#[cfg(any(feature = "server", feature = "verify"))]
+use dpp::data_contract::DataContract;
 #[cfg(any(feature = "server", feature = "verify"))]
 use dpp::document::document_methods::DocumentMethodsV0;
 #[cfg(any(feature = "server", feature = "verify"))]
@@ -32,6 +44,29 @@ use dpp::version::PlatformVersion;
 use grovedb::element::reference_path::ReferencePathType::UpstreamRootHeightReference;
 #[cfg(any(feature = "server", feature = "verify"))]
 use grovedb::Element;
+#[cfg(any(feature = "server", feature = "verify"))]
+use std::collections::BTreeSet;
+
+/// Whether current documents use pointers into the separate retained-history tree.
+#[cfg(any(feature = "server", feature = "verify"))]
+pub(crate) fn uses_current_document_history_layout(
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    match platform_version
+        .drive
+        .methods
+        .document
+        .document_history_storage_layout
+    {
+        0 => Ok(false),
+        1 => Ok(true),
+        received => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+            method: "document_history_storage_layout".to_string(),
+            known_versions: vec![0, 1],
+            received,
+        })),
+    }
+}
 
 #[cfg(feature = "server")]
 mod delete;
@@ -48,12 +83,19 @@ pub mod expiration;
 mod fetch_property_constraint_aggregate;
 #[cfg(any(feature = "server", feature = "fixtures-and-mocks"))]
 mod get_fetch;
+/// Composite-key history queries and proof results.
 #[cfg(feature = "server")]
 mod index_uniqueness;
 #[cfg(any(feature = "server", feature = "fixtures-and-mocks"))]
 mod insert;
 #[cfg(any(feature = "server", feature = "fixtures-and-mocks"))]
 mod insert_contested;
+/// The lifecycle record of a deleted keep-history document.
+#[cfg(any(feature = "server", feature = "verify"))]
+pub mod lifecycle;
+/// Activation migration and its inventory.
+#[cfg(feature = "server")]
+pub mod migration;
 #[cfg(any(feature = "server", feature = "fixtures-and-mocks"))]
 pub use insert_contested::ContestWindows;
 #[cfg(any(feature = "server", feature = "fixtures-and-mocks"))]
@@ -76,6 +118,9 @@ pub mod paths;
 /// Primary key tree type resolution
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod primary_key_tree_type;
+/// The store of a private document type (protocol version 15)
+#[cfg(any(feature = "server", feature = "verify"))]
+pub mod private_document_store;
 #[cfg(feature = "server")]
 pub(crate) mod prove;
 /// Terminal property-name tree resolution for ranked (indexed-tree) indexes
@@ -92,6 +137,10 @@ pub(crate) mod index_level_tree_types;
 /// index walkers' own tree-type rules
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod layout;
+
+/// Whether a document's unique index entry sits under the key of its values
+#[cfg(feature = "server")]
+pub mod shared_unique_entry;
 
 /// What creating one document costs, element by element, from the elements
 /// the index walkers write
@@ -116,6 +165,10 @@ pub(crate) mod time_range_ttl;
 #[cfg(feature = "server")]
 pub mod index_only;
 
+/// The counter a summableOffCountIndex index keeps per group
+#[cfg(feature = "server")]
+pub(crate) mod summable_off_count_counter;
+
 /// Unbilled reads of how an index entry is stored, for the walkers that
 /// remove or refresh entries earlier protocol versions laid out otherwise
 #[cfg(feature = "server")]
@@ -125,6 +178,8 @@ pub(crate) mod stored_index_entry;
 /// stores, binding one document's index projections into one logical row
 #[cfg(any(feature = "server", feature = "verify"))]
 pub mod index_only_row_commitment;
+#[cfg(any(feature = "server", feature = "verify"))]
+mod index_only_values;
 
 /// The entry payload of an indexOnly document type: the value slot after
 /// the row commitment, its encoding and its fee-estimation bounds.
@@ -139,11 +194,13 @@ pub use index_only_entry_payload::{
 };
 #[cfg(any(feature = "server", feature = "verify"))]
 pub use index_only_row_commitment::index_only_row_commitment;
-#[cfg(feature = "server")]
-pub use index_only_row_commitment::index_only_row_commitment_with_preimage_size;
 #[cfg(any(feature = "server", feature = "verify"))]
 pub use index_only_row_commitment::INDEX_ONLY_ITEM_ESTIMATED_VALUE_SIZE;
 pub use index_only_row_commitment::INDEX_ONLY_ROW_COMMITMENT_SIZE;
+#[cfg(feature = "server")]
+pub use index_only_row_commitment::{
+    index_only_row_commitment_max_preimage_size, index_only_row_commitment_with_preimage_size,
+};
 
 /// How many document history entries to fetch at once. This mirrors contract history
 /// and prevents unbounded history reads.
@@ -173,6 +230,48 @@ pub(crate) fn index_only_member_key(
         member_key.extend(encoded);
     }
     Ok(member_key)
+}
+
+#[cfg(any(feature = "server", feature = "verify"))]
+/// Every preallocated index whose binding targets `target_document_type`,
+/// with the indexOnly referring type holding it and the binding: what an
+/// insert of a `target_document_type` document preallocates, in the order it
+/// does. Shared by the preallocation path, the batch methods' counter refusal
+/// and `drive::document::cost`.
+pub(crate) fn preallocation_bindings_targeting<'a>(
+    contract: &'a DataContract,
+    target_document_type: DocumentTypeRef<'a>,
+) -> impl Iterator<Item = (DocumentTypeRef<'a>, &'a Index, PreallocationBinding<'a>)> + 'a {
+    contract
+        .document_types()
+        .values()
+        // `preallocated` is only valid on indexOnly document types, so this
+        // filter also keeps the per-insert scan trivially cheap for contracts
+        // without the feature.
+        .filter(|referring_type| referring_type.index_only())
+        .flat_map(move |referring_type: &'a DocumentType| {
+            referring_type
+                .indexes()
+                .values()
+                .filter(|index| index.preallocated)
+                .flat_map(move |index| {
+                    // Target-filtered derivation: candidates naming other
+                    // target types are rejected before any binding plan is
+                    // allocated — this runs on every document insert. Through
+                    // a moderatedDocument reference, only a binding every key
+                    // of which the inserted document's removal record would
+                    // keep (registration makes sure each preallocated index
+                    // has one).
+                    index
+                        .preallocation_bindings_for_target(
+                            referring_type.flattened_properties(),
+                            contract.id(),
+                            target_document_type,
+                        )
+                        .into_iter()
+                        .map(move |binding| (referring_type.as_ref(), index, binding))
+                })
+        })
 }
 
 #[cfg(any(feature = "server", feature = "verify"))]
@@ -208,6 +307,97 @@ pub(crate) fn bound_value_fits_referring_property(
         .encode_value_for_tree_keys(value)?
         .len();
     Ok(width <= usize::from(max_width))
+}
+
+#[cfg(any(feature = "server", feature = "verify"))]
+/// `key`, which `target` wrote for its `referenced_property`, as `referring`
+/// writes the same value for its `referring_property`. Registration pairs the
+/// two with one property type, but an unsigned integer can still be keyed in
+/// a different generation on each side (a property ending an index that
+/// is `rangeSummable` keeps generation 0), so the key is
+/// carried through generation 0 from one codec to the other.
+/// Shared by the preallocation path and `drive::document::cost`.
+pub(crate) fn referenced_tree_key_for_referring_property(
+    key: Vec<u8>,
+    target: DocumentTypeRef,
+    referenced_property: &str,
+    referring: DocumentTypeRef,
+    referring_property: &str,
+    platform_version: &PlatformVersion,
+) -> Result<Vec<u8>, Error> {
+    let key_in_generation_0 =
+        target.tree_key_into_generation_0(referenced_property, key, platform_version)?;
+    Ok(referring.tree_key_from_generation_0(
+        referring_property,
+        &key_in_generation_0,
+        platform_version,
+    )?)
+}
+
+#[cfg(any(feature = "server", feature = "verify"))]
+/// The keys a level keyed by the elements of the typed array
+/// `referring_property` of `referring` takes when a preallocated index binds
+/// it to `document`'s typed array `referenced_property` (an equality between
+/// two lists): each distinct element of `document`'s list, keyed as
+/// `referring` keys an element of its property, sorted. A referring document
+/// agreeing with `document` holds that list exactly, so its entries sit under
+/// exactly these keys. Empty for an empty, null or absent list, which every
+/// index naming the array skips. `None` when no referring document can agree:
+/// the value is no list (it then equals none, `where_list_elements`); it holds
+/// fewer elements than the referring array's `minItems` or more than its
+/// `maxItems`, or repeats an element where the referring array declares
+/// `uniqueItems` (a list equality compares the lists element by element, so a
+/// referring list would have to be exactly as long and repeat the same
+/// elements); or an element keys as empty, the null layout's key, or wider than
+/// an element of the referring array can be, as
+/// [`bound_value_fits_referring_property`] judges a single value. The bound on
+/// the length keeps the paths a referenced document preallocates within the
+/// elements one referring document can hold.
+/// Shared by the preallocation path and `drive::document::cost`.
+pub(crate) fn referenced_list_tree_keys_for_referring_property(
+    document: &Document,
+    referenced_property: &str,
+    referring: DocumentTypeRef,
+    referring_property: &str,
+    platform_version: &PlatformVersion,
+) -> Result<Option<Vec<Vec<u8>>>, Error> {
+    let Some(elements) = where_list_elements(
+        document
+            .properties()
+            .get_optional_at_path(referenced_property)?,
+    ) else {
+        return Ok(None);
+    };
+    let referring_list = typed_array_property(referring.flattened_properties(), referring_property)
+        .ok_or(Error::Drive(DriveError::CorruptedCodeExecution(
+            "a property a preallocated index keys by list elements must be a typed array",
+        )))?;
+    if elements.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    if elements.len() > usize::from(referring_list.max_items)
+        || referring_list
+            .min_items
+            .is_some_and(|min_items| elements.len() < usize::from(min_items))
+    {
+        return Ok(None);
+    }
+    let max_width = referring_list
+        .item_type
+        .saturating_max_byte_size(platform_version)?;
+    let mut keys = BTreeSet::new();
+    for element in elements {
+        let key =
+            referring.serialize_value_for_key(referring_property, element, platform_version)?;
+        if key.is_empty() || max_width.is_some_and(|max_width| key.len() > usize::from(max_width)) {
+            return Ok(None);
+        }
+        keys.insert(key);
+    }
+    if referring_list.unique_items && keys.len() < elements.len() {
+        return Ok(None);
+    }
+    Ok(Some(keys.into_iter().collect()))
 }
 
 #[cfg(any(feature = "server", feature = "verify"))]
@@ -324,14 +514,20 @@ pub(crate) fn make_document_reference_with_sum_item(
 /// contribution of a proved summable indexOnly entry from the created
 /// document.
 ///
-/// The DPP validator guarantees the named property exists and is in
-/// the document's `required` array — a missing value here means
-/// contract corruption (`CorruptedCodeExecution`). The integer
+/// Registration holds the named property to the document's `required`
+/// array, so a missing value is reported as `CorruptedCodeExecution`. It
+/// is reachable for a type registered before the rules that keep the
+/// value in a stored document: a summed property named by a dotted path
+/// (refused from protocol version 14), or one listed as transient
+/// (refused from protocol version 15). The integer
 /// conversion failure, however, IS reachable from valid user input:
 /// a U64-typed property whose schema allows values > i64::MAX would
 /// pass DPP validation and fail here, so that branch returns
 /// `DriveError::InvalidInput` (user-facing) rather than corruption.
-pub(crate) fn read_document_sum_contribution(
+///
+/// Public so that the end of a contest can ask, before it writes the winner's document, whether
+/// the document holds every value its type's sums read.
+pub fn read_document_sum_contribution(
     document: &Document,
     sum_property: &str,
 ) -> Result<i64, crate::error::Error> {
@@ -418,6 +614,68 @@ fn document_reference_size(document_type: DocumentTypeRef) -> u32 {
     6 + reference_path_size
 }
 
+#[cfg(any(feature = "server", feature = "verify"))]
+/// Creates a reference to a document stored with the per-type history tree by
+/// primary-storage writer version 1.
+///
+/// The reference always points at the primary key tree entry. For a
+/// keep-history type that entry is itself a reference to the current revision
+/// in the history tree, so one more hop is allowed.
+fn make_document_reference_v1(
+    document: &Document,
+    document_type: DocumentTypeRef,
+    storage_flags: Option<&StorageFlags>,
+) -> Element {
+    let reference_path = vec![vec![0], document.id().to_vec()];
+    let max_reference_hops = if document_type.documents_keep_history() {
+        2
+    } else {
+        1
+    };
+    Element::Reference(
+        UpstreamRootHeightReference(4, reference_path),
+        Some(max_reference_hops),
+        StorageFlags::map_to_some_element_flags(storage_flags),
+    )
+}
+
+#[cfg(any(feature = "server", feature = "verify"))]
+/// [`make_document_reference_v1`] carrying the document's sum contribution for
+/// a summable index.
+pub(crate) fn make_document_reference_with_sum_item_v1(
+    document: &Document,
+    document_type: DocumentTypeRef,
+    sum_value: i64,
+    storage_flags: Option<&StorageFlags>,
+) -> Element {
+    let reference_path = vec![vec![0], document.id().to_vec()];
+    let max_reference_hops = if document_type.documents_keep_history() {
+        2
+    } else {
+        1
+    };
+    Element::new_reference_with_sum_item_with_max_hops_and_flags(
+        UpstreamRootHeightReference(4, reference_path),
+        Some(max_reference_hops),
+        sum_value,
+        StorageFlags::map_to_some_element_flags(storage_flags),
+    )
+}
+
+#[cfg(feature = "server")]
+/// Serialized size of a [`make_document_reference_v1`] reference: the path is
+/// always `[0, document id]`.
+fn document_reference_size_v1() -> u32 {
+    // 1 for type reference
+    // 1 for reference type
+    // 1 for root height offset
+    // 36 for the reference path (vec size, subvec size, 0, subvec size, 32-byte id)
+    // 1 reference_hops option
+    // 1 reference_hops count
+    // 1 element flags option
+    6 + 36
+}
+
 #[cfg(feature = "server")]
 fn unique_event_id() -> [u8; 32] {
     rand::random::<[u8; 32]>()
@@ -429,7 +687,10 @@ fn unique_event_id() -> [u8; 32] {
 pub(crate) mod tests {
     use std::option::Option::None;
 
+    use super::uses_current_document_history_layout;
     use crate::drive::Drive;
+    use crate::error::drive::DriveError;
+    use crate::error::Error;
     use crate::util::storage_flags::StorageFlags;
     use dpp::block::block_info::BlockInfo;
     use dpp::prelude::DataContract;
@@ -437,6 +698,62 @@ pub(crate) mod tests {
 
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::version::PlatformVersion;
+
+    #[test]
+    fn should_keep_legacy_history_layout_when_primary_writer_changes() {
+        let mut platform_version = PlatformVersion::get(14).expect("protocol 14").clone();
+        platform_version
+            .drive
+            .methods
+            .document
+            .insert
+            .add_document_to_primary_storage = 1;
+
+        assert!(!uses_current_document_history_layout(&platform_version)
+            .expect("legacy history layout remains supported"));
+    }
+
+    #[test]
+    fn should_keep_current_history_layout_when_primary_writer_changes() {
+        for writer_version in [0, 2] {
+            let mut platform_version = PlatformVersion::get(15).expect("protocol 15").clone();
+            platform_version
+                .drive
+                .methods
+                .document
+                .insert
+                .add_document_to_primary_storage = writer_version;
+
+            assert!(
+                uses_current_document_history_layout(&platform_version)
+                    .expect("current history layout remains supported"),
+                "writer version {writer_version} must not change the history layout"
+            );
+        }
+    }
+
+    #[test]
+    fn should_reject_unknown_document_history_storage_layout_versions() {
+        for received in [2, u16::MAX] {
+            let mut platform_version = PlatformVersion::get(15).expect("protocol 15").clone();
+            platform_version
+                .drive
+                .methods
+                .document
+                .document_history_storage_layout = received;
+
+            assert!(matches!(
+                uses_current_document_history_layout(&platform_version),
+                Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                    method,
+                    known_versions,
+                    received: actual,
+                })) if method == "document_history_storage_layout"
+                    && known_versions == vec![0, 1]
+                    && actual == received
+            ));
+        }
+    }
 
     /// Setup Dashpay
     pub fn setup_dashpay(_prefix: &str, mutable_contact_requests: bool) -> (Drive, DataContract) {

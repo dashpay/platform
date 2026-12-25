@@ -1,9 +1,11 @@
 import fs from 'fs';
 import path from 'path';
+import semver from 'semver';
 import { STOCK_PRERELEASE_IDS } from '../../../../src/config/stockImages.js';
 import Config from '../../../../src/config/Config.js';
 import HomeDir from '../../../../src/config/HomeDir.js';
-import { PACKAGE_ROOT_DIR } from '../../../../src/constants.js';
+import { NETWORK_LOCAL, PACKAGE_ROOT_DIR } from '../../../../src/constants.js';
+import getConfigFormatVersion from '../../../../src/config/configFile/getConfigFormatVersion.js';
 import createDIContainer from '../../../../src/createDIContainer.js';
 import getConfigFileDataV0250 from '../../../../src/test/fixtures/getConfigFileDataV0250.js';
 
@@ -12,17 +14,102 @@ describe('migrateConfigFileFactory', () => {
   let container;
   let createConfigFile;
   let migrateConfigFile;
+  let homeDir;
 
   beforeEach(async () => {
     container = await createDIContainer();
     migrateConfigFile = container.resolve('migrateConfigFile');
     createConfigFile = container.resolve('createConfigFile');
 
-    const homeDir = container.resolve('homeDir');
+    homeDir = container.resolve('homeDir');
     homeDir.change(new HomeDir('/Users/dashmate/.dashmate', true));
 
     mockConfigFileData = getConfigFileDataV0250();
   });
+
+  /**
+   * The config file a release writes on a fresh install: today's defaults with
+   * every default that changed since put back the way that release had it (see
+   * configs/defaults at its tag), and the Drive and rs-dapi images it stored.
+   *
+   * A release that changes a default needs a step here as well, or the fixture
+   * stops matching what earlier releases wrote.
+   *
+   * @param {string} release
+   * @param {string|null} imageTag - tag stored for both images, or null for none
+   * @return {Object}
+   */
+  function getConfigFileDataWrittenBy(release, imageTag) {
+    const configFileData = createConfigFile().toObject();
+    configFileData.configFormatVersion = release;
+
+    for (const options of Object.values(configFileData.configs)) {
+      options.platform.drive.abci.docker.image = imageTag === null ? null : `dashpay/drive:${imageTag}`;
+      options.platform.dapi.rsDapi.docker.image = imageTag === null ? null : `dashpay/rs-dapi:${imageTag}`;
+
+      const { whitelist } = options.core.rpc.users.drive_consensus;
+      const removeFromWhitelist = (method) => {
+        expect(whitelist, 'the default whitelist changed; update this fixture').to.include(method);
+        whitelist.splice(whitelist.indexOf(method), 1);
+      };
+
+      if (semver.lt(release, '5.2.0-dev.8')) {
+        options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:2.0';
+      }
+
+      if (semver.lt(release, '5.2.0-dev.5')) {
+        const { tenderdash } = options.platform.drive;
+        delete tenderdash.storage;
+        delete tenderdash.witnessTrustAnchor;
+        delete tenderdash.p2p.witnessArchivePeers;
+      }
+
+      if (semver.lt(release, '5.2.0-dev.4') && options.network === NETWORK_LOCAL) {
+        delete options.platform.drive.tenderdash.initialProtocolVersion;
+      }
+
+      if (semver.lt(release, '5.2.0-dev.2')) {
+        options.platform.drive.tenderdash.mempool.maxTxsBytes = 1073741824;
+      }
+
+      if (semver.lt(release, '5.1.0-dev.1')) {
+        removeFromWhitelist('protxinfo');
+        options.core.docker.image = 'dashpay/dashd:23';
+      }
+
+      if (semver.lt(release, '5.0.0-rc.2')) {
+        removeFromWhitelist('getdeploymentinfo');
+      }
+
+      if (semver.lt(release, '5.0.0-beta.4')) {
+        delete options.platform.quorumList.cacheTtlSeconds;
+      }
+
+      if (semver.lt(release, '5.0.0-beta.2')) {
+        removeFromWhitelist('getspecialtxes');
+      }
+
+      if (semver.lt(release, '5.0.0-beta.1')) {
+        delete options.core.tor;
+        delete options.platform.gateway.ssl.providerConfigs.letsencrypt.acmeDirectoryUrl;
+        options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:1.7';
+      }
+
+      if (semver.lt(release, '4.1.1')) {
+        options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:1.6.0';
+        options.platform.drive.tenderdash.consensus.unsafeOverride.commit = {
+          timeout: null,
+          bypass: null,
+        };
+      }
+
+      if (semver.lt(release, '4.1.0')) {
+        options.platform.gateway.docker.image = 'dashpay/envoy:1.35.11-impr.1';
+      }
+    }
+
+    return configFileData;
+  }
 
   // lego keys its on-disk ACME account directory by the contact address, so
   // that string decides which account a renewal runs under. A migration that
@@ -59,19 +146,19 @@ describe('migrateConfigFileFactory', () => {
     );
 
     for (const [name, defaultConfig] of Object.entries(currentConfigFileData.configs)) {
+      const migratedConfig = migratedConfigFileData.configs[name];
       // Upgrades keep Tor disabled, while new configs default to enabled.
-      expect(migratedConfigFileData.configs[name].core.tor.enabled).to.equal(false);
+      expect(migratedConfig.core.tor.enabled).to.equal(false);
       expect(defaultConfig.core.tor.enabled).to.equal(true);
       defaultConfig.core.tor.enabled = false;
 
       // The Tor control password is generated per node.
-      expect(migratedConfigFileData.configs[name].core.tor.control.password)
+      expect(migratedConfig.core.tor.control.password)
         .to.match(/^[A-Za-z0-9]{12}$/);
-      migratedConfigFileData.configs[name].core.tor.control.password = defaultConfig
-        .core.tor.control.password;
+      migratedConfig.core.tor.control.password = defaultConfig.core.tor.control.password;
 
       expect(defaultConfig).to.be.deep.equal(
-        migratedConfigFileData.configs[name],
+        migratedConfig,
         `Migrated and default ${name} config do not match`,
       );
     }
@@ -204,6 +291,215 @@ describe('migrateConfigFileFactory', () => {
         rsDapiImage,
         `operator rs-dapi image ${rsDapiImage} was overwritten`,
       );
+    }
+  });
+
+  it('should move a node any earlier release set up onto the Drive and rs-dapi images this one ships', async () => {
+    // Drive and rs-dapi carry the protocol, so a node `dashmate update` leaves
+    // on an earlier release's image keeps running the old protocol and stops
+    // when the network activates the new one.
+    //
+    // Each entry is a release and the tag it stored. Every release up to 4.1.1
+    // stored the tag it derived from its own version. 4.2 and 5.0 prereleases
+    // store none on a fresh install, but wrote their own tag into a config
+    // stamped 4.1.0 when they ran the 4.1.1 migration on it.
+    const releases = [
+      ['4.0.0', '4'],
+      ['4.1.0', '4'],
+      ['4.1.1', '4'],
+      ['4.2.0-beta.7', '4-beta'],
+      ['5.0.0-beta.6', '5-beta'],
+      ['5.0.0-rc.1', '5-rc'],
+      ['5.0.0-rc.2', '5-rc'],
+      ['5.0.0-rc.2', null],
+    ];
+
+    const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+
+    for (const [release, imageTag] of releases) {
+      const configFileData = getConfigFileDataWrittenBy(release, imageTag);
+
+      const migrated = migrateConfigFile(configFileData, release, version);
+
+      for (const [name, options] of Object.entries(migrated.configs)) {
+        const written = imageTag === null
+          ? `${name} config ${release} wrote with no image`
+          : `${name} config ${release} wrote with the ${imageTag} tag`;
+
+        // Unset, not re-pinned: a tag pinned here would strand the node again
+        // at the next release.
+        expect(options.platform.drive.abci.docker.image).to.equal(
+          null,
+          `drive image not unset for the ${written}`,
+        );
+        expect(options.platform.dapi.rsDapi.docker.image).to.equal(
+          null,
+          `rs-dapi image not unset for the ${written}`,
+        );
+
+        expect(() => new Config(name, options), `migrated ${written} does not load`).to.not.throw();
+      }
+    }
+  });
+
+  it('should pin the initial protocol version on a local config written before 5.2.0-dev.4', () => {
+    const release = '5.2.0-dev.3';
+    const configFileData = getConfigFileDataWrittenBy(release, null);
+    expect(configFileData.configs.local.platform.drive.tenderdash)
+      .not.to.have.property('initialProtocolVersion');
+
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.4');
+    expect(migrated.configs.local.platform.drive.tenderdash.initialProtocolVersion).to.equal(16);
+  });
+
+  it('should fill missing Tenderdash witness settings and preserve operator values on 5.2.0-dev.5', () => {
+    const release = '5.2.0-dev.4';
+    const configFileData = getConfigFileDataWrittenBy(release, null);
+    const { tenderdash: local } = configFileData.configs.local.platform.drive;
+    const { tenderdash: mainnet } = configFileData.configs.mainnet.platform.drive;
+    const anchor = {
+      height: 500,
+      hash: 'ab'.repeat(32),
+      partsTotal: 2,
+      partsHash: 'cd'.repeat(32),
+      stateId: 'ef'.repeat(32),
+    };
+    const peers = [{ id: 'a'.repeat(40), host: 'archive.example.org', port: 26656 }];
+    mainnet.storage = { sidecarPruning: true, sidecarRetention: 1200 };
+    mainnet.witnessTrustAnchor = anchor;
+    mainnet.p2p.witnessArchivePeers = peers;
+    local.storage = { sidecarRetention: 900 };
+
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.5');
+
+    expect(migrated.configFormatVersion)
+      .to.equal(getConfigFormatVersion(container.resolve('getConfigFileMigrations')(), '5.2.0-dev.5'));
+    const { tenderdash: migratedTestnet } = migrated.configs.testnet.platform.drive;
+    expect(migratedTestnet.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 0 });
+    expect(migratedTestnet.witnessTrustAnchor).to.equal(null);
+    expect(migratedTestnet.p2p.witnessArchivePeers).to.deep.equal([]);
+    const { tenderdash: migratedLocal } = migrated.configs.local.platform.drive;
+    expect(migratedLocal.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 900 });
+    const { tenderdash: migratedMainnet } = migrated.configs.mainnet.platform.drive;
+    expect(migratedMainnet.storage).to.deep.equal({ sidecarPruning: true, sidecarRetention: 1200 });
+    expect(migratedMainnet.witnessTrustAnchor).to.deep.equal(anchor);
+    expect(migratedMainnet.p2p.witnessArchivePeers).to.deep.equal(peers);
+  });
+
+  it('should lower the mempool byte budget an earlier release wrote to the one this release ships', async () => {
+    const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+    const defaults = createConfigFile().toObject().configs;
+
+    for (const [release, imageTag] of [['4.0.0', '4'], ['5.0.0-rc.2', null], ['5.1.1', null], ['5.2.0-dev.1', null]]) {
+      const configFileData = getConfigFileDataWrittenBy(release, imageTag);
+      for (const options of Object.values(configFileData.configs)) {
+        expect(options.platform.drive.tenderdash.mempool.maxTxsBytes).to.equal(1073741824);
+      }
+
+      const migrated = migrateConfigFile(configFileData, release, version);
+
+      for (const [name, options] of Object.entries(migrated.configs)) {
+        expect(options.platform.drive.tenderdash.mempool).to.deep.equal(
+          defaults[name].platform.drive.tenderdash.mempool,
+          `${name} config ${release} wrote`,
+        );
+      }
+    }
+  });
+
+  it('should only ever unset a stock Drive or rs-dapi tag, never pin another', async () => {
+    // A stored tag is pinned: no later release moves it. A migration that copies
+    // the default with base.get() rather than base.getStored() stores this
+    // build's own tag, which strands the node one release later - `5-rc` once
+    // 5.0 is stable, `5` once 6.0 is out. So every migration must leave a tag
+    // as it is or unset it.
+    //
+    // Each migration is run on its own, because a later one in the same upgrade
+    // can hide what an earlier one stored. Migrations older than 4.0.0 expect
+    // shapes today's config no longer has.
+    const migrations = Object.entries(container.resolve('getConfigFileMigrations')())
+      .filter(([key]) => semver.gte(key, '4.0.0'));
+
+    const stockTags = ['4', '5'].flatMap((major) => [
+      major,
+      ...STOCK_PRERELEASE_IDS.map((id) => `${major}-${id}`),
+    ]);
+
+    for (const [key, migrate] of migrations) {
+      for (const tag of stockTags) {
+        const configFileData = getConfigFileDataWrittenBy('4.1.1', tag);
+
+        const migrated = migrate(configFileData);
+
+        for (const [name, options] of Object.entries(migrated.configs)) {
+          expect(options.platform.drive.abci.docker.image).to.be.oneOf(
+            [null, `dashpay/drive:${tag}`],
+            `the ${key} migration pinned a drive image for ${name} holding ${tag}`,
+          );
+          expect(options.platform.dapi.rsDapi.docker.image).to.be.oneOf(
+            [null, `dashpay/rs-dapi:${tag}`],
+            `the ${key} migration pinned an rs-dapi image for ${name} holding ${tag}`,
+          );
+        }
+      }
+    }
+  });
+
+  it('should keep an operator Drive and rs-dapi image when updating from 4.1.1 or a 5.0 prerelease', async () => {
+    // Only tags a release stored are unset. Anything else is the operator's
+    // choice, even in the stock namespace or on a published tag no release
+    // stored: an operator holding Drive to a line on purpose must not be moved
+    // off it by an update.
+    const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+
+    const operatorTags = [
+      // a published minor line or exact version
+      '4.1',
+      '4.1-rc',
+      '4.1.1',
+      '5.0.0-rc.2',
+      // the stable 5 tag, which no release up to 5.0.0-rc.2 stored
+      '5',
+      // locally built or vendor-patched under the stock namespace
+      '4-local',
+      '5-rc-patched',
+      'latest',
+      // a stock tag pinned to a digest
+      '4@sha256:0000000000000000000000000000000000000000000000000000000000000000',
+    ];
+
+    for (const release of ['4.1.1', '5.0.0-rc.2']) {
+      for (const tag of operatorTags) {
+        const migrated = migrateConfigFile(getConfigFileDataWrittenBy(release, tag), release, version);
+
+        for (const [name, options] of Object.entries(migrated.configs)) {
+          expect(options.platform.drive.abci.docker.image).to.equal(
+            `dashpay/drive:${tag}`,
+            `operator drive image overwritten for ${name} from ${release}`,
+          );
+          expect(options.platform.dapi.rsDapi.docker.image).to.equal(
+            `dashpay/rs-dapi:${tag}`,
+            `operator rs-dapi image overwritten for ${name} from ${release}`,
+          );
+        }
+      }
+
+      // The stock tag under another registry name, including the fully
+      // qualified form of Docker Hub, which no release wrote.
+      for (const registry of ['registry.example.com', 'docker.io/dashpay']) {
+        const configFileData = getConfigFileDataWrittenBy(release, '4');
+        for (const options of Object.values(configFileData.configs)) {
+          options.platform.drive.abci.docker.image = `${registry}/drive:4`;
+          options.platform.dapi.rsDapi.docker.image = `${registry}/rs-dapi:4`;
+        }
+
+        const migrated = migrateConfigFile(configFileData, release, version);
+
+        for (const options of Object.values(migrated.configs)) {
+          expect(options.platform.drive.abci.docker.image).to.equal(`${registry}/drive:4`);
+          expect(options.platform.dapi.rsDapi.docker.image).to.equal(`${registry}/rs-dapi:4`);
+        }
+      }
     }
   });
 
@@ -352,7 +648,7 @@ describe('migrateConfigFileFactory', () => {
     for (const [name, options] of Object.entries(migrated.configs)) {
       // Existing nodes must opt in, with a password of their own ready to use.
       expect(options.core.tor.enabled, `Tor silently enabled for ${name}`).to.equal(false);
-      expect(options.core.tor.docker).to.deep.equal(baseConfig.get('core.tor.docker'));
+      expect(options.core.tor.docker).to.deep.equal(baseConfig.getStored('core.tor.docker'));
       expect(options.core.tor.control.password).to.match(/^[A-Za-z0-9]{12}$/);
       expect(options.core.tor.control.password).to.not.equal(baseConfig.get('core.tor.control.password'));
       passwords.add(options.core.tor.control.password);
@@ -379,14 +675,405 @@ describe('migrateConfigFileFactory', () => {
 
     expect(migrated.configs.testnet.core.tor).to.deep.equal({
       enabled: false,
-      docker: baseConfig.get('core.tor.docker'),
+      docker: baseConfig.getStored('core.tor.docker'),
       control: { password: 'operator-chosen' },
     });
     expect(migrated.configs.mainnet.core.tor).to.deep.equal({
       enabled: true,
-      docker: baseConfig.get('core.tor.docker'),
+      docker: baseConfig.getStored('core.tor.docker'),
       control: { password: 'operator-enabled' },
     });
+  });
+
+  it('should render a migrated legacy config before and after enabling Tor', async () => {
+    const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+    const baseConfig = container.resolve('defaultConfigs').get('base');
+    const renderServiceTemplates = container.resolve('renderServiceTemplates');
+
+    for (const fromVersion of ['4.1.0', '4.1.1', '4.2.0-dev.1']) {
+      const configFileData = createConfigFile().toObject();
+      configFileData.configFormatVersion = fromVersion;
+      const devnetConfig = new Config('devnet', baseConfig.getStoredOptions());
+      devnetConfig.set('network', 'devnet');
+      configFileData.configs.devnet = devnetConfig.getStoredOptions();
+      for (const options of Object.values(configFileData.configs)) {
+        delete options.core.tor;
+      }
+
+      const migrated = migrateConfigFile(configFileData, fromVersion, version);
+
+      for (const [name, options] of Object.entries(migrated.configs)) {
+        const config = new Config(name, options);
+        const disabledConf = renderServiceTemplates(config)['core/dash.conf'];
+        expect(disabledConf).to.match(/^listenonion=0$/m);
+        expect(disabledConf.match(/^bind=.*$/gm)).to.deep.equal(['bind=0.0.0.0']);
+
+        config.set('core.tor.enabled', true);
+        const enabledConf = renderServiceTemplates(config)['core/dash.conf'];
+        expect(enabledConf).to.match(/^listenonion=1$/m);
+        expect(enabledConf.match(/^bind=.*$/gm)).to.deep.equal([
+          'bind=0.0.0.0',
+          'bind=127.0.0.1=onion',
+        ]);
+      }
+    }
+  });
+
+  it('should add the quorum list reload interval to a 5.0.0-beta.3 config, short only on local networks', async () => {
+    // Loading is what fails without it: the schema requires the option.
+    const fromVersion = '5.0.0-beta.3';
+    const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+
+    const configFileData = createConfigFile().toObject();
+    configFileData.configFormatVersion = fromVersion;
+    // `dashmate setup local` runs the service on `local_seed`, a config of its
+    // own next to the `local` preset.
+    configFileData.configs.local_seed = structuredClone(configFileData.configs.local);
+    configFileData.configs.local_seed.group = 'local';
+    for (const options of Object.values(configFileData.configs)) {
+      delete options.platform.quorumList.cacheTtlSeconds;
+    }
+    configFileData.configs.testnet.platform.quorumList.cacheTtlSeconds = 5;
+
+    const migrated = migrateConfigFile(configFileData, fromVersion, version);
+
+    expect(migrated.configs.local.platform.quorumList.cacheTtlSeconds).to.equal(1);
+    expect(migrated.configs.local_seed.platform.quorumList.cacheTtlSeconds).to.equal(1);
+    expect(migrated.configs.base.platform.quorumList.cacheTtlSeconds).to.equal(60);
+    expect(migrated.configs.mainnet.platform.quorumList.cacheTtlSeconds).to.equal(60);
+    // An interval the operator chose is left alone.
+    expect(migrated.configs.testnet.platform.quorumList.cacheTtlSeconds).to.equal(5);
+
+    for (const [name, options] of Object.entries(migrated.configs)) {
+      expect(() => new Config(name, options), `migrated ${name} config does not load`).to.not.throw();
+    }
+  });
+
+  it('should let Drive call getdeploymentinfo on Core from a 5.0.0-rc.1 config', async () => {
+    // Drive reads the platform activation fork with getdeploymentinfo on Core v24, and
+    // Core answers a method missing from the consensus user's whitelist with HTTP 403.
+    const fromVersion = '5.0.0-rc.1';
+    const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+
+    const configFileData = createConfigFile().toObject();
+    configFileData.configFormatVersion = fromVersion;
+    for (const options of Object.values(configFileData.configs)) {
+      const { whitelist } = options.core.rpc.users.drive_consensus;
+      expect(whitelist).to.include('getdeploymentinfo');
+      whitelist.splice(whitelist.indexOf('getdeploymentinfo'), 1);
+    }
+    configFileData.configs.testnet.core.rpc.users.drive_consensus.whitelist.push('getblockcount');
+    configFileData.configs.mainnet.core.rpc.users.drive_consensus.whitelist = null;
+
+    const migrated = migrateConfigFile(configFileData, fromVersion, version);
+
+    expect(migrated.configs.base.core.rpc.users.drive_consensus.whitelist)
+      .to.include('getdeploymentinfo');
+    expect(migrated.configs.local.core.rpc.users.drive_consensus.whitelist)
+      .to.include('getdeploymentinfo');
+    // A method the operator allowed stays allowed.
+    expect(migrated.configs.testnet.core.rpc.users.drive_consensus.whitelist)
+      .to.include.members(['getdeploymentinfo', 'getblockcount']);
+    // A user without a whitelist may already call every method.
+    expect(migrated.configs.mainnet.core.rpc.users.drive_consensus.whitelist).to.equal(null);
+
+    for (const [name, options] of Object.entries(migrated.configs)) {
+      expect(() => new Config(name, options), `migrated ${name} config does not load`).to.not.throw();
+    }
+  });
+
+  it('should let Drive call protx info on Core from a 5.0.3 config', async () => {
+    // From protocol version 15 Drive reads, with protx info, the operator payout of a
+    // masternode whose operator key changed, and Core answers a method missing from the
+    // consensus user's whitelist with HTTP 403.
+    const fromVersion = '5.0.3';
+    const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+
+    const configFileData = createConfigFile().toObject();
+    configFileData.configFormatVersion = fromVersion;
+    for (const options of Object.values(configFileData.configs)) {
+      const { whitelist } = options.core.rpc.users.drive_consensus;
+      expect(whitelist).to.include('protxinfo');
+      whitelist.splice(whitelist.indexOf('protxinfo'), 1);
+    }
+    configFileData.configs.testnet.core.rpc.users.drive_consensus.whitelist.push('getblockcount');
+    configFileData.configs.mainnet.core.rpc.users.drive_consensus.whitelist = null;
+
+    const migrated = migrateConfigFile(configFileData, fromVersion, version);
+
+    expect(migrated.configs.base.core.rpc.users.drive_consensus.whitelist)
+      .to.include('protxinfo');
+    expect(migrated.configs.local.core.rpc.users.drive_consensus.whitelist)
+      .to.include('protxinfo');
+    // A method the operator allowed stays allowed.
+    expect(migrated.configs.testnet.core.rpc.users.drive_consensus.whitelist)
+      .to.include.members(['protxinfo', 'getblockcount']);
+    // A user without a whitelist may already call every method.
+    expect(migrated.configs.mainnet.core.rpc.users.drive_consensus.whitelist).to.equal(null);
+
+    for (const [name, options] of Object.entries(migrated.configs)) {
+      expect(() => new Config(name, options), `migrated ${name} config does not load`).to.not.throw();
+    }
+  });
+
+  it('should move a node on the stock Core 23 image to Core 24 and keep an operator image', async () => {
+    const fromVersion = '5.0.3';
+
+    const configFileData = getConfigFileDataWrittenBy(fromVersion, null);
+    configFileData.configs.testnet.core.docker.image = 'example/dashd:23';
+    configFileData.configs.local.core.docker.image = 'dashpay/dashd:24.1.0-nightly';
+
+    const migrated = migrateConfigFile(
+      configFileData,
+      fromVersion,
+      container.resolve('configFormatVersion'),
+    );
+
+    expect(migrated.configs.base.core.docker.image).to.equal('dashpay/dashd:24');
+    expect(migrated.configs.mainnet.core.docker.image).to.equal('dashpay/dashd:24');
+    expect(migrated.configs.testnet.core.docker.image).to.equal('example/dashd:23');
+    expect(migrated.configs.local.core.docker.image).to.equal('dashpay/dashd:24.1.0-nightly');
+
+    for (const [name, options] of Object.entries(migrated.configs)) {
+      expect(() => new Config(name, options), `migrated ${name} config does not load`).to.not.throw();
+    }
+  });
+
+  it('should keep a local network or devnet already set up on Core 23', async () => {
+    // Core 24 discards the sporks Core 23 stored. On a network whose nodes all
+    // move to Core 24 at once no peer has them anymore, and dashmate signs a
+    // local network's sporks only while setting it up.
+    const fromVersion = '5.0.3';
+
+    const configFileData = getConfigFileDataWrittenBy(fromVersion, null);
+    for (const name of ['local_seed', 'local_1']) {
+      configFileData.configs[name] = structuredClone(configFileData.configs.local);
+      configFileData.configs[name].group = 'local';
+    }
+    configFileData.configs.devnet_1 = structuredClone(configFileData.configs.testnet);
+    configFileData.configs.devnet_1.network = 'devnet';
+    configFileData.configs.devnet_1.core.devnet.name = 'one';
+
+    const migrated = migrateConfigFile(
+      configFileData,
+      fromVersion,
+      container.resolve('configFormatVersion'),
+    );
+
+    expect(migrated.configs.local_seed.core.docker.image).to.equal('dashpay/dashd:23');
+    expect(migrated.configs.local_1.core.docker.image).to.equal('dashpay/dashd:23');
+    expect(migrated.configs.devnet_1.core.docker.image).to.equal('dashpay/dashd:23');
+    // The preset a new local network is set up from moves, as do public networks.
+    expect(migrated.configs.local.core.docker.image).to.equal('dashpay/dashd:24');
+    expect(migrated.configs.testnet.core.docker.image).to.equal('dashpay/dashd:24');
+
+    for (const [name, options] of Object.entries(migrated.configs)) {
+      expect(() => new Config(name, options), `migrated ${name} config does not load`).to.not.throw();
+    }
+  });
+
+  // Platform 5.1 needs Dash Core 24. A node whose operator pinned a Core 23 release
+  // or build of dashpay/dashd, rather than the `23` tag earlier releases stored,
+  // would otherwise stay on Core 23 after the upgrade. The 5.1 prereleases before
+  // this one stamped configs without moving those images, so their formats move too.
+  ['5.0.3', '5.1.0-dev.1', '5.1.0-dev.3', '5.1.0-dev.4', '5.1.0-rc.1'].forEach((fromVersion) => {
+    it(`should move a node on any Core 23 image of dashpay/dashd to Core 24 from config format ${fromVersion}`, function it() {
+      const warn = this.sinon.stub(console, 'warn');
+
+      const core23Images = [
+        'dashpay/dashd:23',
+        'dashpay/dashd:23.1',
+        'dashpay/dashd:23.0.2',
+        'dashpay/dashd:23.1.4',
+        'dashpay/dashd:23-nightly',
+        'dashpay/dashd:23.1.8-nightly.2026.09.22',
+        `dashpay/dashd:23@sha256:${'0'.repeat(64)}`,
+        `dashpay/dashd:23.1.4@sha256:${'ab'.repeat(32)}`,
+        // Docker resolves every Docker Hub spelling to the same repository.
+        'docker.io/dashpay/dashd:23.0.2',
+        'index.docker.io/dashpay/dashd:23.1',
+        'registry-1.docker.io/dashpay/dashd:23',
+        `docker.io/dashpay/dashd:23.1.4@sha256:${'cd'.repeat(32)}`,
+      ];
+
+      const configFileData = getConfigFileDataWrittenBy(fromVersion, null);
+      const nodeNames = core23Images.map((image, i) => {
+        const network = i % 2 === 0 ? 'mainnet' : 'testnet';
+        const name = `${network}_${i}`;
+        configFileData.configs[name] = structuredClone(configFileData.configs[network]);
+        configFileData.configs[name].core.docker.image = image;
+
+        return name;
+      });
+      configFileData.configs.local.core.docker.image = 'dashpay/dashd:23.1.4';
+
+      const migrated = migrateConfigFile(
+        configFileData,
+        fromVersion,
+        container.resolve('configFormatVersion'),
+      );
+
+      nodeNames.forEach((name, i) => {
+        expect(migrated.configs[name].core.docker.image, core23Images[i])
+          .to.equal('dashpay/dashd:24');
+      });
+      expect(migrated.configs.local.core.docker.image).to.equal('dashpay/dashd:24');
+      expect(warn).to.not.have.been.called();
+
+      for (const [name, options] of Object.entries(migrated.configs)) {
+        expect(() => new Config(name, options), `migrated ${name} config does not load`).to.not.throw();
+      }
+    });
+  });
+
+  // 5.1.0-rc.1 was released without this migration and stamps configs with its own
+  // version, so the move has to run for that format whichever release ships it.
+  ['5.1.0-rc.2', '5.1.0'].forEach((release) => {
+    it(`should move a Core 23 pin stamped by 5.1.0-rc.1 when ${release} ships the move`, function it() {
+      this.sinon.stub(console, 'warn');
+
+      const configFileData = getConfigFileDataWrittenBy('5.1.0-rc.1', null);
+      configFileData.configs.mainnet.core.docker.image = 'dashpay/dashd:23.0.2';
+
+      const migrated = migrateConfigFile(configFileData, '5.1.0-rc.1', release);
+
+      expect(migrated.configs.mainnet.core.docker.image).to.equal('dashpay/dashd:24');
+      expect(migrated.configFormatVersion)
+        .to.equal(getConfigFormatVersion(container.resolve('getConfigFileMigrations')(), release));
+    });
+  });
+
+  it('should keep a Core image from another repository and warn when it may not be Core 24', function it() {
+    // An image from another repository is the operator's own build, so dashmate
+    // cannot pick its replacement. The operator still has to learn that Platform
+    // 5.1 refuses less than Core 24 when the tag names an older Core or none.
+    const warn = this.sinon.stub(console, 'warn');
+    const fromVersion = '5.0.3';
+
+    const configFileData = getConfigFileDataWrittenBy(fromVersion, null);
+    const addNode = (name, network, image) => {
+      configFileData.configs[name] = structuredClone(configFileData.configs[network]);
+      configFileData.configs[name].core.docker.image = image;
+    };
+
+    const mayNotBeCore24 = {
+      mainnet: 'myorg/dashd:23.0.2-patched',
+      testnet: 'myorg/dashd:patched',
+      mainnet_digest: `dashpay/dashd@sha256:${'ab'.repeat(32)}`,
+      testnet_registry: 'registry.example.org:5000/dashd:23.1.4',
+      // The same path on another registry is another repository.
+      mainnet_ghcr: 'ghcr.io/dashpay/dashd:23.0.2',
+    };
+    const core24 = {
+      mainnet_core24: 'myorg/dashd:24.0.3',
+      local: 'dashpay/dashd:24.1.0-nightly',
+    };
+    configFileData.configs.mainnet.core.docker.image = mayNotBeCore24.mainnet;
+    configFileData.configs.testnet.core.docker.image = mayNotBeCore24.testnet;
+    addNode('mainnet_digest', 'mainnet', mayNotBeCore24.mainnet_digest);
+    addNode('testnet_registry', 'testnet', mayNotBeCore24.testnet_registry);
+    addNode('mainnet_ghcr', 'mainnet', mayNotBeCore24.mainnet_ghcr);
+    addNode('mainnet_core24', 'mainnet', core24.mainnet_core24);
+    configFileData.configs.local.core.docker.image = core24.local;
+
+    const migrated = migrateConfigFile(
+      configFileData,
+      fromVersion,
+      container.resolve('configFormatVersion'),
+    );
+
+    const warnings = warn.getCalls().map(({ args: [message] }) => message);
+
+    for (const [name, image] of Object.entries({ ...mayNotBeCore24, ...core24 })) {
+      expect(migrated.configs[name].core.docker.image, name).to.equal(image);
+    }
+
+    expect(warnings).to.have.lengthOf(Object.keys(mayNotBeCore24).length);
+    for (const [name, image] of Object.entries(mayNotBeCore24)) {
+      const warning = warnings.find((message) => message.includes(`'${name}'`));
+
+      expect(warning, `no warning for ${name}`).to.be.a('string');
+      expect(warning).to.include(image);
+      expect(warning).to.include('Core 24');
+      expect(warning).to.include(`dashmate config set core.docker.image dashpay/dashd:24 --config=${name}`);
+    }
+
+    for (const [name, options] of Object.entries(migrated.configs)) {
+      expect(() => new Config(name, options), `migrated ${name} config does not load`).to.not.throw();
+    }
+  });
+
+  it('should keep a Core image pinned by digest and warn even when its tag names Core 24', function it() {
+    // Docker runs the image the digest names, whatever the tag says. A tag changed
+    // to 24 next to a Core 23 digest still runs Core 23, so the tag cannot vouch
+    // for the version.
+    const warn = this.sinon.stub(console, 'warn');
+    const fromVersion = '5.1.0-rc.1';
+
+    const configFileData = getConfigFileDataWrittenBy(fromVersion, null);
+    const pinnedByDigest = {
+      mainnet: `myorg/dashd:24.0.3@sha256:${'ab'.repeat(32)}`,
+      testnet: `dashpay/dashd:24.0.1@sha256:${'cd'.repeat(32)}`,
+    };
+    for (const [name, image] of Object.entries(pinnedByDigest)) {
+      configFileData.configs[name].core.docker.image = image;
+    }
+
+    const migrated = migrateConfigFile(
+      configFileData,
+      fromVersion,
+      container.resolve('configFormatVersion'),
+    );
+
+    const warnings = warn.getCalls().map(({ args: [message] }) => message);
+
+    expect(warnings).to.have.lengthOf(Object.keys(pinnedByDigest).length);
+    for (const [name, image] of Object.entries(pinnedByDigest)) {
+      expect(migrated.configs[name].core.docker.image, name).to.equal(image);
+
+      const warning = warnings.find((message) => message.includes(`'${name}'`));
+
+      expect(warning, `no warning for ${name}`).to.be.a('string');
+      expect(warning).to.include(image);
+      expect(warning).to.include('pinned by a digest');
+      expect(warning).to.include(`dashmate config set core.docker.image dashpay/dashd:24 --config=${name}`);
+    }
+  });
+
+  it('should keep a local network or devnet on a pinned Core 23 image', function it() {
+    // The same reason as for the `23` tag: Core 24 discards the sporks Core 23
+    // stored, and dashmate signs a local network's sporks only while setting it up.
+    const warn = this.sinon.stub(console, 'warn');
+    const fromVersion = '5.1.0-rc.1';
+
+    const configFileData = getConfigFileDataWrittenBy(fromVersion, null);
+    for (const name of ['local_seed', 'local_1']) {
+      configFileData.configs[name] = structuredClone(configFileData.configs.local);
+      configFileData.configs[name].group = 'local';
+      configFileData.configs[name].core.docker.image = 'dashpay/dashd:23.1.4';
+    }
+    configFileData.configs.devnet_1 = structuredClone(configFileData.configs.testnet);
+    configFileData.configs.devnet_1.network = 'devnet';
+    configFileData.configs.devnet_1.core.devnet.name = 'one';
+    configFileData.configs.devnet_1.core.docker.image = 'dashpay/dashd:23.0.2';
+    configFileData.configs.local.core.docker.image = 'dashpay/dashd:23.1.4';
+
+    const migrated = migrateConfigFile(
+      configFileData,
+      fromVersion,
+      container.resolve('configFormatVersion'),
+    );
+
+    expect(migrated.configs.local_seed.core.docker.image).to.equal('dashpay/dashd:23.1.4');
+    expect(migrated.configs.local_1.core.docker.image).to.equal('dashpay/dashd:23.1.4');
+    expect(migrated.configs.devnet_1.core.docker.image).to.equal('dashpay/dashd:23.0.2');
+    // The preset a new local network is set up from moves.
+    expect(migrated.configs.local.core.docker.image).to.equal('dashpay/dashd:24');
+    expect(warn).to.not.have.been.called();
+
+    for (const [name, options] of Object.entries(migrated.configs)) {
+      expect(() => new Config(name, options), `migrated ${name} config does not load`).to.not.throw();
+    }
   });
 
   it('should keep an operator image that predates the 4.0.0 re-pin', async () => {
@@ -511,5 +1198,92 @@ describe('migrateConfigFileFactory', () => {
     );
 
     expect(again.configFormatVersion).to.equal(upgradedVersion);
+  });
+
+  describe('SSL private key', () => {
+    // The migrations copy the certificate files to their new location, and a copy
+    // keeps the permissions of the source. Keys created before dashmate restricted
+    // them are world-readable and must not be carried over that way.
+    let tempHomeDir;
+
+    beforeEach(() => {
+      tempHomeDir = HomeDir.createTemp();
+
+      homeDir.change(tempHomeDir);
+    });
+
+    afterEach(() => {
+      tempHomeDir.remove();
+    });
+
+    /**
+     * @param {string} filePath
+     */
+    function createWorldReadablePrivateKey(filePath) {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, 'PRIVATE KEY', 'utf8');
+      fs.chmodSync(filePath, 0o644);
+    }
+
+    /**
+     * @param {string} filePath
+     * @returns {number}
+     */
+    function getPermissions(filePath) {
+      // eslint-disable-next-line no-bitwise
+      return fs.statSync(filePath).mode & 0o777;
+    }
+
+    it('should restrict the private key moved out of the legacy ssl directory', () => {
+      createWorldReadablePrivateKey(tempHomeDir.joinPath('ssl', 'testnet', 'private.key'));
+
+      const getConfigFileMigrations = container.resolve('getConfigFileMigrations');
+
+      getConfigFileMigrations()['0.25.7']({
+        configs: {
+          testnet: { network: 'testnet' },
+        },
+      });
+
+      const newFilePath = tempHomeDir.joinPath(
+        'testnet',
+        'platform',
+        'dapi',
+        'envoy',
+        'ssl',
+        'private.key',
+      );
+
+      expect(getPermissions(newFilePath)).to.equal(0o600);
+    });
+
+    it('should restrict the private key moved from envoy to the gateway directory', () => {
+      createWorldReadablePrivateKey(tempHomeDir.joinPath(
+        'testnet',
+        'platform',
+        'dapi',
+        'envoy',
+        'ssl',
+        'private.key',
+      ));
+
+      const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
+
+      migrateConfigFile(
+        mockConfigFileData,
+        mockConfigFileData.configFormatVersion,
+        version,
+      );
+
+      const newFilePath = tempHomeDir.joinPath(
+        'testnet',
+        'platform',
+        'gateway',
+        'ssl',
+        'private.key',
+      );
+
+      expect(getPermissions(newFilePath)).to.equal(0o600);
+    });
   });
 });

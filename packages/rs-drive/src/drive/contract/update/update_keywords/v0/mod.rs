@@ -3,6 +3,7 @@ use crate::drive::Drive;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::query::{DriveDocumentQuery, WhereClause, WhereOperator};
+use crate::util::estimated_layers::EstimatedLayers;
 use dpp::block::block_info::BlockInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::document::DocumentV0Getters;
@@ -10,10 +11,9 @@ use dpp::fee::fee_result::FeeResult;
 use dpp::identifier::Identifier;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
 use dpp::platform_value::Value;
-use grovedb::batch::KeyInfoPath;
-use grovedb::{EstimatedLayerInformation, TransactionArg};
+use grovedb::TransactionArg;
 use platform_version::version::PlatformVersion;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 impl Drive {
     /// Updates the documents in the Keyword Search contract for the contract
@@ -40,13 +40,11 @@ impl Drive {
             &mut drive_operations,
             platform_version,
         )?;
-        let fees = Drive::calculate_fee(
+        let fees = self.calculate_fee(
             None,
             Some(drive_operations),
             &block_info.epoch,
-            self.config.epochs_per_era,
             platform_version,
-            None,
         )?;
         Ok(fees)
     }
@@ -65,11 +63,7 @@ impl Drive {
         drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
-        let mut estimated_costs_only_with_layer_info = if apply {
-            None::<HashMap<KeyInfoPath, EstimatedLayerInformation>>
-        } else {
-            Some(HashMap::new())
-        };
+        let mut estimated_costs_only_with_layer_info = (!apply).then(EstimatedLayers::new);
 
         let batch_operations = self.update_contract_keywords_operations(
             contract_id,
@@ -99,9 +93,7 @@ impl Drive {
         owner_id: Identifier,
         keywords: &[String],
         block_info: &BlockInfo,
-        estimated_costs_only_with_layer_info: &mut Option<
-            HashMap<KeyInfoPath, EstimatedLayerInformation>,
-        >,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<LowLevelDriveOperation>, Error> {
@@ -146,9 +138,10 @@ impl Drive {
                     *doc_id,
                     &contract,
                     document_type,
+                    block_info,
+                    None,
                     None,
                     estimated_costs_only_with_layer_info,
-                    block_info.time_ms,
                     transaction,
                     platform_version,
                 )?);
@@ -180,7 +173,7 @@ impl Drive {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::drive::document::query::QueryDocumentsOutcomeV0Methods;
     use crate::drive::Drive;
     use crate::fees::op::LowLevelDriveOperation;
@@ -203,6 +196,11 @@ mod tests {
     use grovedb::query_result_type::QueryResultType;
     use grovedb::{PathQuery, Query};
 
+    /// The last protocol version whose tables select this generation.
+    fn last_platform_version_of_v0() -> &'static PlatformVersion {
+        PlatformVersion::get(15).expect("protocol version 15 is known")
+    }
+
     /// Exercises `update_contract_keywords_v0` in apply=false estimation mode
     /// with a fresh contract (no prior keywords). The inner
     /// `update_contract_keywords_operations_v0` takes the path:
@@ -213,8 +211,8 @@ mod tests {
     /// PR #3516 covers apply=true for this scenario but not estimate mode.
     #[test]
     fn test_update_contract_keywords_v0_estimate_only_add_only() {
-        let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = last_platform_version_of_v0();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
         let keyword_search =
             load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
@@ -258,8 +256,8 @@ mod tests {
     /// distinct from PR #3516's "add-only" and "remove-all" scenarios.
     #[test]
     fn test_update_contract_keywords_v0_identical_keywords_noop() {
-        let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = last_platform_version_of_v0();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
         let keyword_search =
             load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
@@ -323,8 +321,8 @@ mod tests {
     /// partial add + partial remove with overlap.
     #[test]
     fn test_update_contract_keywords_v0_partial_add_and_remove_with_overlap() {
-        let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = last_platform_version_of_v0();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
         let keyword_search =
             load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
@@ -376,7 +374,9 @@ mod tests {
     }
 
     /// The `contractKeywords` doctype tree of the keyword search contract.
-    fn contract_keywords_path(keyword_search: &DataContract) -> Vec<Vec<u8>> {
+    pub(in crate::drive::contract::update::update_keywords) fn contract_keywords_path(
+        keyword_search: &DataContract,
+    ) -> Vec<Vec<u8>> {
         vec![
             vec![crate::drive::RootTree::DataContractDocuments as u8],
             keyword_search.id().as_bytes().to_vec(),
@@ -401,7 +401,7 @@ mod tests {
     /// The keys directly under `path`, sorted. Every caller compares the
     /// result against an exact expectation, so a missing or empty subtree
     /// fails the caller's assertion rather than passing quietly.
-    fn subtree_keys(
+    pub(in crate::drive::contract::update::update_keywords) fn subtree_keys(
         drive: &Drive,
         path: Vec<Vec<u8>>,
         platform_version: &PlatformVersion,
@@ -456,7 +456,7 @@ mod tests {
     /// `update_contract_keywords_operations_v0` uses to find what exists.
     /// Returned as `(keyword, document id)` sorted by keyword, because the
     /// document ids are what the raw tree-level assertions need.
-    fn keywords_indexed_by_contract_id(
+    pub(in crate::drive::contract::update::update_keywords) fn keywords_indexed_by_contract_id(
         drive: &Drive,
         contract_id: Identifier,
         platform_version: &PlatformVersion,
@@ -506,12 +506,16 @@ mod tests {
     }
 
     /// The keywords alone, for the assertions that do not care about ids.
-    fn keyword_names(indexed: &[(String, Identifier)]) -> Vec<String> {
+    pub(in crate::drive::contract::update::update_keywords) fn keyword_names(
+        indexed: &[(String, Identifier)],
+    ) -> Vec<String> {
         indexed.iter().map(|(keyword, _)| keyword.clone()).collect()
     }
 
     /// Document ids sorted the way grovedb orders subtree keys.
-    fn sorted_document_keys(indexed: &[(String, Identifier)]) -> Vec<Vec<u8>> {
+    pub(in crate::drive::contract::update::update_keywords) fn sorted_document_keys(
+        indexed: &[(String, Identifier)],
+    ) -> Vec<Vec<u8>> {
         let mut keys: Vec<Vec<u8>> = indexed
             .iter()
             .map(|(_, id)| id.as_bytes().to_vec())
@@ -531,12 +535,14 @@ mod tests {
     /// That coincidence is what keeps the path correct, so it is worth
     /// executing rather than reasoning about: if the group tree were ever
     /// removed here, the new keyword documents would be written into a tree
-    /// the same batch deleted. The case where the coincidence runs out is
+    /// the same batch deleted. The coincidence runs out with a single keyword to
+    /// delete, [`should_not_apply_the_replacement_of_a_contracts_only_keyword`],
+    /// and with no keyword to add,
     /// [`clearing_every_keyword_leaves_an_empty_by_contract_id_group_behind`].
     #[test]
     fn replacing_a_contracts_whole_keyword_set_keeps_the_by_contract_id_group() {
-        let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = last_platform_version_of_v0();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
         let keyword_search =
             load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
@@ -708,8 +714,8 @@ mod tests {
     /// if the same shape were ever built over a ranked index.
     #[test]
     fn clearing_every_keyword_leaves_an_empty_by_contract_id_group_behind() {
-        let drive = setup_drive_with_initial_state_structure(None);
-        let platform_version = PlatformVersion::latest();
+        let platform_version = last_platform_version_of_v0();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
 
         let keyword_search =
             load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
@@ -801,6 +807,51 @@ mod tests {
         assert!(
             issues.is_empty(),
             "integrity verification cannot see the residue; got {issues:?}"
+        );
+    }
+
+    /// The replacement generation 1 adds, on the frozen side of the gate: the delete of the
+    /// only keyword removes the group tree the new keyword goes into.
+    #[test]
+    fn should_not_apply_the_replacement_of_a_contracts_only_keyword() {
+        let platform_version = last_platform_version_of_v0();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let keyword_search =
+            load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                .expect("load keyword_search");
+        drive
+            .apply_contract(
+                &keyword_search,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("apply keyword_search");
+        let update = |keyword: &str| {
+            drive.update_contract_keywords(
+                Identifier::new([7; 32]),
+                Identifier::new([8; 32]),
+                &[keyword.to_string()],
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+        };
+
+        update("alpha").expect("the first keyword is added");
+
+        assert!(update("bravo").is_err());
+        assert_eq!(
+            keyword_names(&keywords_indexed_by_contract_id(
+                &drive,
+                Identifier::new([7; 32]),
+                platform_version,
+            )),
+            vec!["alpha".to_string()],
+            "the index keeps the keyword it had"
         );
     }
 }

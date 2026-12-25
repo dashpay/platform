@@ -9,14 +9,18 @@ pub(crate) mod finalize_task;
 mod group;
 mod identity;
 mod prefunded_specialized_balance;
+mod private_document;
 mod shielded;
 mod system;
 mod token;
+mod vote_poll;
 mod withdrawals;
 
 use crate::util::batch::GroveDbOpBatch;
+use crate::util::estimated_layers::EstimatedLayers;
 
 use crate::drive::contract::moderation::types::ContractTeamActionWrite;
+use crate::drive::document::preallocation_bindings_targeting;
 use crate::drive::Drive;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
@@ -35,27 +39,33 @@ pub use document::UpdateOperationInfo;
 pub use group::GroupOperationType;
 pub use identity::IdentityOperationType;
 pub use prefunded_specialized_balance::PrefundedSpecializedBalanceOperationType;
+pub use private_document::PrivateDocumentOperationType;
 pub use shielded::ShieldedPoolOperationType;
 pub use system::SystemOperationType;
 pub use token::TokenOperationType;
+pub use vote_poll::VotePollOperationType;
 pub use withdrawals::WithdrawalOperationType;
 
-use grovedb::{EstimatedLayerInformation, TransactionArg};
+use grovedb::TransactionArg;
 
 use crate::fees::op::LowLevelDriveOperation::GroveOperation;
 
 use dpp::version::PlatformVersion;
-use grovedb::batch::{KeyInfoPath, QualifiedGroveDbOp};
+use grovedb::batch::QualifiedGroveDbOp;
 
 use crate::error::drive::DriveError;
 use crate::error::fee::FeeError;
 use crate::util::batch::drive_op_batch::finalize_task::{
     DriveOperationFinalizationTasks, DriveOperationFinalizeTask,
 };
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
+use dpp::data_contract::document_type::DocumentTypeRef;
+use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A converter that will get Drive Operations from High Level Operations
 pub trait DriveLowLevelOperationConverter {
@@ -63,9 +73,7 @@ pub trait DriveLowLevelOperationConverter {
     fn into_low_level_drive_operations(
         self,
         drive: &Drive,
-        estimated_costs_only_with_layer_info: &mut Option<
-            HashMap<KeyInfoPath, EstimatedLayerInformation>,
-        >,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
@@ -111,6 +119,10 @@ pub enum DriveOperation<'a> {
     AddressFundsOperation(AddressFundsOperationType),
     /// A shielded pool operation
     ShieldedPoolOperation(ShieldedPoolOperationType),
+    /// An operation on the store of a private document type
+    PrivateDocumentOperation(PrivateDocumentOperationType),
+    /// A vote poll operation: the opening of a yes/no vote poll
+    VotePollOperation(VotePollOperationType),
     /// A single low level groveDB operation
     GroveDBOperation(QualifiedGroveDbOp),
     /// Multiple low level groveDB operations
@@ -123,9 +135,7 @@ impl DriveLowLevelOperationConverter for DriveOperation<'_> {
     fn into_low_level_drive_operations(
         self,
         drive: &Drive,
-        estimated_costs_only_with_layer_info: &mut Option<
-            HashMap<KeyInfoPath, EstimatedLayerInformation>,
-        >,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
@@ -191,6 +201,23 @@ impl DriveLowLevelOperationConverter for DriveOperation<'_> {
                     platform_version,
                 )
             }
+            DriveOperation::PrivateDocumentOperation(private_document_operation_type) => {
+                private_document_operation_type.into_low_level_drive_operations(
+                    drive,
+                    estimated_costs_only_with_layer_info,
+                    block_info,
+                    transaction,
+                    platform_version,
+                )
+            }
+            DriveOperation::VotePollOperation(vote_poll_operation_type) => vote_poll_operation_type
+                .into_low_level_drive_operations(
+                    drive,
+                    estimated_costs_only_with_layer_info,
+                    block_info,
+                    transaction,
+                    platform_version,
+                ),
             DriveOperation::GroveDBOperation(op) => Ok(vec![GroveOperation(op)]),
             DriveOperation::GroveDBOpBatch(operations) => Ok(operations
                 .operations
@@ -255,6 +282,29 @@ impl DriveLowLevelOperationConverter for DriveOperation<'_> {
 }
 
 impl DriveOperation<'_> {
+    /// The batch's owner handover (protocol version 15): `None` for a batch that updates no
+    /// document, and otherwise the owners of the contracts offering gas sponsorship on the
+    /// documents it updates, for whom an owner change is a full handover.
+    pub(crate) fn owner_handover(
+        operations: &[DriveOperation],
+        drive: &Drive,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<Option<BTreeSet<[u8; 32]>>, Error> {
+        let mut owner_handover = None;
+        for operation in operations {
+            if let DriveOperation::DocumentOperation(document_operation) = operation {
+                document_operation.add_to_owner_handover(
+                    &mut owner_handover,
+                    drive,
+                    transaction,
+                    platform_version,
+                )?;
+            }
+        }
+        Ok(owner_handover)
+    }
+
     /// Whether the batch this operation is in refunds nobody for the storage its document
     /// operations remove: see [`ContractModerationOperationType::ForfeitStorageRefunds`].
     pub fn forfeits_storage_refunds(&self) -> bool {
@@ -295,9 +345,8 @@ impl DriveOperation<'_> {
     pub(crate) fn into_low_level_drive_operations_after_ttl_drain(
         self,
         drive: &Drive,
-        estimated_costs_only_with_layer_info: &mut Option<
-            HashMap<KeyInfoPath, EstimatedLayerInformation>,
-        >,
+        estimated_costs_only_with_layer_info: &mut Option<EstimatedLayers>,
+        previous_batch_operations: Option<&mut Vec<LowLevelDriveOperation>>,
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
@@ -307,6 +356,7 @@ impl DriveOperation<'_> {
                 .into_low_level_drive_operations_after_ttl_drain(
                     drive,
                     estimated_costs_only_with_layer_info,
+                    previous_batch_operations,
                     block_info,
                     transaction,
                     platform_version,
@@ -339,6 +389,82 @@ impl Drive {
         }
         Ok(())
     }
+
+    /// Refuses a batch that moves one document type's `summableOffCountIndex`
+    /// counters for more than one document. Each document's conversion reads
+    /// its groups' counters and writes them back moved, and no conversion sees
+    /// another's pending writes, so two moves of one counter in one batch
+    /// would apply as one (grovedb keeps one write per key). A document moves
+    /// the counters of its own type when that type keeps them, written or
+    /// deleted, and an inserted document those of every type whose
+    /// preallocated counter index the insert creates (preallocation writes the
+    /// counter at zero). The rule is per type, so it is conservative: two
+    /// documents of different groups are refused too.
+    ///
+    /// A documents batch carries one transition
+    /// (`max_transitions_in_documents_batch`) and only transitions write
+    /// indexOnly documents, so no consensus batch moves a counter twice; this
+    /// keeps it so for every caller of the batch methods, estimation
+    /// included. `apply_drive_operations` 1 and 2 (protocol versions 14 and 15) call it.
+    pub(crate) fn refuse_repeated_counter_moves(
+        &self,
+        operations: &[DriveOperation],
+        block_info: &BlockInfo,
+        transaction: TransactionArg,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let mut moved: BTreeSet<(Identifier, String)> = BTreeSet::new();
+        for operation in operations {
+            let DriveOperation::DocumentOperation(operation) = operation else {
+                continue;
+            };
+            operation.for_each_document_type(
+                self,
+                block_info,
+                transaction,
+                |contract, document_type, preallocates| {
+                    for counter_type in counter_types_moved(contract, document_type, preallocates) {
+                        if !moved.insert((contract.id(), counter_type)) {
+                            return Err(Error::Drive(DriveError::CorruptedCodeExecution(
+                                "a batch moves one document type's summableOffCountIndex \
+                                 counters for more than one document",
+                            )));
+                        }
+                    }
+                    Ok(())
+                },
+                platform_version,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// The document types whose `summableOffCountIndex` counters a write of
+/// `document_type` moves: its own when it keeps them, and, when the write
+/// `preallocates` (a plain insert), each type whose preallocated counter index
+/// the insert creates.
+fn counter_types_moved(
+    contract: &DataContract,
+    document_type: DocumentTypeRef,
+    preallocates: bool,
+) -> BTreeSet<String> {
+    let mut moved = BTreeSet::new();
+    if document_type
+        .indexes()
+        .values()
+        .any(|index| index.is_summable_off_count_index())
+    {
+        moved.insert(document_type.name().clone());
+    }
+    if preallocates {
+        moved.extend(
+            preallocation_bindings_targeting(contract, document_type)
+                .filter(|(_, index, _)| index.is_summable_off_count_index())
+                .map(|(referring_type, _, _)| referring_type.name().clone()),
+        );
+    }
+    moved
 }
 
 impl DriveOperationFinalizationTasks for DriveOperation<'_> {
@@ -686,7 +812,6 @@ mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::DataContract;
-    use dpp::serialization::PlatformSerializableWithPlatformVersion;
     use dpp::tests::json_document::{json_document_to_contract, json_document_to_document};
     use dpp::util::cbor_serializer;
     use rand::Rng;
@@ -773,7 +898,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to insert contract and document");
 
@@ -792,7 +916,7 @@ mod tests {
             element,
             Element::Item(
                 contract
-                    .serialize_to_bytes_with_platform_version(platform_version)
+                    .serialize_to_storage_bytes(platform_version)
                     .expect("expected to serialize contract"),
                 None
             )
@@ -893,7 +1017,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to insert documents");
 
@@ -1004,7 +1127,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to insert documents");
 
@@ -1023,7 +1145,7 @@ mod tests {
             element,
             Element::Item(
                 contract
-                    .serialize_to_bytes_with_platform_version(platform_version)
+                    .serialize_to_storage_bytes(platform_version)
                     .expect("expected to serialize contract"),
                 None
             )
@@ -1139,7 +1261,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to insert documents");
 
@@ -1250,7 +1371,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to insert documents");
 
@@ -1310,7 +1430,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to update documents");
 
@@ -1467,7 +1586,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to insert documents");
 
@@ -1521,7 +1639,6 @@ mod tests {
                 &BlockInfo::default(),
                 Some(&db_transaction),
                 platform_version,
-                None,
             )
             .expect("expected to be able to update documents");
 
@@ -1980,7 +2097,6 @@ mod tests {
                     true,
                     None,
                     platform_version,
-                    None,
                 )
                 .expect("add token balance");
         }
@@ -2034,7 +2150,6 @@ mod tests {
             &BlockInfo::default(),
             None,
             platform_version,
-            None,
         );
 
         assert!(
@@ -2075,7 +2190,6 @@ mod tests {
             &BlockInfo::default(),
             None,
             platform_version,
-            None,
         );
 
         assert!(

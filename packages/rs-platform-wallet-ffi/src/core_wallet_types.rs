@@ -1,5 +1,8 @@
 //! C-compatible types for core wallet changeset FFI.
 
+use key_wallet::account::AccountType;
+use key_wallet::managed_account::transaction_record::TransactionDirection;
+use platform_wallet::changeset::WalletAccounting;
 use platform_wallet::masternode::{provider_payload_fields, MasternodeRecord};
 use std::os::raw::c_char;
 
@@ -46,7 +49,6 @@ impl From<&OutPointFFI> for dashcore::OutPoint {
     /// an outpoint a host hands back (a page cursor, a classification
     /// query), so the byte order round-trips exactly.
     fn from(outpoint: &OutPointFFI) -> Self {
-        use dashcore::hashes::Hash as _;
         dashcore::OutPoint {
             txid: dashcore::Txid::from_byte_array(outpoint.txid),
             vout: outpoint.vout,
@@ -106,6 +108,138 @@ pub struct UtxoCreditVerdictFFI {
     /// Height of the block observed spending the outpoint when `verdict`
     /// is [`UTXO_CREDIT_VERDICT_OBSERVED_SPENT`]; 0 otherwise.
     pub spent_at_height: u32,
+}
+
+/// One receival contact the DashPay coreHeight backfill covers, and the
+/// height it covers it from — the C mirror of
+/// [`DashPayBackfillCoveredContact`](platform_wallet::changeset::DashPayBackfillCoveredContact).
+///
+/// Delivered through the persistence extension's
+/// `on_persist_wallet_dashpay_backfill_fn` slot alongside the record's
+/// `floor` / `rewound_from`, and handed back at restore on
+/// `WalletRestoreEntryFFI::dashpay_backfill_covered`. Rides the extension
+/// rather than `WalletChangeSetFFI` for the layout reason documented there:
+/// that struct crosses by bare pointer and cannot prove a new field present,
+/// while the extension's `struct_size` can.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DashPayBackfillCoveredContactFFI {
+    /// Our identity — the owner of the receival account.
+    pub owner_identity_id: [u8; 32],
+    /// The contact whose payments the receival account collects.
+    pub contact_identity_id: [u8; 32],
+    /// The receival account's index — coverage is per receival account, not
+    /// per relationship.
+    pub account_index: u32,
+    /// Lowest height the scan is guaranteed to test with this contact's
+    /// addresses watched.
+    pub covered_from: u32,
+}
+
+/// Project a backfill record's cover set into its C mirrors for the
+/// extension slot, in record order (sorted by `(owner, contact,
+/// account_index)`).
+pub fn build_dashpay_backfill_covered_for_callback(
+    record: &platform_wallet::changeset::DashPayBackfillRecord,
+) -> Vec<DashPayBackfillCoveredContactFFI> {
+    record
+        .covered()
+        .iter()
+        .map(|entry| DashPayBackfillCoveredContactFFI {
+            owner_identity_id: entry.owner.to_buffer(),
+            contact_identity_id: entry.contact.to_buffer(),
+            account_index: entry.account_index,
+            covered_from: entry.covered_from,
+        })
+        .collect()
+}
+
+/// One change to a wallet's locked outpoints, carried by the persistence
+/// extension's `on_persist_wallet_changeset_outpoint_locks_fn` slot.
+///
+/// A locked outpoint is kept out of coin selection: the collateral of a
+/// masternode registration the wallet processed (spending it would end the
+/// registration), or an outpoint locked by hand. The lock does not need a
+/// coin behind it, so a host keeps it apart from its UTXO rows, keyed by
+/// `(wallet_id, outpoint)`, and hands every stored lock back through the
+/// `on_load_wallet_locked_outpoints_fn` slot.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct OutpointLockFFI {
+    pub outpoint: OutPointFFI,
+    /// `true`: store the lock. `false`: delete it.
+    pub locked: bool,
+}
+
+/// Project a changeset's outpoint locks into their C mirrors for the
+/// extension slot, in outpoint order.
+pub(crate) fn build_outpoint_locks_for_callback(
+    cs: &platform_wallet::changeset::CoreChangeSet,
+) -> Vec<OutpointLockFFI> {
+    cs.outpoint_locks
+        .iter()
+        .map(|(outpoint, locked)| OutpointLockFFI {
+            outpoint: OutPointFFI::from(outpoint),
+            locked: *locked,
+        })
+        .collect()
+}
+
+/// This wallet's Core balance in one account, carried by the persistence
+/// extension's `on_persist_wallet_changeset_account_balances_fn` slot for
+/// the host's stored account rows (see
+/// [`CoreChangeSet::account_balances`](platform_wallet::changeset::CoreChangeSet::account_balances)).
+///
+/// Names the account with the same tags [`AccountChangeSetFFI`] carries,
+/// and with its `account_index` as `index`, so a host finds the row the
+/// changeset callback upserts. Each value is the account's whole balance in
+/// duffs, not a delta. Rides the extension rather than
+/// [`AccountChangeSetFFI`] for the layout reason documented on
+/// [`WalletChangeSetFFI`]: both cross by bare pointer, so a field appended
+/// to either cannot be proven present to a consumer built after a producer,
+/// while the extension's `struct_size` is exactly that proof.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AccountBalanceChangeFFI {
+    pub type_tag: crate::wallet_restore_types::AccountTypeTagFFI,
+    pub standard_tag: crate::wallet_restore_types::StandardAccountTypeTagFFI,
+    /// `AccountChangeSetFFI::account_index` of the same account.
+    pub index: u32,
+    pub registration_index: u32,
+    pub key_class: u32,
+    pub user_identity_id: [u8; 32],
+    pub friend_identity_id: [u8; 32],
+    pub confirmed: u64,
+    pub unconfirmed: u64,
+    pub immature: u64,
+    pub locked: u64,
+}
+
+/// Project a changeset's account balances into their C mirrors for the
+/// extension slot, one per account, in account order (the map's own
+/// ordering).
+pub(crate) fn build_account_balances_for_callback(
+    cs: &platform_wallet::changeset::CoreChangeSet,
+) -> Vec<AccountBalanceChangeFFI> {
+    cs.account_balances
+        .iter()
+        .map(|(account_type, balance)| {
+            let tags = account_type_to_tags(account_type);
+            AccountBalanceChangeFFI {
+                type_tag: tags.type_tag,
+                standard_tag: tags.standard_tag,
+                index: account_index_of(account_type),
+                registration_index: tags.registration_index,
+                key_class: tags.key_class,
+                user_identity_id: tags.user_identity_id,
+                friend_identity_id: tags.friend_identity_id,
+                confirmed: balance.confirmed(),
+                unconfirmed: balance.unconfirmed(),
+                immature: balance.immature(),
+                locked: balance.locked(),
+            }
+        })
+        .collect()
 }
 
 /// Project a changeset's credit verdicts into their C mirrors for the
@@ -320,6 +454,38 @@ pub struct AccountChangeSetFFI {
     pub has_internal_highest_used: bool,
 }
 
+/// One transaction's Core accounting from ONE wallet's point of view, as
+/// `platform_wallet::changeset::WalletAccounting` computes it. The host
+/// persists it keyed by `(txid, wallet_id)` (the wallet is the callback's
+/// `wallet_id`) and displays it; it never derives or corrects it.
+///
+/// [`TransactionRecordFFI`]'s own `net_amount` / `direction` / `fee` stay
+/// for hosts that predate this row. A record with no accounting evidence
+/// yields NO row here, so the host keeps what it stored.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransactionAccountingFFI {
+    pub txid: [u8; 32],
+    /// `Σ owned outputs − Σ owned inputs` in duffs (positive = received).
+    pub net_amount: i64,
+    /// 0=incoming, 1=outgoing, 2=internal, 3=coinJoin.
+    pub direction: u32,
+    /// Meaningful only when `has_fee`.
+    pub fee: u64,
+    pub has_fee: bool,
+}
+
+/// One stored Core transaction without this wallet's accounting row, handed
+/// back for the load-time backfill (see
+/// `on_load_core_history_for_accounting_fn`). Host-owned until the matching
+/// free callback.
+#[repr(C)]
+pub struct CoreHistoryTransactionFFI {
+    /// Consensus-encoded transaction body.
+    pub tx_bytes: *const u8,
+    pub tx_bytes_len: usize,
+}
+
 // ---------------------------------------------------------------------------
 // Top-level wallet changeset
 // ---------------------------------------------------------------------------
@@ -449,8 +615,8 @@ impl WalletChangeSetFFI {
     /// only when a re-emitted `TransactionRecord` flows through `records`
     /// with `context = InstantSend(..)`. The standalone IS-lock map is
     /// dropped here. Acceptable as long as the event adapter re-emits
-    /// affected records (it currently does for `TransactionDetected`
-    /// and `BlockProcessed` but NOT for `TransactionInstantLocked`).
+    /// affected records (it does for `TransactionDetected`,
+    /// `BlockProcessed` and `TransactionInstantLocked`).
     /// When the standalone IS-lock event needs to flow to Swift, add
     /// a `BTreeMap`-shaped FFI field here and populate it.
     pub fn from_changeset(cs: &platform_wallet::changeset::CoreChangeSet) -> Self {
@@ -590,7 +756,7 @@ impl WalletChangeSetFFI {
 
         let mut ffi_accounts = Vec::with_capacity(by_account.len());
         for (account_type, tx_rows, utxo_slices) in by_account {
-            let type_name = CString::new(format!("{:?}", account_type))
+            let type_name = CString::new(legacy_account_type_name(&account_type))
                 .unwrap_or_else(|_| CString::new("Unknown").unwrap());
             let account_index = account_index_of(&account_type);
 
@@ -777,6 +943,40 @@ pub(crate) fn build_sweep_batches_for_callback(
     (batches, storage)
 }
 
+/// The text of `AccountChangeSetFFI::account_type_name`: the derived
+/// `Debug` of [`AccountType`] as key-wallet printed it while its index
+/// fields were plain `u32`s, e.g. `Standard { index: 0,
+/// standard_account_type: BIP44Account }`.
+///
+/// key-wallet now wraps those fields in `ChildIndex`, whose derived `Debug`
+/// prints `ChildIndex(0)`, so each `ChildIndex(<digits>)` is rewritten to
+/// `<digits>`. Rewriting the derived text, rather than spelling out each
+/// variant, keeps any variant upstream adds formatted the same way.
+fn legacy_account_type_name(account_type: &AccountType) -> String {
+    const WRAPPER: &str = "ChildIndex(";
+    let debug = format!("{account_type:?}");
+    let mut name = String::with_capacity(debug.len());
+    let mut rest = debug.as_str();
+    // Every offset sliced at is one `find` returned for an ASCII needle,
+    // or that plus the needle's length, so each is a char boundary.
+    while let Some(start) = rest.find(WRAPPER) {
+        let inner = &rest[start + WRAPPER.len()..];
+        match inner.find(')') {
+            Some(end) if end > 0 && inner[..end].bytes().all(|b| b.is_ascii_digit()) => {
+                name.push_str(&rest[..start]);
+                name.push_str(&inner[..end]);
+                rest = &inner[end + 1..];
+            }
+            _ => {
+                name.push_str(&rest[..start + WRAPPER.len()]);
+                rest = inner;
+            }
+        }
+    }
+    name.push_str(rest);
+    name
+}
+
 /// Returns the account "index" the FFI surfaces in `account_index`.
 ///
 /// For variants with a natural index field (`Standard`, `CoinJoin`,
@@ -791,9 +991,9 @@ fn account_index_of(at: &key_wallet::account::AccountType) -> u32 {
         AccountType::Standard { index, .. }
         | AccountType::CoinJoin { index }
         | AccountType::DashpayReceivingFunds { index, .. }
-        | AccountType::DashpayExternalAccount { index, .. } => *index,
-        AccountType::IdentityTopUp { registration_index } => *registration_index,
-        AccountType::PlatformPayment { account, .. } => *account,
+        | AccountType::DashpayExternalAccount { index, .. } => index.get(),
+        AccountType::IdentityTopUp { registration_index } => registration_index.get(),
+        AccountType::PlatformPayment { account, .. } => account.get(),
         _ => 0,
     }
 }
@@ -853,7 +1053,6 @@ pub struct IdentitySyncConfigFFI {
 pub struct CoreWalletStateFFI {
     pub synced_height: u32,
     pub last_processed_height: u32,
-    pub monitor_revision: u64,
 }
 
 /// Per-wallet identity scan state.
@@ -887,11 +1086,36 @@ pub struct TrackedAssetLockEntryFFI {
     /// 3=IdentityInvitation, 4=AssetLockAddressTopUp,
     /// 5=AssetLockShieldedAddressTopUp.
     pub lock_type: u8,
-    /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked.
+    /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked,
+    /// 4=Consumed, 5=RecoveredFromChain (final on Core, Platform-side use
+    /// unknown), 6=DrainCompleted, 7=Refunded.
     pub status: u8,
     pub registration_index: u32,
     pub instant_lock_present: bool,
     pub chain_lock_height: u32,
+    /// Whether `identity_recipient` carries the identity an unbound identity
+    /// top-up (lock type 2) pays. A resume pays that identity and refuses any
+    /// other, the host's own identities included.
+    pub has_identity_recipient: bool,
+    /// Valid only when `has_identity_recipient` is true (all zero otherwise).
+    pub identity_recipient: [u8; 32],
+    /// An unbound identity top-up recording no identity, with a live status
+    /// (0–3: recovered from a host's record or built before recipients were
+    /// recorded). No resume pays it; a host lists it for the user, who
+    /// assigns a recipient with `platform_wallet_assign_identity_top_up_recipient`,
+    /// rather than resuming it into one of the host's identities. The
+    /// assignment needs `acknowledge_unknown_consumption`, since Platform may
+    /// already have used the lock (90 without it).
+    ///
+    /// False for a recipient-less lock with status 5 (`RecoveredFromChain`),
+    /// which every past top-up rebuilt from the chain after a restore from the
+    /// seed carries and which Platform has most likely used. It may still be
+    /// assigned with the acknowledgement; a host that offers it must say the
+    /// funds may already be spent.
+    pub identity_recipient_unassigned: bool,
+    /// An external Platform-address funding (lock type 4) that recorded the
+    /// addresses it pays.
+    pub has_platform_address_recipients: bool,
 }
 
 /// Snapshot of the per-account metadata for one account. Strings are
@@ -907,7 +1131,6 @@ pub struct TrackedAssetLockEntryFFI {
 pub struct AccountMetadataFFI {
     pub total_transactions: u64,
     pub total_utxos: u64,
-    pub monitor_revision: u64,
 }
 
 /// One address row inside [`AccountAddressPoolEntryFFI`]. The pool's
@@ -1043,7 +1266,7 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
             index,
             standard_account_type,
         } => {
-            tags.index = *index;
+            tags.index = index.get();
             tags.type_tag = AccountTypeTagFFI::Standard;
             tags.standard_tag = match standard_account_type {
                 StandardAccountType::BIP44Account => StandardAccountTypeTagFFI::Bip44,
@@ -1052,14 +1275,14 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
         }
         AccountType::CoinJoin { index } => {
             tags.type_tag = AccountTypeTagFFI::CoinJoin;
-            tags.index = *index;
+            tags.index = index.get();
         }
         AccountType::IdentityRegistration => {
             tags.type_tag = AccountTypeTagFFI::IdentityRegistration;
         }
         AccountType::IdentityTopUp { registration_index } => {
             tags.type_tag = AccountTypeTagFFI::IdentityTopUp;
-            tags.registration_index = *registration_index;
+            tags.registration_index = registration_index.get();
         }
         AccountType::IdentityTopUpNotBoundToIdentity => {
             tags.type_tag = AccountTypeTagFFI::IdentityTopUpNotBoundToIdentity;
@@ -1091,7 +1314,7 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
             friend_identity_id,
         } => {
             tags.type_tag = AccountTypeTagFFI::DashpayReceivingFunds;
-            tags.index = *index;
+            tags.index = index.get();
             tags.user_identity_id = *user_identity_id;
             tags.friend_identity_id = *friend_identity_id;
         }
@@ -1101,14 +1324,14 @@ pub fn account_type_to_tags(at: &key_wallet::account::AccountType) -> AccountCha
             friend_identity_id,
         } => {
             tags.type_tag = AccountTypeTagFFI::DashpayExternalAccount;
-            tags.index = *index;
+            tags.index = index.get();
             tags.user_identity_id = *user_identity_id;
             tags.friend_identity_id = *friend_identity_id;
         }
         AccountType::PlatformPayment { account, key_class } => {
             tags.type_tag = AccountTypeTagFFI::PlatformPayment;
-            tags.index = *account;
-            tags.key_class = *key_class;
+            tags.index = account.get();
+            tags.key_class = key_class.get();
         }
     }
     tags
@@ -1336,7 +1559,6 @@ pub struct MasternodeEntryV2FFI {
 /// interior-nul error.
 fn masternode_p2pkh_cstring(hash: [u8; 20], network: dashcore::Network) -> *mut c_char {
     use dashcore::address::Payload;
-    use dashcore::hashes::Hash;
     use dashcore::PubkeyHash;
     let address = dashcore::Address::new(
         network,
@@ -1369,7 +1591,7 @@ pub(crate) fn masternode_entry_ffi(
     mn: &MasternodeRecord,
     network: dashcore::Network,
 ) -> MasternodeEntryFFI {
-    use dashcore::hashes::{hash160, Hash};
+    use dashcore::hashes::hash160;
     use std::ffi::CString;
 
     // Operator pseudo-address = P2PKH of hash160(BLS key); platform-node
@@ -1481,6 +1703,37 @@ pub(crate) fn masternode_entry_v2_ffi(
     }
 }
 
+/// `direction` wire values of [`TransactionRecordFFI`] and
+/// [`TransactionAccountingFFI`], exported so hosts name them from the
+/// generated header instead of re-declaring them.
+pub const PLATFORM_WALLET_TRANSACTION_DIRECTION_INCOMING: u32 = 0;
+pub const PLATFORM_WALLET_TRANSACTION_DIRECTION_OUTGOING: u32 = 1;
+pub const PLATFORM_WALLET_TRANSACTION_DIRECTION_INTERNAL: u32 = 2;
+pub const PLATFORM_WALLET_TRANSACTION_DIRECTION_COIN_JOIN: u32 = 3;
+
+fn direction_to_u32(direction: TransactionDirection) -> u32 {
+    match direction {
+        TransactionDirection::Incoming => PLATFORM_WALLET_TRANSACTION_DIRECTION_INCOMING,
+        TransactionDirection::Outgoing => PLATFORM_WALLET_TRANSACTION_DIRECTION_OUTGOING,
+        TransactionDirection::Internal => PLATFORM_WALLET_TRANSACTION_DIRECTION_INTERNAL,
+        TransactionDirection::CoinJoin => PLATFORM_WALLET_TRANSACTION_DIRECTION_COIN_JOIN,
+    }
+}
+
+impl From<&WalletAccounting> for TransactionAccountingFFI {
+    fn from(row: &WalletAccounting) -> Self {
+        let mut txid = [0u8; 32];
+        txid.copy_from_slice(row.txid.as_ref());
+        Self {
+            txid,
+            net_amount: row.net_amount,
+            direction: direction_to_u32(row.direction),
+            fee: row.fee.unwrap_or(0),
+            has_fee: row.fee.is_some(),
+        }
+    }
+}
+
 fn tx_record_to_ffi(
     tr: &key_wallet::managed_account::transaction_record::TransactionRecord,
 ) -> TransactionRecordFFI {
@@ -1527,12 +1780,7 @@ fn tx_record_to_ffi(
         }
     };
 
-    let dir_val = match tr.direction {
-        key_wallet::managed_account::transaction_record::TransactionDirection::Incoming => 0u32,
-        key_wallet::managed_account::transaction_record::TransactionDirection::Outgoing => 1,
-        key_wallet::managed_account::transaction_record::TransactionDirection::Internal => 2,
-        key_wallet::managed_account::transaction_record::TransactionDirection::CoinJoin => 3,
-    };
+    let dir_val = direction_to_u32(tr.direction);
 
     let type_str = CString::new(format!("{:?}", tr.transaction_type))
         .unwrap_or_else(|_| CString::new("Unknown").unwrap());
@@ -1620,7 +1868,7 @@ fn tx_record_to_ffi(
     }
 }
 
-fn vec_to_ptr<T>(v: Vec<T>) -> *mut T {
+pub(crate) fn vec_to_ptr<T>(v: Vec<T>) -> *mut T {
     if v.is_empty() {
         std::ptr::null_mut()
     } else {
@@ -1751,7 +1999,9 @@ pub unsafe fn free_wallet_changeset_ffi(cs: &WalletChangeSetFFI) {
 mod tests {
     use super::*;
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use platform_wallet::changeset::{CoreChangeSet, HighestUsedIndexes};
+    use std::ffi::CStr;
 
     /// A batch can carry a highest-used advance for an account with no
     /// record of its own in the same `store()` round (idempotent
@@ -1762,7 +2012,7 @@ mod tests {
     #[test]
     fn watermark_only_account_survives_from_changeset() {
         let account = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let mut cs = CoreChangeSet::default();
@@ -1797,29 +2047,174 @@ mod tests {
         unsafe { free_wallet_changeset_ffi(&ffi) };
     }
 
-    /// A folded wallet-level record files the transaction row under the
-    /// FUNDING account while carrying the sibling account's owned
-    /// outputs (dashpay/platform#4387), and `OutputDetail` has no
-    /// owning-account field — so deriving TXOs from the folded record
-    /// persisted the sibling's change under the funding account, and
-    /// the Swift/Kotlin stores restored it into the wrong account's
-    /// map. TXO deltas must instead come from `account_records` (the
-    /// raw per-account slices), with only the transaction rows read
-    /// from the folded `records`.
+    /// Each balance row names its account with exactly the tuple the same
+    /// account's changeset bucket carries (`account_index` as `index`), so
+    /// a host that matches on it finds the row the changeset callback
+    /// upserts, and carries the account's four balance values.
     #[test]
-    fn txos_route_to_their_owning_accounts_bucket() {
+    fn should_name_each_balance_row_by_the_tuple_its_changeset_bucket_carries() {
+        use key_wallet::WalletCoreBalance;
+
+        let accounts = [
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                standard_account_type: StandardAccountType::BIP44Account,
+            },
+            AccountType::Standard {
+                index: ChildIndex::new_const(1),
+                standard_account_type: StandardAccountType::BIP32Account,
+            },
+            AccountType::CoinJoin {
+                index: ChildIndex::new_const(2),
+            },
+            AccountType::IdentityTopUp {
+                registration_index: ChildIndex::new_const(12),
+            },
+            AccountType::DashpayReceivingFunds {
+                index: ChildIndex::new_const(3),
+                user_identity_id: [0xAA; 32],
+                friend_identity_id: [0xBB; 32],
+            },
+            AccountType::PlatformPayment {
+                account: ChildIndex::new_const(4),
+                key_class: ChildIndex::new_const(1),
+            },
+        ];
+        let mut cs = CoreChangeSet::default();
+        for (n, account) in (0u64..).zip(accounts) {
+            cs.account_highest_used.insert(
+                account,
+                HighestUsedIndexes {
+                    external: Some(0),
+                    internal: None,
+                },
+            );
+            cs.account_balances.insert(
+                account,
+                WalletCoreBalance::new(100 + n, 200 + n, 300 + n, 400 + n),
+            );
+        }
+
+        let rows = build_account_balances_for_callback(&cs);
+        let ffi = WalletChangeSetFFI::from_changeset(&cs);
+        let buckets = unsafe { std::slice::from_raw_parts(ffi.accounts, ffi.accounts_count) };
+        assert_eq!(rows.len(), accounts.len(), "one row per account");
+        assert_eq!(buckets.len(), accounts.len());
+
+        for (n, account) in (0u64..).zip(accounts) {
+            let tags = account_type_to_tags(&account);
+            let name = legacy_account_type_name(&account);
+            let bucket = buckets
+                .iter()
+                .find(|b| {
+                    unsafe { CStr::from_ptr(b.account_type_name) }.to_str() == Ok(name.as_str())
+                })
+                .unwrap_or_else(|| panic!("{account:?} has a changeset bucket"));
+            let tuple = (
+                bucket.type_tag,
+                bucket.standard_tag,
+                bucket.account_index,
+                bucket.registration_index,
+                bucket.key_class,
+                bucket.user_identity_id,
+                bucket.friend_identity_id,
+            );
+            let row = rows
+                .iter()
+                .find(|r| {
+                    (
+                        r.type_tag,
+                        r.standard_tag,
+                        r.index,
+                        r.registration_index,
+                        r.key_class,
+                        r.user_identity_id,
+                        r.friend_identity_id,
+                    ) == tuple
+                })
+                .unwrap_or_else(|| panic!("{account:?} has a balance row by its bucket's tuple"));
+            assert_eq!(row.type_tag, tags.type_tag);
+            assert_eq!(
+                (row.confirmed, row.unconfirmed, row.immature, row.locked),
+                (100 + n, 200 + n, 300 + n, 400 + n),
+                "{account:?} carries its own four values"
+            );
+        }
+        unsafe { free_wallet_changeset_ffi(&ffi) };
+    }
+
+    /// `account_type_name` keeps the text key-wallet printed before its
+    /// index fields became `ChildIndex`: bare numbers, no `ChildIndex(..)`.
+    #[test]
+    fn should_emit_account_type_name_with_bare_indexes() {
+        let cases = [
+            (
+                AccountType::Standard {
+                    index: ChildIndex::ZERO,
+                    standard_account_type: StandardAccountType::BIP44Account,
+                },
+                "Standard { index: 0, standard_account_type: BIP44Account }",
+            ),
+            (
+                AccountType::CoinJoin {
+                    index: ChildIndex::new_const(5),
+                },
+                "CoinJoin { index: 5 }",
+            ),
+            (AccountType::IdentityRegistration, "IdentityRegistration"),
+            (
+                AccountType::IdentityTopUp {
+                    registration_index: ChildIndex::new_const(12),
+                },
+                "IdentityTopUp { registration_index: 12 }",
+            ),
+            (
+                AccountType::PlatformPayment {
+                    account: ChildIndex::new_const(3),
+                    key_class: ChildIndex::new_const(1),
+                },
+                "PlatformPayment { account: 3, key_class: 1 }",
+            ),
+        ];
+        for (account, expected) in cases {
+            assert_eq!(legacy_account_type_name(&account), expected);
+        }
+
+        // The string the FFI row carries is that same text.
+        let account = AccountType::CoinJoin {
+            index: ChildIndex::new_const(5),
+        };
+        let mut cs = CoreChangeSet::default();
+        cs.account_highest_used.insert(
+            account,
+            HighestUsedIndexes {
+                external: Some(1),
+                internal: None,
+            },
+        );
+        let ffi = WalletChangeSetFFI::from_changeset(&cs);
+        assert_eq!(ffi.accounts_count, 1);
+        let bucket = unsafe { &*ffi.accounts };
+        let name = unsafe { CStr::from_ptr(bucket.account_type_name) };
+        assert_eq!(name.to_str().unwrap(), "CoinJoin { index: 5 }");
+        unsafe { free_wallet_changeset_ffi(&ffi) };
+    }
+
+    /// A send paying 900_000 out and 99_000 back as change, from one
+    /// 1_000_000 coin, with the details of each part.
+    struct SendWithChange {
+        tx: dashcore::Transaction,
+        our_input: key_wallet::managed_account::transaction_record::InputDetail,
+        sent: key_wallet::managed_account::transaction_record::OutputDetail,
+        change: key_wallet::managed_account::transaction_record::OutputDetail,
+    }
+
+    fn send_with_change() -> SendWithChange {
         use dashcore::{Address, Network, OutPoint, ScriptBuf, TxIn, TxOut, Witness};
         use key_wallet::managed_account::transaction_record::{
-            InputDetail, OutputDetail, OutputRole, TransactionDirection, TransactionRecord,
+            InputDetail, OutputDetail, OutputRole,
         };
-        use key_wallet::transaction_checking::transaction_router::TransactionType;
-        use key_wallet::transaction_checking::TransactionContext;
 
-        let coinjoin = AccountType::CoinJoin { index: 0 };
-        let bip44 = AccountType::Standard {
-            index: 0,
-            standard_account_type: StandardAccountType::BIP44Account,
-        };
         let dest = Address::dummy(Network::Testnet, 1);
         let change_addr = Address::dummy(Network::Testnet, 2);
         let funded_addr = Address::dummy(Network::Testnet, 3);
@@ -1861,6 +2256,44 @@ mod tests {
             address: Some(change_addr.clone()),
             value: 99_000,
         };
+        SendWithChange {
+            tx,
+            our_input,
+            sent,
+            change,
+        }
+    }
+
+    /// A folded wallet-level record files the transaction row under the
+    /// FUNDING account while carrying the sibling account's owned
+    /// outputs (dashpay/platform#4387), and `OutputDetail` has no
+    /// owning-account field — so deriving TXOs from the folded record
+    /// persisted the sibling's change under the funding account, and
+    /// the Swift/Kotlin stores restored it into the wrong account's
+    /// map. TXO deltas must instead come from `account_records` (the
+    /// raw per-account slices), with only the transaction rows read
+    /// from the folded `records`.
+    #[test]
+    fn txos_route_to_their_owning_accounts_bucket() {
+        use key_wallet::managed_account::transaction_record::{
+            InputDetail, OutputDetail, OutputRole, TransactionDirection, TransactionRecord,
+        };
+        use key_wallet::transaction_checking::transaction_router::TransactionType;
+        use key_wallet::transaction_checking::TransactionContext;
+
+        let coinjoin = AccountType::CoinJoin {
+            index: ChildIndex::ZERO,
+        };
+        let bip44 = AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        let SendWithChange {
+            tx,
+            our_input,
+            sent,
+            change,
+        } = send_with_change();
         let rec = |account, direction, inputs: Vec<InputDetail>, outputs, net| {
             TransactionRecord::new(
                 tx.clone(),
@@ -1954,6 +2387,67 @@ mod tests {
         unsafe { free_wallet_changeset_ffi(&ffi) };
     }
 
+    /// The conversion of a send's record that carries an InstantSend context
+    /// and is in no block: its change coin goes to the owning account's
+    /// bucket as locked and unconfirmed. An InstantSend lock's changeset
+    /// names no coins of its own, so this row is where a persister learns
+    /// the change is locked. The record here is built by hand; that the
+    /// lock re-emits one of this shape is the bridge's test
+    /// (`should_re_emit_the_change_of_an_unmined_send_with_its_lock`).
+    #[test]
+    fn should_file_the_change_of_a_locked_unmined_send_as_instant_locked() {
+        use dashcore::ephemerealdata::instant_lock::InstantLock;
+        use dashcore::OutPoint;
+        use key_wallet::managed_account::transaction_record::{
+            TransactionDirection, TransactionRecord,
+        };
+        use key_wallet::transaction_checking::transaction_router::TransactionType;
+        use key_wallet::transaction_checking::TransactionContext;
+
+        let bip44 = AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        let SendWithChange {
+            tx,
+            our_input,
+            sent,
+            change,
+        } = send_with_change();
+        let txid = tx.txid();
+        let locked_send = TransactionRecord::new(
+            tx,
+            bip44,
+            TransactionContext::InstantSend(InstantLock::default()),
+            TransactionType::Standard,
+            TransactionDirection::Outgoing,
+            vec![our_input],
+            vec![sent, change],
+            -901_000,
+        );
+
+        let cs = CoreChangeSet {
+            records: vec![locked_send.clone()],
+            account_records: vec![locked_send],
+            ..CoreChangeSet::default()
+        };
+        let ffi = WalletChangeSetFFI::from_changeset(&cs);
+        assert_eq!(ffi.accounts_count, 1);
+        let bucket = unsafe { &*ffi.accounts };
+        let tags = account_type_to_tags(&bip44);
+        assert_eq!(bucket.type_tag, tags.type_tag);
+        assert_eq!(bucket.standard_tag, tags.standard_tag);
+        assert_eq!(bucket.account_index, tags.index);
+        assert_eq!(bucket.utxos_added_count, 1, "the change, not the payment");
+        let change = unsafe { &*bucket.utxos_added };
+        assert_eq!(OutPoint::from(&change.outpoint), OutPoint { txid, vout: 1 });
+        assert_eq!(change.amount, 99_000);
+        assert!(change.is_instantlocked);
+        assert!(!change.is_confirmed);
+        assert_eq!(change.height, 0);
+        unsafe { free_wallet_changeset_ffi(&ffi) };
+    }
+
     /// The exact shape behind the provider-restoration P1: a ProReg-like
     /// transaction funded by a Standard account whose payload ALSO
     /// matches a provider owner-keys account. The provider slice is
@@ -1973,7 +2467,7 @@ mod tests {
         use key_wallet::transaction_checking::TransactionContext;
 
         let bip44 = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let provider = AccountType::ProviderOwnerKeys;
@@ -2175,9 +2669,9 @@ mod tests {
 /// `AccountBalanceEntryFFI` use, so a store that keys rows by account can
 /// file a healed row under the right one.
 ///
-/// Returned by `platform_wallet_wallet_utxos_page`; every row's `address`
-/// and `script_pubkey` allocations belong to Rust and are released by
-/// `platform_wallet_wallet_utxos_page_free`.
+/// Returned in `platform_wallet_txo_reconcile_heal_page`'s rows; every
+/// row's `address` and `script_pubkey` allocations belong to Rust and are
+/// released by `platform_wallet_txo_reconcile_heal_page_free`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct WalletUtxoEntryFFI {
@@ -2203,23 +2697,8 @@ pub struct WalletUtxoEntryFFI {
     pub is_locked: bool,
 }
 
-/// Cursor for `platform_wallet_wallet_utxos_page`: the owning account (the
-/// raw tag layout of `AccountSpecFFI`, validated on the Rust side) and
-/// outpoint of the LAST row of the previous page. Pass null to start.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct WalletUtxoCursorFFI {
-    pub type_tag: u8,
-    pub standard_tag: u8,
-    pub index: u32,
-    pub registration_index: u32,
-    pub key_class: u32,
-    pub user_identity_id: [u8; 32],
-    pub friend_identity_id: [u8; 32],
-    pub outpoint: OutPointFFI,
-}
-
-/// One store row handed to `platform_wallet_classify_outpoints`: the
+/// One store row handed to
+/// `platform_wallet_txo_reconcile_classify_outpoints`: the
 /// account the store files the coin under (raw `AccountSpecFFI` tag
 /// layout), the outpoint, and the script the store recorded for it. Every
 /// pointer is valid for the duration of the call only.
@@ -2238,18 +2717,22 @@ pub struct OutpointOwnershipQueryFFI {
     pub script_pubkey_len: usize,
 }
 
-/// `platform_wallet_classify_outpoints` answer: the engine has no opinion
+/// `platform_wallet_txo_reconcile_classify_outpoints` answer: the engine has no opinion
 /// (a funding transaction this session never processed — after a restart
 /// the finalized set is empty, so absence proves nothing).
 pub const OUTPOINT_CLASS_UNKNOWN: u8 = 0;
-/// `platform_wallet_classify_outpoints` answer: the coin is in a funds
+/// `platform_wallet_txo_reconcile_classify_outpoints` answer: the coin is in a funds
 /// account's live UTXO set.
 pub const OUTPOINT_CLASS_UNSPENT: u8 = 1;
-/// `platform_wallet_classify_outpoints` answer: the owning account knows
-/// the funding txid, owns the script, and does not hold the coin — the
-/// engine skipped it for a spent reason or consumed it. The one class a
-/// reconciler may act on.
+/// `platform_wallet_txo_reconcile_classify_outpoints` answer: the owning account knows
+/// the funding txid, owns the script, and does not hold the coin, AND a
+/// funds account holds a record whose transaction spends the outpoint in a
+/// block the wallet's last applied ChainLock covers (or held one the
+/// ChainLock already dropped), so no fork can give the coin back. A coin
+/// whose spender is not final yet — mempool, InstantSend-locked, or in a
+/// block no ChainLock covers — is [`OUTPOINT_CLASS_UNKNOWN`]. The one class
+/// a reconciler may act on.
 pub const OUTPOINT_CLASS_KNOWN_UNCREDITED: u8 = 2;
-/// `platform_wallet_classify_outpoints` answer: the owning account's pools
+/// `platform_wallet_txo_reconcile_classify_outpoints` answer: the owning account's pools
 /// do not monitor the script; the engine could never have credited it.
 pub const OUTPOINT_CLASS_NOT_OWNED: u8 = 3;

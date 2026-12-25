@@ -47,6 +47,31 @@ interface TokenDao {
     )
     fun observeTokensByNetwork(networkRaw: Int): Flow<List<TokenEntity>>
 
+    /**
+     * The stored token row [id] when it is the token at [position] of the contract
+     * [contractId] and that contract is stored for [networkRaw]; null otherwise.
+     */
+    @Query(
+        "SELECT tokens.* FROM tokens INNER JOIN data_contracts " +
+            "ON tokens.contractId = data_contracts.id " +
+            "WHERE tokens.id = :id AND tokens.contractId = :contractId " +
+            "AND tokens.position = :position AND data_contracts.networkRaw = :networkRaw"
+    )
+    suspend fun getTokenOfContractOnNetwork(
+        id: ByteArray,
+        contractId: ByteArray,
+        position: Int,
+        networkRaw: Int,
+    ): TokenEntity?
+
+    /** One-shot form of [observeTokensByNetwork], for persistence callbacks. */
+    @Query(
+        "SELECT tokens.* FROM tokens INNER JOIN data_contracts " +
+            "ON tokens.contractId = data_contracts.id " +
+            "WHERE data_contracts.networkRaw = :networkRaw"
+    )
+    suspend fun getTokensByNetwork(networkRaw: Int): List<TokenEntity>
+
     /** Mirror of `mintableTokensPredicate()` (`manualMintingRules != nil`). */
     @Query("SELECT * FROM tokens WHERE canManuallyMint = 1")
     fun observeMintableTokens(): Flow<List<TokenEntity>>
@@ -91,6 +116,16 @@ interface TokenDao {
     suspend fun upsertToken(token: TokenEntity)
 
     /**
+     * Record the token's on-chain paused status, changing nothing else on
+     * the row. Called with Platform's answer to a token status query, or
+     * after a pause or resume this app executed (not a group proposal).
+     * Returns the rows changed: 0 when the row is missing or already says
+     * [paused].
+     */
+    @Query("UPDATE tokens SET isPaused = :paused WHERE id = :id AND isPaused != :paused")
+    suspend fun updatePaused(id: ByteArray, paused: Boolean): Int
+
+    /**
      * Fill in the once-per-identity block of a row that has none, keeping
      * [TokenEntity.hasDistribution] in step. Rows written before schema
      * version 14 have a NULL block even when their contract carries one;
@@ -117,6 +152,21 @@ interface TokenDao {
     /** Mirror of `predicate(tokenId:identityId:)` — the upsert key. */
     @Query("SELECT * FROM token_balances WHERE tokenId = :tokenId AND identityId = :identityId")
     suspend fun getBalance(tokenId: String, identityId: ByteArray): TokenBalanceEntity?
+
+    /**
+     * [getBalance] on one network: the persister's upsert key when the
+     * network is known, so the same identity and token ids on two networks
+     * (a shared database) keep separate rows.
+     */
+    @Query(
+        "SELECT * FROM token_balances WHERE tokenId = :tokenId AND identityId = :identityId " +
+            "AND networkRaw = :networkRaw"
+    )
+    suspend fun getBalanceOnNetwork(
+        tokenId: String,
+        identityId: ByteArray,
+        networkRaw: Int,
+    ): TokenBalanceEntity?
 
     @Query("SELECT * FROM token_balances WHERE tokenId = :tokenId AND identityId = :identityId")
     fun observeBalance(tokenId: String, identityId: ByteArray): Flow<TokenBalanceEntity?>
@@ -161,6 +211,13 @@ interface TokenDao {
     @Query("DELETE FROM token_balances WHERE tokenId = :tokenId AND identityId = :identityId")
     suspend fun deleteBalance(tokenId: String, identityId: ByteArray)
 
+    /** [deleteBalance] on one network (see [getBalanceOnNetwork]). */
+    @Query(
+        "DELETE FROM token_balances WHERE tokenId = :tokenId AND identityId = :identityId " +
+            "AND networkRaw = :networkRaw"
+    )
+    suspend fun deleteBalanceOnNetwork(tokenId: String, identityId: ByteArray, networkRaw: Int)
+
     /**
      * Wallet teardown: drop every balance owned by an identity. The
      * `identity` FK is SET_NULL (Swift `.nullify`), so deleting the
@@ -169,6 +226,13 @@ interface TokenDao {
      */
     @Query("DELETE FROM token_balances WHERE identityId = :identityId")
     suspend fun deleteBalancesByIdentity(identityId: ByteArray)
+
+    /**
+     * [deleteBalancesByIdentity] on one network: the balance rows another network's manager
+     * stored for the same identity id are kept.
+     */
+    @Query("DELETE FROM token_balances WHERE identityId = :identityId AND networkRaw = :networkRaw")
+    suspend fun deleteBalancesByIdentityOnNetwork(identityId: ByteArray, networkRaw: Int)
 
     @Query("DELETE FROM token_balances")
     suspend fun deleteAllBalances()
@@ -183,12 +247,38 @@ interface TokenDao {
 
     // MARK: Token history events
 
-    /** Events of one token (accessed via the relationship in Swift). */
+    /**
+     * Events of one token (accessed via the relationship in Swift), whatever
+     * network the token row is on: history rows carry no network of their
+     * own. A host reading for one manager uses
+     * [observeHistoryByTokenOnNetwork].
+     */
     @Query(
         "SELECT * FROM token_history_events WHERE tokenRef = :tokenId " +
             "ORDER BY eventTimestamp DESC"
     )
     fun observeHistoryByToken(tokenId: ByteArray): Flow<List<TokenHistoryEventEntity>>
+
+    /**
+     * Events of the token row [tokenId] when its contract is on [networkRaw],
+     * newest first; none for another network's token row or a token row whose
+     * contract is not stored. The network is the token row's contract's
+     * (`data_contracts.networkRaw`), the condition [getTokensByNetwork] and
+     * [observeTokensByNetwork] select by. Mirror of Swift
+     * `PersistentTokenHistoryEvent.historyPredicate(tokenRowId:network:)`.
+     */
+    @Query(
+        "SELECT token_history_events.* FROM token_history_events " +
+            "INNER JOIN tokens ON token_history_events.tokenRef = tokens.id " +
+            "INNER JOIN data_contracts ON tokens.contractId = data_contracts.id " +
+            "WHERE token_history_events.tokenRef = :tokenId " +
+            "AND data_contracts.networkRaw = :networkRaw " +
+            "ORDER BY token_history_events.eventTimestamp DESC"
+    )
+    fun observeHistoryByTokenOnNetwork(
+        tokenId: ByteArray,
+        networkRaw: Int,
+    ): Flow<List<TokenHistoryEventEntity>>
 
     @Upsert
     suspend fun upsertHistoryEvent(event: TokenHistoryEventEntity)

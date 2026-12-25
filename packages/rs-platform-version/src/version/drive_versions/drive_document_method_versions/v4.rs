@@ -82,9 +82,20 @@ use crate::version::drive_versions::drive_document_method_versions::{
 /// value in a count tree, so the contender count a join is checked against
 /// (`max_contenders_per_contest`) is one element read. A poll started before
 /// keeps its plain tree for the rest of its life.
+///
+/// ## 4. Cursors on summable types
+///
+/// `query.start_at_document: 0 → 1`: a `startAt`/`startAfter` cursor document
+/// is read from any item element. A `documentsSummable` type stores its
+/// documents as `ItemWithSumItem`, which v0 refused as a corrupted path, so no
+/// query on such a type could take a cursor before v14.
 pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V4: DriveDocumentMethodVersions =
     DriveDocumentMethodVersions {
         query: DriveDocumentQueryMethodVersions {
+            fetch_document_lifecycle: None,
+            fetch_document_type_sum: None,
+            has_document_history: None,
+
             query_documents: 0,
             query_chained_documents: 0,
             query_composite_documents: 0,
@@ -94,6 +105,7 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V4: DriveDocumentMethodVersions =
             fetch_document_history_query: 0,
             fetch_document_history: 0,
             prove_document_history: 0,
+            aggregate_index_shape: None,
             detect_count_mode: 0,
             detect_sum_mode: 0,
             detect_ranked_mode: 0,
@@ -102,8 +114,19 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V4: DriveDocumentMethodVersions =
             non_primary_key_single_in_path_query: 0,
             non_primary_key_multiple_in_path_query: 0,
             where_clause_grouping: 1,
+            // v1 at protocol v14: the startAt/startAfter cursor document is read
+            // from any item element, so a `documentsSummable` type (stored as
+            // `ItemWithSumItem`) can be paginated.
+            start_at_document: 1,
+            single_document_path_query: 0,
         },
         delete: DriveDocumentDeleteMethodVersions {
+            erase_refund_recipient_cost: None,
+            consumed_document_delete_cost: 0,
+            erase_document_for_contract_operations: None,
+            add_estimation_costs_for_erase_document: None,
+            add_estimation_costs_for_lifecycle_record: None,
+
             add_estimation_costs_for_remove_document_to_primary_storage: 0,
             delete_document_for_contract: 0,
             delete_document_for_contract_id: 0,
@@ -179,7 +202,12 @@ pub const DRIVE_DOCUMENT_METHOD_VERSIONS_V4: DriveDocumentMethodVersions =
         // Unchanged from V3 — see V3's comment for the v12-gated
         // count/sum composition rationale.
         primary_key_tree_type: 1,
+        document_history_storage_layout: 0,
         fetch_property_constraint_aggregate: 0,
+        insert_empty_private_document_store_operation: None, // no private document type before protocol version 15
+        fetch_private_document_entries: None, // no private document type before protocol version 15
+        prove_private_document_entries: None,
+        append_private_document_entries_operations: None, // no private document type before protocol version 15
         expiration: DriveDocumentExpirationMethodVersions {
             insert_document_ttl_trees: 0,
             add_document_expiration_operations: 0,

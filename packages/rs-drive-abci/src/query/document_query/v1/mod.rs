@@ -26,7 +26,6 @@
 //! message-level docstring on `GetDocumentsRequestV1` in
 //! `platform.proto` for the full supported / rejected shape table.
 
-mod compute_aggregate_mode_and_check_limit;
 mod conversions;
 mod dispatch;
 mod routing;
@@ -351,7 +350,7 @@ impl<C> Platform<C> {
         if !time_range_proto.is_empty() || !integer_range_proto.is_empty() {
             // LOAD-BEARING TIME SOURCE: the verifier re-derives the bucket
             // from the response metadata's `time_ms`, which
-            // `response_metadata_v0` stamps from the state selected by
+            // `response_metadata` stamps from the state selected by
             // `CheckpointUsed`. Reading `platform_state` here matches that
             // only because every v1 document dispatch serves from
             // `GroveDBToUse::Current`. If any document route ever serves

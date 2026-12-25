@@ -480,6 +480,37 @@ public final class PlatformGrpc {
     return getGetDataContractsLatestVersionsMethod;
   }
 
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> getGetAssetLockOutpointInfoMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getAssetLockOutpointInfo",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> getGetAssetLockOutpointInfoMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> getGetAssetLockOutpointInfoMethod;
+    if ((getGetAssetLockOutpointInfoMethod = PlatformGrpc.getGetAssetLockOutpointInfoMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetAssetLockOutpointInfoMethod = PlatformGrpc.getGetAssetLockOutpointInfoMethod) == null) {
+          PlatformGrpc.getGetAssetLockOutpointInfoMethod = getGetAssetLockOutpointInfoMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getAssetLockOutpointInfo"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getAssetLockOutpointInfo"))
+              .build();
+        }
+      }
+    }
+    return getGetAssetLockOutpointInfoMethod;
+  }
+
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest,
       org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse> getGetDataContractsMethod;
 
@@ -1007,6 +1038,37 @@ public final class PlatformGrpc {
     return getWaitForStateTransitionResultMethod;
   }
 
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse> getGetRecentStateTransitionStatusMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getRecentStateTransitionStatus",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse> getGetRecentStateTransitionStatusMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse> getGetRecentStateTransitionStatusMethod;
+    if ((getGetRecentStateTransitionStatusMethod = PlatformGrpc.getGetRecentStateTransitionStatusMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetRecentStateTransitionStatusMethod = PlatformGrpc.getGetRecentStateTransitionStatusMethod) == null) {
+          PlatformGrpc.getGetRecentStateTransitionStatusMethod = getGetRecentStateTransitionStatusMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getRecentStateTransitionStatus"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getRecentStateTransitionStatus"))
+              .build();
+        }
+      }
+    }
+    return getGetRecentStateTransitionStatusMethod;
+  }
+
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetConsensusParamsRequest,
       org.dash.platform.dapi.v0.PlatformOuterClass.GetConsensusParamsResponse> getGetConsensusParamsMethod;
 
@@ -1315,6 +1377,130 @@ public final class PlatformGrpc {
       }
     }
     return getGetVotePollsByEndDateMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse> getGetYesNoVotePollStateMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getYesNoVotePollState",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse> getGetYesNoVotePollStateMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse> getGetYesNoVotePollStateMethod;
+    if ((getGetYesNoVotePollStateMethod = PlatformGrpc.getGetYesNoVotePollStateMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetYesNoVotePollStateMethod = PlatformGrpc.getGetYesNoVotePollStateMethod) == null) {
+          PlatformGrpc.getGetYesNoVotePollStateMethod = getGetYesNoVotePollStateMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getYesNoVotePollState"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getYesNoVotePollState"))
+              .build();
+        }
+      }
+    }
+    return getGetYesNoVotePollStateMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse> getGetMasternodeYesNoVoteMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getMasternodeYesNoVote",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse> getGetMasternodeYesNoVoteMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse> getGetMasternodeYesNoVoteMethod;
+    if ((getGetMasternodeYesNoVoteMethod = PlatformGrpc.getGetMasternodeYesNoVoteMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetMasternodeYesNoVoteMethod = PlatformGrpc.getGetMasternodeYesNoVoteMethod) == null) {
+          PlatformGrpc.getGetMasternodeYesNoVoteMethod = getGetMasternodeYesNoVoteMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getMasternodeYesNoVote"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getMasternodeYesNoVote"))
+              .build();
+        }
+      }
+    }
+    return getGetMasternodeYesNoVoteMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> getGetEmergencySwitchesMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getEmergencySwitches",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> getGetEmergencySwitchesMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> getGetEmergencySwitchesMethod;
+    if ((getGetEmergencySwitchesMethod = PlatformGrpc.getGetEmergencySwitchesMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetEmergencySwitchesMethod = PlatformGrpc.getGetEmergencySwitchesMethod) == null) {
+          PlatformGrpc.getGetEmergencySwitchesMethod = getGetEmergencySwitchesMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getEmergencySwitches"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getEmergencySwitches"))
+              .build();
+        }
+      }
+    }
+    return getGetEmergencySwitchesMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> getGetEmergencySwitchFlipsMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getEmergencySwitchFlips",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> getGetEmergencySwitchFlipsMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> getGetEmergencySwitchFlipsMethod;
+    if ((getGetEmergencySwitchFlipsMethod = PlatformGrpc.getGetEmergencySwitchFlipsMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetEmergencySwitchFlipsMethod = PlatformGrpc.getGetEmergencySwitchFlipsMethod) == null) {
+          PlatformGrpc.getGetEmergencySwitchFlipsMethod = getGetEmergencySwitchFlipsMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getEmergencySwitchFlips"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getEmergencySwitchFlips"))
+              .build();
+        }
+      }
+    }
+    return getGetEmergencySwitchFlipsMethod;
   }
 
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest,
@@ -1968,6 +2154,37 @@ public final class PlatformGrpc {
     return getGetAddressesInfosMethod;
   }
 
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> getGetAddressesPublicKeysMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getAddressesPublicKeys",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> getGetAddressesPublicKeysMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> getGetAddressesPublicKeysMethod;
+    if ((getGetAddressesPublicKeysMethod = PlatformGrpc.getGetAddressesPublicKeysMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetAddressesPublicKeysMethod = PlatformGrpc.getGetAddressesPublicKeysMethod) == null) {
+          PlatformGrpc.getGetAddressesPublicKeysMethod = getGetAddressesPublicKeysMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getAddressesPublicKeys"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getAddressesPublicKeys"))
+              .build();
+        }
+      }
+    }
+    return getGetAddressesPublicKeysMethod;
+  }
+
   private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest,
       org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse> getGetAddressesTrunkStateMethod;
 
@@ -2278,6 +2495,130 @@ public final class PlatformGrpc {
     return getGetShieldedNullifiersMethod;
   }
 
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse> getGetPrivateDocumentEntriesMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getPrivateDocumentEntries",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse> getGetPrivateDocumentEntriesMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse> getGetPrivateDocumentEntriesMethod;
+    if ((getGetPrivateDocumentEntriesMethod = PlatformGrpc.getGetPrivateDocumentEntriesMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetPrivateDocumentEntriesMethod = PlatformGrpc.getGetPrivateDocumentEntriesMethod) == null) {
+          PlatformGrpc.getGetPrivateDocumentEntriesMethod = getGetPrivateDocumentEntriesMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getPrivateDocumentEntries"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getPrivateDocumentEntries"))
+              .build();
+        }
+      }
+    }
+    return getGetPrivateDocumentEntriesMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse> getGetOwnerTransactionsInBlockMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getOwnerTransactionsInBlock",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse> getGetOwnerTransactionsInBlockMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse> getGetOwnerTransactionsInBlockMethod;
+    if ((getGetOwnerTransactionsInBlockMethod = PlatformGrpc.getGetOwnerTransactionsInBlockMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetOwnerTransactionsInBlockMethod = PlatformGrpc.getGetOwnerTransactionsInBlockMethod) == null) {
+          PlatformGrpc.getGetOwnerTransactionsInBlockMethod = getGetOwnerTransactionsInBlockMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getOwnerTransactionsInBlock"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getOwnerTransactionsInBlock"))
+              .build();
+        }
+      }
+    }
+    return getGetOwnerTransactionsInBlockMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse> getGetBlocksMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "getBlocks",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.UNARY)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse> getGetBlocksMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse> getGetBlocksMethod;
+    if ((getGetBlocksMethod = PlatformGrpc.getGetBlocksMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getGetBlocksMethod = PlatformGrpc.getGetBlocksMethod) == null) {
+          PlatformGrpc.getGetBlocksMethod = getGetBlocksMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest, org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.UNARY)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "getBlocks"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("getBlocks"))
+              .build();
+        }
+      }
+    }
+    return getGetBlocksMethod;
+  }
+
+  private static volatile io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> getSubscribeToEventsMethod;
+
+  @io.grpc.stub.annotations.RpcMethod(
+      fullMethodName = SERVICE_NAME + '/' + "subscribeToEvents",
+      requestType = org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest.class,
+      responseType = org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse.class,
+      methodType = io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING)
+  public static io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest,
+      org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> getSubscribeToEventsMethod() {
+    io.grpc.MethodDescriptor<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> getSubscribeToEventsMethod;
+    if ((getSubscribeToEventsMethod = PlatformGrpc.getSubscribeToEventsMethod) == null) {
+      synchronized (PlatformGrpc.class) {
+        if ((getSubscribeToEventsMethod = PlatformGrpc.getSubscribeToEventsMethod) == null) {
+          PlatformGrpc.getSubscribeToEventsMethod = getSubscribeToEventsMethod =
+              io.grpc.MethodDescriptor.<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest, org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse>newBuilder()
+              .setType(io.grpc.MethodDescriptor.MethodType.SERVER_STREAMING)
+              .setFullMethodName(generateFullMethodName(SERVICE_NAME, "subscribeToEvents"))
+              .setSampledToLocalTracing(true)
+              .setRequestMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest.getDefaultInstance()))
+              .setResponseMarshaller(io.grpc.protobuf.ProtoUtils.marshaller(
+                  org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse.getDefaultInstance()))
+              .setSchemaDescriptor(new PlatformMethodDescriptorSupplier("subscribeToEvents"))
+              .build();
+        }
+      }
+    }
+    return getSubscribeToEventsMethod;
+  }
+
   /**
    * Creates a new async stub that supports all call types for the service
    */
@@ -2436,6 +2777,13 @@ public final class PlatformGrpc {
 
     /**
      */
+    public void getAssetLockOutpointInfo(org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetAssetLockOutpointInfoMethod(), responseObserver);
+    }
+
+    /**
+     */
     public void getDataContracts(org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse> responseObserver) {
       io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetDataContractsMethod(), responseObserver);
@@ -2555,6 +2903,18 @@ public final class PlatformGrpc {
 
     /**
      * <pre>
+     * What the node answering knows of a state transition, by hash, without
+     * waiting: committed, in its mempool, or unknown to it. Unproved and per node
+     * (protocol version 15 and later)
+     * </pre>
+     */
+    public void getRecentStateTransitionStatus(org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetRecentStateTransitionStatusMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
      * &#64;sdk-ignore: Consensus params fetched via Tenderdash RPC
      * </pre>
      */
@@ -2639,6 +2999,51 @@ public final class PlatformGrpc {
     public void getVotePollsByEndDate(org.dash.platform.dapi.v0.PlatformOuterClass.GetVotePollsByEndDateRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetVotePollsByEndDateResponse> responseObserver) {
       io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetVotePollsByEndDateMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Where is a yes/no vote poll: open, or finished with what result, and its
+     * tallies (protocol version 15 and later)
+     * </pre>
+     */
+    public void getYesNoVotePollState(org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetYesNoVotePollStateMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * How did a masternode answer a yes/no vote poll? (protocol version 15 and
+     * later)
+     * </pre>
+     */
+    public void getMasternodeYesNoVote(org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetMasternodeYesNoVoteMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Where does each emergency switch stand: how many evonodes have it flipped,
+     * until when the feature it gates is paused, and whether the feature is off
+     * (protocol version 16 and later)
+     * </pre>
+     */
+    public void getEmergencySwitches(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetEmergencySwitchesMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Which evonodes voted on an emergency switch, and how? (protocol version 16
+     * and later)
+     * </pre>
+     */
+    public void getEmergencySwitchFlips(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetEmergencySwitchFlipsMethod(), responseObserver);
     }
 
     /**
@@ -2789,6 +3194,17 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * The public key each of some P2PQKH platform addresses has stored, so a
+     * spend can carry a short witness (protocol version 16 and later)
+     * </pre>
+     */
+    public void getAddressesPublicKeys(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetAddressesPublicKeysMethod(), responseObserver);
+    }
+
+    /**
      */
     public void getAddressesTrunkState(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse> responseObserver) {
@@ -2856,6 +3272,49 @@ public final class PlatformGrpc {
     public void getShieldedNullifiers(org.dash.platform.dapi.v0.PlatformOuterClass.GetShieldedNullifiersRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetShieldedNullifiersResponse> responseObserver) {
       io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetShieldedNullifiersMethod(), responseObserver);
+    }
+
+    /**
+     */
+    public void getPrivateDocumentEntries(org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetPrivateDocumentEntriesMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * The state transitions one owner has in the Tenderdash block at a height.
+     * DAPI answers it from Tenderdash. Without `prove` the client trusts the node.
+     * </pre>
+     */
+    public void getOwnerTransactionsInBlock(org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetOwnerTransactionsInBlockMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Up to 10 consecutive Tenderdash blocks. DAPI answers it from Tenderdash; without
+     * `prove` the client trusts the node. This is for looking blocks up, not for
+     * syncing a chain: the gateway allows each IP very few of these requests.
+     * </pre>
+     */
+    public void getBlocks(org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getGetBlocksMethod(), responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Streams every committed, successfully executed state transition that matches
+     * one of the request's filters, block by block, from a chosen height onward.
+     * Served by DAPI from the Tenderdash block store; see
+     * `SubscribeToEventsResponse` for the stream contract.
+     * </pre>
+     */
+    public void subscribeToEvents(org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> responseObserver) {
+      io.grpc.stub.ServerCalls.asyncUnimplementedUnaryCall(getSubscribeToEventsMethod(), responseObserver);
     }
 
     @java.lang.Override public final io.grpc.ServerServiceDefinition bindService() {
@@ -2965,6 +3424,13 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsLatestVersionsRequest,
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsLatestVersionsResponse>(
                   this, METHODID_GET_DATA_CONTRACTS_LATEST_VERSIONS)))
+          .addMethod(
+            getGetAssetLockOutpointInfoMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse>(
+                  this, METHODID_GET_ASSET_LOCK_OUTPOINT_INFO)))
           .addMethod(
             getGetDataContractsMethod(),
             io.grpc.stub.ServerCalls.asyncUnaryCall(
@@ -3085,6 +3551,13 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.WaitForStateTransitionResultResponse>(
                   this, METHODID_WAIT_FOR_STATE_TRANSITION_RESULT)))
           .addMethod(
+            getGetRecentStateTransitionStatusMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse>(
+                  this, METHODID_GET_RECENT_STATE_TRANSITION_STATUS)))
+          .addMethod(
             getGetConsensusParamsMethod(),
             io.grpc.stub.ServerCalls.asyncUnaryCall(
               new MethodHandlers<
@@ -3154,6 +3627,34 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetVotePollsByEndDateRequest,
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetVotePollsByEndDateResponse>(
                   this, METHODID_GET_VOTE_POLLS_BY_END_DATE)))
+          .addMethod(
+            getGetYesNoVotePollStateMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse>(
+                  this, METHODID_GET_YES_NO_VOTE_POLL_STATE)))
+          .addMethod(
+            getGetMasternodeYesNoVoteMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse>(
+                  this, METHODID_GET_MASTERNODE_YES_NO_VOTE)))
+          .addMethod(
+            getGetEmergencySwitchesMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse>(
+                  this, METHODID_GET_EMERGENCY_SWITCHES)))
+          .addMethod(
+            getGetEmergencySwitchFlipsMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse>(
+                  this, METHODID_GET_EMERGENCY_SWITCH_FLIPS)))
           .addMethod(
             getGetPrefundedSpecializedBalanceMethod(),
             io.grpc.stub.ServerCalls.asyncUnaryCall(
@@ -3302,6 +3803,13 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesInfosResponse>(
                   this, METHODID_GET_ADDRESSES_INFOS)))
           .addMethod(
+            getGetAddressesPublicKeysMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse>(
+                  this, METHODID_GET_ADDRESSES_PUBLIC_KEYS)))
+          .addMethod(
             getGetAddressesTrunkStateMethod(),
             io.grpc.stub.ServerCalls.asyncUnaryCall(
               new MethodHandlers<
@@ -3371,6 +3879,34 @@ public final class PlatformGrpc {
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetShieldedNullifiersRequest,
                 org.dash.platform.dapi.v0.PlatformOuterClass.GetShieldedNullifiersResponse>(
                   this, METHODID_GET_SHIELDED_NULLIFIERS)))
+          .addMethod(
+            getGetPrivateDocumentEntriesMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse>(
+                  this, METHODID_GET_PRIVATE_DOCUMENT_ENTRIES)))
+          .addMethod(
+            getGetOwnerTransactionsInBlockMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse>(
+                  this, METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK)))
+          .addMethod(
+            getGetBlocksMethod(),
+            io.grpc.stub.ServerCalls.asyncUnaryCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse>(
+                  this, METHODID_GET_BLOCKS)))
+          .addMethod(
+            getSubscribeToEventsMethod(),
+            io.grpc.stub.ServerCalls.asyncServerStreamingCall(
+              new MethodHandlers<
+                org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest,
+                org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse>(
+                  this, METHODID_SUBSCRIBE_TO_EVENTS)))
           .build();
     }
   }
@@ -3514,6 +4050,14 @@ public final class PlatformGrpc {
 
     /**
      */
+    public void getAssetLockOutpointInfo(org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetAssetLockOutpointInfoMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     */
     public void getDataContracts(org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse> responseObserver) {
       io.grpc.stub.ClientCalls.asyncUnaryCall(
@@ -3650,6 +4194,19 @@ public final class PlatformGrpc {
 
     /**
      * <pre>
+     * What the node answering knows of a state transition, by hash, without
+     * waiting: committed, in its mempool, or unknown to it. Unproved and per node
+     * (protocol version 15 and later)
+     * </pre>
+     */
+    public void getRecentStateTransitionStatus(org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetRecentStateTransitionStatusMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
      * &#64;sdk-ignore: Consensus params fetched via Tenderdash RPC
      * </pre>
      */
@@ -3744,6 +4301,55 @@ public final class PlatformGrpc {
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetVotePollsByEndDateResponse> responseObserver) {
       io.grpc.stub.ClientCalls.asyncUnaryCall(
           getChannel().newCall(getGetVotePollsByEndDateMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Where is a yes/no vote poll: open, or finished with what result, and its
+     * tallies (protocol version 15 and later)
+     * </pre>
+     */
+    public void getYesNoVotePollState(org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetYesNoVotePollStateMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * How did a masternode answer a yes/no vote poll? (protocol version 15 and
+     * later)
+     * </pre>
+     */
+    public void getMasternodeYesNoVote(org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetMasternodeYesNoVoteMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Where does each emergency switch stand: how many evonodes have it flipped,
+     * until when the feature it gates is paused, and whether the feature is off
+     * (protocol version 16 and later)
+     * </pre>
+     */
+    public void getEmergencySwitches(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetEmergencySwitchesMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Which evonodes voted on an emergency switch, and how? (protocol version 16
+     * and later)
+     * </pre>
+     */
+    public void getEmergencySwitchFlips(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetEmergencySwitchFlipsMethod(), getCallOptions()), request, responseObserver);
     }
 
     /**
@@ -3915,6 +4521,18 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * The public key each of some P2PQKH platform addresses has stored, so a
+     * spend can carry a short witness (protocol version 16 and later)
+     * </pre>
+     */
+    public void getAddressesPublicKeys(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetAddressesPublicKeysMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
      */
     public void getAddressesTrunkState(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest request,
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse> responseObserver) {
@@ -3992,6 +4610,53 @@ public final class PlatformGrpc {
         io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetShieldedNullifiersResponse> responseObserver) {
       io.grpc.stub.ClientCalls.asyncUnaryCall(
           getChannel().newCall(getGetShieldedNullifiersMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     */
+    public void getPrivateDocumentEntries(org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetPrivateDocumentEntriesMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * The state transitions one owner has in the Tenderdash block at a height.
+     * DAPI answers it from Tenderdash. Without `prove` the client trusts the node.
+     * </pre>
+     */
+    public void getOwnerTransactionsInBlock(org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetOwnerTransactionsInBlockMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Up to 10 consecutive Tenderdash blocks. DAPI answers it from Tenderdash; without
+     * `prove` the client trusts the node. This is for looking blocks up, not for
+     * syncing a chain: the gateway allows each IP very few of these requests.
+     * </pre>
+     */
+    public void getBlocks(org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncUnaryCall(
+          getChannel().newCall(getGetBlocksMethod(), getCallOptions()), request, responseObserver);
+    }
+
+    /**
+     * <pre>
+     * Streams every committed, successfully executed state transition that matches
+     * one of the request's filters, block by block, from a chosen height onward.
+     * Served by DAPI from the Tenderdash block store; see
+     * `SubscribeToEventsResponse` for the stream contract.
+     * </pre>
+     */
+    public void subscribeToEvents(org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest request,
+        io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> responseObserver) {
+      io.grpc.stub.ClientCalls.asyncServerStreamingCall(
+          getChannel().newCall(getSubscribeToEventsMethod(), getCallOptions()), request, responseObserver);
     }
   }
 
@@ -4119,6 +4784,13 @@ public final class PlatformGrpc {
 
     /**
      */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse getAssetLockOutpointInfo(org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetAssetLockOutpointInfoMethod(), getCallOptions(), request);
+    }
+
+    /**
+     */
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse getDataContracts(org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
           getChannel(), getGetDataContractsMethod(), getCallOptions(), request);
@@ -4238,6 +4910,18 @@ public final class PlatformGrpc {
 
     /**
      * <pre>
+     * What the node answering knows of a state transition, by hash, without
+     * waiting: committed, in its mempool, or unknown to it. Unproved and per node
+     * (protocol version 15 and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse getRecentStateTransitionStatus(org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetRecentStateTransitionStatusMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
      * &#64;sdk-ignore: Consensus params fetched via Tenderdash RPC
      * </pre>
      */
@@ -4322,6 +5006,51 @@ public final class PlatformGrpc {
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetVotePollsByEndDateResponse getVotePollsByEndDate(org.dash.platform.dapi.v0.PlatformOuterClass.GetVotePollsByEndDateRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
           getChannel(), getGetVotePollsByEndDateMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * Where is a yes/no vote poll: open, or finished with what result, and its
+     * tallies (protocol version 15 and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse getYesNoVotePollState(org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetYesNoVotePollStateMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * How did a masternode answer a yes/no vote poll? (protocol version 15 and
+     * later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse getMasternodeYesNoVote(org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetMasternodeYesNoVoteMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * Where does each emergency switch stand: how many evonodes have it flipped,
+     * until when the feature it gates is paused, and whether the feature is off
+     * (protocol version 16 and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse getEmergencySwitches(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetEmergencySwitchesMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * Which evonodes voted on an emergency switch, and how? (protocol version 16
+     * and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse getEmergencySwitchFlips(org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetEmergencySwitchFlipsMethod(), getCallOptions(), request);
     }
 
     /**
@@ -4472,6 +5201,17 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * The public key each of some P2PQKH platform addresses has stored, so a
+     * spend can carry a short witness (protocol version 16 and later)
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse getAddressesPublicKeys(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetAddressesPublicKeysMethod(), getCallOptions(), request);
+    }
+
+    /**
      */
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse getAddressesTrunkState(org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
@@ -4539,6 +5279,50 @@ public final class PlatformGrpc {
     public org.dash.platform.dapi.v0.PlatformOuterClass.GetShieldedNullifiersResponse getShieldedNullifiers(org.dash.platform.dapi.v0.PlatformOuterClass.GetShieldedNullifiersRequest request) {
       return io.grpc.stub.ClientCalls.blockingUnaryCall(
           getChannel(), getGetShieldedNullifiersMethod(), getCallOptions(), request);
+    }
+
+    /**
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse getPrivateDocumentEntries(org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetPrivateDocumentEntriesMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * The state transitions one owner has in the Tenderdash block at a height.
+     * DAPI answers it from Tenderdash. Without `prove` the client trusts the node.
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse getOwnerTransactionsInBlock(org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetOwnerTransactionsInBlockMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * Up to 10 consecutive Tenderdash blocks. DAPI answers it from Tenderdash; without
+     * `prove` the client trusts the node. This is for looking blocks up, not for
+     * syncing a chain: the gateway allows each IP very few of these requests.
+     * </pre>
+     */
+    public org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse getBlocks(org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest request) {
+      return io.grpc.stub.ClientCalls.blockingUnaryCall(
+          getChannel(), getGetBlocksMethod(), getCallOptions(), request);
+    }
+
+    /**
+     * <pre>
+     * Streams every committed, successfully executed state transition that matches
+     * one of the request's filters, block by block, from a chosen height onward.
+     * Served by DAPI from the Tenderdash block store; see
+     * `SubscribeToEventsResponse` for the stream contract.
+     * </pre>
+     */
+    public java.util.Iterator<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse> subscribeToEvents(
+        org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest request) {
+      return io.grpc.stub.ClientCalls.blockingServerStreamingCall(
+          getChannel(), getSubscribeToEventsMethod(), getCallOptions(), request);
     }
   }
 
@@ -4681,6 +5465,14 @@ public final class PlatformGrpc {
 
     /**
      */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse> getAssetLockOutpointInfo(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetAssetLockOutpointInfoMethod(), getCallOptions()), request);
+    }
+
+    /**
+     */
     public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse> getDataContracts(
         org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest request) {
       return io.grpc.stub.ClientCalls.futureUnaryCall(
@@ -4817,6 +5609,19 @@ public final class PlatformGrpc {
 
     /**
      * <pre>
+     * What the node answering knows of a state transition, by hash, without
+     * waiting: committed, in its mempool, or unknown to it. Unproved and per node
+     * (protocol version 15 and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse> getRecentStateTransitionStatus(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetRecentStateTransitionStatusMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
      * &#64;sdk-ignore: Consensus params fetched via Tenderdash RPC
      * </pre>
      */
@@ -4911,6 +5716,55 @@ public final class PlatformGrpc {
         org.dash.platform.dapi.v0.PlatformOuterClass.GetVotePollsByEndDateRequest request) {
       return io.grpc.stub.ClientCalls.futureUnaryCall(
           getChannel().newCall(getGetVotePollsByEndDateMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
+     * Where is a yes/no vote poll: open, or finished with what result, and its
+     * tallies (protocol version 15 and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse> getYesNoVotePollState(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetYesNoVotePollStateMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
+     * How did a masternode answer a yes/no vote poll? (protocol version 15 and
+     * later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse> getMasternodeYesNoVote(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetMasternodeYesNoVoteMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
+     * Where does each emergency switch stand: how many evonodes have it flipped,
+     * until when the feature it gates is paused, and whether the feature is off
+     * (protocol version 16 and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse> getEmergencySwitches(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetEmergencySwitchesMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
+     * Which evonodes voted on an emergency switch, and how? (protocol version 16
+     * and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse> getEmergencySwitchFlips(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetEmergencySwitchFlipsMethod(), getCallOptions()), request);
     }
 
     /**
@@ -5082,6 +5936,18 @@ public final class PlatformGrpc {
     }
 
     /**
+     * <pre>
+     * The public key each of some P2PQKH platform addresses has stored, so a
+     * spend can carry a short witness (protocol version 16 and later)
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse> getAddressesPublicKeys(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetAddressesPublicKeysMethod(), getCallOptions()), request);
+    }
+
+    /**
      */
     public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse> getAddressesTrunkState(
         org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest request) {
@@ -5160,6 +6026,39 @@ public final class PlatformGrpc {
       return io.grpc.stub.ClientCalls.futureUnaryCall(
           getChannel().newCall(getGetShieldedNullifiersMethod(), getCallOptions()), request);
     }
+
+    /**
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse> getPrivateDocumentEntries(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetPrivateDocumentEntriesMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
+     * The state transitions one owner has in the Tenderdash block at a height.
+     * DAPI answers it from Tenderdash. Without `prove` the client trusts the node.
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse> getOwnerTransactionsInBlock(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetOwnerTransactionsInBlockMethod(), getCallOptions()), request);
+    }
+
+    /**
+     * <pre>
+     * Up to 10 consecutive Tenderdash blocks. DAPI answers it from Tenderdash; without
+     * `prove` the client trusts the node. This is for looking blocks up, not for
+     * syncing a chain: the gateway allows each IP very few of these requests.
+     * </pre>
+     */
+    public com.google.common.util.concurrent.ListenableFuture<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse> getBlocks(
+        org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest request) {
+      return io.grpc.stub.ClientCalls.futureUnaryCall(
+          getChannel().newCall(getGetBlocksMethod(), getCallOptions()), request);
+    }
   }
 
   private static final int METHODID_BROADCAST_STATE_TRANSITION = 0;
@@ -5177,64 +6076,75 @@ public final class PlatformGrpc {
   private static final int METHODID_GET_DATA_CONTRACT = 12;
   private static final int METHODID_GET_DATA_CONTRACT_HISTORY = 13;
   private static final int METHODID_GET_DATA_CONTRACTS_LATEST_VERSIONS = 14;
-  private static final int METHODID_GET_DATA_CONTRACTS = 15;
-  private static final int METHODID_GET_DATA_CONTRACTS_BY_RANGE = 16;
-  private static final int METHODID_GET_CONTRACT_GROUP_INFO = 17;
-  private static final int METHODID_GET_CONTRACT_GROUP_MEMBERS = 18;
-  private static final int METHODID_GET_CONTRACT_GROUPS_FOR_CONTRACT = 19;
-  private static final int METHODID_GET_CONTRACT_MODERATION_STATUS = 20;
-  private static final int METHODID_GET_CONTRACT_MODERATION_ENTRIES = 21;
-  private static final int METHODID_GET_CONTRACT_DOCUMENT_REMOVALS = 22;
-  private static final int METHODID_GET_CONTRACT_TEAM_ACTIONS = 23;
-  private static final int METHODID_GET_CONTRACT_TEAM_ACTION_SIGNERS = 24;
-  private static final int METHODID_GET_CONTRACT_MODERATION_ACTION_COUNTS = 25;
-  private static final int METHODID_GET_CONTRACT_FEE_POTS = 26;
-  private static final int METHODID_GET_DOCUMENT_HISTORY = 27;
-  private static final int METHODID_GET_DOCUMENTS = 28;
-  private static final int METHODID_GET_IDENTITY_BY_PUBLIC_KEY_HASH = 29;
-  private static final int METHODID_GET_IDENTITY_BY_NON_UNIQUE_PUBLIC_KEY_HASH = 30;
-  private static final int METHODID_WAIT_FOR_STATE_TRANSITION_RESULT = 31;
-  private static final int METHODID_GET_CONSENSUS_PARAMS = 32;
-  private static final int METHODID_GET_PROTOCOL_VERSION_UPGRADE_STATE = 33;
-  private static final int METHODID_GET_PROTOCOL_VERSION_UPGRADE_VOTE_STATUS = 34;
-  private static final int METHODID_GET_EPOCHS_INFO = 35;
-  private static final int METHODID_GET_FINALIZED_EPOCH_INFOS = 36;
-  private static final int METHODID_GET_CONTESTED_RESOURCES = 37;
-  private static final int METHODID_GET_CONTESTED_RESOURCE_VOTE_STATE = 38;
-  private static final int METHODID_GET_CONTESTED_RESOURCE_VOTERS_FOR_IDENTITY = 39;
-  private static final int METHODID_GET_CONTESTED_RESOURCE_IDENTITY_VOTES = 40;
-  private static final int METHODID_GET_VOTE_POLLS_BY_END_DATE = 41;
-  private static final int METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE = 42;
-  private static final int METHODID_GET_TOTAL_CREDITS_IN_PLATFORM = 43;
-  private static final int METHODID_GET_PATH_ELEMENTS = 44;
-  private static final int METHODID_GET_STATUS = 45;
-  private static final int METHODID_GET_CURRENT_QUORUMS_INFO = 46;
-  private static final int METHODID_GET_IDENTITY_TOKEN_BALANCES = 47;
-  private static final int METHODID_GET_IDENTITIES_TOKEN_BALANCES = 48;
-  private static final int METHODID_GET_IDENTITY_TOKEN_INFOS = 49;
-  private static final int METHODID_GET_IDENTITIES_TOKEN_INFOS = 50;
-  private static final int METHODID_GET_TOKEN_STATUSES = 51;
-  private static final int METHODID_GET_TOKEN_DIRECT_PURCHASE_PRICES = 52;
-  private static final int METHODID_GET_TOKEN_CONTRACT_INFO = 53;
-  private static final int METHODID_GET_TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS = 54;
-  private static final int METHODID_GET_TOKEN_PERPETUAL_DISTRIBUTION_LAST_CLAIM = 55;
-  private static final int METHODID_GET_TOKEN_TOTAL_SUPPLY = 56;
-  private static final int METHODID_GET_GROUP_INFO = 57;
-  private static final int METHODID_GET_GROUP_INFOS = 58;
-  private static final int METHODID_GET_GROUP_ACTIONS = 59;
-  private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 60;
-  private static final int METHODID_GET_ADDRESS_INFO = 61;
-  private static final int METHODID_GET_ADDRESSES_INFOS = 62;
-  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 63;
-  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 64;
-  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 65;
-  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 66;
-  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 67;
-  private static final int METHODID_GET_SHIELDED_ANCHORS = 68;
-  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 69;
-  private static final int METHODID_GET_SHIELDED_POOL_STATE = 70;
-  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 71;
-  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 72;
+  private static final int METHODID_GET_ASSET_LOCK_OUTPOINT_INFO = 15;
+  private static final int METHODID_GET_DATA_CONTRACTS = 16;
+  private static final int METHODID_GET_DATA_CONTRACTS_BY_RANGE = 17;
+  private static final int METHODID_GET_CONTRACT_GROUP_INFO = 18;
+  private static final int METHODID_GET_CONTRACT_GROUP_MEMBERS = 19;
+  private static final int METHODID_GET_CONTRACT_GROUPS_FOR_CONTRACT = 20;
+  private static final int METHODID_GET_CONTRACT_MODERATION_STATUS = 21;
+  private static final int METHODID_GET_CONTRACT_MODERATION_ENTRIES = 22;
+  private static final int METHODID_GET_CONTRACT_DOCUMENT_REMOVALS = 23;
+  private static final int METHODID_GET_CONTRACT_TEAM_ACTIONS = 24;
+  private static final int METHODID_GET_CONTRACT_TEAM_ACTION_SIGNERS = 25;
+  private static final int METHODID_GET_CONTRACT_MODERATION_ACTION_COUNTS = 26;
+  private static final int METHODID_GET_CONTRACT_FEE_POTS = 27;
+  private static final int METHODID_GET_DOCUMENT_HISTORY = 28;
+  private static final int METHODID_GET_DOCUMENTS = 29;
+  private static final int METHODID_GET_IDENTITY_BY_PUBLIC_KEY_HASH = 30;
+  private static final int METHODID_GET_IDENTITY_BY_NON_UNIQUE_PUBLIC_KEY_HASH = 31;
+  private static final int METHODID_WAIT_FOR_STATE_TRANSITION_RESULT = 32;
+  private static final int METHODID_GET_RECENT_STATE_TRANSITION_STATUS = 33;
+  private static final int METHODID_GET_CONSENSUS_PARAMS = 34;
+  private static final int METHODID_GET_PROTOCOL_VERSION_UPGRADE_STATE = 35;
+  private static final int METHODID_GET_PROTOCOL_VERSION_UPGRADE_VOTE_STATUS = 36;
+  private static final int METHODID_GET_EPOCHS_INFO = 37;
+  private static final int METHODID_GET_FINALIZED_EPOCH_INFOS = 38;
+  private static final int METHODID_GET_CONTESTED_RESOURCES = 39;
+  private static final int METHODID_GET_CONTESTED_RESOURCE_VOTE_STATE = 40;
+  private static final int METHODID_GET_CONTESTED_RESOURCE_VOTERS_FOR_IDENTITY = 41;
+  private static final int METHODID_GET_CONTESTED_RESOURCE_IDENTITY_VOTES = 42;
+  private static final int METHODID_GET_VOTE_POLLS_BY_END_DATE = 43;
+  private static final int METHODID_GET_YES_NO_VOTE_POLL_STATE = 44;
+  private static final int METHODID_GET_MASTERNODE_YES_NO_VOTE = 45;
+  private static final int METHODID_GET_EMERGENCY_SWITCHES = 46;
+  private static final int METHODID_GET_EMERGENCY_SWITCH_FLIPS = 47;
+  private static final int METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE = 48;
+  private static final int METHODID_GET_TOTAL_CREDITS_IN_PLATFORM = 49;
+  private static final int METHODID_GET_PATH_ELEMENTS = 50;
+  private static final int METHODID_GET_STATUS = 51;
+  private static final int METHODID_GET_CURRENT_QUORUMS_INFO = 52;
+  private static final int METHODID_GET_IDENTITY_TOKEN_BALANCES = 53;
+  private static final int METHODID_GET_IDENTITIES_TOKEN_BALANCES = 54;
+  private static final int METHODID_GET_IDENTITY_TOKEN_INFOS = 55;
+  private static final int METHODID_GET_IDENTITIES_TOKEN_INFOS = 56;
+  private static final int METHODID_GET_TOKEN_STATUSES = 57;
+  private static final int METHODID_GET_TOKEN_DIRECT_PURCHASE_PRICES = 58;
+  private static final int METHODID_GET_TOKEN_CONTRACT_INFO = 59;
+  private static final int METHODID_GET_TOKEN_PRE_PROGRAMMED_DISTRIBUTIONS = 60;
+  private static final int METHODID_GET_TOKEN_PERPETUAL_DISTRIBUTION_LAST_CLAIM = 61;
+  private static final int METHODID_GET_TOKEN_TOTAL_SUPPLY = 62;
+  private static final int METHODID_GET_GROUP_INFO = 63;
+  private static final int METHODID_GET_GROUP_INFOS = 64;
+  private static final int METHODID_GET_GROUP_ACTIONS = 65;
+  private static final int METHODID_GET_GROUP_ACTION_SIGNERS = 66;
+  private static final int METHODID_GET_ADDRESS_INFO = 67;
+  private static final int METHODID_GET_ADDRESSES_INFOS = 68;
+  private static final int METHODID_GET_ADDRESSES_PUBLIC_KEYS = 69;
+  private static final int METHODID_GET_ADDRESSES_TRUNK_STATE = 70;
+  private static final int METHODID_GET_ADDRESSES_BRANCH_STATE = 71;
+  private static final int METHODID_GET_RECENT_ADDRESS_BALANCE_CHANGES = 72;
+  private static final int METHODID_GET_RECENT_COMPACTED_ADDRESS_BALANCE_CHANGES = 73;
+  private static final int METHODID_GET_SHIELDED_ENCRYPTED_NOTES = 74;
+  private static final int METHODID_GET_SHIELDED_ANCHORS = 75;
+  private static final int METHODID_GET_MOST_RECENT_SHIELDED_ANCHOR = 76;
+  private static final int METHODID_GET_SHIELDED_POOL_STATE = 77;
+  private static final int METHODID_GET_SHIELDED_NOTES_COUNT = 78;
+  private static final int METHODID_GET_SHIELDED_NULLIFIERS = 79;
+  private static final int METHODID_GET_PRIVATE_DOCUMENT_ENTRIES = 80;
+  private static final int METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK = 81;
+  private static final int METHODID_GET_BLOCKS = 82;
+  private static final int METHODID_SUBSCRIBE_TO_EVENTS = 83;
 
   private static final class MethodHandlers<Req, Resp> implements
       io.grpc.stub.ServerCalls.UnaryMethod<Req, Resp>,
@@ -5313,6 +6223,10 @@ public final class PlatformGrpc {
           serviceImpl.getDataContractsLatestVersions((org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsLatestVersionsRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsLatestVersionsResponse>) responseObserver);
           break;
+        case METHODID_GET_ASSET_LOCK_OUTPOINT_INFO:
+          serviceImpl.getAssetLockOutpointInfo((org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAssetLockOutpointInfoResponse>) responseObserver);
+          break;
         case METHODID_GET_DATA_CONTRACTS:
           serviceImpl.getDataContracts((org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetDataContractsResponse>) responseObserver);
@@ -5381,6 +6295,10 @@ public final class PlatformGrpc {
           serviceImpl.waitForStateTransitionResult((org.dash.platform.dapi.v0.PlatformOuterClass.WaitForStateTransitionResultRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.WaitForStateTransitionResultResponse>) responseObserver);
           break;
+        case METHODID_GET_RECENT_STATE_TRANSITION_STATUS:
+          serviceImpl.getRecentStateTransitionStatus((org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetRecentStateTransitionStatusResponse>) responseObserver);
+          break;
         case METHODID_GET_CONSENSUS_PARAMS:
           serviceImpl.getConsensusParams((org.dash.platform.dapi.v0.PlatformOuterClass.GetConsensusParamsRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetConsensusParamsResponse>) responseObserver);
@@ -5420,6 +6338,22 @@ public final class PlatformGrpc {
         case METHODID_GET_VOTE_POLLS_BY_END_DATE:
           serviceImpl.getVotePollsByEndDate((org.dash.platform.dapi.v0.PlatformOuterClass.GetVotePollsByEndDateRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetVotePollsByEndDateResponse>) responseObserver);
+          break;
+        case METHODID_GET_YES_NO_VOTE_POLL_STATE:
+          serviceImpl.getYesNoVotePollState((org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetYesNoVotePollStateResponse>) responseObserver);
+          break;
+        case METHODID_GET_MASTERNODE_YES_NO_VOTE:
+          serviceImpl.getMasternodeYesNoVote((org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetMasternodeYesNoVoteResponse>) responseObserver);
+          break;
+        case METHODID_GET_EMERGENCY_SWITCHES:
+          serviceImpl.getEmergencySwitches((org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchesResponse>) responseObserver);
+          break;
+        case METHODID_GET_EMERGENCY_SWITCH_FLIPS:
+          serviceImpl.getEmergencySwitchFlips((org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetEmergencySwitchFlipsResponse>) responseObserver);
           break;
         case METHODID_GET_PREFUNDED_SPECIALIZED_BALANCE:
           serviceImpl.getPrefundedSpecializedBalance((org.dash.platform.dapi.v0.PlatformOuterClass.GetPrefundedSpecializedBalanceRequest) request,
@@ -5505,6 +6439,10 @@ public final class PlatformGrpc {
           serviceImpl.getAddressesInfos((org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesInfosRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesInfosResponse>) responseObserver);
           break;
+        case METHODID_GET_ADDRESSES_PUBLIC_KEYS:
+          serviceImpl.getAddressesPublicKeys((org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesPublicKeysResponse>) responseObserver);
+          break;
         case METHODID_GET_ADDRESSES_TRUNK_STATE:
           serviceImpl.getAddressesTrunkState((org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetAddressesTrunkStateResponse>) responseObserver);
@@ -5544,6 +6482,22 @@ public final class PlatformGrpc {
         case METHODID_GET_SHIELDED_NULLIFIERS:
           serviceImpl.getShieldedNullifiers((org.dash.platform.dapi.v0.PlatformOuterClass.GetShieldedNullifiersRequest) request,
               (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetShieldedNullifiersResponse>) responseObserver);
+          break;
+        case METHODID_GET_PRIVATE_DOCUMENT_ENTRIES:
+          serviceImpl.getPrivateDocumentEntries((org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetPrivateDocumentEntriesResponse>) responseObserver);
+          break;
+        case METHODID_GET_OWNER_TRANSACTIONS_IN_BLOCK:
+          serviceImpl.getOwnerTransactionsInBlock((org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetOwnerTransactionsInBlockResponse>) responseObserver);
+          break;
+        case METHODID_GET_BLOCKS:
+          serviceImpl.getBlocks((org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.GetBlocksResponse>) responseObserver);
+          break;
+        case METHODID_SUBSCRIBE_TO_EVENTS:
+          serviceImpl.subscribeToEvents((org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsRequest) request,
+              (io.grpc.stub.StreamObserver<org.dash.platform.dapi.v0.PlatformOuterClass.SubscribeToEventsResponse>) responseObserver);
           break;
         default:
           throw new AssertionError();
@@ -5621,6 +6575,7 @@ public final class PlatformGrpc {
               .addMethod(getGetDataContractMethod())
               .addMethod(getGetDataContractHistoryMethod())
               .addMethod(getGetDataContractsLatestVersionsMethod())
+              .addMethod(getGetAssetLockOutpointInfoMethod())
               .addMethod(getGetDataContractsMethod())
               .addMethod(getGetDataContractsByRangeMethod())
               .addMethod(getGetContractGroupInfoMethod())
@@ -5638,6 +6593,7 @@ public final class PlatformGrpc {
               .addMethod(getGetIdentityByPublicKeyHashMethod())
               .addMethod(getGetIdentityByNonUniquePublicKeyHashMethod())
               .addMethod(getWaitForStateTransitionResultMethod())
+              .addMethod(getGetRecentStateTransitionStatusMethod())
               .addMethod(getGetConsensusParamsMethod())
               .addMethod(getGetProtocolVersionUpgradeStateMethod())
               .addMethod(getGetProtocolVersionUpgradeVoteStatusMethod())
@@ -5648,6 +6604,10 @@ public final class PlatformGrpc {
               .addMethod(getGetContestedResourceVotersForIdentityMethod())
               .addMethod(getGetContestedResourceIdentityVotesMethod())
               .addMethod(getGetVotePollsByEndDateMethod())
+              .addMethod(getGetYesNoVotePollStateMethod())
+              .addMethod(getGetMasternodeYesNoVoteMethod())
+              .addMethod(getGetEmergencySwitchesMethod())
+              .addMethod(getGetEmergencySwitchFlipsMethod())
               .addMethod(getGetPrefundedSpecializedBalanceMethod())
               .addMethod(getGetTotalCreditsInPlatformMethod())
               .addMethod(getGetPathElementsMethod())
@@ -5669,6 +6629,7 @@ public final class PlatformGrpc {
               .addMethod(getGetGroupActionSignersMethod())
               .addMethod(getGetAddressInfoMethod())
               .addMethod(getGetAddressesInfosMethod())
+              .addMethod(getGetAddressesPublicKeysMethod())
               .addMethod(getGetAddressesTrunkStateMethod())
               .addMethod(getGetAddressesBranchStateMethod())
               .addMethod(getGetRecentAddressBalanceChangesMethod())
@@ -5679,6 +6640,10 @@ public final class PlatformGrpc {
               .addMethod(getGetShieldedPoolStateMethod())
               .addMethod(getGetShieldedNotesCountMethod())
               .addMethod(getGetShieldedNullifiersMethod())
+              .addMethod(getGetPrivateDocumentEntriesMethod())
+              .addMethod(getGetOwnerTransactionsInBlockMethod())
+              .addMethod(getGetBlocksMethod())
+              .addMethod(getSubscribeToEventsMethod())
               .build();
         }
       }

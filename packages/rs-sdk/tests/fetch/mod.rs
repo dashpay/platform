@@ -8,6 +8,8 @@ compile_error!("network-testing or offline-testing must be enabled for tests");
 #[cfg(feature = "mocks")]
 mod address_funds;
 mod address_sync;
+#[cfg(not(target_arch = "wasm32"))]
+mod asset_lock_outpoint_info;
 mod broadcast;
 mod common;
 mod config;
@@ -35,5 +37,9 @@ mod mock_fetch_many;
 mod prefunded_specialized_balance;
 mod protocol_version_vote_count;
 mod protocol_version_votes;
+mod state_transition_subscriptions;
 mod token_direct_prices;
 mod tokens;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod vote_poll_default_limit;

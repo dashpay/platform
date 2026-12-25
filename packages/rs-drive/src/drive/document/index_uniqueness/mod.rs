@@ -120,6 +120,7 @@ mod tests {
             storage_flags: None,
             cost: Default::default(),
             fee: None,
+            parsed_under_protocol_version: PlatformVersion::latest().protocol_version,
         });
         let base = DocumentBaseTransitionAction::V0(DocumentBaseTransitionActionV0 {
             id: document_id,
@@ -131,6 +132,7 @@ mod tests {
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
             shielded_token_payment: None,
+            external_token_payment: None,
         });
 
         let data = BTreeMap::from([(
@@ -145,10 +147,12 @@ mod tests {
             prefunded_voting_balance: None,
             current_store_contest_info: None,
             should_store_contest_info: None,
-            property_constraint_aggregates: Default::default(),
+            property_constraint_reads: Default::default(),
             moderated: false,
             consumed_documents: Vec::new(),
             derived_index_values: None,
+            decision_proposal: None,
+            change_set: None,
         })
     }
 
@@ -173,6 +177,7 @@ mod tests {
                 &action,
                 Identifier::from([0xAA; 32]),
                 None,
+                &mut vec![],
                 platform_version,
             )
             .expect("call should succeed");
@@ -199,6 +204,7 @@ mod tests {
                 &action,
                 Identifier::from([0xAA; 32]),
                 None,
+                &mut vec![],
                 platform_version,
             )
             .expect("call should succeed");
@@ -249,7 +255,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("insert existing preorder");
 
@@ -264,6 +269,7 @@ mod tests {
                 &conflicting_action,
                 Identifier::from([0x88; 32]),
                 None,
+                &mut vec![],
                 platform_version,
             )
             .expect("call should succeed");
@@ -326,7 +332,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("insert existing preorder");
 
@@ -494,7 +499,6 @@ mod tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("insert existing preorder");
 
@@ -894,7 +898,6 @@ mod unique_time_range_index_tests {
                 true,
                 None,
                 platform_version,
-                None,
             )
             .expect("add document");
         document_id
@@ -1305,7 +1308,6 @@ mod unique_integer_range_index_tests {
                 true,
                 None,
                 PlatformVersion::latest(),
-                None,
             )
             .expect("add document");
         document.id()

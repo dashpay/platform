@@ -1,7 +1,6 @@
-use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
-use crate::execution::validation::state_transition::identity_update::advanced_structure::v0::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV0;
+use crate::execution::validation::state_transition::identity_update::StateTransitionAdvancedStructureValidationForIdentityUpdateTransition;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::serialization::Signable;
@@ -10,8 +9,8 @@ use dpp::version::PlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
 
 /// A trait for validating state transitions within a blockchain.
-/// The advanced structure validation should always happen in a block
-/// and not in check_tx
+/// The advanced structure validation happens in a block and not in check_tx, except that check_tx
+/// also verifies the proofs of possession of the keys an identity update adds
 pub(crate) trait StateTransitionAdvancedStructureValidationV0 {
     /// Validates the structure of a transaction by checking its basic elements.
     ///
@@ -31,7 +30,9 @@ pub(crate) trait StateTransitionAdvancedStructureValidationV0 {
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error>;
 
     /// True if the state transition has advanced structure validation.
-    /// This structure validation makes users pay if there is a failure
+    /// This structure validation makes users pay if there is a failure, except for a failure the
+    /// version refuses unpaid (from protocol version 15, an identity update whose added key's
+    /// proof of possession does not verify)
     fn has_advanced_structure_validation_without_state(&self) -> bool;
 }
 
@@ -43,37 +44,16 @@ impl StateTransitionAdvancedStructureValidationV0 for StateTransition {
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
         match self {
-            StateTransition::IdentityUpdate(st) => {
-                match platform_version
-                    .drive_abci
-                    .validation_and_processing
-                    .state_transitions
-                    .identity_update_state_transition
-                    .advanced_structure
-                {
-                    Some(0) => {
-                        let signable_bytes: Vec<u8> = self.signable_bytes()?;
-                        st.validate_identity_update_state_transition_signatures_v0(
-                            signable_bytes,
-                            identity,
-                            execution_context,
-                        )
-                    }
-                    Some(version) => {
-                        Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                            method: "identity update transition: validate_advanced_structure"
-                                .to_string(),
-                            known_versions: vec![0],
-                            received: version,
-                        }))
-                    }
-                    None => Err(Error::Execution(ExecutionError::VersionNotActive {
-                        method: "identity update transition: validate_advanced_structure"
-                            .to_string(),
-                        known_versions: vec![0],
-                    })),
-                }
-            }
+            // A transition in the legacy form carries the proofs of possession and authorizes
+            // itself
+            StateTransition::IdentityUpdate(st) => st
+                .validate_advanced_structure_for_identity_update_transition(
+                    self.signable_bytes()?,
+                    identity,
+                    self,
+                    execution_context,
+                    platform_version,
+                ),
             StateTransition::DataContractCreate(st) => {
                 st.validate_advanced_structure(identity, execution_context, platform_version)
             }

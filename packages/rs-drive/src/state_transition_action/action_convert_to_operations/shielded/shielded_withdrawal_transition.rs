@@ -136,6 +136,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 
@@ -563,7 +564,6 @@ mod tests {
                     &BlockInfo::default(),
                     Some(&tx),
                     platform_version,
-                    None,
                 )
                 .expect("apply write ops");
             let actual_cost = fee_result.total_base_fee();

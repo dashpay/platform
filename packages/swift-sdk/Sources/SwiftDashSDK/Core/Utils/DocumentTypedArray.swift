@@ -8,7 +8,7 @@ import Foundation
 /// ```json
 /// "scores": {
 ///   "type": "array",
-///   "items": { "type": "integer", "minimum": 0, "maximum": 100 },
+///   "items": { "type": "u8", "minimum": 0, "maximum": 100 },
 ///   "minItems": 1,
 ///   "maxItems": 8,
 ///   "uniqueItems": true,
@@ -16,12 +16,19 @@ import Foundation
 /// }
 /// ```
 ///
+/// From protocol version 16 an integer element names its type (`"u8"` above,
+/// see `DocumentIntegerType`); a contract kept from before writes
+/// `"type": "integer"`, which is read too.
+///
 /// A property that declares `byteArray` itself is a byte array (or an
 /// identifier), never a typed array, whatever else it declares.
 ///
 /// The fields mirror wasm-dpp2's `DocumentTypedArrayProperty` key for key.
 /// DPP validated the declaration when the contract was registered; this type
-/// only reads it back off the schema as authored and does not re-validate it.
+/// only reads it back off the persisted schema and does not re-validate it.
+/// It reads the long form: an `items` property type shorthand (protocol
+/// version 14, `"type": "identifier"` or `"type": "bytes"` with a `size`) is
+/// written in full there by `DataContractParser`, through Rust.
 /// The element checks of `Element.value(fromInput:)` are a client-side
 /// courtesy: consensus is the authority on what a document may hold.
 public struct DocumentTypedArray: Equatable, Sendable {
@@ -52,7 +59,8 @@ public struct DocumentTypedArray: Equatable, Sendable {
         self.uniqueItems = uniqueItems
     }
 
-    /// Read one property schema dictionary, as authored in the contract.
+    /// Read one property schema dictionary, as `PersistentDocumentType.schema`
+    /// holds it: property type shorthands written in full.
     ///
     /// `nil` when the property is not a typed array: not `type: "array"`, a
     /// `byteArray` key on the property, no `items` object, an `items` schema
@@ -80,8 +88,8 @@ public struct DocumentTypedArray: Equatable, Sendable {
     /// Every typed array a document type declares, sorted by path. Walks into
     /// `object` properties, naming a nested typed array by its dotted path.
     ///
-    /// `documentTypeSchema` is the whole document type dictionary as authored
-    /// in the contract (`PersistentDocumentType.schema`).
+    /// `documentTypeSchema` is the whole document type dictionary, property
+    /// type shorthands written in full (`PersistentDocumentType.schema`).
     public static func all(inDocumentTypeSchema documentTypeSchema: [String: Any]?) -> [DocumentTypedArray] {
         var found: [DocumentTypedArray] = []
         collect(properties: documentTypeSchema?["properties"], prefix: nil, into: &found)
@@ -133,8 +141,19 @@ extension DocumentTypedArray {
     /// `maxItems`) a byte array element's bytes, and `minimum` / `maximum` an
     /// integer or number element's range. `allowedValues` is the items'
     /// `enum`, in declared order. Each is `nil` when the schema omits it.
+    /// An integer element's `integerType` is the type its schema names
+    /// (protocol version 16), `nil` for one written `"type": "integer"`. It
+    /// is the name to show; `minimum` / `maximum` stay as declared, and DPP,
+    /// not the SDK, holds a value to the type's range. Integer bounds and
+    /// members are `Int128` so that every integer JSON can carry to DPP,
+    /// `Int64.min` through `UInt64.max`, is held exactly.
     public enum Element: Equatable, Sendable {
-        case integer(minimum: Int?, maximum: Int?, allowedValues: [Int]?)
+        case integer(
+            minimum: Int128?,
+            maximum: Int128?,
+            allowedValues: [Int128]?,
+            integerType: DocumentIntegerType? = nil
+        )
         case number(minimum: Double?, maximum: Double?, allowedValues: [Double]?)
         case boolean(allowedValues: [Bool]?)
         case string(minLength: Int?, maxLength: Int?, allowedValues: [String]?)
@@ -149,23 +168,25 @@ extension DocumentTypedArray.Element {
     /// The `contentMediaType` that makes a byte array element an identifier.
     static let identifierMediaType = "application/x.dash.dpp.identifier"
 
-    /// Parse an `items` schema the way DPP types an element: an integer,
-    /// number, boolean or string schema, or a `byteArray: true` array, which
+    /// Parse an `items` schema the way DPP types an element: an integer
+    /// (one of the eight named types or `"integer"`), number, boolean or
+    /// string schema, or a `byteArray: true` array, which
     /// the identifier media type makes an identifier. Anything else (an
     /// object, an array of arrays) is not an element DPP admits.
     ///
     /// An `enum` member or bound that no Swift value of the element type can
-    /// hold (an integer beyond `Int`) is left out, and an `enum` left empty
-    /// that way reads as `nil`: the client then checks less, and consensus
-    /// still checks everything.
+    /// hold (an integer outside `Int64.min...UInt64.max`) is left out, and an
+    /// `enum` left empty that way reads as `nil`: the client then checks
+    /// less, and consensus still checks everything.
     init?(itemsSchema items: [String: Any]) {
         typealias Reader = DocumentTypedArray
         switch items["type"] as? String {
-        case "integer":
+        case let type where DocumentIntegerType.isInteger(schemaType: type):
             self = .integer(
-                minimum: Reader.jsonInteger(items["minimum"]),
-                maximum: Reader.jsonInteger(items["maximum"]),
-                allowedValues: Reader.members(items["enum"], Reader.jsonInteger)
+                minimum: Reader.jsonWholeNumber(items["minimum"]),
+                maximum: Reader.jsonWholeNumber(items["maximum"]),
+                allowedValues: Reader.members(items["enum"], Reader.jsonWholeNumber),
+                integerType: DocumentIntegerType(schemaType: type)
             )
         case "number":
             self = .number(
@@ -197,6 +218,21 @@ extension DocumentTypedArray.Element {
     }
 }
 
+extension PersistentProperty {
+    /// A byte array property as the element of the same declared size, whose
+    /// `value(fromInput:)` checks the text entered for it: hex, or base58 for
+    /// an identifier. `nil` for any other property. `minItems` and `maxItems`
+    /// are bounds, not a length: only a property that sets both to the same
+    /// number has an exact size.
+    public var byteArrayElement: DocumentTypedArray.Element? {
+        guard byteArray else { return nil }
+        if contentMediaType == DocumentTypedArray.Element.identifierMediaType {
+            return .identifier
+        }
+        return .byteArray(minSize: minItems, maxSize: maxItems)
+    }
+}
+
 // MARK: - JSON readers
 
 extension DocumentTypedArray {
@@ -214,6 +250,20 @@ extension DocumentTypedArray {
     /// A JSON integer that fits `Int`; `nil` for a fraction or a boolean.
     static func jsonInteger(_ value: Any?) -> Int? {
         jsonNumber(value).flatMap { Int(exactly: $0) }
+    }
+
+    /// The whole numbers an integer element can hold: every integer the
+    /// JSON sent on can carry exactly, as `Int` or as `UInt64`. Not the range
+    /// of any one named type; DPP checks that.
+    static let wholeNumberRange = Int128(Int64.min)...Int128(UInt64.max)
+
+    /// A JSON integer within `wholeNumberRange`; `nil` for a fraction, a
+    /// boolean or a value beyond it. `JSONSerialization` reads an integer
+    /// above `Int.max` as an unsigned `NSNumber`, which only `UInt64` takes.
+    static func jsonWholeNumber(_ value: Any?) -> Int128? {
+        guard let number = jsonNumber(value) else { return nil }
+        if let signed = Int64(exactly: number) { return Int128(signed) }
+        return UInt64(exactly: number).map { Int128($0) }
     }
 
     /// A JSON number read as `Double`; `nil` for a boolean.
@@ -252,8 +302,9 @@ extension DocumentTypedArray {
     /// strings the sanitizer decodes. Never `Data`: `JSONSerialization`
     /// cannot encode `Data` inside an array.
     public enum ElementValue: Hashable, Sendable {
-        /// An integer element, sent as a JSON integer.
-        case integer(Int)
+        /// An integer element, sent as a JSON integer. `value(fromInput:)`
+        /// only makes one within `Int64.min...UInt64.max`.
+        case integer(Int128)
         /// A number element, sent as a JSON number (always finite).
         case number(Double)
         /// A boolean element, sent as a JSON boolean.
@@ -262,11 +313,18 @@ extension DocumentTypedArray {
         /// lowercase hex.
         case string(String)
 
-        /// The value as a `JSONSerialization`-encodable object: an `Int`,
-        /// `Double`, `Bool` or `String`.
+        /// The value as a `JSONSerialization`-encodable object: an `Int`
+        /// (or a `UInt64` above `Int.max`, which `JSONSerialization` also
+        /// writes exactly; a `Double` would round), `Double`, `Bool` or
+        /// `String`. An integer outside `Int64.min...UInt64.max` stays an
+        /// `Int128`, which `JSONSerialization.isValidJSONObject` refuses,
+        /// rather than be sent as some other number.
         public var jsonValue: Any {
             switch self {
-            case let .integer(value): return value
+            case let .integer(value):
+                if let signed = Int(exactly: value) { return signed }
+                if let unsigned = UInt64(exactly: value) { return unsigned }
+                return value
             case let .number(value): return value
             case let .boolean(value): return value
             case let .string(value): return value
@@ -296,7 +354,7 @@ extension DocumentTypedArray {
     public enum ElementInputError: Error, Equatable, Sendable, LocalizedError {
         /// Nothing entered for an element that is not a string.
         case empty
-        /// Not a whole number `Int` can hold.
+        /// Not a whole number from `Int64.min` to `UInt64.max`.
         case notAnInteger(String)
         /// Not a finite decimal number.
         case notANumber(String)
@@ -455,7 +513,7 @@ extension DocumentTypedArray.Element {
     public var allowedInputs: [String]? {
         typealias Value = DocumentTypedArray.ElementValue
         switch self {
-        case let .integer(_, _, allowedValues):
+        case let .integer(_, _, allowedValues, _):
             return allowedValues?.map { Value.integer($0).inputText }
         case let .number(_, _, allowedValues):
             return allowedValues?.map { Value.number($0).inputText }
@@ -471,7 +529,9 @@ extension DocumentTypedArray.Element {
     /// Convert the text entered for one element into the value to send, or
     /// say why it is not one.
     ///
-    /// - Integer: a whole number within `minimum` / `maximum`.
+    /// - Integer: a whole number from `Int64.min` to `UInt64.max` within
+    ///   `minimum` / `maximum`. The range of the type the schema names (`u8`
+    ///   and so on) is not checked here; DPP holds the value to it.
     /// - Number: a finite decimal within `minimum` / `maximum`. A lone comma
     ///   reads as the decimal separator, which the decimal pad shows in some
     ///   locales.
@@ -503,8 +563,12 @@ extension DocumentTypedArray.Element {
             return Self.stringValue(
                 text, minLength: minLength, maxLength: maxLength, allowedValues: allowedValues)
 
-        case let .integer(minimum, maximum, allowedValues):
-            guard let value = Int(trimmed) else { return .failure(.notAnInteger(trimmed)) }
+        case let .integer(minimum, maximum, allowedValues, _):
+            guard let value = Int128(trimmed),
+                  DocumentTypedArray.wholeNumberRange.contains(value)
+            else {
+                return .failure(.notAnInteger(trimmed))
+            }
             return Self.checked(
                 Value.integer(value),
                 isAllowed: allowedValues.map { $0.contains(value) },

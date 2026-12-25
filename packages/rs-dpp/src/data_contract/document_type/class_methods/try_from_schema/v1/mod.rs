@@ -85,14 +85,19 @@ impl DocumentTypeV1 {
             name,
             schema,
             schema_defs,
+            None,
             token_configurations,
             data_contact_config,
             full_validation,
             // indexOnly is a generation-3 doctype keyword; below generation 3
             // no document type can be index-only.
             false,
+            // So is `canBeDeleted: "onlyWhenConsumed"`: below generation 3 the
+            // core reads `canBeDeleted` as a boolean.
+            false,
             validation_operations,
             &common::ParserGeneration {
+                admit_lifecycle: false,
                 document_type_schema_version,
                 admit_history: document_type_schema_version >= 2,
                 admit_count_indexes: platform_version.protocol_version >= 12,
@@ -117,6 +122,8 @@ impl DocumentTypeV1 {
                 admit_index_outlives_delete: false,
                 // SKIP IF ABSENT: also a generation-3 keyword; not in this grammar.
                 admit_index_skip_if_absent: false,
+                // SUMMABLE OFF COUNT INDEX: also a generation-3 keyword; not in this grammar.
+                admit_index_summable_off_count_index: false,
                 // RANGE COUNTABLE IMPLIES COUNTABLE: a generation-3 rule; below it
                 // the parser demands an explicit countable `countable`, as the frozen
                 // v1 and v2 meta-schemas do.
@@ -126,6 +133,7 @@ impl DocumentTypeV1 {
                 // MODERATION STAMPS: generation-3 system properties; not in this grammar.
                 admit_moderation_stamp_indexes: false,
                 admit_derived_index_properties: false,
+                admit_indexed_arrays: false,
             },
             platform_version,
         )

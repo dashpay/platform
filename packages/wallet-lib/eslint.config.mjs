@@ -6,6 +6,10 @@ export default [
   {
     ignores: [
       '**/*.d.ts',
+      // TypeScript type tests, checked by `yarn test:types` (tsd). This config
+      // has no TypeScript parser, so a generic such as `expectType<string>(x)`
+      // would be read as JavaScript comparisons.
+      'test-d/**',
       'dist/**',
       'node_modules/**',
       'fixtures/**',

@@ -2,9 +2,12 @@ use dpp::block::block_info::BlockInfo;
 use dpp::consensus::state::document::document_immutable_property_changed_error::DocumentImmutablePropertyChangedError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dpp::data_contract::document_type::property_constraints::{
-    DocumentSystemValues, STORED_DOCUMENT_KEY,
+    data_with_stored_properties, DocumentSystemValues, PropertyConstraint, StoredDocument,
+    StoredSystemValues, StoredVersion,
 };
+use std::collections::BTreeMap;
 use dpp::identifier::Identifier;
 use dpp::platform_value::Value;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -23,9 +26,15 @@ use crate::platform_types::platform::PlatformStateRef;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch::action_validation) trait DocumentReplaceTransitionActionStateValidationV1
 {
+
+    /// The state validation of a replace signed by `signer_id` of a document owned by
+    /// `owner_id`: what judges the replace reads the owner as `$ownerId` and the signer as
+    /// `$actorId`, and the signer's contract nonce is checked.
+    #[allow(clippy::too_many_arguments)]
     fn validate_state_v1(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -38,6 +47,7 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
     fn validate_state_v1(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -46,6 +56,7 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let validation_result = self.validate_state_v0(
             platform,
+            signer_id,
             owner_id,
             block_info,
             execution_context,
@@ -66,7 +77,8 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
         // replace writes (its `$updatedAt` this block's time), with the stored
         // properties under `$old`, rebuilt from the written ones and the stored
         // value of each changed one: an added property the stored document did
-        // not hold, a removed one it did. A condition that cannot be evaluated
+        // not hold, a removed one it did; and the stored owner, times, heights
+        // and revision the transformer attached. A condition that cannot be evaluated
         // (an overflow, a division by zero) counts as holding: the property
         // stays frozen rather than freed by a fault. Conditions are evaluated
         // only for the properties the replace changes.
@@ -99,11 +111,10 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
             let mut judged: Option<(Value, DocumentSystemValues)> = None;
             for property in self.changed_data_fields() {
                 if let Some(condition) = conditions.get(property) {
+                    // The document's owner and the identity signing the replace, one identity
+                    // wherever the transformer refuses a replace by anyone else
                     let (data, system) = judged.get_or_insert_with(|| {
-                        (
-                            self.condition_data(),
-                            self.condition_system_values(owner_id),
-                        )
+                        self.condition_inputs(owner_id, signer_id, self.stored_system_values())
                     });
                     if !condition.holds(data, system).unwrap_or(true) {
                         continue;
@@ -140,17 +151,33 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
             }
         }
 
+        // The document the replace writes keeps its creation and last transfer and is
+        // updated in this block, for every time and height a `where` entry reads; and the
+        // values the type's rules read of the documents its references point at are
+        // collected from those documents, every such reference being checked on every replace
+        let system = self.condition_system_values(owner_id, signer_id, None);
+        let mut referenced_documents = BTreeMap::new();
         let reference_result = self.base().validate_document_references(
             self.data(),
             owner_id,
+            // The actor, the identity signing the replace: read by document reference
+            // validation 2 (protocol version 16) alone, generations 0 and 1, which every
+            // earlier protocol version selecting this module runs, not being handed it
+            signer_id,
             self.creator_id(),
+            &system,
             Some(self.changed_data_fields()),
             Some(self.stored_changed_values()),
+            // A replace opens and joins no contest. Read by document reference validation 1
+            // (protocol version 15) alone, which judges `chooseFirst` on a create only;
+            // generation 0, which protocol version 14 runs, is not handed it
+            false,
             platform,
             block_info,
             // A replace consumes nothing: a lookup that could is judged on a create only
             &mut Vec::new(),
             None,
+            &mut referenced_documents,
             transaction,
             execution_context,
             platform_version,
@@ -159,32 +186,88 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
             return Ok(reference_result);
         }
 
+        // The rules reading a document a reference points at (protocol version 14), judged
+        // once the references hold, with the values their checks read, as on a create: every
+        // replace judges every rule, and the structure validation judged the others. The
+        // document it replaces, as much of it as they read through `$old.`
+        let stored = self.stored_version_read_by(
+            document_type
+                .property_constraints()
+                .values()
+                .filter(|rule| rule.reads_referenced()),
+        );
+        let result = document_type
+            .validate_referencing_property_constraints(
+                self.data(),
+                referenced_documents,
+                DocumentSystemValues {
+                    aggregates: Some(self.property_constraint_aggregates().clone()),
+                    consensus: true,
+                    stored,
+                    ..system
+                },
+                platform_version,
+            )
+            .map_err(Error::Protocol)?;
+        if !result.is_valid() {
+            return Ok(result);
+        }
+
         Ok(SimpleConsensusValidationResult::new())
     }
 }
 
 /// What a condition judging a replace is judged against: the `when` of an
 /// `immutable` entry, here, and a type's `retractedWhen`, which the batch
-/// transformer judges a barred owner's replace on.
+/// transformer judges a barred owner's replace on; and the stored version a
+/// `propertyConstraints` rule reads through `$old.`.
 pub(in crate::execution::validation::state_transition::state_transitions::batch) trait ReplaceConditionInputs
 {
-    /// The properties the replace writes, with the stored document's under
-    /// `$old` for a condition reading them through `$old.`: the written ones,
-    /// each changed one set back to its stored value, and an added one, which
-    /// the stored document did not hold, left out.
-    fn condition_data(&self) -> Value;
+    /// The properties of the stored document the replace replaces, rebuilt from
+    /// those it writes: each changed one set back to its stored value, and an
+    /// added one, which the stored document did not hold, left out.
+    fn stored_properties(&self) -> BTreeMap<String, Value>;
+
+    /// The stored version the replace replaces as much as `rules` read of it
+    /// through `$old.`: `None` when none reads it; its owner, times, heights and
+    /// revision, which the transformer attached when something the document
+    /// type declares reads them, alone when none reads one of its properties;
+    /// and with its properties ([`Self::stored_properties`]) otherwise.
+    fn stored_version_read_by<'r>(
+        &self,
+        rules: impl Iterator<Item = &'r PropertyConstraint>,
+    ) -> Option<StoredVersion>;
 
     /// The system values of the document the replace writes, as a
     /// `propertyConstraints` rule judges a replace: the stored creation and
-    /// transfer, this block as the update, and `owner_id`, the writer.
-    fn condition_system_values(&self, owner_id: Identifier) -> DocumentSystemValues;
+    /// transfer, this block as the update, its revision, `owner_id`, its owner,
+    /// `actor_id`, the identity signing the replace, and `stored`, the version
+    /// it replaces as the rules judged read it.
+    fn condition_system_values(
+        &self,
+        owner_id: Identifier,
+        actor_id: Identifier,
+        stored: Option<StoredVersion>,
+    ) -> DocumentSystemValues;
+
+    /// The properties the replace writes, with, given `stored_system`, the
+    /// stored document's under `$old`, and [`Self::condition_system_values`]
+    /// with the stored owner, times, heights and revision, what a condition
+    /// judging the replace is judged against. Without `stored_system`, which
+    /// the transformer attaches whenever a condition reads the stored version,
+    /// there is no stored version to read.
+    fn condition_inputs(
+        &self,
+        owner_id: Identifier,
+        actor_id: Identifier,
+        stored_system: Option<&StoredSystemValues>,
+    ) -> (Value, DocumentSystemValues);
 }
 
 impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
-    fn condition_data(&self) -> Value {
-        let written = self.data();
+    fn stored_properties(&self) -> BTreeMap<String, Value> {
         let stored_changed = self.stored_changed_values();
-        let mut stored = written.clone();
+        let mut stored = self.data().clone();
         for property in self.changed_data_fields() {
             match stored_changed.get(property) {
                 Some(value) => {
@@ -195,23 +278,60 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
                 }
             }
         }
-        let mut data: Vec<(Value, Value)> = written
-            .iter()
-            .map(|(property, value)| (Value::Text(property.clone()), value.clone()))
-            .collect();
-        data.push((
-            Value::Text(STORED_DOCUMENT_KEY.to_string()),
-            Value::Map(
-                stored
-                    .into_iter()
-                    .map(|(property, value)| (Value::Text(property), value))
-                    .collect(),
-            ),
-        ));
-        Value::Map(data)
+        stored
     }
 
-    fn condition_system_values(&self, owner_id: Identifier) -> DocumentSystemValues {
+    fn stored_version_read_by<'r>(
+        &self,
+        rules: impl Iterator<Item = &'r PropertyConstraint>,
+    ) -> Option<StoredVersion> {
+        let (mut reads_stored, mut reads_properties) = (false, false);
+        for rule in rules {
+            reads_stored |= rule.reads_stored();
+            reads_properties |= rule.reads_stored_properties();
+        }
+        let system = self
+            .stored_system_values()
+            .filter(|_| reads_stored)?
+            .clone();
+        Some(if reads_properties {
+            StoredVersion::Present(Box::new(StoredDocument {
+                properties: Some(self.stored_properties()),
+                system,
+            }))
+        } else {
+            StoredVersion::without_properties(system)
+        })
+    }
+
+    fn condition_inputs(
+        &self,
+        owner_id: Identifier,
+        actor_id: Identifier,
+        stored_system: Option<&StoredSystemValues>,
+    ) -> (Value, DocumentSystemValues) {
+        let data = Value::from(self.data().clone());
+        let Some(stored_system) = stored_system else {
+            return (data, self.condition_system_values(owner_id, actor_id, None));
+        };
+        // The stored properties go into the data, so the system values carry
+        // the rest alone
+        (
+            data_with_stored_properties(data, Value::from(self.stored_properties())),
+            self.condition_system_values(
+                owner_id,
+                actor_id,
+                Some(StoredVersion::without_properties(stored_system.clone())),
+            ),
+        )
+    }
+
+    fn condition_system_values(
+        &self,
+        owner_id: Identifier,
+        actor_id: Identifier,
+        stored: Option<StoredVersion>,
+    ) -> DocumentSystemValues {
         DocumentSystemValues {
             owner_id: Some(owner_id),
             created_at: self.created_at(),
@@ -223,7 +343,14 @@ impl ReplaceConditionInputs for DocumentReplaceTransitionAction {
             created_at_core_block_height: self.created_at_core_block_height(),
             updated_at_core_block_height: self.updated_at_core_block_height(),
             transferred_at_core_block_height: self.transferred_at_core_block_height(),
+            revision: Some(self.revision()),
             aggregates: None,
+            consensus: false,
+            stored,
+            changed_fields: None,
+            referenced_documents: false,
+            actor_id: Some(actor_id),
+            decided_by_moderation: false,
         }
     }
 }

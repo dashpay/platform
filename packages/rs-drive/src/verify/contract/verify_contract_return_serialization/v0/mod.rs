@@ -1,14 +1,9 @@
-use crate::drive::contract::paths::{contract_keeping_history_root_path, contract_root_path};
 use crate::drive::Drive;
-use crate::error::proof::ProofError;
 use crate::error::Error;
-use crate::verify::bounded_decode::decode_proof_data_contract;
 use crate::verify::contract::retry_contract_verification_with_history;
 use crate::verify::RootHash;
 use dpp::prelude::DataContract;
 use platform_version::version::PlatformVersion;
-
-use grovedb::GroveDb;
 
 // Type aliases to simplify complex return types
 type ContractBytes = Vec<u8>;
@@ -83,73 +78,20 @@ impl Drive {
         contract_id: [u8; 32],
         platform_version: &PlatformVersion,
     ) -> Result<VerifyContractReturn, Error> {
-        let path_query = match (in_multiple_contract_proof_form, keeps_history) {
-            (true, true) => Self::fetch_historical_contracts_query(&[contract_id]),
-            (true, false) => Self::fetch_non_historical_contracts_query(&[contract_id]),
-            (false, true) => Self::fetch_contract_with_history_latest_query(contract_id, true),
-            (false, false) => Self::fetch_contract_query(contract_id, true),
-        };
+        let (root_hash, contract_bytes) = Self::verify_contract_bytes_v0_given_history(
+            proof,
+            keeps_history,
+            is_proof_subset,
+            in_multiple_contract_proof_form,
+            contract_id,
+            platform_version,
+        )?;
 
-        tracing::trace!(?path_query, "verify contract");
+        let contract = contract_bytes
+            .map(|bytes| bytes.into_contract_with_bytes(platform_version))
+            .transpose()?;
 
-        let result = if is_proof_subset {
-            GroveDb::verify_subset_query_with_absence_proof(
-                proof,
-                &path_query,
-                &platform_version.drive.grove_version,
-            )
-        } else {
-            GroveDb::verify_query_with_absence_proof(
-                proof,
-                &path_query,
-                &platform_version.drive.grove_version,
-            )
-        };
-        let (root_hash, mut proved_key_values) = result.map_err(Error::from)?;
-        if proved_key_values.is_empty() {
-            return Err(Error::Proof(ProofError::WrongElementCount {
-                expected: 1,
-                got: proved_key_values.len(),
-            }));
-        }
-        if proved_key_values.len() == 1 {
-            let (path, key, maybe_element) = proved_key_values.remove(0);
-            if keeps_history {
-                if path != contract_keeping_history_root_path(&contract_id) {
-                    return Err(Error::Proof(ProofError::CorruptedProof(
-                        "we did not get back an element for the correct path for the historical contract".to_string(),
-                    )));
-                }
-            } else if path != contract_root_path(&contract_id) {
-                if key != vec![0] {
-                    return Err(Error::Proof(ProofError::CorruptedProof(
-                        "we did not get back an element for the correct key for the contract"
-                            .to_string(),
-                    )));
-                }
-                return Err(Error::Proof(ProofError::CorruptedProof(
-                        "we did not get back an element for the correct path for the historical contract".to_string(),
-                    )));
-            };
-            tracing::trace!(?maybe_element, "verify contract returns proved element");
-
-            let contract = maybe_element
-                .map(|element| {
-                    element
-                        .into_item_bytes()
-                        .map_err(Error::from)
-                        .and_then(|bytes| {
-                            Ok((decode_proof_data_contract(&bytes, platform_version)?, bytes))
-                        })
-                })
-                .transpose()?;
-
-            Ok((root_hash, contract))
-        } else {
-            Err(Error::Proof(ProofError::TooManyElements(
-                "expected one contract id",
-            )))
-        }
+        Ok((root_hash, contract))
     }
 }
 

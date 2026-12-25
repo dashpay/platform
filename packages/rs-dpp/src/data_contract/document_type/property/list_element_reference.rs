@@ -33,7 +33,7 @@ use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::property::reference_lookup::schema_property_is_fixed_once_written;
 use crate::data_contract::document_type::property::{
-    is_transient, top_level_property, DocumentPropertyType,
+    is_transient, top_level_property, DocumentPropertyType, WhereCondition,
 };
 use crate::data_contract::document_type::DocumentTypeRef;
 use crate::document::property_names::ID;
@@ -60,6 +60,9 @@ pub struct ListElementReference {
     /// document the list is read from. The others are checked against that
     /// document as any agreement is.
     pub property_agreement: BTreeMap<String, String>,
+    /// The other `where` entries, by referenced property, checked against the
+    /// document holding the list ([`WhereCondition`]).
+    pub where_conditions: BTreeMap<String, WhereCondition>,
     /// The typed array of identifiers of `document_type_name` (a dotted path
     /// when nested) the value must be an element of.
     pub in_list: String,
@@ -159,6 +162,14 @@ impl ListElementReference {
     pub fn referenced_side_error(&self, referenced: DocumentTypeRef) -> Option<String> {
         let referenced_name = referenced.name();
         let list = &self.in_list;
+        // A private type's entries are encrypted: no list in one can be read. Reached only from
+        // protocol version 15, the first to parse a private type
+        if referenced.is_private() {
+            return Some(format!(
+                "\"{referenced_name}\" is a private document type, whose entries the chain never \
+                 reads"
+            ));
+        }
         // Deleted by anyone: its owner, the moderators, or the platform when a `ttl` passes.
         if referenced.documents_can_disappear() {
             return Some(format!(
@@ -210,6 +221,16 @@ impl ListElementReference {
             ));
         }
         None
+    }
+
+    /// How many elements the list holds on the referenced document whose
+    /// properties are `referenced_properties`: the elements
+    /// [`Self::listed_values`] reads to collect it. An absent list holds none.
+    pub fn listed_elements(&self, referenced_properties: &BTreeMap<String, Value>) -> usize {
+        match referenced_properties.get_optional_at_path(&self.in_list) {
+            Ok(Some(Value::Array(elements))) => elements.len(),
+            _ => 0,
+        }
     }
 
     /// The identifiers the list holds on the referenced document whose

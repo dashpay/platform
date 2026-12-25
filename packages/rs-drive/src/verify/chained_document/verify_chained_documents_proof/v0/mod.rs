@@ -4,10 +4,9 @@ use crate::error::Error;
 use crate::query::index_only_synthesis::synthesize_index_only_document;
 use crate::query::moderated_join::decode_removals;
 use crate::query::{ChainedDocumentsResult, ChainedOuterDocuments, DriveDocumentQuery};
-use crate::verify::RootHash;
+use crate::verify::{with_proved_root_on_client_refusal, RootHash};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
 use dpp::document::Document;
 use dpp::version::PlatformVersion;
 use grovedb::{GroveDb, PathQuery};
@@ -33,8 +32,13 @@ impl DriveDocumentQuery<'_> {
         // values from its proven positions. These are only CANDIDATES
         // for reconstructing the merged query; the full pass below is
         // the authority, so nothing rests on this pass's completeness
-        // semantics.
-        let inner_path_query = self.construct_path_query(None, platform_version)?;
+        // semantics. The inner query is read in the form the proof carries
+        // it, its limit a per-instance cap (see `chained_proof_path_queries`):
+        // under a global limit a walk fanning out across an index's prefix
+        // values would be refused for showing more branches than the limit.
+        // Edited in place: a chained query needs an indexOnly inner type
+        // (`validate_chained` above), which only protocol version 14 parses.
+        let inner_path_query = self.page_path_query(platform_version)?;
         let (_, bootstrap_trios) =
             GroveDb::verify_subset_query(proof, &inner_path_query, grove_version)?;
         let index = self.index_only_query_index(platform_version)?;
@@ -49,6 +53,7 @@ impl DriveDocumentQuery<'_> {
                     &path,
                     &key,
                     element.as_ref(),
+                    platform_version,
                 )
             })
             .collect::<Result<Vec<Document>, Error>>()?;
@@ -58,7 +63,7 @@ impl DriveDocumentQuery<'_> {
         // candidates, re-merge at the same grove version (identical to
         // the prover's merge by the single-builder rule), and verify
         // the whole composition with succinctness on — grovedb enforces
-        // the inner page's lifted per-instance limit and range
+        // the inner page's per-instance limit and range
         // completeness here. A proof that covers only the inner half
         // (e.g. a node that predates the chained surface serving the
         // plain inner query) fails this pass whenever the candidates
@@ -101,17 +106,24 @@ impl DriveDocumentQuery<'_> {
             }
             match path.get(3).map(|segment| segment.as_slice()) {
                 Some(segment) if segment == inner_type_name => {
-                    inner_documents.push(synthesize_index_only_document(
+                    let document = synthesize_index_only_document(
                         self.contract.id(),
                         self.document_type,
                         index,
                         &path,
                         &key,
                         Some(&element),
-                    )?);
+                        platform_version,
+                    )?;
+                    inner_documents.push(document);
                 }
                 Some(segment) if segment == outer_type_name => {
-                    let grovedb::Element::Item(serialized, _) = element else {
+                    // A stored document is any item, the sum-bearing one of a
+                    // `documentsSummable` type included. Edited in place: a
+                    // chained query needs an indexOnly inner type
+                    // (`validate_chained` above), which only protocol version
+                    // 14 parses, so no earlier proof reaches this line.
+                    let Ok(serialized) = element.into_item_bytes() else {
                         return Err(Error::Proof(ProofError::CorruptedProof(
                             "chained proof's outer half proved a non-item element where a \
                              stored document was expected"
@@ -119,12 +131,17 @@ impl DriveDocumentQuery<'_> {
                         )));
                     };
                     outer_documents.push(
-                        Document::from_bytes(
+                        Document::from_bytes_bounded(
                             serialized.as_slice(),
                             outer_document_type,
                             platform_version,
                         )
-                        .map_err(|e| Error::Protocol(Box::new(e)))?,
+                        .map_err(|error| {
+                            with_proved_root_on_client_refusal(
+                                root_hash,
+                                Error::Protocol(Box::new(error)),
+                            )
+                        })?,
                     );
                 }
                 _ => {

@@ -1,0 +1,157 @@
+//! What a host does with the operation id it stored for a pooled Core to
+//! shielded drain ("Max").
+
+use dashcore::Network;
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+
+use crate::wallet::asset_lock::tracked::AssetLockStatus;
+use crate::wallet::asset_lock::AssetLockOperationState;
+
+use super::wallet_drain::WalletDrainPreviewStatus;
+
+/// What one status read of a stored operation id produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalletDrainStatusRead {
+    /// The read succeeded and reported this state.
+    Reported(AssetLockOperationState),
+    /// The read failed. That is never evidence that nothing was sent.
+    Failed,
+}
+
+/// What a host does with its stored operation id after a status read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalletDrainMarkerDecision {
+    /// The operation needs nothing more: remove the stored id.
+    Forget,
+    /// The operation may still be unfinished: keep the stored id.
+    Keep,
+}
+
+/// Whether a host keeps the operation id it stored, given one status read.
+pub fn wallet_drain_marker_decision(
+    read: WalletDrainStatusRead,
+    attempt_overlapped_read: bool,
+) -> WalletDrainMarkerDecision {
+    match read {
+        WalletDrainStatusRead::Reported(AssetLockOperationState::Completed) => {
+            WalletDrainMarkerDecision::Forget
+        }
+        WalletDrainStatusRead::Reported(AssetLockOperationState::NotSent) => {
+            if attempt_overlapped_read {
+                WalletDrainMarkerDecision::Keep
+            } else {
+                WalletDrainMarkerDecision::Forget
+            }
+        }
+        WalletDrainStatusRead::Reported(AssetLockOperationState::Pending)
+        | WalletDrainStatusRead::Failed => WalletDrainMarkerDecision::Keep,
+    }
+}
+
+/// The state a host reports for an operation while one of its own drain
+/// calls for the same id may not have reached the wallet yet.
+///
+/// The wallet answers `NotSent` for an id it has never seen, and a host's call sits between its
+/// wrapper and the wallet's operation registry while it waits for a thread. A status read in that
+/// window (`host_call_active`) would report "never sent" for a drain that is about to dispatch, so
+/// `NotSent` is reported as `Pending` there. Once the wallet has seen the operation its answer
+/// stands: `Pending` and `Completed` pass through, and so does every state when no call is active.
+pub fn wallet_drain_status_during_host_call(
+    reported: AssetLockOperationState,
+    host_call_active: bool,
+) -> AssetLockOperationState {
+    if host_call_active && reported == AssetLockOperationState::NotSent {
+        AssetLockOperationState::Pending
+    } else {
+        reported
+    }
+}
+
+/// The one thing a host offers for a stored operation id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalletDrainRecoveryAction {
+    /// One of the host's attempts for this operation is running.
+    InProgress,
+    /// Resume the asset lock the last read named, by its exact outpoint.
+    Resume,
+    /// Read the status again. Sends nothing.
+    CheckAgain,
+}
+
+/// What a host offers for a stored operation id.
+///
+/// A running attempt wins. Otherwise only a `Pending` report that named an asset lock allows a
+/// spend, and that spend is a resume of that exact outpoint, which can never build a second lock.
+/// Every other case (no read yet, a failed read, `Pending` without a lock, `NotSent`, `Completed`)
+/// can only read the status again: the drain is never called again for a stored id, because a
+/// repeated call could build a lock while the state is `NotSent`.
+pub fn wallet_drain_recovery_action(
+    attempt_in_flight: bool,
+    last_read: Option<WalletDrainStatusRead>,
+    read_named_asset_lock: bool,
+) -> WalletDrainRecoveryAction {
+    if attempt_in_flight {
+        return WalletDrainRecoveryAction::InProgress;
+    }
+    match last_read {
+        Some(WalletDrainStatusRead::Reported(AssetLockOperationState::Pending))
+            if read_named_asset_lock =>
+        {
+            WalletDrainRecoveryAction::Resume
+        }
+        _ => WalletDrainRecoveryAction::CheckAgain,
+    }
+}
+
+/// Whether a returned drain attempt needs nothing more.
+pub fn wallet_drain_attempt_finished(state: AssetLockOperationState) -> bool {
+    state == AssetLockOperationState::Completed
+}
+
+/// Whether a host may start a drain after this preview.
+pub fn wallet_drain_preview_allows_start(status: WalletDrainPreviewStatus) -> bool {
+    match status {
+        WalletDrainPreviewStatus::Ready | WalletDrainPreviewStatus::InputLimitMayBeExceeded => true,
+        WalletDrainPreviewStatus::InsufficientFunds => false,
+    }
+}
+
+/// Whether a host offers to start a new drain on `network`.
+pub fn wallet_drain_start_offered(network: Network) -> bool {
+    network != Network::Mainnet
+}
+
+/// Where a tracked asset lock that carries an operation id is listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalletDrainLockListing {
+    /// Not decided here: the host's rule for resumable locks applies.
+    Unaffected,
+    /// The host's stored-operation row owns this lock: list it nowhere else.
+    Hidden,
+    /// List it with the resumable locks, although it is only `Built`.
+    Offered,
+}
+
+/// Where a host lists a tracked asset lock, as far as drains are concerned.
+pub fn wallet_drain_lock_listing(
+    funding_type: AssetLockFundingType,
+    status: AssetLockStatus,
+    has_operation_id: bool,
+    host_holds_stored_id: bool,
+) -> WalletDrainLockListing {
+    if !has_operation_id {
+        return WalletDrainLockListing::Unaffected;
+    }
+    if host_holds_stored_id {
+        return WalletDrainLockListing::Hidden;
+    }
+    if funding_type == AssetLockFundingType::AssetLockShieldedAddressTopUp
+        && status == AssetLockStatus::Built
+    {
+        return WalletDrainLockListing::Offered;
+    }
+    WalletDrainLockListing::Unaffected
+}
+
+#[cfg(test)]
+mod tests;

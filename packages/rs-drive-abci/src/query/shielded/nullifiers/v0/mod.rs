@@ -16,8 +16,7 @@ use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
 use crate::query::shielded::ShieldedPoolSelector;
 use drive::error::query::QuerySyntaxError;
-use drive::grovedb::{PathQuery, Query, SizedQuery};
-use drive::util::grove_operations::{DirectQueryType, GroveDBToUse};
+use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
     pub(super) fn query_shielded_nullifiers_v0(
@@ -60,68 +59,75 @@ impl<C> Platform<C> {
             ));
         }
 
-        // Validate that all nullifiers are exactly 32 bytes
-        for (i, nullifier) in nullifiers.iter().enumerate() {
-            if nullifier.len() != 32 {
-                return Ok(QueryValidationResult::new_with_error(
+        let nullifiers = check_validation_result_with_data!(nullifiers
+            .iter()
+            .enumerate()
+            .map(|(i, nullifier)| {
+                <[u8; 32]>::try_from(nullifier.as_slice()).map_err(|_| {
                     QueryError::InvalidArgument(format!(
                         "nullifier at index {} has invalid length: expected 32 bytes, got {}",
                         i,
                         nullifier.len()
-                    )),
-                ));
-            }
-        }
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>());
 
         let response = if prove {
-            let path_query = PathQuery {
-                path: pool.nullifiers_path_vec(),
-                query: SizedQuery {
-                    query: {
-                        let mut q = Query::new();
-                        q.insert_keys(nullifiers.clone());
-                        q
-                    },
-                    limit: None,
-                    offset: None,
-                },
-            };
+            // This generation used to leave the limit out, which no answer shows: the limit is
+            // the number of nullifiers asked, and GroveDB spends it on results, so a proof ends
+            // before it does or on the last nullifier. `should_prove_nullifiers_as_without_a_limit`
+            // compares the bytes at every protocol version.
+            let proof =
+                check_validation_result_with_data!(self.drive.prove_shielded_pool_nullifiers(
+                    pool.nullifiers_path_vec(),
+                    &nullifiers,
+                    platform_version,
+                ));
 
-            let proof = check_validation_result_with_data!(self.drive.grove_get_proved_path_query(
-                &path_query,
-                None,
-                &mut vec![],
-                &platform_version.drive,
-            ));
-
-            let (grovedb_used, proof) =
-                self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)?;
+            let (grovedb_used, proof) = self.response_proof(
+                platform_state,
+                proof,
+                GroveDBToUse::Current,
+                platform_version,
+            )?;
 
             GetShieldedNullifiersResponseV0 {
                 result: Some(get_shielded_nullifiers_response_v0::Result::Proof(proof)),
-                metadata: Some(self.response_metadata_v0(platform_state, grovedb_used)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    grovedb_used,
+                    platform_version,
+                )?),
             }
         } else {
             check_validation_result_with_data!(
                 pool.validate_pool_exists(&self.drive, platform_version)?
             );
 
-            let nullifiers_path = pool.nullifiers_path_vec();
-
             let entries: Vec<NullifierStatus> = nullifiers
                 .into_iter()
                 .map(|nullifier| {
-                    let is_spent = self.drive.grove_has_raw(
-                        nullifiers_path.as_slice().into(),
-                        &nullifier,
-                        DirectQueryType::StatefulDirectQuery,
-                        None,
-                        &mut vec![],
-                        &platform_version.drive,
-                    )?;
+                    let is_spent = match pool {
+                        ShieldedPoolSelector::Credit => self.drive.has_nullifier(
+                            &nullifier,
+                            None,
+                            &mut vec![],
+                            platform_version,
+                        )?,
+                        ShieldedPoolSelector::Token(token_id) => {
+                            self.drive.has_token_pool_nullifier(
+                                &token_id,
+                                &nullifier,
+                                None,
+                                &mut vec![],
+                                platform_version,
+                            )?
+                        }
+                    };
 
                     Ok(NullifierStatus {
-                        nullifier,
+                        nullifier: nullifier.to_vec(),
                         is_spent,
                     })
                 })
@@ -133,7 +139,11 @@ impl<C> Platform<C> {
                         NullifierStatuses { entries },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 

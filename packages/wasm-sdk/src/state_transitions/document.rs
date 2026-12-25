@@ -11,19 +11,26 @@ use dash_sdk::dpp::document::{Document, DocumentV0Getters, DocumentV0Setters};
 use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::identity::IdentityPublicKey;
 use dash_sdk::dpp::platform_value::Identifier;
+use dash_sdk::dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dash_sdk::dpp::tokens::token_payment_info::TokenPaymentInfo;
-use dash_sdk::platform::documents::transitions::DocumentDeleteTransitionBuilder;
+use dash_sdk::platform::documents::transitions::{
+    DocumentDeleteTransitionBuilder, DocumentEraseTransitionBuilder,
+};
 use dash_sdk::platform::transition::purchase_document::PurchaseDocument;
-use dash_sdk::platform::transition::put_document::PutDocument;
+use dash_sdk::platform::transition::put_document::{
+    ensure_a_replace_keeps_its_signer, PutDocument,
+};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::transfer_document::TransferDocument;
 use dash_sdk::platform::transition::update_price_of_document::UpdatePriceOfDocument;
+use dash_sdk::platform::DataContract;
 use js_sys::Reflect;
 use std::sync::Arc;
 use wasm_bindgen::{prelude::*, JsCast};
 use wasm_dpp2::data_contract::document::DocumentWasm;
 use wasm_dpp2::identifier::IdentifierWasm;
 use wasm_dpp2::identity::IdentityPublicKeyWasm;
+use wasm_dpp2::state_transitions::batch::action_fee_agreement::DocumentActionFeeAgreementWasm;
 use wasm_dpp2::state_transitions::batch::prefunded_voting_balance::PrefundedVotingBalanceWasm;
 use wasm_dpp2::state_transitions::batch::token_payment_info::{
     TokenPaymentInfoOptionsJs, TokenPaymentInfoWasm,
@@ -91,6 +98,43 @@ fn try_from_options_optional_token_payment_info(
     Ok(Some(token_payment_info.into()))
 }
 
+fn creation_options_of(settings: &mut Option<PutSettings>) -> &mut StateTransitionCreationOptions {
+    settings
+        .get_or_insert_with(Default::default)
+        .state_transition_creation_options
+        .get_or_insert_with(Default::default)
+}
+
+/// The `signerIdentityId` option: the identity that signs an action on a document it does not
+/// own, one the document type's permissions grant it (protocol version 16). The transition is
+/// signed with that identity's key and identity contract nonce, and the document keeps its
+/// owner. Left out, the document's owner signs.
+fn apply_signer_identity_option(
+    options: &JsValue,
+    settings: &mut Option<PutSettings>,
+) -> Result<(), WasmSdkError> {
+    let Some(signer_identity_id) =
+        try_from_options_optional::<IdentifierWasm>(options, "signerIdentityId")?
+    else {
+        return Ok(());
+    };
+    creation_options_of(settings).signer_identity_id = Some(signer_identity_id.into());
+    Ok(())
+}
+
+fn apply_action_fee_agreement_option(
+    options: &JsValue,
+    settings: &mut Option<PutSettings>,
+) -> Result<(), WasmSdkError> {
+    let Some(agreement) =
+        try_from_options_optional::<DocumentActionFeeAgreementWasm>(options, "actionFeeAgreement")?
+    else {
+        return Ok(());
+    };
+    creation_options_of(settings).action_fee_agreement = Some(agreement.into());
+    Ok(())
+}
+
 // ============================================================================
 // Document Create
 // ============================================================================
@@ -136,6 +180,14 @@ export interface DocumentCreateOptions {
    * joins no contest ignores it.
    */
   contestFund?: bigint;
+
+  /**
+   * The action fee the signer agrees to pay, as the contract shown to the user
+   * declares it. Required when the document type's `actionFees` charge for this
+   * action (protocol version 14+). `DocumentActionFeeAgreement.forDocumentTypeAction`
+   * builds it from that contract.
+   */
+  actionFeeAgreement?: DocumentActionFeeAgreement;
 
   /**
    * Optional settings for the broadcast operation.
@@ -211,12 +263,6 @@ impl WasmSdk {
         // Extract signer from options
         let signer = IdentitySignerWasm::try_from_options(&options, "signer")?;
 
-        // Fetch the data contract (using cache)
-        let data_contract = self.get_or_fetch_contract(contract_id).await?;
-
-        // Get document type (owned)
-        let document_type = get_document_type(&data_contract, &document_type_name)?;
-
         // Extract settings from options
         let mut settings: Option<PutSettings> =
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
@@ -226,12 +272,15 @@ impl WasmSdk {
         if let Some(contest_fund) = try_from_options_optional_with(&options, "contestFund", |v| {
             try_to_u64(v, "contestFund")
         })? {
-            settings
-                .get_or_insert_with(Default::default)
-                .state_transition_creation_options
-                .get_or_insert_with(Default::default)
-                .contest_fund = Some(contest_fund);
+            creation_options_of(&mut settings).contest_fund = Some(contest_fund);
         }
+        apply_action_fee_agreement_option(&options, &mut settings)?;
+
+        // Fetch the data contract (using cache)
+        let data_contract = self.get_or_fetch_contract(contract_id).await?;
+
+        // Get document type (owned)
+        let document_type = get_document_type(&data_contract, &document_type_name)?;
 
         // Use PutDocument trait for creation, keeping the confirmed
         // document Platform returns — it carries the consensus-assigned
@@ -347,9 +396,37 @@ export interface DocumentReplaceOptions {
   /**
    * The document with updated data.
    * Must have the same ID as the existing document.
-   * Revision should be set to current revision + 1.
+   *
+   * Its `revision` must be the revision this replace writes: the stored
+   * revision + 1. The SDK sends the revision as given and does not increase
+   * it, so increase it yourself: a document fetched from Platform carries the
+   * stored revision. Passing the stored revision is refused with
+   * "Document ... has invalid revision Some(n). The desired revision is n".
+   * Signed by the document's owner, a document still at revision 1 is sent as
+   * a create instead: the create derives a new document ID, so it can succeed
+   * and leave the original unchanged. Signed by another identity
+   * (`signerIdentityId`), it is refused instead.
+   *
+   * @example
+   * const document = await sdk.getDocument(contractId, 'card', documentId);
+   * if (document?.revision === undefined) throw new Error('no stored revision');
+   * document.revision += 1n;
+   * document.properties = { ...document.properties, name: 'New name' };
+   * await sdk.documentReplace({ document, identityKey, signer });
    */
   document: Document;
+
+  /**
+   * The identity signing this action when it is not the document's owner: one
+   * the document type's `permissions` grant the action (protocol version 16).
+   * `identityKey` and `signer` are then that identity's, its identity contract
+   * nonce is consumed, and the document keeps its owner. Defaults to the
+   * document's owner. When it names an identity other than the document's
+   * owner, the document must carry the stored revision + 1: one still at
+   * revision 1, or without a revision, is refused with an `InvalidArgument`
+   * error before anything is fetched or signed.
+   */
+  signerIdentityId?: IdentifierLike;
 
   /**
    * The identity public key to use for signing the transition.
@@ -367,6 +444,14 @@ export interface DocumentReplaceOptions {
    * Optional token payment agreement for document types with tokenCost.replace.
    */
   tokenPaymentInfo?: DocumentTokenPaymentInfo;
+
+  /**
+   * The action fee the signer agrees to pay, as the contract shown to the user
+   * declares it. Required when the document type's `actionFees` charge for this
+   * action (protocol version 14+). `DocumentActionFeeAgreement.forDocumentTypeAction`
+   * builds it from that contract.
+   */
+  actionFeeAgreement?: DocumentActionFeeAgreement;
 
   /**
    * Optional settings for the broadcast operation.
@@ -392,6 +477,9 @@ impl WasmSdk {
     /// 3. Creates and signs the document replace transition
     /// 4. Broadcasts and waits for confirmation
     ///
+    /// The document's revision is sent as given: pass the stored revision + 1,
+    /// the revision this replace writes. A fetched document carries the stored one.
+    ///
     /// @param options - Replace options including document, identity key, and signer
     /// @returns Promise that resolves when the document is replaced
     #[wasm_bindgen(js_name = "documentReplace")]
@@ -414,16 +502,28 @@ impl WasmSdk {
         // Extract signer from options
         let signer = IdentitySignerWasm::try_from_options(&options, "signer")?;
 
+        // Extract settings from options
+        let mut settings: Option<PutSettings> =
+            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
+        apply_action_fee_agreement_option(&options, &mut settings)?;
+        apply_signer_identity_option(&options, &mut settings)?;
+        // A grantee's replace of a document still at the initial revision would be put as a
+        // create, which only its owner signs. The put refuses it too, but only once the contract
+        // is fetched: rs-sdk says here which revision to correct, as an invalid argument
+        ensure_a_replace_keeps_its_signer(
+            &document,
+            settings
+                .as_ref()
+                .and_then(|settings| settings.state_transition_creation_options.as_ref())
+                .and_then(|creation_options| creation_options.signer_identity_id),
+        )?;
+        let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
+
         // Fetch the data contract (using cache)
         let data_contract = self.get_or_fetch_contract(contract_id).await?;
 
         // Get document type (owned)
         let document_type = get_document_type(&data_contract, &document_type_name)?;
-
-        // Extract settings from options
-        let settings =
-            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
-        let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
 
         // Use PutDocument trait for replacement (revision > INITIAL_REVISION triggers replace)
         document
@@ -462,6 +562,9 @@ export interface DocumentDeleteOptions {
    *
    * // Using individual fields
    * { document: { id: "...", ownerId: "...", dataContractId: "...", documentTypeName: "note" }, ... }
+   *
+   * Unlike replace, transfer, purchase and setPrice, a delete carries no
+   * revision: pass the document as fetched, without increasing it.
    */
   document: Document | {
     id: IdentifierLike;
@@ -469,6 +572,15 @@ export interface DocumentDeleteOptions {
     dataContractId: IdentifierLike;
     documentTypeName: string;
   };
+
+  /**
+   * The identity signing this action when it is not the document's owner: one
+   * the document type's `permissions` grant the action (protocol version 16).
+   * `identityKey` and `signer` are then that identity's, its identity contract
+   * nonce is consumed, and the document keeps its owner. Defaults to the
+   * document's owner.
+   */
+  signerIdentityId?: IdentifierLike;
 
   /**
    * The identity public key to use for signing the transition.
@@ -486,6 +598,14 @@ export interface DocumentDeleteOptions {
    * Optional token payment agreement for document types with tokenCost.delete.
    */
   tokenPaymentInfo?: DocumentTokenPaymentInfo;
+
+  /**
+   * The action fee the signer agrees to pay, as the contract shown to the user
+   * declares it. Required when the document type's `actionFees` charge for this
+   * action (protocol version 14+). `DocumentActionFeeAgreement.forDocumentTypeAction`
+   * builds it from that contract.
+   */
+  actionFeeAgreement?: DocumentActionFeeAgreement;
 
   /**
    * Optional settings for the broadcast operation.
@@ -511,10 +631,9 @@ impl WasmSdk {
     /// 3. Broadcasts and waits for confirmation
     ///
     /// @param options - Delete options including document (or document identifiers), identity key, and signer
-    /// @returns Promise that resolves when the document is deleted. For an indexOnly
-    ///          document type the proof shows the document's entry gone at the proof's
-    ///          block, not that this delete removed it: no stronger proof exists for
-    ///          such a document.
+    /// @returns Promise that resolves when the document is gone. The proof shows it gone
+    ///          at the proof's block, not that this delete removed it: an earlier delete,
+    ///          or a document that never existed, leaves the same proof.
     #[wasm_bindgen(js_name = "documentDelete")]
     pub async fn document_delete(
         &self,
@@ -571,38 +690,236 @@ impl WasmSdk {
         // Extract signer from options
         let signer = IdentitySignerWasm::try_from_options(&options, "signer")?;
 
+        // Extract settings from options
+        let mut settings: Option<PutSettings> =
+            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
+        apply_action_fee_agreement_option(&options, &mut settings)?;
+        apply_signer_identity_option(&options, &mut settings)?;
+        let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
+
         // Fetch the data contract (using cache)
         let data_contract = self.get_or_fetch_contract(contract_id).await?;
 
-        // Extract settings from options
-        let settings =
-            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
-        let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
-
-        // Build and execute delete transition using DocumentDeleteTransitionBuilder.
-        // A provided Document instance goes through from_document so its
-        // values ride along (required for indexOnly document types).
-        let builder = if let Some(full_document) = &full_document {
-            DocumentDeleteTransitionBuilder::from_document(
-                Arc::new(data_contract),
-                document_type_name,
-                full_document,
-            )
-        } else {
-            DocumentDeleteTransitionBuilder::new(
-                Arc::new(data_contract),
-                document_type_name,
+        let builder = delete_transition_builder(
+            data_contract,
+            document_type_name,
+            DeleteTarget {
                 document_id,
                 owner_id,
+                full_document,
+            },
+            token_payment_info,
+            settings,
+        );
+
+        self.inner_sdk()
+            .document_delete(builder, &identity_key, &signer)
+            .await?;
+
+        Ok(())
+    }
+}
+
+struct DeleteTarget {
+    document_id: Identifier,
+    owner_id: Identifier,
+    full_document: Option<Document>,
+}
+
+/// A provided document goes through `from_document` so its values ride along (required
+/// for indexOnly document types).
+fn delete_transition_builder(
+    data_contract: DataContract,
+    document_type_name: String,
+    target: DeleteTarget,
+    token_payment_info: Option<TokenPaymentInfo>,
+    mut settings: Option<PutSettings>,
+) -> DocumentDeleteTransitionBuilder {
+    let builder = match &target.full_document {
+        Some(full_document) => DocumentDeleteTransitionBuilder::from_document(
+            Arc::new(data_contract),
+            document_type_name,
+            full_document,
+        ),
+        None => DocumentDeleteTransitionBuilder::new(
+            Arc::new(data_contract),
+            document_type_name,
+            target.document_id,
+            target.owner_id,
+        ),
+    };
+
+    let builder = match token_payment_info {
+        Some(token_payment_info) => builder.with_token_payment_info(token_payment_info),
+        None => builder,
+    };
+
+    // The delete builder ignores these fields of its settings, so set them on it directly
+    let builder = match settings
+        .as_ref()
+        .and_then(|settings| settings.user_fee_increase)
+    {
+        Some(user_fee_increase) => builder.with_user_fee_increase(user_fee_increase),
+        None => builder,
+    };
+    let builder = match settings
+        .as_mut()
+        .and_then(|settings| settings.state_transition_creation_options.take())
+    {
+        Some(creation_options) => builder.with_state_transition_creation_options(creation_options),
+        None => builder,
+    };
+
+    match settings {
+        Some(settings) => builder.with_settings(settings),
+        None => builder,
+    }
+}
+
+// ============================================================================
+// Document Erase
+// ============================================================================
+
+/// TypeScript interface for document erase options
+#[wasm_bindgen(typescript_custom_section)]
+const DOCUMENT_ERASE_OPTIONS_TS: &'static str = r#"
+/**
+ * Options for erasing the retained revisions of an already deleted document.
+ */
+export interface DocumentEraseOptions {
+  /**
+   * The document to erase, or the identifiers that name it. The document is
+   * already invisible to ordinary reads, so its identifiers are all that is
+   * needed.
+   */
+  document: Document | {
+    id: IdentifierLike;
+    ownerId: IdentifierLike;
+    dataContractId: IdentifierLike;
+    documentTypeName: string;
+  };
+
+  /**
+   * The identity submitting and paying for this erase. It is the identity the
+   * key and signer below belong to, and its contract nonce is consumed.
+   * Defaults to the document's owner. The first erase must come from the
+   * owner on a type without `permissions`, and on a type with them (protocol
+   * version 16) from an identity a rule grants `erase`, the owner included,
+   * which names itself here; the erases after it may come from any identity,
+   * which names itself here too.
+   */
+  identityId?: IdentifierLike;
+
+  /**
+   * The identity public key to use for signing the transition: a key of
+   * `identityId`, the document's owner by default.
+   */
+  identityKey: IdentityPublicKey;
+
+  /**
+   * Signer containing the private key that corresponds to the identity key.
+   * Use IdentitySigner to add the private key before calling.
+   */
+  signer: IdentitySigner;
+
+  /**
+   * Optional settings for the broadcast operation.
+   * Includes retries, timeouts, userFeeIncrease, etc.
+   */
+  settings?: PutSettings;
+}
+"#;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "DocumentEraseOptions")]
+    pub type DocumentEraseOptionsJs;
+}
+
+#[wasm_bindgen]
+impl WasmSdk {
+    /// Erase a chunk of the retained revisions of an already deleted document.
+    ///
+    /// A document with more retained revisions than one transition may remove
+    /// needs several calls. The first commits the document to erasure: on a
+    /// type without `permissions` it must come from the document's owner, and on
+    /// a type with them (protocol version 16) from an identity a rule grants
+    /// `erase`, the owner included. Any identity may make the ones after it
+    /// without a grant, unless contract moderation bars it. Read the document's
+    /// history to see how much is left.
+    ///
+    /// @param options - Erase options including the document identifiers, identity key, and signer
+    /// @returns Promise that resolves after an affected-state proof authenticates
+    /// that the document is absent by id. This does not prove that this erase
+    /// executed or was accepted; query document history to observe the lifecycle
+    /// and remaining revisions.
+    #[wasm_bindgen(js_name = "documentErase")]
+    pub async fn document_erase(
+        &self,
+        options: DocumentEraseOptionsJs,
+    ) -> Result<(), WasmSdkError> {
+        let document_js = js_sys::Reflect::get(&options, &JsValue::from_str("document"))
+            .map_err(|_| WasmSdkError::invalid_argument("document is required"))?;
+
+        if document_js.is_undefined() || document_js.is_null() {
+            return Err(WasmSdkError::invalid_argument("document is required"));
+        }
+
+        // The transition carries only the base, so the values of a Document
+        // instance are not needed and a plain object of identifiers works for
+        // every document type.
+        let (document_id, owner_id, contract_id, document_type_name): (
+            Identifier,
+            Identifier,
+            Identifier,
+            String,
+        ) = if get_class_type(&document_js).ok().as_deref() == Some("Document") {
+            let doc: DocumentWasm = document_js
+                .to_wasm::<DocumentWasm>("Document")
+                .map(|boxed| (*boxed).clone())?;
+            let doc_inner: Document = doc.clone().into();
+            (
+                doc.id().into(),
+                doc_inner.owner_id(),
+                doc.data_contract_id().into(),
+                doc.document_type_name(),
+            )
+        } else {
+            (
+                IdentifierWasm::try_from_options(&document_js, "id")?.into(),
+                IdentifierWasm::try_from_options(&document_js, "ownerId")?.into(),
+                IdentifierWasm::try_from_options(&document_js, "dataContractId")?.into(),
+                try_from_options_with(&document_js, "documentTypeName", |v| {
+                    try_to_string(v, "documentTypeName")
+                })?,
             )
         };
 
-        let builder = if let Some(token_payment_info) = token_payment_info {
-            builder.with_token_payment_info(token_payment_info)
-        } else {
-            builder
-        };
+        // The builder's owner is the identity that submits and pays. Only the
+        // first erase needs authority: the document's owner on a type without
+        // permissions, an identity a rule grants `erase` (the owner included) on
+        // one with them. A continuation may come from any identity a ban does not
+        // bar. Whoever submits names its own identity here, and the document owner
+        // stays as metadata.
+        let submitter_id: Identifier =
+            match try_from_options_optional::<IdentifierWasm>(&options, "identityId")? {
+                Some(identity_id) => identity_id.into(),
+                None => owner_id,
+            };
 
+        let identity_key_wasm = IdentityPublicKeyWasm::try_from_options(&options, "identityKey")?;
+        let identity_key: IdentityPublicKey = identity_key_wasm.into();
+        let signer = IdentitySignerWasm::try_from_options(&options, "signer")?;
+        let data_contract = self.get_or_fetch_contract(contract_id).await?;
+        let settings =
+            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
+
+        let builder = DocumentEraseTransitionBuilder::new(
+            Arc::new(data_contract),
+            document_type_name,
+            document_id,
+            submitter_id,
+        );
         let builder = if let Some(s) = settings {
             builder.with_settings(s)
         } else {
@@ -610,7 +927,7 @@ impl WasmSdk {
         };
 
         self.inner_sdk()
-            .document_delete(builder, &identity_key, &signer)
+            .document_erase(builder, &identity_key, &signer)
             .await?;
 
         Ok(())
@@ -626,18 +943,48 @@ impl WasmSdk {
 const DOCUMENT_TRANSFER_OPTIONS_TS: &'static str = r#"
 /**
  * Options for transferring a document to another identity.
+ *
+ * Every transfer clears the document's price. A transfer to the document's
+ * current owner keeps the owner, clears the price, increases the revision and
+ * records the transfer in any `$transferredAt*` field the type requires, which
+ * takes a listed document off sale. The document type must be
+ * transferable (`transferable: 1`). Platform refuses the transfer with a
+ * duplicate unique index error if the type has a unique index that includes
+ * `$ownerId` and the document has a value for every property of that index.
  */
 export interface DocumentTransferOptions {
   /**
    * The document to transfer.
    * Must include id, ownerId, dataContractId, documentTypeName, and revision.
+   *
+   * Its `revision` must be the revision this transfer writes: the stored
+   * revision + 1. The SDK sends the revision as given and does not increase
+   * it, so increase it yourself: a document fetched from Platform carries the
+   * stored revision. Passing the stored revision is refused with
+   * "Document ... has invalid revision Some(n). The desired revision is n".
+   *
+   * @example
+   * const document = await sdk.getDocument(contractId, 'card', documentId);
+   * if (document?.revision === undefined) throw new Error('no stored revision');
+   * document.revision += 1n;
+   * await sdk.documentTransfer({ document, recipientId, identityKey, signer });
    */
   document: Document;
 
   /**
    * The new owner's identity ID.
+   * Pass the current owner's ID to keep the owner and clear the price.
    */
   recipientId: Identifier;
+
+  /**
+   * The identity signing this action when it is not the document's owner: one
+   * the document type's `permissions` grant the action (protocol version 16).
+   * `identityKey` and `signer` are then that identity's and its identity
+   * contract nonce is consumed. The recipient becomes the owner, whoever
+   * signs. Defaults to the document's owner.
+   */
+  signerIdentityId?: IdentifierLike;
 
   /**
    * The identity public key to use for signing the transition.
@@ -657,6 +1004,14 @@ export interface DocumentTransferOptions {
   tokenPaymentInfo?: DocumentTokenPaymentInfo;
 
   /**
+   * The action fee the signer agrees to pay, as the contract shown to the user
+   * declares it. Required when the document type's `actionFees` charge for this
+   * action (protocol version 14+). `DocumentActionFeeAgreement.forDocumentTypeAction`
+   * builds it from that contract.
+   */
+  actionFeeAgreement?: DocumentActionFeeAgreement;
+
+  /**
    * Optional settings for the broadcast operation.
    * Includes retries, timeouts, userFeeIncrease, etc.
    */
@@ -674,10 +1029,21 @@ extern "C" {
 impl WasmSdk {
     /// Transfer a document to another identity.
     ///
+    /// Every transfer clears the document's price. A transfer to the document's
+    /// current owner keeps the owner, clears the price, increases the revision and
+    /// records the transfer in any `$transferredAt*` field the type requires, which
+    /// takes a listed document off sale. The document type must be
+    /// transferable (`transferable: 1`). Platform refuses the transfer with a
+    /// duplicate unique index error if the type has a unique index that includes
+    /// `$ownerId` and the document has a value for every property of that index.
+    ///
     /// This method handles the complete document transfer flow:
     /// 1. Fetches the data contract from Platform
     /// 2. Creates and signs the document transfer transition
     /// 3. Broadcasts and waits for confirmation
+    ///
+    /// The document's revision is sent as given: pass the stored revision + 1,
+    /// the revision this transfer writes. A fetched document carries the stored one.
     ///
     /// @param options - Transfer options including document, recipient, and signer
     /// @returns Promise that resolves when the document is transferred
@@ -692,19 +1058,11 @@ impl WasmSdk {
 
         // Get metadata from document
         let contract_id: Identifier = document_wasm.data_contract_id().into();
-        let owner_id: Identifier = document.owner_id();
         let document_type_name = document_wasm.document_type_name();
 
         // Extract recipient ID from options
         let recipient_id: Identifier =
             IdentifierWasm::try_from_options(&options, "recipientId")?.into();
-
-        // Validate not transferring to self
-        if owner_id == recipient_id {
-            return Err(WasmSdkError::invalid_argument(
-                "Cannot transfer document to yourself",
-            ));
-        }
 
         // Extract identity key from options
         let identity_key_wasm = IdentityPublicKeyWasm::try_from_options(&options, "identityKey")?;
@@ -713,16 +1071,18 @@ impl WasmSdk {
         // Extract signer from options
         let signer = IdentitySignerWasm::try_from_options(&options, "signer")?;
 
+        // Extract settings from options
+        let mut settings: Option<PutSettings> =
+            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
+        apply_action_fee_agreement_option(&options, &mut settings)?;
+        apply_signer_identity_option(&options, &mut settings)?;
+        let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
+
         // Fetch the data contract (using cache)
         let data_contract = self.get_or_fetch_contract(contract_id).await?;
 
         // Get document type (owned)
         let document_type = get_document_type(&data_contract, &document_type_name)?;
-
-        // Extract settings from options
-        let settings =
-            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
-        let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
 
         // Use TransferDocument trait
         document
@@ -755,6 +1115,18 @@ export interface DocumentPurchaseOptions {
   /**
    * The document to purchase.
    * Must include id, ownerId, dataContractId, documentTypeName, and revision.
+   *
+   * Its `revision` must be the revision this purchase writes: the stored
+   * revision + 1. The SDK sends the revision as given and does not increase
+   * it, so increase it yourself: a document fetched from Platform carries the
+   * stored revision. Passing the stored revision is refused with
+   * "Document ... has invalid revision Some(n). The desired revision is n".
+   *
+   * @example
+   * const document = await sdk.getDocument(contractId, 'card', documentId);
+   * if (document?.revision === undefined) throw new Error('no stored revision');
+   * document.revision += 1n;
+   * await sdk.documentPurchase({ document, buyerId, price, identityKey, signer });
    */
   document: Document;
 
@@ -787,6 +1159,14 @@ export interface DocumentPurchaseOptions {
   tokenPaymentInfo?: DocumentTokenPaymentInfo;
 
   /**
+   * The action fee the signer agrees to pay, as the contract shown to the user
+   * declares it. Required when the document type's `actionFees` charge for this
+   * action (protocol version 14+). `DocumentActionFeeAgreement.forDocumentTypeAction`
+   * builds it from that contract.
+   */
+  actionFeeAgreement?: DocumentActionFeeAgreement;
+
+  /**
    * Optional settings for the broadcast operation.
    * Includes retries, timeouts, userFeeIncrease, etc.
    */
@@ -809,8 +1189,18 @@ impl WasmSdk {
     /// 2. Creates and signs the document purchase transition
     /// 3. Broadcasts and waits for confirmation
     ///
+    /// The document's revision is sent as given: pass the stored revision + 1,
+    /// the revision this purchase writes. A fetched document carries the stored one.
+    ///
+    /// On a document type with `permissions` the wait checks a verified document state: the
+    /// buyer owns the document at or after the purchase's revision. At that revision it is
+    /// unlisted; a later revision may be listed again. The owner's transfer to the buyer leaves
+    /// the same state, so resolving there is not a receipt that this purchase executed or paid
+    /// the price. On any other type it proves the buyer owns the document, which a transfer
+    /// to the buyer leaves too.
+    ///
     /// @param options - Purchase options including document, buyer ID, price, and signer
-    /// @returns Promise that resolves when the purchase is complete
+    /// @returns Promise that resolves once Platform proves a state the purchase can leave
     #[wasm_bindgen(js_name = "documentPurchase")]
     pub async fn document_purchase(
         &self,
@@ -837,16 +1227,17 @@ impl WasmSdk {
         // Extract signer from options
         let signer = IdentitySignerWasm::try_from_options(&options, "signer")?;
 
+        // Extract settings from options
+        let mut settings: Option<PutSettings> =
+            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
+        apply_action_fee_agreement_option(&options, &mut settings)?;
+        let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
+
         // Fetch the data contract (using cache)
         let data_contract = self.get_or_fetch_contract(contract_id).await?;
 
         // Get document type (owned)
         let document_type = get_document_type(&data_contract, &document_type_name)?;
-
-        // Extract settings from options
-        let settings =
-            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
-        let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
 
         // Use PurchaseDocument trait
         document
@@ -880,14 +1271,38 @@ export interface DocumentSetPriceOptions {
   /**
    * The document to set a price on.
    * Must include id, ownerId, dataContractId, documentTypeName, and revision.
+   *
+   * Its `revision` must be the revision this price update writes: the stored
+   * revision + 1. The SDK sends the revision as given and does not increase
+   * it, so increase it yourself: a document fetched from Platform carries the
+   * stored revision. Passing the stored revision is refused with
+   * "Document ... has invalid revision Some(n). The desired revision is n".
+   *
+   * @example
+   * const document = await sdk.getDocument(contractId, 'card', documentId);
+   * if (document?.revision === undefined) throw new Error('no stored revision');
+   * document.revision += 1n;
+   * await sdk.documentSetPrice({ document, price: 5000000n, identityKey, signer });
    */
   document: Document;
 
   /**
    * The price in credits.
-   * Set to 0 to remove the price and make the document not for sale.
+   * A price of 0 does not take the document off sale: it stays listed, and
+   * anyone may buy it for 0 credits. To take it off sale, transfer it to its
+   * current owner with `documentTransfer`, which clears the price, if its
+   * type is transferable.
    */
   price: bigint;
+
+  /**
+   * The identity signing this action when it is not the document's owner: one
+   * the document type's `permissions` grant the action (protocol version 16).
+   * `identityKey` and `signer` are then that identity's, its identity contract
+   * nonce is consumed, and the document keeps its owner. Defaults to the
+   * document's owner.
+   */
+  signerIdentityId?: IdentifierLike;
 
   /**
    * The identity public key to use for signing the transition.
@@ -905,6 +1320,14 @@ export interface DocumentSetPriceOptions {
    * Optional token payment agreement for document types with tokenCost.update_price.
    */
   tokenPaymentInfo?: DocumentTokenPaymentInfo;
+
+  /**
+   * The action fee the signer agrees to pay, as the contract shown to the user
+   * declares it. Required when the document type's `actionFees` charge for this
+   * action (protocol version 14+). `DocumentActionFeeAgreement.forDocumentTypeAction`
+   * builds it from that contract.
+   */
+  actionFeeAgreement?: DocumentActionFeeAgreement;
 
   /**
    * Optional settings for the broadcast operation.
@@ -928,6 +1351,9 @@ impl WasmSdk {
     /// 1. Fetches the data contract from Platform
     /// 2. Creates and signs the price update transition
     /// 3. Broadcasts and waits for confirmation
+    ///
+    /// The document's revision is sent as given: pass the stored revision + 1,
+    /// the revision this price update writes. A fetched document carries the stored one.
     ///
     /// @param options - Set price options including document, price, and signer
     /// @returns Promise that resolves when the price is set
@@ -954,16 +1380,18 @@ impl WasmSdk {
         // Extract signer from options
         let signer = IdentitySignerWasm::try_from_options(&options, "signer")?;
 
+        // Extract settings from options
+        let mut settings: Option<PutSettings> =
+            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
+        apply_action_fee_agreement_option(&options, &mut settings)?;
+        apply_signer_identity_option(&options, &mut settings)?;
+        let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
+
         // Fetch the data contract (using cache)
         let data_contract = self.get_or_fetch_contract(contract_id).await?;
 
         // Get document type (owned)
         let document_type = get_document_type(&data_contract, &document_type_name)?;
-
-        // Extract settings from options
-        let settings =
-            try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
-        let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
 
         // Use UpdatePriceOfDocument trait
         document
@@ -988,7 +1416,7 @@ impl WasmSdk {
 
 /// Get an owned DocumentType from a DataContract
 fn get_document_type(
-    data_contract: &dash_sdk::platform::DataContract,
+    data_contract: &DataContract,
     document_type_name: &str,
 ) -> Result<DocumentType, WasmSdkError> {
     data_contract
@@ -999,4 +1427,252 @@ fn get_document_type(
                 document_type_name, e
             ))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dash_sdk::dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
+    use dash_sdk::dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
+    use dash_sdk::dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+    use dash_sdk::dpp::version::PlatformVersion;
+
+    fn agreement() -> DocumentActionFeeAgreement {
+        DocumentActionFeeAgreementV0 {
+            owner: 80_000_000,
+            moderators: 16_000_000,
+            fee_multiplier: None,
+        }
+        .into()
+    }
+
+    fn builder_for(settings: Option<PutSettings>) -> DocumentDeleteTransitionBuilder {
+        let contract =
+            load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
+                .expect("load the DPNS contract");
+        delete_transition_builder(
+            contract,
+            "domain".to_string(),
+            DeleteTarget {
+                document_id: Identifier::new([1; 32]),
+                owner_id: Identifier::new([2; 32]),
+                full_document: None,
+            },
+            None,
+            settings,
+        )
+    }
+
+    #[test]
+    fn should_hand_the_delete_builder_the_action_fee_agreement_it_signs_with() {
+        let mut settings = None;
+        creation_options_of(&mut settings).action_fee_agreement = Some(agreement());
+        creation_options_of(&mut settings)
+            .signing_options
+            .allow_signing_with_any_purpose = true;
+
+        let builder = builder_for(settings);
+
+        let creation_options = builder
+            .state_transition_creation_options
+            .expect("the builder carries the creation options");
+        assert_eq!(creation_options.action_fee_agreement, Some(agreement()));
+        assert!(
+            creation_options
+                .signing_options
+                .allow_signing_with_any_purpose
+        );
+        let settings = builder.settings.expect("the other settings are kept");
+        assert!(settings.state_transition_creation_options.is_none());
+    }
+
+    #[test]
+    fn should_hand_the_delete_builder_the_identity_it_signs_as() {
+        let signer_identity_id = Identifier::new([9; 32]);
+        let mut settings = None;
+        creation_options_of(&mut settings).signer_identity_id = Some(signer_identity_id);
+
+        let builder = builder_for(settings);
+
+        assert_eq!(
+            builder
+                .state_transition_creation_options
+                .and_then(|creation_options| creation_options.signer_identity_id),
+            Some(signer_identity_id)
+        );
+    }
+
+    #[test]
+    fn should_hand_the_delete_builder_the_user_fee_increase_it_signs_with() {
+        let builder = builder_for(Some(PutSettings {
+            user_fee_increase: Some(3),
+            ..Default::default()
+        }));
+
+        assert_eq!(builder.user_fee_increase, Some(3));
+    }
+}
+
+/// The `actionFeeAgreement` option as JavaScript passes it, which a host test cannot build.
+/// Run with:
+///   CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+///     cargo test -p wasm-sdk --target wasm32-unknown-unknown --lib state_transitions::document
+#[cfg(all(test, target_arch = "wasm32"))]
+mod wasm_tests {
+    use super::*;
+    use dash_sdk::dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
+    use dash_sdk::dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
+    use wasm_bindgen_test::wasm_bindgen_test;
+
+    fn object(entries: &[(&str, JsValue)]) -> JsValue {
+        let object = js_sys::Object::new();
+        for (key, value) in entries {
+            Reflect::set(&object, &JsValue::from_str(key), value).expect("set a property");
+        }
+        object.into()
+    }
+
+    /// Settings already carrying what other options set, which the agreement must not replace
+    fn settings_with_other_options() -> Option<PutSettings> {
+        let mut settings = Some(PutSettings {
+            user_fee_increase: Some(3),
+            ..Default::default()
+        });
+        let creation_options = creation_options_of(&mut settings);
+        creation_options.contest_fund = Some(5);
+        creation_options
+            .signing_options
+            .allow_signing_with_any_purpose = true;
+        settings
+    }
+
+    fn stored_agreement(options: &JsValue) -> (PutSettings, StateTransitionCreationOptions) {
+        let mut settings = settings_with_other_options();
+        apply_action_fee_agreement_option(options, &mut settings).expect("a valid agreement");
+
+        let settings = settings.expect("settings are kept");
+        assert_eq!(settings.user_fee_increase, Some(3));
+        let creation_options = settings
+            .state_transition_creation_options
+            .expect("creation options are kept");
+        assert_eq!(creation_options.contest_fund, Some(5));
+        assert!(
+            creation_options
+                .signing_options
+                .allow_signing_with_any_purpose
+        );
+        (settings, creation_options)
+    }
+
+    #[wasm_bindgen_test]
+    fn an_agreement_instance_is_stored_beside_the_other_creation_options() {
+        let agreement = DocumentActionFeeAgreementWasm::constructor(
+            object(&[
+                ("owner", JsValue::from(80_000_000u64)),
+                ("moderators", JsValue::from(16_000_000u64)),
+            ])
+            .unchecked_into(),
+        )
+        .expect("an agreement");
+        let options = object(&[("actionFeeAgreement", JsValue::from(agreement))]);
+
+        let (_, creation_options) = stored_agreement(&options);
+
+        assert_eq!(
+            creation_options.action_fee_agreement,
+            Some(DocumentActionFeeAgreement::from(
+                DocumentActionFeeAgreementV0 {
+                    owner: 80_000_000,
+                    moderators: 16_000_000,
+                    fee_multiplier: None,
+                }
+            ))
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn agreement_options_instead_of_an_instance_are_refused() {
+        let options = object(&[(
+            "actionFeeAgreement",
+            object(&[("owner", JsValue::from(1_000u64))]),
+        )]);
+        let mut settings = settings_with_other_options();
+
+        let error = apply_action_fee_agreement_option(&options, &mut settings)
+            .expect_err("options are not an agreement");
+        assert!(
+            error
+                .to_string()
+                .contains("Expected DocumentActionFeeAgreement"),
+            "unexpected error: {error}"
+        );
+
+        assert_eq!(
+            settings
+                .and_then(|settings| settings.state_transition_creation_options)
+                .and_then(|creation_options| creation_options.action_fee_agreement),
+            None
+        );
+    }
+
+    /// A grantee's action is signed as the grantee, whose nonce Platform checks: the option
+    /// must reach the builders beside what the other options set.
+    #[wasm_bindgen_test]
+    fn a_signer_identity_is_stored_beside_the_other_creation_options() {
+        let signer_identity_id = Identifier::new([9; 32]);
+        let options = object(&[(
+            "signerIdentityId",
+            JsValue::from(IdentifierWasm::from(signer_identity_id)),
+        )]);
+        let mut settings = settings_with_other_options();
+
+        apply_signer_identity_option(&options, &mut settings).expect("a valid identifier");
+
+        let settings = settings.expect("settings are kept");
+        assert_eq!(settings.user_fee_increase, Some(3));
+        let creation_options = settings
+            .state_transition_creation_options
+            .expect("creation options are kept");
+        assert_eq!(
+            creation_options.signer_identity_id,
+            Some(signer_identity_id)
+        );
+        assert_eq!(creation_options.contest_fund, Some(5));
+    }
+
+    #[wasm_bindgen_test]
+    fn no_signer_identity_leaves_the_owner_signing() {
+        let mut settings = None;
+        apply_signer_identity_option(&object(&[]), &mut settings).expect("no signer");
+        assert!(
+            settings.is_none(),
+            "no settings are created for an absent signer"
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn no_agreement_leaves_the_settings_as_they_were() {
+        let mut settings = None;
+        apply_action_fee_agreement_option(&object(&[]), &mut settings).expect("no agreement");
+        assert!(
+            settings.is_none(),
+            "no settings are created for an absent agreement"
+        );
+
+        let mut settings = settings_with_other_options();
+        apply_action_fee_agreement_option(
+            &object(&[("actionFeeAgreement", JsValue::UNDEFINED)]),
+            &mut settings,
+        )
+        .expect("no agreement");
+        let creation_options = settings
+            .and_then(|settings| settings.state_transition_creation_options)
+            .expect("creation options are kept");
+        assert_eq!(
+            creation_options,
+            settings_with_other_options()
+                .and_then(|settings| settings.state_transition_creation_options)
+                .expect("creation options")
+        );
+    }
 }

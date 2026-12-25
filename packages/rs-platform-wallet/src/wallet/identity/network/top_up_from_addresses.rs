@@ -1,112 +1,781 @@
 //! Top-up an identity from platform addresses.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
+use std::future::Future;
 
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::prelude::Identifier;
+use dpp::identity::{Identity, KeyType};
+use dpp::prelude::{AddressNonce, Identifier, UserFeeIncrease};
 
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
+use dash_sdk::platform::transition::broadcast_request::{checked_broadcast_request, witness_limit};
+use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::platform::transition::top_up_identity_from_addresses::TopUpIdentityFromAddressesWithMetadata;
+use dash_sdk::platform::Fetch;
 
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::fee::Credits;
+use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
+use dpp::state_transition::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
+use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
+use dpp::state_transition::proof_result::{
+    StateTransitionProofGuarantee, StateTransitionProofResult,
+};
+use dpp::state_transition::split_form::{sign::AddressInput, RawStateTransition};
+use dpp::state_transition::{StateTransition, StateTransitionEstimatedFeeValidation};
+use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 
-use dash_sdk::query_types::AddressInfos;
+use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
-use crate::error::PlatformWalletError;
+use crate::broadcast_outcome::BroadcastDelivery;
+use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::outbox::crash_point::Stage;
+use crate::outbox::kind::{AddressTopUp, OperationKind};
+use crate::outbox::record::{Gate, IntentKey, OperationId};
+use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
+use crate::wallet::platform_addresses::ArchiveReserve;
+use crate::wallet::PlatformWallet;
 use crate::BlockTime;
+use tokio::sync::RwLockReadGuard;
 
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Top-up from platform addresses
-// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod auto_input_tests;
+#[cfg(test)]
+mod external_identity_tests;
 
-impl IdentityWallet {
-    /// Top up an identity by spending platform address balances.
-    ///
-    /// Uses the `TopUpIdentityFromAddresses` SDK trait. Address nonces are
-    /// looked up automatically.
-    ///
-    /// This method owns only the identity-side balance update and returns
-    /// the proof-attested post-spend `AddressInfos` alongside the new
-    /// identity balance. Prefer the composite
-    /// [`PlatformWallet::top_up_from_addresses`], which feeds the returned
-    /// `AddressInfos` through
-    /// [`PlatformAddressWallet::reconcile_address_infos`] — the
-    /// platform-address wallet holds the address provider needed to map a
-    /// spent address back to its derivation index (including addresses
-    /// restored from disk that are no longer in a live derived pool).
+/// What the first input of an automatic address top-up keeps to pay the fee, for each number
+/// of inputs a selection may have: `fee_reserve`, the credits the caller names, and never
+/// less than the fee `platform_version` requires the paying input to afford
+/// (`calculate_min_required_fee`, the version's own rule, raised by `user_fee_increase` in
+/// percent), below which the network refuses the top-up outright.
+///
+/// The caller names the reserve because nothing here can work the fee out: Drive charges the
+/// paying input what it meters for the operations it runs, storage included, which the
+/// version's rule, counting inputs alone, falls well short of, and no estimate of the metered
+/// fee exists for this transition (platform#3040). What is kept and not charged stays on the
+/// address.
+///
+/// The rule counts the inputs, not who they are, so placeholders of the right number stand in
+/// for them. A selection of more inputs than a transition takes keeps what one of the most
+/// inputs keeps: the selector's cap on the inputs refuses it, with its own reason. A rule that
+/// cannot be worked out is `Credits::MAX`, which no input can keep: the selection is refused.
+pub(crate) fn top_up_fee_for_inputs(
+    fee_reserve: Credits,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: &PlatformVersion,
+) -> impl Fn(usize) -> Credits {
+    let placeholder = |index: usize| {
+        let mut hash = [0u8; 20];
+        hash[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        PlatformAddress::P2pkh(hash)
+    };
+    let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
+    let fees: Vec<Credits> =
+        (0..=max_inputs)
+            .map(|input_count| {
+                let floor = IdentityTopUpFromAddressesTransition::from(
+                    IdentityTopUpFromAddressesTransitionV0 {
+                        inputs: (0..input_count)
+                            .map(|index| (placeholder(index), (0, 0)))
+                            .collect(),
+                        ..Default::default()
+                    },
+                )
+                .calculate_min_required_fee(platform_version);
+                match floor {
+                    Ok(floor) => fee_reserve.max(floor.saturating_add(
+                        floor.saturating_mul(Credits::from(user_fee_increase)) / 100,
+                    )),
+                    Err(_) => Credits::MAX,
+                }
+            })
+            .collect();
+    move |input_count| {
+        fees.get(input_count)
+            .or(fees.last())
+            .copied()
+            .unwrap_or(Credits::MAX)
+    }
+}
+
+// A P2PKH address determines its entire slot before the signer is called.
+// Other forms need a script or key declaration the signer API does not expose.
+fn split_top_up<'a>(
+    mut inputs: impl Iterator<Item = &'a PlatformAddress>,
+    platform_version: &PlatformVersion,
+) -> bool {
+    witness_limit(None, platform_version) > 0
+        && inputs.all(|address| matches!(address, PlatformAddress::P2pkh(_)))
+}
+
+fn unsigned_split_top_up(
+    identity_id: Identifier,
+    inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: &PlatformVersion,
+) -> WalletResult<StateTransition> {
+    match platform_version
+        .dpp
+        .state_transition_conversion_versions
+        .identity_to_identity_top_up_from_addresses_transition
+    {
+        0 => Ok(StateTransition::from(
+            IdentityTopUpFromAddressesTransitionV0 {
+                inputs,
+                identity_id,
+                fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                user_fee_increase,
+                ..Default::default()
+            },
+        )),
+        v => Err(top_up_error(
+            ProtocolError::UnknownVersionMismatch {
+                method: "sign_top_up_from_addresses".to_string(),
+                known_versions: vec![0],
+                received: v,
+            }
+            .into(),
+        )),
+    }
+}
+
+fn split_pair(
+    top_up: &StateTransition,
+    platform_version: &PlatformVersion,
+) -> WalletResult<RawStateTransition> {
+    let raw = RawStateTransition::split(top_up, None, platform_version)
+        .map_err(|e| top_up_error(e.into()))?;
+    if raw
+        .witness
+        .as_ref()
+        .is_some_and(|w| w.len() as u64 > witness_limit(None, platform_version))
+    {
+        return Err(PlatformWalletError::AddressOperation(
+            "the top-up exceeds the block witness limit".into(),
+        ));
+    }
+    Ok(raw)
+}
+
+/// The size, in bytes, the signed top-up of `identity_id` will have at most, submitted with
+/// `user_fee_increase`, for a selection of inputs: a function of the inputs and the key type
+/// of each `P2pqkh` one among them, for automatic selection to hold a selection to the size a
+/// state transition may have.
+///
+/// The size is that of the transition serialized in the form the wallet signs
+/// (`IdentityTopUpFromAddressesTransitionV0` under `[DeductFromInput(0)]`, no output), with
+/// each input's full witness in place of its signature
+/// (`AddressWitness::unsigned_placeholder`) and its nonce at its largest, so it is never below
+/// the signed top-up's size. An input with no witness whose size the address shows is an
+/// internal error: automatic selection offers none.
+///
+/// A selection whose top-up the rules of `platform_version()` refuse by its structure (an
+/// amount below the least an identity may be funded with, for one) is refused here with the
+/// rules' own error, so that the signer is not asked to sign what the wallet would then
+/// refuse: the check is the one made of the signed top-up
+/// (`ensure_valid_state_transition_structure`), and the placeholders stand in for the
+/// witnesses it counts. `platform_version` is read when a selection is sized.
+pub(crate) fn top_up_size_for_inputs<'v>(
+    identity_id: Identifier,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: impl Fn() -> &'v PlatformVersion,
+) -> impl Fn(
+    &BTreeMap<PlatformAddress, Credits>,
+    &BTreeMap<PlatformAddress, KeyType>,
+) -> WalletResult<usize> {
+    move |inputs, p2pqkh_key_types| {
+        let top_up =
+            top_up_with_full_witnesses(identity_id, user_fee_increase, inputs, p2pqkh_key_types)?;
+        let version = platform_version();
+        ensure_valid_state_transition_structure(&top_up, version)
+            .map_err(|e| top_up_error(e.into()))?;
+        if split_top_up(inputs.keys(), version) {
+            let raw = split_pair(&top_up, version)?;
+            return Ok(raw.transaction.len() + raw.witness.as_ref().map_or(0, Vec::len));
+        }
+        serialized_top_up_size(&top_up)
+    }
+}
+
+fn top_up_with_full_witnesses(
+    identity_id: Identifier,
+    user_fee_increase: UserFeeIncrease,
+    inputs: &BTreeMap<PlatformAddress, Credits>,
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+) -> Result<StateTransition, PlatformWalletError> {
+    let input_witnesses = inputs
+        .keys()
+        .map(|address| {
+            AddressWitness::unsigned_placeholder(address, p2pqkh_key_types.get(address).copied())
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| {
+            PlatformWalletError::AddressOperation(
+                "Internal selection error: a selected input has no witness of a known size"
+                    .to_string(),
+            )
+        })?;
+    Ok(StateTransition::from(
+        IdentityTopUpFromAddressesTransition::from(IdentityTopUpFromAddressesTransitionV0 {
+            inputs: inputs
+                .iter()
+                .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
+                .collect(),
+            output: None,
+            identity_id,
+            fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+            user_fee_increase,
+            input_witnesses,
+        }),
+    ))
+}
+
+fn serialized_top_up_size(top_up: &StateTransition) -> Result<usize, PlatformWalletError> {
+    top_up
+        .serialize_to_bytes()
+        .map(|bytes| bytes.len())
+        .map_err(|e| {
+            PlatformWalletError::AddressOperation(format!(
+                "could not work out the size of the identity's top-up: {e}"
+            ))
+        })
+}
+
+/// What the first input of an automatic address top-up keeps for a selection of `candidates`:
+/// [`top_up_fee_for_inputs`] for their number, and the archive fee of the top-up's bytes on top.
+/// The caller cannot name that part, as it does not know which inputs will be selected.
+pub(crate) fn top_up_fee_for_selection<'v>(
+    identity_id: Identifier,
+    fee_reserve: Credits,
+    user_fee_increase: UserFeeIncrease,
+    candidates: &[(PlatformAddress, Credits)],
+    p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
+    platform_version: &'v PlatformVersion,
+) -> Result<impl Fn(&Vec<(PlatformAddress, Credits)>) -> Credits + use<'v>, PlatformWalletError> {
+    let metered = top_up_fee_for_inputs(fee_reserve, user_fee_increase, platform_version);
+    let archive = ArchiveReserve::new(
+        candidates,
+        |inputs| {
+            serialized_top_up_size(&top_up_with_full_witnesses(
+                identity_id,
+                user_fee_increase,
+                inputs,
+                p2pqkh_key_types,
+            )?)
+        },
+        platform_version,
+    )?;
+    Ok(move |inputs: &Vec<(PlatformAddress, Credits)>| {
+        // Oversized prefixes still need a finite estimate so the selector can report the input cap.
+        let fee = if archive.is_charged()
+            && inputs.len()
+                <= usize::from(platform_version.dpp.state_transitions.max_address_inputs)
+            && split_top_up(inputs.iter().map(|(address, _)| address), platform_version)
+        {
+            // P2PKH slots have fixed-width signatures. Their filled placeholders
+            // give exactly the declared witness bytes, priced separately.
+            let selected = inputs.iter().copied().collect();
+            top_up_with_full_witnesses(identity_id, user_fee_increase, &selected, &BTreeMap::new())
+                .and_then(|top_up| split_pair(&top_up, platform_version))
+                .and_then(|raw| {
+                    archive_fee(
+                        ArchiveBytes {
+                            tx_bytes: raw.transaction.len() as u64,
+                            declared_witness_bytes: raw.witness.as_ref().map_or(0, Vec::len) as u64,
+                        },
+                        platform_version,
+                    )
+                    .map_err(|e| top_up_error(e.into()))
+                })
+                .unwrap_or(Credits::MAX)
+        } else {
+            archive.for_inputs(inputs)
+        };
+        metered(inputs.len()).saturating_add(fee)
+    })
+}
+
+/// Which identities an address top-up accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TopUpScope {
+    /// Any identity Platform knows, the wallet's own or someone else's.
+    AnyIdentity,
+    /// Only an identity the identity manager holds, as the deprecated
+    /// [`PlatformWallet::top_up_from_addresses`] does.
     ///
     /// [`PlatformWallet::top_up_from_addresses`]:
     /// crate::wallet::PlatformWallet::top_up_from_addresses
-    /// [`PlatformAddressWallet::reconcile_address_infos`]:
-    /// crate::wallet::PlatformAddressWallet::reconcile_address_infos
+    ManagedOnly,
+}
+
+impl IdentityWallet {
+    /// Build and sign an address-funded top-up. Use the proved identity balance, not a possibly
+    /// higher cached value, to detect execution. Signing does not import the identity or write
+    /// balances. [`crate::wallet::PlatformWallet::top_up_identity_from_addresses`] signs outside
+    /// the lifecycle gate, sends under it, then reconciles spent addresses and any managed
+    /// balance.
+    ///
+    /// # Errors
+    ///
+    /// Reject empty or overflowing inputs before network I/O. Check the generation before
+    /// signing, including after reading the identity and nonces. `ManagedOnly` refuses an unknown
+    /// local identity before lookup and reports `IdentityBalanceUnavailable` if Platform has no
+    /// row. `AnyIdentity` reports `IdentityNotFound` for that absence. Lookup failures are
+    /// `IdentityLookupFailed`.
     ///
     /// # Arguments
     ///
-    /// * `identity_id` - The identity to top up.
-    /// * `inputs` - Map of platform addresses to credit amounts to spend.
-    /// * `address_signer` - Produces ECDSA signatures for the input
-    ///   [`PlatformAddress`]es. Construction is the caller's concern —
-    ///   seed-backed, hardware, FFI trampoline, whatever — the wallet
-    ///   struct carries no key material itself.
-    pub async fn top_up_from_addresses<S: Signer<PlatformAddress> + Send + Sync>(
+    /// Sum `inputs` in credits per address. `address_signer` signs those inputs for the top-up of
+    /// `identity_id`; `scope` selects eligible identities.
+    pub(crate) async fn sign_top_up_from_addresses<S, I>(
         &self,
         identity_id: &Identifier,
-        inputs: BTreeMap<PlatformAddress, Credits>,
+        inputs: I,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<(AddressInfos, Credits, u64), PlatformWalletError> {
-        let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
-        };
-
-        let (address_infos, mut new_balance, metadata) = identity
-            .top_up_from_addresses_with_metadata(&self.sdk, inputs, address_signer, settings)
+        scope: TopUpScope,
+    ) -> WalletResult<SignedTopUp>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+        I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
+    {
+        let inputs = funding_inputs(inputs)?;
+        if scope == TopUpScope::ManagedOnly {
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(|_| self.removed())?;
+            if info.identity_manager.identity(identity_id).is_none() {
+                return Err(PlatformWalletError::IdentityNotFound(*identity_id));
+            }
+        }
+        let identity = Identity::fetch(&self.core.sdk, *identity_id)
             .await
-            .map_err(|e| {
-                crate::error::promote_address_nonce_error(&e).unwrap_or_else(|| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to top up identity from addresses: {}",
-                        e
-                    ))
-                })
+            .map_err(|source| PlatformWalletError::IdentityLookupFailed {
+                identity_id: *identity_id,
+                source,
+            })?
+            .ok_or(match scope {
+                TopUpScope::AnyIdentity => PlatformWalletError::IdentityNotFound(*identity_id),
+                TopUpScope::ManagedOnly => {
+                    PlatformWalletError::IdentityBalanceUnavailable(*identity_id)
+                }
             })?;
 
-        let proof_height = metadata.height;
+        self.sign_top_up(
+            &identity,
+            identity.balance(),
+            inputs,
+            address_signer,
+            settings,
+        )
+        .await
+    }
 
-        // Reconcile the verified identity snapshot; failed cache writes remain pending.
+    fn removed(&self) -> PlatformWalletError {
+        PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
+    }
+
+    /// With the balance to report, whether nothing of it is left to store: the cache write of a
+    /// managed identity went through durably, or the manager does not hold the identity.
+    pub(crate) async fn record_proved_balance(
+        &self,
+        identity_id: &Identifier,
+        new_balance: Credits,
+        metadata: ResponseMetadata,
+        _lifecycle: &RwLockReadGuard<'_, ()>,
+    ) -> (Credits, bool) {
+        let mut state = self.core.ledger().write().await;
+        match state
+            .as_mut()
+            .ok()
+            .and_then(|info| info.identity_manager.managed_identity_mut(identity_id))
         {
-            let mut wm = self.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
-                new_balance = managed.persist_confirmed_balance(
+            Some(managed) => {
+                let kept = managed.persist_confirmed_balance(
                     new_balance,
                     BlockTime::from(metadata),
                     &self.persister,
                 );
+                (kept, !managed.balance_write_is_pending())
             }
+            None => (new_balance, true),
         }
+    }
 
-        // The spent platform-address balances are reconciled by the
-        // composite `PlatformWallet::top_up_from_addresses`, which routes
-        // the returned `AddressInfos` through the platform-address wallet's
-        // shared reconciliation seam.
-        Ok((address_infos, new_balance, proof_height))
+    async fn sign_top_up<S: Signer<PlatformAddress> + Send + Sync>(
+        &self,
+        identity: &Identity,
+        balance_before: Credits,
+        inputs: BTreeMap<PlatformAddress, Credits>,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> WalletResult<SignedTopUp> {
+        let inputs = fetch_inputs_with_nonce(&self.core.sdk, &inputs)
+            .await
+            .map_err(top_up_error)?
+            .into_iter()
+            .map(|(address, (nonce, credits))| {
+                let next = nonce.checked_add(1).ok_or_else(|| {
+                    PlatformWalletError::InvalidParameter(format!(
+                        "{address:?} has used every nonce and can fund nothing more"
+                    ))
+                })?;
+                Ok((address, (next, credits)))
+            })
+            .collect::<Result<BTreeMap<_, _>, PlatformWalletError>>()?;
+        let submitted: BTreeMap<PlatformAddress, AddressNonce> = inputs
+            .iter()
+            .map(|(address, (nonce, _))| (*address, *nonce))
+            .collect();
+        // Recorded before the host is asked to sign: from here until the record is closed, a
+        // second top-up of this identity and any other spend from these addresses are refused,
+        // so no second transition is signed with the nonces this one takes. Dropped unsent (the
+        // signer refused, the caller went away), the reservation withdraws itself.
+        //
+        // The lifecycle gate is held across the liveness check and the insert, and released
+        // before the signer is asked: a removal purges the wallet's records under its teardown
+        // gate, and a record inserted after that purge would hold the identity and the addresses
+        // against a wallet re-created under the same id.
+        let reservation = {
+            let _lifecycle = self.core.generation().payment_guard().await;
+            {
+                self.core
+                    .ledger()
+                    .read()
+                    .await
+                    .map_err(|_| self.removed())?;
+            }
+            self.core.outbox.reserve(
+                self.core.wallet_id,
+                OperationKind::IdentityTopUpFromAddresses(AddressTopUp {
+                    identity_id: identity.id(),
+                    balance_before,
+                    submitted: submitted.clone(),
+                }),
+                top_up_intent_key(&identity.id()),
+                submitted
+                    .keys()
+                    .map(|address| Gate::PlatformAddress(*address))
+                    .collect(),
+            )?
+        };
+        self.core.outbox.reached(Stage::Reserved);
+        let user_fee_increase = settings
+            .as_ref()
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or_default();
+        let version = self.core.sdk.version();
+        let split = split_top_up(inputs.keys(), version);
+        let state_transition = if split {
+            let choices = inputs
+                .keys()
+                .map(|address| (*address, AddressInput::P2pkh(())))
+                .collect();
+            let unsigned =
+                unsigned_split_top_up(identity.id(), inputs, user_fee_increase, version)?;
+            unsigned
+                .sign_address_inputs_external_split(&choices, address_signer, version)
+                .await
+                .and_then(|signed| signed.into_transition())
+                .map_err(|e| top_up_error(e.into()))?
+        } else {
+            IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
+                identity,
+                inputs,
+                address_signer,
+                user_fee_increase,
+                version,
+                None,
+            )
+            .await
+            .map_err(|e| top_up_error(e.into()))?
+        };
+        ensure_valid_state_transition_structure(&state_transition, version)
+            .map_err(|e| top_up_error(e.into()))?;
+        let raw = if split {
+            split_pair(&state_transition, version)?
+        } else {
+            RawStateTransition {
+                transaction: checked_broadcast_request(&state_transition, version)
+                    .map_err(top_up_error)?
+                    .state_transition,
+                witness: None,
+            }
+        };
+        Ok(SignedTopUp {
+            identity_id: identity.id(),
+            balance_before,
+            submitted,
+            raw,
+            version,
+            settings,
+            reservation,
+        })
+    }
+
+    /// Send a signed top-up through the wallet's pending operations
+    /// ([`crate::outbox::Outbox::send_recorded`]) and wait for its result.
+    ///
+    /// The transition's exact bytes are stored, and its record marked dispatched, before the
+    /// first dispatch; a store that cannot write either sends nothing, and nothing is sent for a
+    /// removed wallet. The send takes the wallet generation's lifecycle gate itself, so the
+    /// caller must not hold it. Any outcome short of a confirmed one leaves the record open,
+    /// holding the identity's top-up and the input addresses until the outcome is found
+    /// ([`PlatformWallet::settle_earlier_operations`]).
+    pub(crate) async fn send_signed_top_up(
+        &self,
+        wallet: &PlatformWallet,
+        signed: SignedTopUp,
+    ) -> Result<ConfirmedTopUp, PlatformWalletError> {
+        let SignedTopUp {
+            identity_id,
+            balance_before,
+            submitted,
+            raw,
+            version,
+            settings,
+            reservation,
+        } = signed;
+        let operation = reservation.id();
+        let sent = self
+            .core
+            .outbox
+            .send_recorded(&self.core.sdk, wallet, reservation, &raw, settings, version)
+            .await;
+        let delivery = match sent {
+            Ok(Sent { id, hash, delivery }) => {
+                if id != operation || hash != raw.id() {
+                    return Err(unconfirmed(
+                        "the recorded top-up does not match the submission".into(),
+                    ));
+                }
+                match delivery {
+                    SentDelivery::Admitted => BroadcastDelivery::Admitted,
+                    SentDelivery::MaybeDelivered(error) => BroadcastDelivery::MaybeDelivered(error),
+                }
+            }
+            Err(SendError::NeverSent(error)) => BroadcastDelivery::NeverDelivered(error),
+            Err(SendError::WalletRemoved) => return Err(self.removed()),
+            Err(
+                error @ (SendError::NotReplayable | SendError::Store(_) | SendError::OtherWallet),
+            ) => {
+                return Err(
+                    PlatformWalletError::PendingOperationStore(error.to_string()).before_dispatch(),
+                )
+            }
+            // Nothing was sent, but the record stays and its bytes may be
+            // sent later: not a transition that never left the wallet, and
+            // no result to wait for now.
+            Err(SendError::NotWithdrawn { never_sent, store }) => {
+                tracing::warn!(%operation, error = %store,
+                    "an unsent address top-up could not be withdrawn; it may be sent later");
+                return Err(unconfirmed(format!(
+                    "the top-up was not sent ({never_sent}), but its record could not be \
+                     withdrawn and its bytes may be sent later"
+                )));
+            }
+            Err(SendError::StoreAfterDispatch(error)) => {
+                BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(error.to_string()))
+            }
+        };
+        let (address_infos, new_balance, metadata) =
+            settle_top_up(&submitted, balance_before, delivery, || async {
+                let wait = self
+                    .core
+                    .sdk
+                    .wait_for_raw_outcome_in_version(
+                        &raw,
+                        StateTransitionProofGuarantee::AffectedState,
+                        settings,
+                        version,
+                    )
+                    .await?;
+                proved_top_up(identity_id, &submitted, wait.outcome.result())
+                    .map(|(infos, balance)| (infos, balance, wait.metadata))
+            })
+            .await?;
+        Ok(ConfirmedTopUp {
+            address_infos,
+            new_balance,
+            metadata,
+            operation,
+        })
     }
 }
+
+/// The intent key of an address top-up of `identity_id`: one such top-up of an identity is in
+/// flight per wallet at a time.
+pub(crate) fn top_up_intent_key(identity_id: &Identifier) -> IntentKey {
+    IntentKey::new(format!("top-up-from-addresses:{identity_id}"))
+}
+
+/// A top-up whose result proof is bound to its transition ([`bind_to_submitted_nonces`]).
+pub(crate) struct ConfirmedTopUp {
+    /// The input addresses as the proof shows them.
+    pub(crate) address_infos: AddressInfos,
+    /// The identity's proved balance.
+    pub(crate) new_balance: Credits,
+    /// The metadata of the proof.
+    pub(crate) metadata: ResponseMetadata,
+    /// The top-up's pending operation, closed once this result is in the wallet's state.
+    pub(crate) operation: OperationId,
+}
+
+/// An identity top-up from platform addresses, built and signed and not yet sent: the output of
+/// [`IdentityWallet::sign_top_up_from_addresses`], the input of
+/// [`IdentityWallet::send_signed_top_up`]. The split lets the composite sign (the host's signer may
+/// prompt) outside the wallet generation's lifecycle gate, which the send takes itself.
+pub(crate) struct SignedTopUp {
+    identity_id: Identifier,
+    /// Platform's balance of the identity read before signing, the baseline
+    /// the proof must show growth from ([`bind_to_submitted_nonces`]).
+    balance_before: Credits,
+    submitted: BTreeMap<PlatformAddress, AddressNonce>,
+    raw: RawStateTransition,
+    version: &'static PlatformVersion,
+    settings: Option<PutSettings>,
+    /// The top-up's pending operation, recorded and not yet dispatched.
+    reservation: Reservation,
+}
+
+fn top_up_error(e: dash_sdk::Error) -> PlatformWalletError {
+    preserve_signer_key_unavailable_or(e, PlatformWalletError::Sdk)
+}
+
+async fn settle_top_up<W, Fut>(
+    submitted: &BTreeMap<PlatformAddress, AddressNonce>,
+    balance_before: Credits,
+    delivery: BroadcastDelivery,
+    wait: W,
+) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)>
+where
+    W: FnOnce() -> Fut,
+    Fut: Future<Output = Result<(AddressInfos, Credits, ResponseMetadata), dash_sdk::Error>>,
+{
+    match delivery {
+        BroadcastDelivery::Admitted => {}
+        BroadcastDelivery::NeverDelivered(e) => return Err(top_up_error(e).before_dispatch()),
+        BroadcastDelivery::MaybeDelivered(e) => {
+            tracing::warn!(
+                error = %e,
+                "address top-up broadcast may have been delivered; falling through to the \
+                 result wait"
+            );
+        }
+    }
+    let confirmed = wait().await.map_err(|e| {
+        PlatformWalletError::Sdk(if e.is_state_transition_result_unconfirmed() {
+            e
+        } else {
+            dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(e))
+        })
+    })?;
+    bind_to_submitted_nonces(submitted, balance_before, confirmed)
+}
+
+/// The proved identity balance and input addresses of a top-up's result proof: the proof must name
+/// `identity_id`, carry its balance and show exactly the `submitted` input addresses.
+pub(crate) fn proved_top_up(
+    identity_id: Identifier,
+    submitted: &BTreeMap<PlatformAddress, AddressNonce>,
+    result: &StateTransitionProofResult,
+) -> Result<(AddressInfos, Credits), dash_sdk::Error> {
+    let StateTransitionProofResult::VerifiedIdentityWithAddressInfos(identity, addresses) = result
+    else {
+        return Err(dash_sdk::Error::InvalidProvedResponse(format!(
+            "identity top-up proof was expected for {identity_id}, but received {result:?}"
+        )));
+    };
+    if identity.id != identity_id {
+        return Err(dash_sdk::Error::InvalidProvedResponse(format!(
+            "proof returned identity {} but {identity_id} was topped up",
+            identity.id
+        )));
+    }
+    if !addresses.keys().eq(submitted.keys()) {
+        return Err(dash_sdk::Error::InvalidProvedResponse(
+            "proof returned different addresses than the top-up spent".to_string(),
+        ));
+    }
+    let balance = identity.balance.ok_or_else(|| {
+        dash_sdk::Error::InvalidProvedResponse(
+            "identity proof did not include updated balance".to_string(),
+        )
+    })?;
+    let infos = AddressInfos::from_iter(addresses.iter().map(|(&address, info)| {
+        (
+            address,
+            info.map(|(nonce, balance)| AddressInfo {
+                address,
+                nonce,
+                balance,
+            }),
+        )
+    }));
+    Ok((infos, balance))
+}
+
+pub(crate) fn funding_inputs(
+    rows: impl IntoIterator<Item = (PlatformAddress, Credits)>,
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
+    let mut inputs = BTreeMap::new();
+    for (address, credits) in rows {
+        let sum: &mut Credits = inputs.entry(address).or_default();
+        *sum = sum.checked_add(credits).ok_or_else(|| {
+            PlatformWalletError::InvalidParameter(format!(
+                "the funding amounts for {address:?} overflow"
+            ))
+        })?;
+    }
+    if inputs.is_empty() {
+        return Err(PlatformWalletError::InvalidParameter(
+            "no funding rows were provided".to_string(),
+        ));
+    }
+    Ok(inputs)
+}
+
+pub(crate) fn bind_to_submitted_nonces(
+    submitted: &BTreeMap<PlatformAddress, AddressNonce>,
+    balance_before: Credits,
+    confirmed: (AddressInfos, Credits, ResponseMetadata),
+) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)> {
+    if confirmed.1 <= balance_before {
+        return Err(unconfirmed(format!(
+            "the identity top-up proof shows the identity balance at {}, not above the {} it \
+             started from",
+            confirmed.1, balance_before
+        )));
+    }
+    for (address, nonce) in submitted {
+        let proved = confirmed.0.get(address).and_then(|info| info.as_ref());
+        if proved.is_none_or(|info| info.nonce < *nonce) {
+            return Err(unconfirmed(format!(
+                "the identity top-up proof shows {address:?} at nonce {:?}, before the \
+                 submitted nonce {nonce}",
+                proved.map(|info| info.nonce)
+            )));
+        }
+    }
+    Ok(confirmed)
+}
+
+fn unconfirmed(reason: String) -> PlatformWalletError {
+    PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+        dash_sdk::Error::ExecutionNotProved(reason),
+    )))
+}
+
+#[cfg(test)]
+mod nonce_binding_tests;

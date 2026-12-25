@@ -3,6 +3,7 @@ use crate::{
     clients::{CONNECT_TIMEOUT, tenderdash_client::ExecTxResult},
     utils::{deserialize_string_or_number, deserialize_to_string, generate_jsonrpc_id},
 };
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -12,12 +13,32 @@ use tokio::{sync::broadcast, time::timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{debug, error, info, trace, warn};
 
+/// A wait can report a result without the payload, but a state proof needs
+/// to distinguish an omitted transaction from a corrupt encoding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TransactionBytes {
+    Present(Vec<u8>),
+    Missing,
+    InvalidBase64(String),
+}
+
+impl TransactionBytes {
+    pub(crate) fn decode(encoded: Option<&str>) -> Self {
+        match BASE64_STANDARD.decode(encoded.unwrap_or_default()) {
+            Ok(bytes) if !bytes.is_empty() => Self::Present(bytes),
+            Ok(_) => Self::Missing,
+            Err(error) => Self::InvalidBase64(error.to_string()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransactionEvent {
     pub hash: String,
     pub height: u64,
     pub result: TransactionResult,
-    pub tx: Option<Vec<u8>>,
+    pub tx: TransactionBytes,
 }
 
 /// Block event placeholder (TODO)
@@ -95,6 +116,12 @@ impl TenderdashWebSocketClient {
         self.block_sender.subscribe()
     }
 
+    /// Report a connection, for a test that delivers the events itself.
+    #[cfg(test)]
+    pub(crate) fn set_connected_for_test(&self) {
+        self.is_connected.store(true, Ordering::Relaxed);
+    }
+
     /// Test WebSocket connection without establishing a persistent connection
     pub async fn test_connection(ws_url: &str) -> DAPIResult<()> {
         tracing::trace!("Testing WebSocket connection to {}", ws_url);
@@ -143,7 +170,7 @@ impl TenderdashWebSocketClient {
         });
 
         ws_sender
-            .send(Message::Text(subscribe_msg.to_string()))
+            .send(Message::Text(subscribe_msg.to_string().into()))
             .await?;
 
         // Subscribe to new block events
@@ -156,7 +183,7 @@ impl TenderdashWebSocketClient {
             }
         });
         ws_sender
-            .send(Message::Text(subscribe_block_msg.to_string()))
+            .send(Message::Text(subscribe_block_msg.to_string().into()))
             .await?;
 
         debug!("Subscribed to Tenderdash transaction events");
@@ -265,15 +292,15 @@ impl TenderdashWebSocketClient {
         for hash in hashes {
             let height = tx_event.height;
 
-            // Decode transaction if present
-            let tx: Option<Vec<u8>> = if let Some(tx_base64) = &tx_event.tx {
-                Some(base64::prelude::Engine::decode(
-                    &base64::prelude::BASE64_STANDARD,
-                    tx_base64,
-                )?)
-            } else {
-                None
-            };
+            // Still deliver the result to waiters that do not need the bytes.
+            let tx = TransactionBytes::decode(tx_event.tx.as_deref());
+            if let TransactionBytes::InvalidBase64(error) = &tx {
+                warn!(
+                    hash = %hash,
+                    %error,
+                    "Failed to base64-decode transaction bytes from Tenderdash event"
+                );
+            }
 
             // Determine transaction result
             let result = if let Some(tx_result) = &tx_event.result {
@@ -739,5 +766,55 @@ mod tests {
 
         let event_attr: EventAttribute = serde_json::from_value(json_data).unwrap();
         assert_eq!(event_attr.value, "abc123");
+    }
+
+    #[test]
+    fn should_distinguish_missing_and_present_transaction_bytes() {
+        assert_eq!(TransactionBytes::decode(None), TransactionBytes::Missing);
+        assert_eq!(
+            TransactionBytes::decode(Some("")),
+            TransactionBytes::Missing
+        );
+        assert_eq!(
+            TransactionBytes::decode(Some("AQI=")),
+            TransactionBytes::Present(vec![1, 2])
+        );
+    }
+
+    #[tokio::test]
+    async fn should_dispatch_tx_event_with_decode_error_when_base64_is_invalid() {
+        let outer_result = json!({
+            "query": "tm.event = 'Tx'",
+            "data": {
+                "type": "tendermint/event/Tx",
+                "value": {
+                    "height": "42",
+                    "tx": "!!!not-valid-base64!!!",
+                    "result": { "code": 0 }
+                }
+            },
+            "events": [
+                {
+                    "type": "tx",
+                    "attributes": [
+                        { "key": "hash", "value": "DEAD0001", "index": false }
+                    ]
+                }
+            ]
+        });
+        let event_data = outer_result["data"]["value"].clone();
+        let client = TenderdashWebSocketClient::new("ws://test".to_string(), 100);
+        let (sender, mut receiver) = broadcast::channel(4);
+
+        client
+            .handle_tx_event(&event_data, &sender, &outer_result)
+            .await
+            .expect("invalid base64 tx must still dispatch event");
+
+        let event = receiver.recv().await.expect("dispatched event");
+        assert_eq!(event.hash, "DEAD0001");
+        assert_eq!(event.height, 42);
+        assert!(matches!(event.result, TransactionResult::Success));
+        assert!(matches!(event.tx, TransactionBytes::InvalidBase64(_)));
     }
 }

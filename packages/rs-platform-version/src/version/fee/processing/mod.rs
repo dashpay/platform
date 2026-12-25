@@ -15,6 +15,12 @@ pub struct FeeProcessingVersion {
     pub fetch_single_identity_key_processing_cost: u64,
     pub validate_key_structure: u64,
     pub perform_network_threshold_signing: u64,
+    /// Reading the stored public key of one platform address, to verify a witness that leaves
+    /// the key out. Read by `ValidationOperation::RetrieveAddressPublicKeys` from protocol
+    /// version 16: no address has a stored key before it, so no earlier version reads the
+    /// field. Platform states store only `fee_version_number`, so the field touches no stored
+    /// format; `FeeProcessingVersionFieldsBeforeVersion1Point4` must not gain it.
+    pub fetch_address_public_key_processing_cost: u64,
 }
 
 // This is type only meant for deserialization because of an issue
@@ -55,6 +61,9 @@ impl From<FeeProcessingVersionFieldsBeforeVersion1Point4> for FeeProcessingVersi
             perform_network_threshold_signing: FEE_VERSION1
                 .processing
                 .perform_network_threshold_signing,
+            fetch_address_public_key_processing_cost: FEE_VERSION1
+                .processing
+                .fetch_address_public_key_processing_cost,
         }
     }
 }

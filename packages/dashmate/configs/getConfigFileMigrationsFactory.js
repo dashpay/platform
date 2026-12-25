@@ -4,13 +4,54 @@ import lodash from 'lodash';
 import path from 'path';
 
 import {
+  NETWORK_DEVNET,
   NETWORK_LOCAL,
   NETWORK_MAINNET,
   NETWORK_TESTNET,
   SSL_PROVIDERS,
 } from '../src/constants.js';
-import { stockImagePattern, historicalStockImagePattern } from '../src/config/stockImages.js';
+import {
+  stockImagePattern,
+  stockPrereleaseImagePattern,
+  historicalStockImagePattern,
+} from '../src/config/stockImages.js';
+import { servicePaths } from '../src/update/images/services.js';
 import generateRandomString from '../src/util/generateRandomString.js';
+
+// The hostnames of Docker Hub. An image named with one of them is pulled from
+// the same Docker Hub repository as the name without it.
+const DOCKER_HUB_HOST = /^(?:docker\.io|index\.docker\.io|registry-1\.docker\.io)\//;
+
+// The Tenderdash images earlier dashmate releases stored by default, from 4.0 on.
+const previousTenderdashImages = [
+  '1.6', '1.6.0', '1.7', '1.8', '1.8.0', '2.0.0-dev.2', '2.0.0-dev.3', '2.0', '2.1',
+].map((tag) => `dashpay/tenderdash:${tag}`);
+
+/**
+ * Split a Core image reference into its repository, the Core major version its
+ * tag names, and whether a digest pins it.
+ *
+ * `dashpay/dashd:23.1.8-nightly.2026.09.22@sha256:…` gives `dashpay/dashd`, 23
+ * and a digest pin. A Docker Hub hostname is dropped, so `docker.io/dashpay/dashd`
+ * is `dashpay/dashd` too. The major is null when the tag names no version
+ * (`latest`, `patched`) or the image is pinned by digest alone. A registry port
+ * is not read as a tag: a tag holds no `/`, so `registry.example.org:5000/dashd`
+ * has none.
+ *
+ * @param {string} image
+ * @return {{repository: string, coreMajor: number|null, pinnedByDigest: boolean}}
+ */
+function parseCoreImage(image) {
+  const { repository, tag, digest } = image
+    .match(/^(?<repository>[^@]+?)(?::(?<tag>[\w][\w.-]*))?(?<digest>@.*)?$/)?.groups ?? {};
+  const major = tag?.match(/^(\d+)(?:\.\d+){0,2}(?:-[\w.-]+)?$/)?.[1];
+
+  return {
+    repository: (repository ?? image).replace(DOCKER_HUB_HOST, ''),
+    coreMajor: major === undefined ? null : Number(major),
+    pinnedByDigest: digest !== undefined,
+  };
+}
 
 /**
  * @param {HomeDir} homeDir
@@ -58,9 +99,33 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
      */
     function repinStockImage(docker, repository, image) {
       if (docker && historicalStockImagePattern(repository).test(docker.image)) {
-        // eslint-disable-next-line no-param-reassign
         docker.image = image;
       }
+    }
+
+    // The custom Tenderdash image each config held before this run replaced it.
+    const replacedTenderdashImages = new Map();
+
+    /**
+     * Move Tenderdash to an image, remembering a custom one it replaces.
+     *
+     * Several entries replace every image in turn, so the first of them is the
+     * only one that sees the operator's. The last one reports it.
+     *
+     * @param {string} name - config name
+     * @param {Object} docker - Tenderdash's docker options
+     * @param {string} image - image to move to
+     */
+    function replaceTenderdashImage(name, docker, image) {
+      const stockImages = [
+        ...previousTenderdashImages, base.getStored('platform.drive.tenderdash.docker.image'), image,
+      ];
+
+      if (docker.image && !stockImages.includes(docker.image) && !replacedTenderdashImages.has(name)) {
+        replacedTenderdashImages.set(name, docker.image);
+      }
+
+      docker.image = image;
     }
 
     function getDefaultConfigByNetwork(network) {
@@ -332,6 +397,13 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
                 if (fs.existsSync(oldFilePath)) {
                   fs.mkdirSync(path.dirname(newFilePath), { recursive: true });
                   fs.copyFileSync(oldFilePath, newFilePath);
+
+                  // A copy keeps the permissions of the source, and the private key
+                  // must not be readable by other users on the host
+                  if (filename === 'private.key') {
+                    fs.chmodSync(newFilePath, 0o600);
+                  }
+
                   fs.rmSync(oldFilePath, { recursive: true });
                 }
               }
@@ -713,6 +785,13 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
                 if (fs.existsSync(oldFilePath)) {
                   fs.mkdirSync(path.dirname(newFilePath), { recursive: true });
                   fs.copyFileSync(oldFilePath, newFilePath);
+
+                  // A copy keeps the permissions of the source, and the private key
+                  // must not be readable by other users on the host
+                  if (filename === 'private.key') {
+                    fs.chmodSync(newFilePath, 0o600);
+                  }
+
                   fs.rmSync(oldFilePath, { recursive: true });
                 }
               }
@@ -1654,9 +1733,10 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         // happened to derive: null means "use the line this dashmate build
         // ships", and a string is the operator's own and is never touched.
         //
-        // This is the last time a stock tag has to be recognised by shape. From
-        // here on the distinction is recorded rather than inferred, so no future
-        // release needs a migration to re-pin these images.
+        // From here on the distinction is recorded rather than inferred. Releases
+        // from the 4.1 line kept storing the derived tag, so the 5.0.0-rc.3
+        // migration recognises stock tags by shape once more for configs they
+        // stamped.
         const stockDriveImage = stockImagePattern('dashpay/drive', 4);
         const stockRsDapiImage = stockImagePattern('dashpay/rs-dapi', 4);
 
@@ -1684,6 +1764,9 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         //
         // Only tags a release published are moved, so a tag the operator chose
         // in this namespace (dashpay/drive:4-local) is left alone.
+        //
+        // getStored, not get: get resolves the derived default to this build's
+        // own tag, which would pin the node to it.
         const stockDriveImage = stockImagePattern('dashpay/drive', 4);
         const stockRsDapiImage = stockImagePattern('dashpay/rs-dapi', 4);
 
@@ -1691,12 +1774,12 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
           .forEach(([, options]) => {
             const driveDocker = options.platform?.drive?.abci?.docker;
             if (driveDocker && stockDriveImage.test(driveDocker.image)) {
-              driveDocker.image = base.get('platform.drive.abci.docker.image');
+              driveDocker.image = base.getStored('platform.drive.abci.docker.image');
             }
 
             const rsDapiDocker = options.platform?.dapi?.rsDapi?.docker;
             if (rsDapiDocker && stockRsDapiImage.test(rsDapiDocker.image)) {
-              rsDapiDocker.image = base.get('platform.dapi.rsDapi.docker.image');
+              rsDapiDocker.image = base.getStored('platform.dapi.rsDapi.docker.image');
             }
           });
 
@@ -1704,13 +1787,17 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
       },
       '4.2.0': (configFile) => {
         Object.entries(configFile.configs)
-          .forEach(([, options]) => {
+          .forEach(([name, options]) => {
             // Repeated from the 4.1.1 migration: a config written by a
             // development build is stamped above that key and skips it.
             delete options.platform?.drive?.tenderdash?.consensus?.unsafeOverride?.commit;
 
             if (options.platform?.drive?.tenderdash?.docker) {
-              options.platform.drive.tenderdash.docker.image = base.get('platform.drive.tenderdash.docker.image');
+              replaceTenderdashImage(
+                name,
+                options.platform.drive.tenderdash.docker,
+                base.get('platform.drive.tenderdash.docker.image'),
+              );
             }
 
             const providerConfigs = options.platform?.gateway?.ssl?.providerConfigs;
@@ -1746,7 +1833,7 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
         const stockRsDapiImage = stockImagePattern('dashpay/rs-dapi', 4);
 
         Object.entries(configFile.configs)
-          .forEach(([, options]) => {
+          .forEach(([name, options]) => {
             // Move the Tenderdash image onto the floating minor tag the base
             // config now pins, so a patch release published on that line is
             // picked up without a Dashmate release. Configs written while the
@@ -1757,22 +1844,356 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
             // skips fromVersion===toVersion, so a key equal to an operator's
             // current version never fires.
             if (options.platform?.drive?.tenderdash?.docker) {
-              options.platform.drive.tenderdash.docker.image = base.get('platform.drive.tenderdash.docker.image');
+              replaceTenderdashImage(
+                name,
+                options.platform.drive.tenderdash.docker,
+                base.get('platform.drive.tenderdash.docker.image'),
+              );
             }
 
+            // getStored, not get: get resolves the derived default to this
+            // build's own tag, which would pin the node to it.
             const driveDocker = options.platform?.drive?.abci?.docker;
             if (driveDocker && stockDriveImage.test(driveDocker.image)) {
-              driveDocker.image = base.get('platform.drive.abci.docker.image');
+              driveDocker.image = base.getStored('platform.drive.abci.docker.image');
             }
 
             const rsDapiDocker = options.platform?.dapi?.rsDapi?.docker;
             if (rsDapiDocker && stockRsDapiImage.test(rsDapiDocker.image)) {
-              rsDapiDocker.image = base.get('platform.dapi.rsDapi.docker.image');
+              rsDapiDocker.image = base.getStored('platform.dapi.rsDapi.docker.image');
             }
 
             // The schema no longer defines this and accepts no undefined
             // property, so a config still carrying it cannot be loaded.
             delete options.platform?.drive?.tenderdash?.consensus?.unsafeOverride?.commit;
+          });
+
+        return configFile;
+      },
+      '5.0.0-beta.2': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            // Drive's withdrawal limit (protocol version 14) reads Core's credit pool
+            // balance from each block's coinbase (getspecialtxes). Core refuses it to the
+            // consensus user until its whitelist names it, and loads the whitelist only
+            // when Core itself restarts.
+            if (options.core?.rpc?.users?.drive_consensus) {
+              options.core.rpc.users.drive_consensus.whitelist = base.getStored('core.rpc.users.drive_consensus.whitelist');
+            }
+          });
+
+        return configFile;
+      },
+      '5.0.0-beta.4': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            // The quorum list service reloads from Core on this interval and answers
+            // from that copy only. Local networks take the short interval of the local
+            // preset; every other network keeps the service's own 60 s.
+            const quorumList = options.platform?.quorumList;
+            if (quorumList && quorumList.cacheTtlSeconds === undefined) {
+              quorumList.cacheTtlSeconds = getDefaultConfigByNetwork(options.network)
+                .get('platform.quorumList.cacheTtlSeconds');
+            }
+          });
+
+        return configFile;
+      },
+      '5.0.0-rc.2': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            // When Drive initializes a chain, it reads the platform activation fork with
+            // getdeploymentinfo: Core v24 reports deployments only there. Core refuses the
+            // method to the consensus user until its whitelist names it, and loads the
+            // whitelist only when Core itself restarts. Added to the operator's list rather
+            // than replacing it; a user without a whitelist may already call every method.
+            const whitelist = options.core?.rpc?.users?.drive_consensus?.whitelist;
+            if (Array.isArray(whitelist) && !whitelist.includes('getdeploymentinfo')) {
+              whitelist.push('getdeploymentinfo');
+            }
+          });
+
+        return configFile;
+      },
+      '5.0.0-rc.3': (configFile) => {
+        // Unset every Drive and rs-dapi tag an earlier release stored, so the node
+        // runs the image line this build ships. Drive carries the protocol: a node
+        // left on an older line keeps running the old protocol and stops when the
+        // network activates the new one.
+        //
+        // 4.1.0 and 4.1.1 were released from the 4.1 line, which still stored the
+        // derived tag (`4`), and stamp a version above the 4.1.0-rc.4 migration
+        // that unsets it. 4.2 and 5.0 prereleases wrote their own tag (`4-dev`,
+        // `4-beta`, `5-beta`, `5-rc`) into a config stamped 4.1.0 when they ran
+        // the 4.1.1 migration on it. Keyed at this release so configs those
+        // prereleases already stamped run it too.
+        //
+        // Only tags a release stored are unset. No release up to 5.0.0-rc.2
+        // stored the stable `5` tag, a minor line (`4.1`) or an exact version, so
+        // any of those is the operator's choice and is left alone.
+        const isStockImage = (repository, image) => (
+          stockImagePattern(repository, 4).test(image)
+          || stockPrereleaseImagePattern(repository, 5).test(image)
+        );
+
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const driveDocker = options.platform?.drive?.abci?.docker;
+            if (driveDocker && isStockImage('dashpay/drive', driveDocker.image)) {
+              driveDocker.image = null;
+            }
+
+            const rsDapiDocker = options.platform?.dapi?.rsDapi?.docker;
+            if (rsDapiDocker && isStockImage('dashpay/rs-dapi', rsDapiDocker.image)) {
+              rsDapiDocker.image = null;
+            }
+          });
+
+        return configFile;
+      },
+      '5.1.0-dev.1': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            // From protocol version 15 Drive reads, with protx info, the operator payout of a
+            // masternode whose operator key changed. Core refuses the method to the consensus
+            // user until its whitelist names it, and loads the whitelist only when Core itself
+            // restarts. Added to the operator's list rather than replacing it; a user without a
+            // whitelist may already call every method.
+            const whitelist = options.core?.rpc?.users?.drive_consensus?.whitelist;
+            if (Array.isArray(whitelist) && !whitelist.includes('protxinfo')) {
+              whitelist.push('protxinfo');
+            }
+          });
+
+        return configFile;
+      },
+      // Runs for formats before 5.1.0-dev.2, including configs stamped 5.1.0-dev.1.
+      '5.1.0-dev.2': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([name, options]) => {
+            const tenderdash = options.platform?.drive?.tenderdash;
+
+            if (tenderdash?.docker) {
+              replaceTenderdashImage(name, tenderdash.docker, base.get('platform.drive.tenderdash.docker.image'));
+            }
+
+            // Tenderdash 2.0 validates the P2P section on start and refuses to run
+            // with an empty packet payload or more outgoing than total connections.
+            const p2p = tenderdash?.p2p;
+            if (p2p?.maxPacketMsgPayloadSize === 0) {
+              p2p.maxPacketMsgPayloadSize = getDefaultConfigByNetwork(options.network)
+                .get('platform.drive.tenderdash.p2p.maxPacketMsgPayloadSize');
+            }
+            if (p2p?.maxOutgoingConnections > p2p?.maxConnections) {
+              p2p.maxOutgoingConnections = p2p.maxConnections;
+            }
+          });
+
+        return configFile;
+      },
+      // Runs for formats before 5.1.0-rc.2, including configs every earlier 5.1
+      // prerelease stamped, up to 5.1.0-rc.1.
+      '5.1.0-rc.2': (configFile) => {
+        // Platform 5.1 needs Dash Core 24. Move nodes on any Core 23 image of
+        // dashpay/dashd to the Core image this release ships: the `23` tag earlier
+        // releases stored, and any Core 23 release or build an operator pinned
+        // (`23.1`, `23.0.2`, `23.1.8-nightly`), with or without a digest.
+        //
+        // Only public networks, and the preset new local networks are set up
+        // from, move. Core 24 discards the sporks Core 23 stored, and on a local
+        // network or devnet whose nodes all move at once no peer has them
+        // anymore; dashmate signs local sporks only while setting the network up.
+        //
+        // Any other image is kept: one from another repository is the operator's
+        // own build, and a Core 24 or later tag is the operator's choice. It is
+        // warned about when its tag names a Core before 24 or no version, and
+        // when a digest pins it, because Docker runs the image the digest names
+        // whatever the tag says.
+        const core24Image = base.getStored('core.docker.image');
+
+        Object.entries(configFile.configs)
+          .forEach(([name, options]) => {
+            const isPublicNetwork = [NETWORK_MAINNET, NETWORK_TESTNET].includes(options.network);
+            const coreDocker = options.core?.docker;
+            if (!(isPublicNetwork || name === 'local') || typeof coreDocker?.image !== 'string') {
+              return;
+            }
+
+            const { repository, coreMajor, pinnedByDigest } = parseCoreImage(coreDocker.image);
+
+            if (repository === 'dashpay/dashd' && coreMajor === 23) {
+              coreDocker.image = core24Image;
+
+              return;
+            }
+
+            const tagNamesCore24 = coreMajor !== null && coreMajor >= 24;
+            if (tagNamesCore24 && !pinnedByDigest) {
+              return;
+            }
+
+            let looksLike = `which looks like Core ${coreMajor}`;
+            if (coreMajor === null) {
+              looksLike = 'whose tag names no Core version';
+            } else if (tagNamesCore24) {
+              looksLike = 'which is pinned by a digest: Docker runs the image the digest '
+                + 'names, whatever its tag says';
+            }
+
+            // eslint-disable-next-line no-console
+            console.warn(
+              `Platform 5.1 needs Dash Core 24, but the '${name}' config runs Core from `
+              + `'${coreDocker.image}', ${looksLike}. Dashmate keeps a Core image it did not `
+              + 'store itself. Make sure the image is Core 24, or switch to the one this '
+              + `release ships: dashmate config set core.docker.image ${core24Image} --config=${name}`,
+            );
+          });
+
+        return configFile;
+      },
+      '5.1.0-rc.3': (configFile) => {
+        Object.entries(configFile.configs)
+          .forEach(([name, options]) => {
+            const tenderdash = options.platform?.drive?.tenderdash;
+
+            if (tenderdash?.docker) {
+              replaceTenderdashImage(name, tenderdash.docker, 'dashpay/tenderdash:2.0');
+            }
+          });
+
+        return configFile;
+      },
+      // Re-render bootstrap peers even for configurations with current stock seeds.
+      '5.1.1': (configFile) => configFile,
+      // Re-render the Tenderdash config for the larger transactions of protocol version 16.
+      '5.2.0-dev.1': (configFile) => configFile,
+      // The bytes all pending transactions may take together (`maxTxsBytes`) go
+      // from 1 GiB to 100 MiB. 1 GiB was never reached: 5000 transactions of 20480
+      // bytes are 102.4 MB, so the transaction count was the mempool's byte budget
+      // too. With larger transactions the byte budget keeps pending bytes near
+      // the previous maximum. Only the previous default is replaced so any value
+      // an operator chose stays.
+      //
+      // An entry of its own, after the one above: a config a development build
+      // already stamped `5.2.0-dev.1` has run that entry and would never run it
+      // again.
+      '5.2.0-dev.2': (configFile) => {
+        const previousDefaultMaxTxsBytes = 1073741824;
+        const maxTxsBytes = 104857600;
+
+        Object.entries(configFile.configs)
+          .forEach(([, options]) => {
+            const mempool = options.platform?.drive?.tenderdash?.mempool;
+
+            if (mempool?.maxTxsBytes === previousDefaultMaxTxsBytes) {
+              mempool.maxTxsBytes = maxTxsBytes;
+            }
+          });
+
+        return configFile;
+      },
+      // Re-render max-tx-bytes at 113024 even on nodes already using the new mempool budget.
+      '5.2.0-dev.3': (configFile) => configFile,
+      // Pin the genesis version when upgrading private networks so a later
+      // change to the default cannot silently change their starting state.
+      '5.2.0-dev.4': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (tenderdash && [NETWORK_LOCAL, NETWORK_DEVNET].includes(options.network)) {
+            const legacy = Number(tenderdash.genesis?.consensus_params?.version?.app_version);
+            const legacyVersion = Number.isSafeInteger(legacy) && legacy > 0 ? legacy : undefined;
+            tenderdash.initialProtocolVersion ??= legacyVersion ?? 16;
+          }
+        }
+
+        return configFile;
+      },
+      '5.2.0-dev.5': (configFile) => {
+        for (const options of Object.values(configFile.configs)) {
+          const tenderdash = options.platform?.drive?.tenderdash;
+          if (!tenderdash?.p2p) {
+            continue;
+          }
+
+          tenderdash.storage ??= {};
+          tenderdash.storage.sidecarPruning ??= false;
+          tenderdash.storage.sidecarRetention ??= 0;
+          tenderdash.witnessTrustAnchor ??= null;
+          tenderdash.p2p.witnessArchivePeers ??= [];
+        }
+
+        return configFile;
+      },
+      // Seed `dashmate.autoUpdate` with the opt-out mode in every config that has
+      // none. An entry of its own, after the ones above: a config a development
+      // build already stamped `5.2.0-dev.5` would never run an earlier one. A mode
+      // already set is kept.
+      '5.2.0-dev.6': (configFile) => {
+        Object.entries(configFile.configs).forEach(([name, options]) => {
+          configFile.configs[name] = {
+            ...options,
+            dashmate: { ...options.dashmate, autoUpdate: options.dashmate?.autoUpdate ?? { mode: 'off' } },
+          };
+        });
+
+        return configFile;
+      },
+      '5.2.0-dev.7': (configFile) => {
+        const previous = {
+          core: 'dashpay/dashd:24',
+          core_tor: 'osminogin/tor-simple:0.4.9.11@sha256:7aef2e7d957e2236d5fac7fca8e67c15fe65e6349eb90099da1cdc26bc4caa69',
+          core_insight: 'dashpay/insight-api:latest',
+          core_insight_ui: 'dashpay/insight:latest',
+          quorum_list: 'dashpay/quorum-list-server:latest',
+          gateway: 'dashpay/envoy:1.39.0-impr.1',
+          gateway_rate_limiter: 'envoyproxy/ratelimit:3fcc3609',
+          gateway_rate_limiter_metrics: 'prom/statsd-exporter:v0.26.1',
+        };
+        for (const [name, options] of Object.entries(configFile.configs)) {
+          const allowed = [];
+          for (const [key, basePath] of Object.entries(servicePaths)) {
+            // The next entry replaces every Tenderdash image, so none is preserved here.
+            if (key === 'drive_tenderdash') { continue; }
+            const block = lodash.get(options, `${basePath}.docker`);
+            if (!block || !Object.hasOwn(block, 'image')) { continue; }
+            // Store only explicit exceptions. The effective default follows the network.
+            if (block.allowUnverified === ['local', 'devnet'].includes(options.network)) { delete block.allowUnverified; }
+            if (block.image === null) { continue; }
+            const currentDefault = base.getStored(`${basePath}.docker.image`);
+            if (block.image === previous[key] || block.image === currentDefault) {
+              block.image = currentDefault;
+            } else {
+              block.allowUnverified = true;
+              allowed.push(basePath);
+            }
+          }
+          if (allowed.length) { process.stderr.write(`Preserved custom images with allowUnverified on ${name}: ${allowed.join(', ')}\n`); }
+        }
+        return configFile;
+      },
+      // Drive requires ABCI 2.0, so a pinned Tenderdash 2 image cannot start with it.
+      // An operator who loses an image of their own is told so.
+      '5.2.0-dev.8': (configFile) => {
+        const image = 'dashpay/tenderdash:3.0.0-dev.1';
+
+        Object.entries(configFile.configs)
+          .forEach(([name, options]) => {
+            const docker = options.platform?.drive?.tenderdash?.docker;
+
+            if (!docker) {
+              return;
+            }
+
+            replaceTenderdashImage(name, docker, image);
+            delete docker.allowUnverified;
+
+            if (replacedTenderdashImages.has(name)) {
+              process.stderr.write(
+                `Replaced custom Tenderdash image on ${name}: '${replacedTenderdashImages.get(name)}' is now '${image}', `
+                + 'because Drive 5.2 needs Tenderdash 3. To use your own Tenderdash 3 image, '
+                + 'set platform.drive.tenderdash.docker.image again.\n',
+              );
+            }
           });
 
         return configFile;

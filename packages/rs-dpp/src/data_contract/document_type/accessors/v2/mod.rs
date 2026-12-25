@@ -1,6 +1,7 @@
 use crate::data_contract::config::moderation::SettledDeletionRule;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
 use crate::data_contract::document_type::index::DerivedIndexProperty;
+use crate::data_contract::document_type::private_document::PrivateDocumentConfig;
 use crate::data_contract::document_type::property::{
     DocumentPropertyReferenceTarget, DocumentReferenceKind, GeneratedFrom,
 };
@@ -9,6 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Trait providing getters for DocumentTypeV2-specific fields.
 pub trait DocumentTypeV2Getters {
+    /// Whether a deleted document's retained history may be erased.
+    fn documents_can_be_erased(&self) -> bool {
+        false
+    }
     /// Returns whether documents of this type are countable.
     /// When true, the primary key tree uses a CountTree enabling O(1) total document count queries.
     fn documents_countable(&self) -> bool;
@@ -34,6 +39,13 @@ pub trait DocumentTypeV2Getters {
     /// aggregated sums). Implies [`Self::documents_summable`] is `Some`.
     fn range_summable(&self) -> bool;
 
+    /// Returns whether the trees holding this document type's sums keep a 128-bit total
+    /// rather than a 64-bit one. True from protocol version 15 for a type whose summed
+    /// property is not declared within the bounds that keep a 64-bit sum in range
+    /// (`SystemLimits::max_summed_value_magnitude_in_64_bit_sums`); false for every type that
+    /// sums nothing and for every type parsed under an earlier protocol version.
+    fn uses_big_sums(&self) -> bool;
+
     /// Returns whether this document type is **indexOnly**: documents are
     /// never written to primary storage — the index entries are the rows,
     /// each terminating in an `Item` keyed by the index's `terminal`
@@ -43,6 +55,12 @@ pub trait DocumentTypeV2Getters {
     /// value after the row commitment (`entryPayload`), in name order; empty
     /// elsewhere.
     fn entry_payload(&self) -> &BTreeSet<String>;
+
+    /// Whether the documents of this type leave state only when a `refersTo` with
+    /// `consume` deletes them (`canBeDeleted: "onlyWhenConsumed"`, protocol version 14):
+    /// their owner can not delete one (`documents_can_be_deleted` is false), a create
+    /// consuming it can. False on document types that predate the value.
+    fn documents_deleted_only_when_consumed(&self) -> bool;
 
     /// Returns whether the contract's moderators may delete documents of this
     /// type (`moderatorAbilities.delete`, protocol version 14). Independent of
@@ -96,9 +114,23 @@ pub trait DocumentTypeV2Getters {
     /// predates the keyword answers.
     fn documents_ttl_seconds(&self) -> Option<u32>;
 
+    /// What the type's `private` keyword declares (protocol version 15): its documents are
+    /// fixed-size encrypted entries an anonymous shielded transition appends, which the chain
+    /// never reads. `None` on every other type, and what every document type that predates
+    /// the keyword answers.
+    fn private_document(&self) -> Option<PrivateDocumentConfig>;
+
+    /// Whether the type is private ([`Self::private_document`]): a Batch refuses every
+    /// document transition on it (`DocumentTypePrivateError`), and no document reference,
+    /// lookup, list or aggregate may point at it.
+    fn is_private(&self) -> bool {
+        self.private_document().is_some()
+    }
+
     /// Whether a document of the type can stop existing once written: its owner may delete
-    /// it (`canBeDeleted`), the contract's moderators may (`moderatorAbilities.delete`), or
-    /// the platform deletes it when its `ttl` passes. A `permanentDocument` reference and a
+    /// it (`canBeDeleted`), a create consuming it may (`canBeDeleted: "onlyWhenConsumed"`),
+    /// the contract's moderators may (`moderatorAbilities.delete`), or the platform deletes
+    /// it when its `ttl` passes. A `permanentDocument` reference and a
     /// list element reference may only target a type for which this is false; which of the
     /// other two kinds may target one for which it is true is
     /// [`Self::document_reference_kind`]'s answer.
@@ -108,7 +140,7 @@ pub trait DocumentTypeV2Getters {
     /// can make its documents leave state: `permanentDocument` when nothing can
     /// ([`Self::documents_can_disappear`] is false), `moderatedDocument` when
     /// only the contract's moderators can and every removal leaves a record (its
-    /// owner can not delete one, no `ttl` expires one, and
+    /// owner can not delete one, no create consumes one, no `ttl` expires one, and
     /// `moderatorAbilities.deleteKeepsRecord` holds), `deletableDocument`
     /// otherwise. None of what it reads can change on a contract update, so the
     /// answer holds for good.
@@ -175,6 +207,12 @@ pub trait DocumentTypeV2Getters {
     /// 14). Empty on document types that declare none and on those that predate
     /// the keyword.
     fn property_constraints(&self) -> &BTreeMap<String, PropertyConstraint>;
+
+    /// The rules the stored document must meet for its owner to delete it, by
+    /// name, in the order they are checked (the `deleteConstraints` keyword,
+    /// protocol version 14). Empty on document types that declare none and on
+    /// those that predate the keyword.
+    fn delete_constraints(&self) -> &BTreeMap<String, PropertyConstraint>;
 
     /// The index properties whose values are read from the document a
     /// reference of the type points at (`"<reference property>.<field>"`,

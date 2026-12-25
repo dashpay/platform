@@ -146,68 +146,73 @@ The `type Request` associates each fetchable type with its gRPC request message.
 The default method implementations handle everything else -- sending the request,
 parsing the proof, verifying metadata. All you need to provide is the request type.
 
-### Document: A Custom Override
+### Documents and an Out-of-Date Contract
 
-Documents are special because they depend on a data contract schema for deserialization.
-If the cached contract is outdated, deserialization fails. The `Document` implementation
-overrides the default to add retry logic:
+Documents depend on a data contract for deserialization, and the query carries the one the
+caller holds. A contract update can add properties to a document type, and a document stored
+after it in serialization version 3 (from protocol version 14) cannot be read with the contract
+from before: the SDK refuses it rather than drop the properties it does not know.
+
+Every honest node proves the same document, so this is not the node's fault. Once the proof and
+its quorum signature are verified and the answer is shown fresh, the request fails with
+`Error::StaleDataContract`, which names the contract. No other node is asked and none is banned.
+The SDK does not fetch the contract by itself: fetch it again, then repeat the request with it.
 
 ```rust
-#[async_trait::async_trait]
-impl Fetch for Document {
-    type Request = DocumentQuery;
-
-    async fn fetch_with_metadata_and_proof<Q: Query<<Self as Fetch>::Request>>(
-        sdk: &Sdk,
-        query: Q,
-        settings: Option<RequestSettings>,
-    ) -> Result<(Option<Self>, ResponseMetadata, Proof), Error> {
-        let document_query: DocumentQuery = query.query(sdk.prove())?;
-
-        // First attempt with current (possibly cached) contract
-        match fetch_request(sdk, &document_query, settings).await {
-            Ok(result) => Ok(result),
-            Err(e) if is_document_deserialization_error(&e) => {
-                // Contract schema might have changed -- refetch it
-                let fresh_query =
-                    refetch_contract_for_query(sdk, &document_query).await?;
-                fetch_request(sdk, &fresh_query, settings).await
-            }
-            Err(e) => Err(e),
-        }
+match Document::fetch_many(&sdk, query.clone()).await {
+    Err(Error::StaleDataContract { contract_id }) => {
+        let contract = DataContract::fetch(&sdk, contract_id).await?;
+        // build the query again with this contract
     }
+    result => { /* ... */ }
 }
 ```
 
-If deserialization fails with a `CorruptedSerialization` error, the SDK refetches the
-data contract from the network, updates the cache, and retries. This handles the case
-where a contract was updated but the local cache still has the old version.
+A member added inside an object property is not caught this way. The document is read without
+that member, and no error is raised. To notice it, compare the document's `contract_version()`,
+the version of the contract it was written under, with the version of the contract you hold.
+
+A document in an answer whose signature does not verify proves nothing about the contract: a
+node may have made it up. That answer stays a proof error, and its node is banned.
 
 ## The Query Trait
 
 `Query` converts user-friendly search criteria into gRPC request messages:
 
 ```rust
-pub trait Query<T: TransportRequest + Mockable>: Send + Debug + Clone {
-    fn query(self, prove: bool) -> Result<T, Error>;
+pub trait Query<T: Mockable>: Send + Debug + Clone {
+    fn query(&self, settings: &QuerySettings<'_>) -> Result<T, Error>;
+
+    /// The protocol version every node serves the request from; see step 2 below.
+    fn protocol_requirement(
+        &self,
+        settings: &QuerySettings<'_>,
+    ) -> Result<Option<ProtocolRequirement>, Error>
+    where
+        T: TransportRequest,
+    { /* reads TransportRequest::needs_protocol_version */ }
 }
 ```
 
-The simplest implementation: any `TransportRequest` is a query for itself:
+Wire requests opt into `WireQuery` and serve as queries for themselves.
+`GetDocumentsRequest` does not: a document request is fetched with a `DocumentQuery`, whose
+features decide which networks serve it.
 
 ```rust
 impl<T> Query<T> for T
 where
-    T: TransportRequest + Sized + Send + Sync + Clone + Debug,
+    T: TransportRequest + WireQuery + Sized + Send + Sync + Clone + Debug,
+    T::Response: Send + Sync + Debug,
 {
-    fn query(self, prove: bool) -> Result<T, Error> {
-        if !prove {
-            unimplemented!("queries without proofs are not supported");
-        }
-        Ok(self)
+    fn query(&self, _settings: &QuerySettings<'_>) -> Result<T, Error> {
+        Ok(self.clone())
     }
 }
 ```
+
+Proof-only query builders return `Error::Config` for unsupported proof modes before
+transport. Raw wire requests keep the proof mode encoded in the request; normal
+`Fetch` still requires a proof response, while `FetchUnproved` parses raw responses.
 
 But you can also implement `Query` for more ergonomic types. For example, `Identifier`
 implements `Query<GetIdentityRequest>`, so you can write:
@@ -287,7 +292,18 @@ When you call `Identity::fetch(&sdk, id)`, here is what happens:
 1. **Query conversion**: `id.query(true)` produces a `GetIdentityRequest` with proofs
    enabled.
 
-2. **Request execution with retry**: The SDK sends the request to a DAPI node,
+2. **Protocol version check**: a request that only newer nodes serve
+   (`Query::protocol_requirement`: what the request declares, or what a document query's
+   features need) is refused with `Error::ProtocolVersionNotActive` until a verified answer
+   shows the network runs that version, asking the network for it first when it may have
+   moved. Nothing is sent and no node is banned. See [Protocol Versions in the
+   SDK](protocol-versions.md).
+   Asking may raise the SDK's version, so the request is then encoded again with it.
+   `FromProof::check_request` then checks the request at the version it is encoded
+   with, and refuses one that no node serves or that the output type cannot be verified
+   from, with `Error::InvalidRequest`: nothing is sent and no node is banned.
+
+3. **Request execution with retry**: The SDK sends the request to a DAPI node,
    with automatic retry logic:
 
    ```rust
@@ -302,14 +318,36 @@ When you call `Identity::fetch(&sdk, id)`, here is what happens:
    retry(sdk.address_list(), settings, fut).await
    ```
 
-3. **Proof verification**: `parse_proof_with_metadata_and_proof` calls
+4. **Proof verification**: `parse_proof_with_metadata_and_proof` calls
    `FromProof::maybe_from_proof_with_metadata`, which verifies the GroveDB proof
    against quorum signatures.
 
-4. **Metadata validation**: The SDK checks that the response metadata (height, time)
-   is fresh enough based on the configured tolerances.
+   Document queries (documents, counts, sums, averages and their split forms,
+   ranked, having, composite and chained queries) are rebuilt with the rules of
+   the protocol version they are verified with, so an answer signed at an older
+   protocol version than the SDK's is not verified with them. Once a verified
+   answer has shown the network running the SDK's protocol version, an answer
+   from a node still on an older version fails with a retryable proof error: the
+   request moves to another node, and the node behind is banned. Until then such
+   an answer also moves the request to another node but bans no node, since the
+   SDK may be set to a newer protocol version than its network runs; a query whose
+   every attempt ends this way fails with `Error::Config`. An answer outside the
+   height or time tolerance still fails as stale, and its node is banned.
 
-5. **Result return**: The verified object (or `None`) is returned to the caller.
+   A verified answer whose result cannot be returned as the output type, such as
+   several documents for a `Document::fetch` or a sum that does not fit in `i64`,
+   is the same from every honest node at that height. Once its metadata is shown
+   fresh, the request fails with `Error::InvalidRequest`, without trying another
+   node or banning this one. A verified document that the caller's contract is too
+   old to read fails the same way, with `Error::StaleDataContract`.
+
+5. **Metadata validation**: The SDK checks that the response metadata (height, time)
+   is fresh enough based on the configured tolerances. An answer to a request that needs a
+   protocol version, signed below it, comes from a node behind the network's upgrade
+   (`StaleNodeError::BehindProtocolUpgrade`): the node is banned and the request is
+   retried elsewhere.
+
+6. **Result return**: The verified object (or `None`) is returned to the caller.
 
 ## Rules
 
@@ -320,8 +358,8 @@ When you call `Identity::fetch(&sdk, id)`, here is what happens:
 - Handle `Ok(None)` as a normal case -- it means the object does not exist, proven
   cryptographically.
 - Implement `Fetch` for new types by specifying just `type Request`.
-- Override `fetch_with_metadata_and_proof` only when you need custom logic (like
-  the Document retry pattern).
+- Override `fetch_with_metadata_and_proof` only when you need custom logic.
+- On `Error::StaleDataContract`, fetch the contract again before repeating the request.
 
 **Don't:**
 

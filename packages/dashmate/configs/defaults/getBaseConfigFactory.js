@@ -1,7 +1,6 @@
 import path from 'path';
-import semver from 'semver';
 
-import fs from 'fs';
+import defaultCoreImage from './coreImage.js';
 import Config from '../../src/config/Config.js';
 import {
   NETWORK_MAINNET,
@@ -9,15 +8,10 @@ import {
   LETSENCRYPT_ACME_DIRECTORY_URL,
 } from '../../src/constants.js';
 
-const { version } = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'package.json'), 'utf8'));
-
 /**
  * @returns {getBaseConfig}
  */
 export default function getBaseConfigFactory() {
-  const prereleaseTag = semver.prerelease(version) === null ? '' : `-${semver.prerelease(version)[0]}`;
-  const dockerImageVersion = `${semver.major(version)}${prereleaseTag}`;
-
   /**
    * @typedef {function} getBaseConfig
    * @returns {Config}
@@ -45,16 +39,16 @@ export default function getBaseConfigFactory() {
           ui: {
             enabled: false,
             docker: {
-              image: 'dashpay/insight:latest',
+              image: 'dashpay/insight:4.0.11',
             },
           },
           docker: {
-            image: 'dashpay/insight-api:latest',
+            image: 'dashpay/insight-api:4.0.10',
           },
           port: 3001,
         },
         docker: {
-          image: 'dashpay/dashd:23',
+          image: defaultCoreImage,
           commandArgs: [],
         },
         p2p: {
@@ -94,6 +88,7 @@ export default function getBaseConfigFactory() {
                 'getbestchainlock', 'getblockchaininfo', 'getrawtransaction', 'submitchainlock',
                 'verifychainlock', 'protxlistdiff', 'quorumlistextended', 'quoruminfo',
                 'getassetunlockstatuses', 'sendrawtransaction', 'mnsyncstatus', 'getblockheader', 'getblockhash',
+                'getspecialtxes', 'getdeploymentinfo', 'protxinfo',
               ],
               lowPriority: false,
             },
@@ -182,13 +177,17 @@ export default function getBaseConfigFactory() {
         quorumList: {
           enabled: false,
           docker: {
-            image: 'dashpay/quorum-list-server:latest',
+            image: 'dashpay/quorum-list-server:0.8.0',
           },
           api: {
             host: '127.0.0.1',
             port: 2444,
           },
           previousBlocksOffset: 8,
+          // How often the service reloads the quorum lists from Core. It answers
+          // requests from that copy only, so a quorum formed since the last reload
+          // is missing from its answers until the next one.
+          cacheTtlSeconds: 60,
           versionCheckHost: '',
           addressHostOverride: '',
         },
@@ -381,12 +380,18 @@ export default function getBaseConfigFactory() {
           tenderdash: {
             mode: 'full',
             docker: {
-              image: 'dashpay/tenderdash:1.8',
+              image: 'dashpay/tenderdash:3.0.0-dev.1',
             },
+            storage: {
+              sidecarPruning: false,
+              sidecarRetention: 0,
+            },
+            witnessTrustAnchor: null,
             p2p: {
               host: '0.0.0.0',
               port: 26656,
               persistentPeers: [],
+              witnessArchivePeers: [],
               seeds: [],
               allowlistOnly: false,
               flushThrottleTimeout: '100ms',
@@ -414,7 +419,9 @@ export default function getBaseConfigFactory() {
             mempool: {
               cacheSize: 15000,
               size: 5000,
-              maxTxsBytes: 1073741824,
+              // 100 MiB, the bytes of 50 full blocks. See `max-txs-bytes` in the
+              // Tenderdash config template for what this budget is sized against.
+              maxTxsBytes: 104857600,
               timeoutCheckTx: '1s',
               txEnqueueTimeout: '10ms',
               txSendRateLimit: 10,
@@ -497,6 +504,7 @@ export default function getBaseConfigFactory() {
         enable: true,
       },
       dashmate: {
+        autoUpdate: { mode: 'off' },
         helper: {
           docker: {
             build: {

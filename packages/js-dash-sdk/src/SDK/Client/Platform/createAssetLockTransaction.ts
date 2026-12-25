@@ -12,6 +12,8 @@ const ASSET_LOCK_OUTPUT_INDEX = 0;
  *  and returns one-time key to sign the state transition
  * @param {Platform} this
  * @param {number} fundingAmount - amount of dash to fund the identity's credits
+ * @param {Account} [fundingAccount] - the wallet account to fund it from; the client's default
+ *  account when not given
  * @return {Promise<{transaction: Transaction, privateKey: PrivateKey}>}
  *  - transaction and one time private key
  * that can be used to sign registration/top-up state transition
@@ -19,9 +21,10 @@ const ASSET_LOCK_OUTPUT_INDEX = 0;
 export async function createAssetLockTransaction(
   this : Platform,
   fundingAmount,
+  fundingAccount?: any,
 ): Promise<{ transaction: Transaction, privateKey: PrivateKey, outputIndex: number }> {
   const platform = this;
-  const account = await platform.client.getWalletAccount();
+  const account = fundingAccount || await platform.client.getWalletAccount();
 
   const assetLockOneTimePrivateKey = new PrivateKey();
   const assetLockOneTimePublicKey = assetLockOneTimePrivateKey.toPublicKey();

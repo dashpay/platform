@@ -1,3 +1,4 @@
+use super::public_note_for_signer;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
@@ -62,6 +63,10 @@ impl TokenConfigUpdateTransitionBuilder {
     }
 
     /// Adds a public note to the token configuration update transition
+    ///
+    /// Only the proposer of a group action writes a note. When the group info marks the
+    /// signer as another signer who is not the proposer, `sign` leaves the note off and
+    /// the action keeps the proposer's note.
     ///
     /// # Arguments
     ///
@@ -161,32 +166,31 @@ impl TokenConfigUpdateTransitionBuilder {
             self.token_position,
         ));
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(
-                self.owner_id,
-                self.data_contract.id(),
-                true,
-                self.settings,
-            )
-            .await?;
-
-        let state_transition = BatchTransition::new_token_config_update_transition(
-            token_id,
-            self.owner_id,
-            self.data_contract.id(),
-            self.token_position,
-            self.update_token_configuration_item.clone(),
-            self.public_note.clone(),
-            self.using_group_info,
-            identity_public_key,
-            identity_contract_nonce,
-            self.user_fee_increase.unwrap_or_default(),
-            signer,
-            platform_version,
-            self.state_transition_creation_options,
+        let (owner_id, contract_id, settings) =
+            (self.owner_id, self.data_contract.id(), self.settings);
+        sdk.sign_with_identity_contract_nonce(
+            owner_id,
+            contract_id,
+            settings,
+            |identity_contract_nonce| async move {
+                Ok(BatchTransition::new_token_config_update_transition(
+                    token_id,
+                    self.owner_id,
+                    self.data_contract.id(),
+                    self.token_position,
+                    self.update_token_configuration_item.clone(),
+                    public_note_for_signer(self.public_note, self.using_group_info.as_ref()),
+                    self.using_group_info,
+                    identity_public_key,
+                    identity_contract_nonce,
+                    self.user_fee_increase.unwrap_or_default(),
+                    signer,
+                    platform_version,
+                    self.state_transition_creation_options,
+                )
+                .await?)
+            },
         )
-        .await?;
-
-        Ok(state_transition)
+        .await
     }
 }

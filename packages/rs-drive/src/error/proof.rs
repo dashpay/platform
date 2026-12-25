@@ -1,3 +1,4 @@
+use dpp::platform_value::Identifier;
 use grovedb::query_result_type::Path;
 
 /// Proof errors
@@ -83,21 +84,56 @@ pub enum ProofError {
         reason: String,
     },
 
-    /// The GroveDB proof envelope is older than the floor the protocol version sets in
-    /// `SystemLimits::minimum_grovedb_proof_envelope_version`, so its payload is refused
-    /// before Drive verifies it.
+    /// The GroveDB proof envelope is older than
+    /// `verify::grovedb_proof_envelope::MINIMUM_GROVEDB_PROOF_ENVELOPE_VERSION`, so its
+    /// payload is refused before Drive verifies it.
     #[error(
-        "unsupported GroveDB proof envelope version {version} in the {proof}: protocol version {protocol_version} requires at least version {minimum}"
+        "unsupported GroveDB proof envelope version {version} in the {proof}: at least version {minimum} is required"
     )]
     UnsupportedGroveDBProofEnvelopeVersion {
         /// Which proof was being read: "proof", "predecessor proof", "forward proof"
         proof: &'static str,
         /// The envelope version found in the bytes
         version: u32,
-        /// The floor the protocol version sets
+        /// The lowest envelope version clients accept
         minimum: u32,
-        /// The protocol version the verifier ran with
-        protocol_version: u32,
+    },
+
+    /// A proof verified to a sum past the 64 bits a sum result carries. `root_hash` is the
+    /// root the proof reconstructs: once the signature over the block authenticates it, every
+    /// honest node proves the same sum, so the refusal is the request's, not the node's.
+    #[error("the proved sum does not fit the 64 bits a sum result carries")]
+    SumPastResultWidth {
+        /// The root the proof reconstructs.
+        root_hash: [u8; 32],
+    },
+
+    /// A proof verified to a valid GroveDB root, but decoding its proved documents exceeded
+    /// the client decoded-value budget. `root_hash` is the root the proof reconstructs: once
+    /// the signature over the block authenticates it, every honest node proves the same
+    /// response, so the refusal is the request's, not the node's.
+    #[error("decoded value budget exceeded: {reason}")]
+    DecodedValueBudgetExceeded {
+        /// The root the proof reconstructs.
+        root_hash: [u8; 32],
+        /// Details from the underlying decoded-value budget check.
+        reason: String,
+    },
+
+    /// A proof verified to a valid GroveDB root, but a document it proves holds properties that
+    /// the contract the client verifies with does not know. `root_hash` is the root the proof
+    /// reconstructs: once the signature over the block authenticates it, the document is in
+    /// state and every honest node proves it, so the client's contract is out of date. Until
+    /// then a node may have made the document up.
+    #[error(
+        "a proved document holds properties that the version of data contract {contract_id} it \
+         is verified with does not know"
+    )]
+    DocumentHoldsUnknownProperties {
+        /// The root the proof reconstructs.
+        root_hash: [u8; 32],
+        /// The contract to refetch.
+        contract_id: Identifier,
     },
 }
 #[allow(dead_code)]
@@ -121,5 +157,8 @@ fn get_error_code(error: &ProofError) -> u32 {
         ProofError::UnexpectedResultProof(_) => 6013,
         ProofError::InvalidGroveDBProofEnvelope { .. } => 6014,
         ProofError::UnsupportedGroveDBProofEnvelopeVersion { .. } => 6015,
+        ProofError::SumPastResultWidth { .. } => 6016,
+        ProofError::DecodedValueBudgetExceeded { .. } => 6017,
+        ProofError::DocumentHoldsUnknownProperties { .. } => 6018,
     }
 }

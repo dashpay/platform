@@ -1,4 +1,5 @@
 import SwiftDashSDK
+import SwiftData
 import SwiftUI
 
 struct AddressQueriesView: View {
@@ -17,6 +18,7 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getAddressInfo")
 
       NavigationLink(destination: GetAddressesInfosView()) {
         VStack(alignment: .leading, spacing: 4) {
@@ -29,6 +31,20 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getAddressesInfos")
+
+      NavigationLink(destination: GetAddressesPublicKeysView()) {
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Get Addresses Public Keys")
+            .font(.headline)
+          Text("Fetch the public keys Platform addresses have stored")
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .lineLimit(2)
+        }
+        .padding(.vertical, 4)
+      }
+      .accessibilityIdentifier("addressQueries.getAddressesPublicKeys")
 
       NavigationLink(destination: GetTrunkStateView()) {
         VStack(alignment: .leading, spacing: 4) {
@@ -41,6 +57,7 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getAddressesTrunkState")
 
       NavigationLink(destination: GetBranchStateView()) {
         VStack(alignment: .leading, spacing: 4) {
@@ -53,6 +70,7 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getAddressesBranchState")
 
       NavigationLink(destination: GetRecentBalanceChangesView()) {
         VStack(alignment: .leading, spacing: 4) {
@@ -65,6 +83,7 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getRecentAddressBalanceChanges")
 
       NavigationLink(destination: GetCompactedBalanceChangesView()) {
         VStack(alignment: .leading, spacing: 4) {
@@ -77,6 +96,7 @@ struct AddressQueriesView: View {
         }
         .padding(.vertical, 4)
       }
+      .accessibilityIdentifier("addressQueries.getRecentCompactedAddressBalanceChanges")
     }
     .navigationTitle("Address Operations")
     .navigationBarTitleDisplayMode(.inline)
@@ -99,7 +119,7 @@ struct GetAddressInfoView: View {
             .fontWeight(.bold)
 
           Text(
-            "Query the balance and nonce for a Platform address. Supports both bech32m (tdash1.../dash1...) and hex formats."
+            "Query the balance and nonce for a Platform address of any type (P2PKH, P2SH, P2PQKH, P2PQSH). Enter it as bech32m (tdash1.../dash1...) or as the hex of its storage bytes."
           )
           .font(.body)
           .foregroundColor(.secondary)
@@ -146,22 +166,22 @@ struct GetAddressInfoView: View {
                   .foregroundColor(.secondary)
               }
 
-              // Debug info for bech32m
-              if Bech32m.looksLikePlatformAddress(viewModel.addressInput) {
-                let debug = Bech32m.debugDecode(viewModel.addressInput)
-                if let hex = debug.hex, let count = debug.byteCount {
-                  Text("Decoded: \(count) bytes")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                  Text("Hex: \(hex)")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-                } else if let error = debug.error {
-                  Text("Error: \(error)")
-                    .font(.caption2)
-                    .foregroundColor(.red)
-                }
+              // The storage bytes Rust reads from a bech32m address
+              switch viewModel.bech32mDecoding {
+              case .success(let bytes)?:
+                Text("Storage form: \(bytes.count) bytes")
+                  .font(.caption2)
+                  .foregroundColor(.secondary)
+                Text("Hex: \(bytes.toHexString())")
+                  .font(.caption2)
+                  .foregroundColor(.secondary)
+                  .lineLimit(1)
+              case .failure(let error)?:
+                Text("Error: \(error.localizedDescription)")
+                  .font(.caption2)
+                  .foregroundColor(.red)
+              case nil:
+                EmptyView()
               }
             }
           }
@@ -213,11 +233,7 @@ struct GetAddressInfoView: View {
               .cornerRadius(8)
             } else if let info = viewModel.result {
               VStack(alignment: .leading, spacing: 8) {
-                let network: Network =
-                  viewModel.addressInput.lowercased().hasPrefix(Bech32m.platformHrpMainnet + "1")
-                  ? .mainnet
-                  : .testnet
-                let bech32mAddress = info.toBech32m(network: network) ?? info.addressHex
+                let bech32mAddress = info.toBech32m(network: viewModel.resultNetwork) ?? info.addressHex
 
                 ResultRow(label: "Address", value: bech32mAddress)
                 BalanceRow(label: "Balance", credits: info.balance)
@@ -266,7 +282,7 @@ struct GetAddressesInfosView: View {
             .fontWeight(.bold)
 
           Text(
-            "Query balance and nonce for multiple Platform addresses. Enter one address per line. Supports bech32m and hex formats (can be mixed)."
+            "Query balance and nonce for multiple Platform addresses of any type. Enter one address per line, as bech32m or as the hex of its storage bytes (formats and types can be mixed)."
           )
           .font(.body)
           .foregroundColor(.secondary)
@@ -280,14 +296,12 @@ struct GetAddressesInfosView: View {
             .font(.subheadline)
             .fontWeight(.medium)
 
-          TextEditor(text: $viewModel.addressesText)
+          PlainTextEditor(text: $viewModel.addressesText, monospaced: false)
             .frame(height: 120)
             .overlay(
               RoundedRectangle(cornerRadius: 8)
                 .stroke(Color.gray.opacity(0.3), lineWidth: 1)
             )
-            .autocapitalization(.none)
-            .disableAutocorrection(true)
 
           HStack {
             Button("Use Bech32m Test") {
@@ -352,11 +366,8 @@ struct GetAddressesInfosView: View {
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
             } else if let result = viewModel.result {
-              // Testnet HRP (tdash) contains the mainnet HRP (dash) as a
-              // substring, so check for the testnet prefix first.
-              let lowered = viewModel.addressesText.lowercased()
-              let isTestnet = lowered.contains(Bech32m.platformHrpTestnet + "1")
-              let network: Network = isTestnet ? .testnet : .mainnet
+              // The network of the SDK that ran the query, not the text typed
+              let network = viewModel.resultNetwork
 
               VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -640,6 +651,21 @@ struct GetTrunkStateView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                         }
+
+                        NavigationLink(
+                          destination: GetBranchStateView(
+                            keyHex: boundary.keyHex,
+                            expectedHashHex: boundary.hashHex,
+                            checkpointHeight: "\(state.checkpointHeight)",
+                            depth: try? appState.sdk?.addresses.branchQueryDepth(
+                              estimatedCount: boundary.estimatedCount
+                            )
+                          )
+                        ) {
+                          Label("Query this branch", systemImage: "arrow.branch")
+                            .font(.caption)
+                        }
+                        .accessibilityIdentifier("addressQueries.trunk.queryBranch.\(index)")
                       }
                       .padding(8)
                       .frame(maxWidth: .infinity, alignment: .leading)
@@ -694,13 +720,33 @@ struct GetTrunkStateView: View {
 struct GetBranchStateView: View {
   @EnvironmentObject var appState: AppState
   @State private var keyHex: String = ""
-  @State private var depth: String = "6"  // Valid range: 6-9
+  // The valid range comes from the platform version; the query rejects a
+  // depth outside it.
+  @State private var depth: String = "6"
   @State private var expectedHashHex: String = ""
   @State private var checkpointHeight: String = ""
   @State private var isLoading = false
   @State private var result: PlatformBranchState?
   @State private var errorMessage: String?
   @State private var showResult = false
+
+  /// Empty fields (depth 6) by default; the trunk state view's "Query this
+  /// branch" passes one leaf boundary's key and hash, the trunk's checkpoint
+  /// height, and the depth Rust recommends for the boundary's estimated
+  /// count, so nothing has to be copied by hand. Every field stays editable.
+  init(
+    keyHex: String = "",
+    expectedHashHex: String = "",
+    checkpointHeight: String = "",
+    depth: UInt8? = nil
+  ) {
+    _keyHex = State(initialValue: keyHex)
+    _expectedHashHex = State(initialValue: expectedHashHex)
+    _checkpointHeight = State(initialValue: checkpointHeight)
+    if let depth {
+      _depth = State(initialValue: "\(depth)")
+    }
+  }
 
   var body: some View {
     ScrollView {
@@ -737,10 +783,10 @@ struct GetBranchStateView: View {
           }
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Depth (6-9)")
+            Text("Depth")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("Query depth (6-9)", text: $depth)
+            TextField("Query depth", text: $depth)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .keyboardType(.numberPad)
           }
@@ -943,10 +989,8 @@ struct GetBranchStateView: View {
   }
 
   private var isFormValid: Bool {
-    guard let depthValue = UInt32(depth) else { return false }
     return !keyHex.isEmpty && AddressValidator.validateHash(expectedHashHex)
-      && !checkpointHeight.isEmpty && depthValue >= 6 && depthValue <= 9
-      && UInt64(checkpointHeight) != nil
+      && UInt32(depth) != nil && UInt64(checkpointHeight) != nil
   }
 
   private func fetchBranchState() {
@@ -964,8 +1008,10 @@ struct GetBranchStateView: View {
       return
     }
 
-    guard let depthValue = UInt32(depth), depthValue >= 6 && depthValue <= 9 else {
-      errorMessage = "Depth must be between 6 and 9"
+    // Only the number is parsed here; whether the depth is allowed is
+    // decided by the query (Rust and the server), whose error is shown.
+    guard let depthValue = UInt32(depth) else {
+      errorMessage = "Depth must be a whole number"
       showResult = true
       return
     }
@@ -1709,10 +1755,10 @@ struct TransferAddressFundsView: View {
             .foregroundColor(.blue)
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Address (hex, 42 chars)")
+            Text("Address (storage bytes, hex)")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("00...(21 bytes = 42 hex chars)", text: $viewModel.outputAddressHex)
+            TextField("00… or 02… (type byte and hash)", text: $viewModel.outputAddressHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .autocapitalization(.none)
               .disableAutocorrection(true)
@@ -1955,10 +2001,10 @@ struct WithdrawAddressFundsView: View {
 
           if viewModel.useChangeAddress {
             VStack(alignment: .leading, spacing: 4) {
-              Text("Change Address (hex, 42 chars)")
+              Text("Change Address (storage bytes, hex)")
                 .font(.subheadline)
                 .fontWeight(.medium)
-              TextField("00...(21 bytes = 42 hex chars)", text: $viewModel.changeAddressHex)
+              TextField("00… or 02… (type byte and hash)", text: $viewModel.changeAddressHex)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
                 .autocapitalization(.none)
                 .disableAutocorrection(true)
@@ -1966,6 +2012,15 @@ struct WithdrawAddressFundsView: View {
               Text("Platform address to receive change (optional)")
                 .font(.caption)
                 .foregroundColor(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Change Amount (credits)")
+                .font(.subheadline)
+                .fontWeight(.medium)
+              TextField("Credits kept on the change address", text: $viewModel.changeAmount)
+                .textFieldStyle(RoundedBorderTextFieldStyle())
+                .keyboardType(.numberPad)
             }
           }
         }
@@ -1983,10 +2038,10 @@ struct WithdrawAddressFundsView: View {
             Text("Core Fee Per Byte")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("e.g., 1", text: $viewModel.coreFeePerByte)
+            TextField("e.g., \(WithdrawalFees.defaultCoreFeePerByte)", text: $viewModel.coreFeePerByte)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .keyboardType(.numberPad)
-            Text("0 means use default (1)")
+            Text("0 means use default (\(WithdrawalFees.defaultCoreFeePerByte))")
               .font(.caption)
               .foregroundColor(.secondary)
           }
@@ -2239,10 +2294,10 @@ struct TopUpAddressFromAssetLockView: View {
             .foregroundColor(.green)
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Address (hex, 42 chars)")
+            Text("Address (storage bytes, hex)")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("00...(21 bytes = 42 hex chars)", text: $viewModel.outputAddressHex)
+            TextField("00… or 02… (type byte and hash)", text: $viewModel.outputAddressHex)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .autocapitalization(.none)
               .disableAutocorrection(true)
@@ -2316,6 +2371,7 @@ struct TopUpAddressFromAssetLockView: View {
         }
         .disabled(
           viewModel.isLoading || !viewModel.isFormValid || appState.sdk == nil
+            || !viewModel.permitsTopUp
         )
         .padding(.horizontal)
 
@@ -2335,6 +2391,11 @@ struct TopUpAddressFromAssetLockView: View {
               .padding()
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
+              if let failure = viewModel.paymentFailure {
+                ReleasePaymentHoldButton(failure: failure) {
+                  viewModel.releasePaymentHold()
+                }
+              }
             } else if let result = viewModel.result {
               VStack(alignment: .leading, spacing: 12) {
                 Label("Top Up Successful!", systemImage: "checkmark.circle.fill")
@@ -2646,16 +2707,22 @@ struct TopUpIdentityFromAddressesView: View {
 
 struct TransferIdentityToAddressesView: View {
   @EnvironmentObject var appState: AppState
+  @EnvironmentObject var walletManager: PlatformWalletManager
+  @Environment(\.modelContext) private var modelContext
+  @Query private var identities: [PersistentIdentity]
 
   @State private var identityId: String = ""
-  @State private var outputAddressHex: String = ""
+  @State private var outputAddressText: String = ""
   @State private var outputAmount: String = ""
   @State private var identityPrivateKeyHex: String = ""
   @State private var publicKeyId: String = "0"
 
   @State private var isLoading = false
-  @State private var result: (identityBalance: UInt64, addressInfos: PlatformAddressInfosResult)?
+  @State private var result: (identityBalance: UInt64, addressInfos: PlatformAddressInfosResult?)?
   @State private var errorMessage: String?
+  /// The last transfer's failure. While it holds its slot (the transfer may
+  /// have gone through) the form sends no other one.
+  @State private var paymentFailure: PaymentFailure?
   @State private var showResult = false
 
   var body: some View {
@@ -2702,14 +2769,21 @@ struct TransferIdentityToAddressesView: View {
             .foregroundColor(.green)
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Address (hex, 42 chars)")
+            Text("Address (any type)")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("00...(21 bytes = 42 hex chars)", text: $outputAddressHex)
+            TextField("dash1…, tdash1… or storage bytes in hex", text: $outputAddressText)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .autocapitalization(.none)
               .disableAutocorrection(true)
               .monospaced()
+              .accessibilityIdentifier("transferIdentityToAddresses.outputAddress")
+            if !outputAddressText.isEmpty && outputAddress == nil {
+              Text("This is not a Platform address on this network.")
+                .font(.caption)
+                .foregroundColor(.red)
+                .accessibilityIdentifier("transferIdentityToAddresses.addressProblem")
+            }
           }
 
           VStack(alignment: .leading, spacing: 4) {
@@ -2738,7 +2812,11 @@ struct TransferIdentityToAddressesView: View {
             .foregroundColor(.red)
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Private Key (hex, 64 chars)")
+            Text(signingNote)
+              .font(.caption)
+              .foregroundColor(.secondary)
+              .accessibilityIdentifier("transferIdentityToAddresses.signingNote")
+            Text("ECDSA Private Key (hex, 64 chars)")
               .font(.subheadline)
               .fontWeight(.medium)
             SecureField("32-byte private key as hex", text: $identityPrivateKeyHex)
@@ -2751,13 +2829,15 @@ struct TransferIdentityToAddressesView: View {
               .foregroundColor(.red)
           }
 
-          VStack(alignment: .leading, spacing: 4) {
-            Text("Public Key ID (0 = auto-select TRANSFER key)")
-              .font(.subheadline)
-              .fontWeight(.medium)
-            TextField("0", text: $publicKeyId)
-              .textFieldStyle(RoundedBorderTextFieldStyle())
-              .keyboardType(.numberPad)
+          if !walletSigns {
+            VStack(alignment: .leading, spacing: 4) {
+              Text("Public Key ID (0 = auto-select TRANSFER key)")
+                .font(.subheadline)
+                .fontWeight(.medium)
+              TextField("0", text: $publicKeyId)
+                .textFieldStyle(RoundedBorderTextFieldStyle())
+                .keyboardType(.numberPad)
+            }
           }
         }
         .padding()
@@ -2779,11 +2859,11 @@ struct TransferIdentityToAddressesView: View {
           }
           .frame(maxWidth: .infinity)
           .padding()
-          .background(isLoading || !isFormValid ? Color.gray : Color.orange)
+          .background(isLoading || !isFormValid || !permitsTransfer ? Color.gray : Color.orange)
           .foregroundColor(.white)
           .cornerRadius(10)
         }
-        .disabled(isLoading || !isFormValid || appState.sdk == nil)
+        .disabled(isLoading || !isFormValid || !permitsTransfer || appState.sdk == nil)
         .padding(.horizontal)
 
         // Result
@@ -2802,6 +2882,13 @@ struct TransferIdentityToAddressesView: View {
               .padding()
               .background(Color.red.opacity(0.1))
               .cornerRadius(8)
+              if let paymentFailure {
+                ReleasePaymentHoldButton(failure: paymentFailure) {
+                  self.paymentFailure = nil
+                  errorMessage = nil
+                  showResult = false
+                }
+              }
             } else if let result = result {
               VStack(alignment: .leading, spacing: 12) {
                 Label("Transfer Successful!", systemImage: "checkmark.circle.fill")
@@ -2824,26 +2911,28 @@ struct TransferIdentityToAddressesView: View {
                 .background(Color.green.opacity(0.1))
                 .cornerRadius(6)
 
-                Text("Updated Address Balances:")
-                  .font(.subheadline)
-                  .fontWeight(.medium)
+                if let addressInfos = result.addressInfos {
+                  Text("Updated Address Balances:")
+                    .font(.subheadline)
+                    .fontWeight(.medium)
 
-                ForEach(Array(result.addressInfos.infos.values), id: \.addressHex) { info in
-                  VStack(alignment: .leading, spacing: 4) {
-                    Text(info.addressHex.prefix(20) + "...")
+                  ForEach(Array(addressInfos.infos.values), id: \.addressHex) { info in
+                    VStack(alignment: .leading, spacing: 4) {
+                      Text(info.addressHex.prefix(20) + "...")
+                        .font(.caption)
+                        .monospaced()
+                      HStack {
+                        Text("\(formatCredits(info.balance)) credits")
+                        Text("•")
+                        Text("\(formatDash(info.balance)) DASH")
+                          .foregroundColor(.blue)
+                      }
                       .font(.caption)
-                      .monospaced()
-                    HStack {
-                      Text("\(formatCredits(info.balance)) credits")
-                      Text("•")
-                      Text("\(formatDash(info.balance)) DASH")
-                        .foregroundColor(.blue)
                     }
-                    .font(.caption)
+                    .padding(8)
+                    .background(Color.green.opacity(0.1))
+                    .cornerRadius(6)
                   }
-                  .padding(8)
-                  .background(Color.green.opacity(0.1))
-                  .cornerRadius(6)
                 }
               }
               .padding()
@@ -2859,30 +2948,105 @@ struct TransferIdentityToAddressesView: View {
     }
     .navigationTitle("Transfer Identity → Addresses")
     .navigationBarTitleDisplayMode(.inline)
+    // The transfer's state lives in this view, so a fresh form would offer a
+    // second transfer: there is no way back while one runs, or while its result
+    // is not confirmed. The other tabs stay reachable to check it, and
+    // `ReleasePaymentHoldButton` gives the way back.
+    .navigationBarBackButtonHidden(isLoading || !permitsTransfer)
+  }
+
+  /// The storage bytes of the address to pay, read by Rust.
+  private var outputAddress: Data? {
+    PlatformRecipientInput.storageBytesOfFullAddress(from: outputAddressText, network: appState.currentNetwork)
+  }
+
+  /// The loaded wallet that holds the identity and its keys, if any.
+  private var identityWallet: (id: Identifier, wallet: ManagedPlatformWallet)? {
+    let typed = identityId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let id = Data.identifier(fromBase58: typed),
+      let identity = identities.first(where: {
+        $0.identityId == id && $0.network == appState.currentNetwork
+      }),
+      let walletId = identity.wallet?.walletId,
+      let wallet = walletManager.wallet(for: walletId)
+    else { return nil }
+    return (id, wallet)
+  }
+
+  /// A pasted key signs; without one the wallet that holds the identity does.
+  private var walletSigns: Bool {
+    identityPrivateKeyHex.isEmpty && identityWallet != nil
+  }
+
+  private var signingNote: String {
+    if identityWallet != nil {
+      return "This identity is in a wallet on this device. Leave the key empty and the wallet signs with the identity's own key, of any type."
+    }
+    return "This identity is not in a loaded wallet on this device, so paste its private key. Only a classical ECDSA key can be pasted: for an identity with post-quantum keys, load its wallet on this device first."
   }
 
   private var isFormValid: Bool {
     IdentityTransferToAddressesValidator.validate(
       identityId: identityId,
-      outputAddressHex: outputAddressHex,
-      identityPrivateKeyHex: identityPrivateKeyHex,
+      outputAddressHex: outputAddress?.toHexString() ?? "",
+      identityPrivateKeyHex: walletSigns ? nil : identityPrivateKeyHex,
       amount: outputAmount
     ).isValid
   }
 
-  private func executeTransfer() {
-    guard let sdk = appState.sdk else { return }
+  private var permitsTransfer: Bool {
+    PaymentFailure.permitsFreshPayment(after: paymentFailure)
+  }
 
-    guard let outputAddressData = Data(hexString: outputAddressHex),
+  private func executeTransfer() {
+    guard !isLoading, permitsTransfer else { return }
+    guard let outputAddress, let amount = UInt64(outputAmount) else {
+      errorMessage = "Invalid input data"
+      showResult = true
+      return
+    }
+    if walletSigns, let (id, wallet) = identityWallet {
+      let signer = KeychainSigner(
+        modelContainer: modelContext.container, network: appState.currentNetwork)
+      submit {
+        let balance = try await wallet.transferCreditsToAddresses(
+          fromIdentityId: id,
+          destinations: [
+            PlatformAddressDestinationCredit(
+              destination: PlatformAddressDestination(storageBytes: outputAddress),
+              credits: amount
+            )
+          ],
+          signer: signer
+        )
+        return (balance, nil)
+      }
+      return
+    }
+
+    guard let sdk = appState.sdk,
       let privateKeyData = Data(hexString: identityPrivateKeyHex),
-      let amount = UInt64(outputAmount),
       let pkId = UInt32(publicKeyId)
     else {
       errorMessage = "Invalid input data"
       showResult = true
       return
     }
+    let identityId = identityId
+    submit {
+      let result = try await sdk.addresses.transferCreditsToAddresses(
+        identityId: identityId,
+        outputs: [Addresses.AddressTransferOutput(addressBytes: outputAddress, amount: amount)],
+        identityPrivateKey: privateKeyData,
+        publicKeyId: pkId
+      )
+      return (result.identityBalance, result.addressInfos)
+    }
+  }
 
+  private func submit(
+    _ transfer: @escaping @MainActor () async throws -> (UInt64, PlatformAddressInfosResult?)
+  ) {
     isLoading = true
     errorMessage = nil
     result = nil
@@ -2890,28 +3054,16 @@ struct TransferIdentityToAddressesView: View {
 
     Task { @MainActor in
       do {
-        let outputs = [
-          Addresses.AddressTransferOutput(
-            addressBytes: outputAddressData,
-            amount: amount
-          )
-        ]
-
-        let result = try await sdk.addresses.transferCreditsToAddresses(
-          identityId: identityId,
-          outputs: outputs,
-          identityPrivateKey: privateKeyData,
-          publicKeyId: pkId
-        )
-
-        self.result = result
-        showResult = true
-        isLoading = false
+        let (balance, addressInfos) = try await transfer()
+        paymentFailure = nil
+        result = (balance, addressInfos)
       } catch {
-        errorMessage = error.localizedDescription
-        showResult = true
-        isLoading = false
+        paymentFailure = PaymentFailure.keptAfter(paymentFailure, error: error)
+        errorMessage =
+          PaymentFailure.ofPayment(error)?.message ?? PlatformRefusalText.describe(error)
       }
+      showResult = true
+      isLoading = false
     }
   }
 }
@@ -2919,6 +3071,10 @@ struct TransferIdentityToAddressesView: View {
 // MARK: - Create Identity From Addresses View
 
 struct CreateIdentityFromAddressesView: View {
+  /// This form signs with pasted ECDSA keys, and the call under it takes no others.
+  static let classicalKeysNote =
+    "This form takes classical ECDSA keys and P2PKH funding addresses only. From protocol version 16 a new identity needs post-quantum keys, which cannot be pasted here: use Identities → Create Identity and fund it from a Platform account instead."
+
   @EnvironmentObject var appState: AppState
 
   @State private var identityId: String = ""
@@ -2927,7 +3083,7 @@ struct CreateIdentityFromAddressesView: View {
   @State private var inputNonce: String = "0"
   @State private var inputPrivateKeyHex: String = ""
   @State private var useChangeAddress: Bool = false
-  @State private var changeAddressHex: String = ""
+  @State private var changeAddressText: String = ""
   @State private var changeAmount: String = ""
   @State private var identityPrivateKeyHex: String = ""
 
@@ -2949,6 +3105,11 @@ struct CreateIdentityFromAddressesView: View {
           Text("Create a new identity funded by Platform address balances.")
             .font(.body)
             .foregroundColor(.secondary)
+
+          Text(Self.classicalKeysNote)
+            .font(.callout)
+            .foregroundColor(.orange)
+            .accessibilityIdentifier("createIdentityFromAddresses.classicalKeysNote")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
@@ -2984,7 +3145,7 @@ struct CreateIdentityFromAddressesView: View {
             .foregroundColor(.green)
 
           VStack(alignment: .leading, spacing: 4) {
-            Text("Address (hex, 42 chars)")
+            Text("P2PKH Address (hex, 42 chars)")
               .font(.subheadline)
               .fontWeight(.medium)
             TextField("00...(21 bytes = 42 hex chars)", text: $inputAddressHex)
@@ -3043,10 +3204,10 @@ struct CreateIdentityFromAddressesView: View {
 
           if useChangeAddress {
             VStack(alignment: .leading, spacing: 4) {
-              Text("Change Address (hex, 42 chars)")
+              Text("Change Address (any type)")
                 .font(.subheadline)
                 .fontWeight(.medium)
-              TextField("00...(21 bytes = 42 hex chars)", text: $changeAddressHex)
+              TextField("dash1…, tdash1… or storage bytes in hex", text: $changeAddressText)
                 .textFieldStyle(RoundedBorderTextFieldStyle())
                 .autocapitalization(.none)
                 .disableAutocorrection(true)
@@ -3177,6 +3338,11 @@ struct CreateIdentityFromAddressesView: View {
     .navigationBarTitleDisplayMode(.inline)
   }
 
+  /// The storage bytes of the change address, read by Rust.
+  private var changeAddress: Data? {
+    PlatformRecipientInput.storageBytesOfFullAddress(from: changeAddressText, network: appState.currentNetwork)
+  }
+
   private var isFormValid: Bool {
     IdentityCreateFromAddressesValidator.validate(
       identityId: identityId,
@@ -3186,7 +3352,7 @@ struct CreateIdentityFromAddressesView: View {
       amount: inputAmount,
       nonce: inputNonce,
       useChangeAddress: useChangeAddress,
-      changeAddressHex: changeAddressHex
+      changeAddressHex: changeAddress?.toHexString() ?? ""
     ).isValid
   }
 
@@ -3221,7 +3387,7 @@ struct CreateIdentityFromAddressesView: View {
         ]
 
         var output: Addresses.AddressTransferOutput? = nil
-        if useChangeAddress, let changeAddressData = Data(hexString: changeAddressHex) {
+        if useChangeAddress, let changeAddressData = changeAddress {
           let changeAmt = UInt64(changeAmount) ?? 0
           output = Addresses.AddressTransferOutput(
             addressBytes: changeAddressData,

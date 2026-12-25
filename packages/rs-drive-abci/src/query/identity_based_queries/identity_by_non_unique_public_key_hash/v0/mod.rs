@@ -17,6 +17,8 @@ use drive::util::grove_operations::GroveDBToUse;
 use crate::query::response_metadata::CheckpointUsed;
 
 impl<C> Platform<C> {
+    /// Answers a V0 request; a proved answer carries separate index and identity
+    /// proofs. Query-only, never reached from block execution.
     pub(super) fn query_identity_by_non_unique_public_key_hash_v0(
         &self,
         GetIdentityByNonUniquePublicKeyHashRequestV0 {
@@ -49,7 +51,7 @@ impl<C> Platform<C> {
         let response = if prove {
             let proof = self
                 .drive
-                .prove_full_identity_by_non_unique_public_key_hash(
+                .prove_full_identity_by_non_unique_public_key_hash_two_proofs(
                     public_key_hash,
                     start_after,
                     None,
@@ -61,10 +63,11 @@ impl<C> Platform<C> {
                     get_identity_by_non_unique_public_key_hash_response_v0::Result::Proof(
                         IdentityProvedResponse {
                             grovedb_identity_public_key_hash_proof: Some(
-                                self.response_proof_v0(
+                                self.response_proof(
                                     platform_state,
                                     proof.identity_id_public_key_hash_proof,
                                     GroveDBToUse::Current,
+                                    platform_version,
                                 )
                                 .map(|(_, proof)| proof)?,
                             ),
@@ -72,7 +75,11 @@ impl<C> Platform<C> {
                         },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let maybe_identity = self
@@ -93,7 +100,11 @@ impl<C> Platform<C> {
                 .transpose()?;
 
             GetIdentityByNonUniquePublicKeyHashResponseV0 {
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
                 result: Some(
                     get_identity_by_non_unique_public_key_hash_response_v0::Result::Identity(
                         IdentityResponse {

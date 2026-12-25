@@ -1,11 +1,17 @@
 #[cfg(feature = "server")]
 pub(crate) mod resolve;
+/// Resolved emergency switch vote module
+pub mod resolved_emergency_switch_vote;
 /// Resolved resource vote module
 pub mod resolved_resource_vote;
+/// Resolved yes/no vote module
+pub mod resolved_yes_no_vote;
 
 use crate::drive::votes::resolved::vote_polls::ResolvedVotePoll;
+use crate::drive::votes::resolved::votes::resolved_emergency_switch_vote::ResolvedEmergencySwitchVote;
 use crate::drive::votes::resolved::votes::resolved_resource_vote::accessors::v0::ResolvedResourceVoteGettersV0;
 use crate::drive::votes::resolved::votes::resolved_resource_vote::ResolvedResourceVote;
+use crate::drive::votes::resolved::votes::resolved_yes_no_vote::ResolvedYesNoVote;
 use dpp::identifier::Identifier;
 use dpp::voting::vote_polls::VotePoll;
 use dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
@@ -14,14 +20,22 @@ use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
 
 /// Represents the different types of resolved votes within the system.
+// A resource vote carries the resolved contract of its poll; a yes/no vote is a few bytes.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResolvedVote {
     /// A resolved vote for a specific resource.
     ResolvedResourceVote(ResolvedResourceVote),
+    /// A vote on a yes/no poll.
+    YesNoVote(ResolvedYesNoVote),
+    /// A vote on an emergency switch.
+    EmergencySwitchVote(ResolvedEmergencySwitchVote),
 }
 
 impl ResolvedVote {
-    /// Retrieves the specialized balance identifier associated with the resolved vote.
+    /// Retrieves the specialized balance identifier associated with the resolved vote. A yes/no
+    /// vote's poll is funded under the poll's id, which the vote carries. A vote on an
+    /// emergency switch is paid from no fund.
     ///
     /// # Returns
     ///
@@ -37,6 +51,9 @@ impl ResolvedVote {
             ResolvedVote::ResolvedResourceVote(resource_vote) => {
                 resource_vote.vote_poll().specialized_balance_id()
             }
+            // A yes/no poll's balance has the poll's id, which the vote carries.
+            ResolvedVote::YesNoVote(yes_no_vote) => Ok(Some(yes_no_vote.vote_poll_id)),
+            ResolvedVote::EmergencySwitchVote(_) => Ok(None),
         }
     }
 }
@@ -60,6 +77,10 @@ impl From<ResolvedVote> for Vote {
                         }
                     }
                 }
+            }
+            ResolvedVote::YesNoVote(yes_no_vote) => Self::YesNoVote(yes_no_vote.into()),
+            ResolvedVote::EmergencySwitchVote(emergency_switch_vote) => {
+                Self::EmergencySwitchVote(emergency_switch_vote.into())
             }
         }
     }

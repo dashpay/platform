@@ -1,9 +1,15 @@
-use crate::consensus::basic::data_contract::TokenShieldedPoolIncompatibleRulesError;
+use crate::consensus::basic::data_contract::{
+    NonTransferableTokenShieldedPoolError, NonTransferableTokenTradeableError,
+    TokenShieldedPoolIncompatibleRulesError,
+};
+use crate::consensus::basic::state_transition::StateTransitionNotActiveError;
 use crate::consensus::basic::unsupported_version_error::UnsupportedVersionError;
 use crate::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Getters;
 use crate::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Getters;
 use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
 use crate::data_contract::associated_token::token_configuration::v1::TokenConfigurationV1;
+use crate::data_contract::associated_token::token_marketplace_rules::accessors::v0::TokenMarketplaceRulesV0Getters;
+use crate::data_contract::associated_token::token_marketplace_rules::v0::TokenTradeMode;
 use crate::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
 use crate::data_contract::change_control_rules::ChangeControlRules;
 use crate::data_contract::errors::DataContractError;
@@ -15,6 +21,7 @@ use crate::serialization::ValueConvertible;
 use crate::validation::SimpleConsensusValidationResult;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
+use platform_version::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
 use platform_version::version::PlatformVersion;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -56,6 +63,25 @@ impl TokenConfiguration {
         }
     }
 
+    /// Whether the configuration uses anything that needs the unpaid pre-activation gate of
+    /// contract create and update: a format version above 0 or the `Tradeable` trade mode.
+    /// Software that predates either cannot decode the configuration, and the frozen contract
+    /// basic structure generations of protocol versions 9 to 13 do not look at either, so a
+    /// configuration that uses one is checked by `validate_token_configurations` before anything
+    /// else.
+    pub fn needs_activation_check(&self) -> bool {
+        self.format_version() > 0 || self.is_tradeable()
+    }
+
+    /// Whether holders may list the token for sale and make offers for it
+    /// (`marketplaceRules.tradeMode` `Tradeable`).
+    pub fn is_tradeable(&self) -> bool {
+        self.as_cow_v0()
+            .marketplace_rules
+            .trade_mode()
+            .is_tradeable()
+    }
+
     /// Checks the configuration's format version against the bounds the platform version
     /// admits (`dpp.contract_versions.token_versions.token_configuration_format`).
     ///
@@ -91,14 +117,21 @@ impl TokenConfiguration {
     /// let an issuer advertise controls that only cover transparent balances, a token with
     /// `hasShieldedPool` must permanently disable `freezeRules`, `unfreezeRules` and
     /// `destroyFrozenFundsRules`: no one may take the action and no one may administer the
-    /// rule, so no configuration update can ever switch them on. Checked on contract create
-    /// and update; the flag itself is immutable.
+    /// rule, so no configuration update can ever switch them on. The token must also be
+    /// transferable: a spend inside the pool can pay any identity, so a non-transferable token
+    /// with a pool would change hands through shield and unshield. Checked on contract create
+    /// and update; both flags are immutable.
     pub fn validate_shielded_pool_rules(
         &self,
         token_contract_position: TokenContractPosition,
     ) -> SimpleConsensusValidationResult {
         if !self.has_shielded_pool() {
             return SimpleConsensusValidationResult::new();
+        }
+        if !self.is_transferable() {
+            return SimpleConsensusValidationResult::new_with_error(
+                NonTransferableTokenShieldedPoolError::new(token_contract_position).into(),
+            );
         }
         let rules: [(&ChangeControlRules, &str); 3] = [
             (self.freeze_rules(), "freezeRules"),
@@ -118,6 +151,56 @@ impl TokenConfiguration {
                     .into(),
                 );
             }
+        }
+        SimpleConsensusValidationResult::new()
+    }
+
+    /// A tradeable token (`marketplaceRules.tradeMode` `Tradeable`) is admitted from protocol
+    /// version 18 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`): below it the mode is
+    /// refused as not active. Software that predates protocol version 15 gives that refusal by
+    /// failing to decode the mode; protocol versions 15, 16 and 17 decode it and refuse it here, as
+    /// they have no way to trade a token. A tradeable token must also be transferable, since filling a
+    /// listing or an offer moves the token from one identity to another. Checked on contract
+    /// create and update.
+    pub fn validate_marketplace_rules(
+        &self,
+        token_contract_position: TokenContractPosition,
+        platform_version: &PlatformVersion,
+    ) -> SimpleConsensusValidationResult {
+        self.validate_trade_mode(
+            self.as_cow_v0().marketplace_rules.trade_mode(),
+            token_contract_position,
+            platform_version,
+        )
+    }
+
+    /// The rules of [`Self::validate_marketplace_rules`] for `trade_mode` as this token's trade
+    /// mode: its own, or the one a `TokenConfigUpdate` proposes (`MarketplaceTradeMode`, the only
+    /// item that changes it; `transferable` is fixed at creation). Borrowing the proposed mode
+    /// spares building the proposed configuration.
+    pub fn validate_trade_mode(
+        &self,
+        trade_mode: &TokenTradeMode,
+        token_contract_position: TokenContractPosition,
+        platform_version: &PlatformVersion,
+    ) -> SimpleConsensusValidationResult {
+        if !trade_mode.is_tradeable() {
+            return SimpleConsensusValidationResult::new();
+        }
+        if platform_version.protocol_version < TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION {
+            return SimpleConsensusValidationResult::new_with_error(
+                StateTransitionNotActiveError::new(
+                    "TokenTradeModeTradeable",
+                    platform_version.protocol_version,
+                    TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
+                )
+                .into(),
+            );
+        }
+        if !self.is_transferable() {
+            return SimpleConsensusValidationResult::new_with_error(
+                NonTransferableTokenTradeableError::new(token_contract_position).into(),
+            );
         }
         SimpleConsensusValidationResult::new()
     }
@@ -165,7 +248,8 @@ pub fn validate_minimum_pool_notes_for_outgoing_bound(
 
 /// Validates every token configuration of a contract for `platform_version`: the format
 /// version must be admitted, a pooled token's rules must be compatible with a pool and its
-/// outgoing notes threshold within bounds. Returns the first error. Shared by the contract
+/// outgoing notes threshold within bounds, and a tradeable token must be admitted and
+/// transferable. Returns the first error. Shared by the contract
 /// create and update basic structure generations and by the pre-activation gate, so the three
 /// cannot drift.
 pub fn validate_token_configurations(
@@ -183,6 +267,10 @@ pub fn validate_token_configurations(
         }
         let result =
             configuration.validate_minimum_pool_notes_for_outgoing(*position, platform_version);
+        if !result.is_valid() {
+            return result;
+        }
+        let result = configuration.validate_marketplace_rules(*position, platform_version);
         if !result.is_valid() {
             return result;
         }
@@ -876,5 +964,384 @@ mod unknown_configuration_key_tests {
         assert_eq!(clean, configuration);
         assert_eq!(clean.format_version(), 1);
         assert!(clean.has_shielded_pool());
+    }
+}
+
+#[cfg(test)]
+mod non_transferable_tests {
+    use super::*;
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::codes::ErrorWithCode;
+    use crate::consensus::ConsensusError;
+    use crate::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Setters;
+    use crate::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
+    use crate::data_contract::change_control_rules::v0::ChangeControlRulesV0;
+    use crate::group::action_taker::{ActionGoal, ActionTaker};
+    use crate::prelude::Identifier;
+
+    fn transferable() -> TokenConfiguration {
+        TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive())
+    }
+
+    pub(super) fn non_transferable() -> TokenConfiguration {
+        let mut configuration = transferable();
+        configuration.set_transferable(false);
+        configuration
+    }
+
+    #[test]
+    fn should_read_every_format_version_0_configuration_as_transferable() {
+        assert!(transferable().is_transferable());
+    }
+
+    #[test]
+    fn should_make_a_non_transferable_token_a_format_version_1_configuration_without_a_pool() {
+        let configuration = non_transferable();
+        assert_eq!(configuration.format_version(), 1);
+        assert!(!configuration.is_transferable());
+        assert!(!configuration.has_shielded_pool());
+    }
+
+    #[test]
+    fn should_return_to_format_version_0_when_made_transferable_again() {
+        let mut configuration = non_transferable();
+        configuration.set_transferable(true);
+        assert_eq!(configuration, transferable());
+    }
+
+    /// Disabling a pool used to downgrade every V1 configuration to V0, which would now drop
+    /// the non-transferable flag along with the pool.
+    #[test]
+    fn should_keep_a_non_transferable_token_non_transferable_when_its_pool_is_removed() {
+        let mut configuration = non_transferable();
+        configuration.set_has_shielded_pool(true);
+        configuration.set_has_shielded_pool(false);
+        assert_eq!(configuration, non_transferable());
+    }
+
+    #[test]
+    fn should_refuse_a_shielded_pool_on_a_non_transferable_token_with_error_10279() {
+        let mut pooled = transferable();
+        pooled.set_has_shielded_pool(true);
+        assert!(pooled.validate_shielded_pool_rules(2).is_valid());
+
+        pooled.set_transferable(false);
+        let result = pooled.validate_shielded_pool_rules(2);
+        match result.errors.as_slice() {
+            [error @ ConsensusError::BasicError(
+                BasicError::NonTransferableTokenShieldedPoolError(inner),
+            )] => {
+                assert_eq!(inner.token_contract_position(), 2);
+                assert_eq!(error.code(), 10279);
+            }
+            other => panic!("expected NonTransferableTokenShieldedPoolError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn should_accept_a_non_transferable_token_without_a_pool() {
+        let configurations = BTreeMap::from([(0, non_transferable())]);
+        assert!(
+            validate_token_configurations(&configurations, PlatformVersion::latest()).is_valid()
+        );
+    }
+
+    /// Removing the pool of a non-transferable token keeps it at V1, so the threshold and its
+    /// rules, which only apply to a pool, are cleared rather than left on a token without one,
+    /// whichever of the two flags is set first.
+    #[test]
+    fn should_clear_the_pool_threshold_when_a_non_transferable_token_loses_its_pool() {
+        let pooled_with_threshold = || {
+            let mut configuration = transferable();
+            configuration.set_has_shielded_pool(true);
+            assert!(configuration.set_minimum_pool_notes_for_outgoing(Some(9)));
+            let TokenConfiguration::V1(v1) = &mut configuration else {
+                panic!("a pooled configuration is V1");
+            };
+            v1.minimum_pool_notes_for_outgoing_change_rules
+                .set_authorized_to_make_change_action_takers(AuthorizedActionTakers::ContractOwner);
+            configuration
+        };
+
+        let mut transferable_first = pooled_with_threshold();
+        transferable_first.set_transferable(false);
+        transferable_first.set_has_shielded_pool(false);
+
+        let mut pool_first = pooled_with_threshold();
+        pool_first.set_has_shielded_pool(false);
+        pool_first.set_transferable(false);
+
+        for configuration in [transferable_first, pool_first] {
+            assert_eq!(configuration, non_transferable());
+            assert_eq!(configuration.minimum_pool_notes_for_outgoing(), 0);
+        }
+    }
+
+    /// The threshold setter takes a threshold only on a token with a pool and always clears.
+    #[test]
+    fn should_set_a_pool_threshold_only_on_a_token_with_a_pool() {
+        let mut configuration = non_transferable();
+        assert!(!configuration.set_minimum_pool_notes_for_outgoing(Some(5)));
+        assert_eq!(configuration, non_transferable());
+        assert!(configuration.set_minimum_pool_notes_for_outgoing(None));
+
+        let mut unpooled = transferable();
+        assert!(!unpooled.set_minimum_pool_notes_for_outgoing(Some(5)));
+        assert!(unpooled.set_minimum_pool_notes_for_outgoing(None));
+        assert_eq!(unpooled, transferable());
+
+        configuration.set_has_shielded_pool(true);
+        assert!(configuration.set_minimum_pool_notes_for_outgoing(Some(5)));
+        assert_eq!(configuration.minimum_pool_notes_for_outgoing(), 5);
+    }
+
+    /// A non-transferable token is V1 without a pool, so V1 alone no longer means a pool: the
+    /// threshold items are refused on it even when its threshold rules name the actor.
+    #[test]
+    fn should_refuse_the_pool_threshold_items_on_a_token_without_a_pool() {
+        let owner = Identifier::from([1; 32]);
+        let mut configuration = non_transferable();
+        let TokenConfiguration::V1(v1) = &mut configuration else {
+            panic!("a non-transferable configuration is V1");
+        };
+        v1.minimum_pool_notes_for_outgoing_change_rules =
+            ChangeControlRules::V0(ChangeControlRulesV0 {
+                authorized_to_make_change: AuthorizedActionTakers::ContractOwner,
+                admin_action_takers: AuthorizedActionTakers::ContractOwner,
+                changing_authorized_action_takers_to_no_one_allowed: true,
+                changing_admin_action_takers_to_no_one_allowed: true,
+                self_changing_admin_action_takers_allowed: true,
+            });
+
+        for change in [
+            TokenConfigurationChangeItem::MinimumPoolNotesForOutgoing(10),
+            TokenConfigurationChangeItem::MinimumPoolNotesForOutgoingControlGroup(
+                AuthorizedActionTakers::NoOne,
+            ),
+            TokenConfigurationChangeItem::MinimumPoolNotesForOutgoingAdminGroup(
+                AuthorizedActionTakers::NoOne,
+            ),
+        ] {
+            assert!(
+                !configuration.can_apply_token_configuration_item(
+                    &change,
+                    &owner,
+                    None,
+                    &BTreeMap::new(),
+                    &ActionTaker::SingleIdentity(owner),
+                    ActionGoal::ActionCompletion,
+                ),
+                "{change} must be refused on a token without a pool"
+            );
+        }
+    }
+
+    #[test]
+    fn should_round_trip_a_non_transferable_configuration_through_bincode() {
+        let configuration = non_transferable();
+        let bytes =
+            bincode::encode_to_vec(&configuration, bincode::config::standard()).expect("encode");
+        let (decoded, read): (TokenConfiguration, usize) =
+            bincode::decode_from_slice(&bytes, bincode::config::standard()).expect("decode");
+        assert_eq!(read, bytes.len());
+        assert_eq!(decoded, configuration);
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "json-conversion",
+    feature = "value-conversion",
+    feature = "serde-conversion"
+))]
+mod non_transferable_json_tests {
+    use super::non_transferable_tests::non_transferable;
+    use super::*;
+    use crate::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Setters;
+    use crate::serialization::{JsonConvertible, ValueConvertible};
+
+    #[test]
+    fn should_write_transferable_false_and_read_it_back_on_both_wires() {
+        let configuration = non_transferable();
+
+        let json = configuration.to_json().expect("to_json");
+        assert_eq!(
+            json.get("$formatVersion").and_then(|v| v.as_str()),
+            Some("1")
+        );
+        assert_eq!(
+            json.get("transferable"),
+            Some(&serde_json::Value::Bool(false))
+        );
+        assert_eq!(
+            TokenConfiguration::from_json(json).expect("from_json"),
+            configuration
+        );
+
+        let value = configuration.to_object().expect("to_object");
+        assert_eq!(
+            TokenConfiguration::from_object(value).expect("from_object"),
+            configuration
+        );
+    }
+
+    /// A format 1 configuration written without the key, such as a pooled token from before
+    /// the flag existed, reads as transferable.
+    #[test]
+    fn should_read_a_format_version_1_configuration_without_the_key_as_transferable() {
+        let mut pooled = TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive());
+        pooled.set_has_shielded_pool(true);
+        let mut json = pooled.to_json().expect("to_json");
+        assert!(json
+            .as_object_mut()
+            .expect("configuration object")
+            .remove("transferable")
+            .is_some());
+
+        let decoded = TokenConfiguration::from_json(json).expect("from_json");
+        assert!(decoded.is_transferable());
+        assert_eq!(decoded, pooled);
+    }
+}
+
+#[cfg(test)]
+mod marketplace_rules_tests {
+    use super::*;
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::codes::ErrorWithCode;
+    use crate::consensus::ConsensusError;
+    use crate::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Setters;
+    use crate::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
+    use crate::data_contract::associated_token::token_marketplace_rules::accessors::v0::TokenMarketplaceRulesV0Setters;
+    use crate::data_contract::associated_token::token_marketplace_rules::v0::TokenTradeMode;
+
+    fn not_tradeable() -> TokenConfiguration {
+        TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive())
+    }
+
+    fn tradeable() -> TokenConfiguration {
+        let mut configuration = TokenConfigurationV0::default_most_restrictive();
+        configuration
+            .marketplace_rules
+            .set_trade_mode(TokenTradeMode::Tradeable);
+        TokenConfiguration::V0(configuration)
+    }
+
+    fn protocol_version_14() -> &'static PlatformVersion {
+        PlatformVersion::get(14).expect("expected protocol version 14")
+    }
+
+    /// The protocol version that admits a tradeable token.
+    /// No protocol version of this release admits one: the mock version with the marketplace
+    /// does.
+    fn protocol_version_admitting_tradeable() -> &'static PlatformVersion {
+        &platform_version::version::mocks::v6_test::TEST_PLATFORM_V6
+    }
+
+    #[test]
+    fn should_accept_a_token_that_is_not_tradeable_at_every_protocol_version() {
+        let configurations = BTreeMap::from([(0, not_tradeable())]);
+        for platform_version in [protocol_version_14(), PlatformVersion::latest()] {
+            assert!(validate_token_configurations(&configurations, platform_version).is_valid());
+        }
+    }
+
+    /// Protocol versions 15, 16 and 17 decode the mode and still refuse it: every version below the
+    /// one that admits it does.
+    #[test]
+    fn should_refuse_a_tradeable_token_as_not_active_before_protocol_version_18() {
+        let configurations = BTreeMap::from([(1, tradeable())]);
+        let protocol_version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let protocol_version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+        let protocol_version_17 = PlatformVersion::get(17).expect("expected protocol version 17");
+        for platform_version in [
+            protocol_version_14(),
+            protocol_version_15,
+            protocol_version_16,
+            protocol_version_17,
+        ] {
+            let result = validate_token_configurations(&configurations, platform_version);
+            match result.errors.as_slice() {
+                [error @ ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(
+                    inner,
+                ))] => {
+                    assert_eq!(inner.state_transition_type(), "TokenTradeModeTradeable");
+                    assert_eq!(
+                        inner.current_protocol_version(),
+                        platform_version.protocol_version
+                    );
+                    assert_eq!(
+                        inner.required_protocol_version(),
+                        TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION
+                    );
+                    assert_eq!(inner.required_protocol_version(), 18);
+                    assert_eq!(error.code(), 10603);
+                }
+                other => panic!("expected StateTransitionNotActiveError, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn should_accept_a_tradeable_transferable_token_from_protocol_version_18() {
+        let configurations = BTreeMap::from([(0, tradeable())]);
+        assert!(validate_token_configurations(
+            &configurations,
+            protocol_version_admitting_tradeable()
+        )
+        .is_valid());
+    }
+
+    #[test]
+    fn should_refuse_a_tradeable_non_transferable_token_with_error_10281() {
+        let mut configuration = tradeable();
+        configuration.set_transferable(false);
+        let configurations = BTreeMap::from([(3, configuration)]);
+        let result =
+            validate_token_configurations(&configurations, protocol_version_admitting_tradeable());
+        match result.errors.as_slice() {
+            [error @ ConsensusError::BasicError(BasicError::NonTransferableTokenTradeableError(
+                inner,
+            ))] => {
+                assert_eq!(inner.token_contract_position(), 3);
+                assert_eq!(error.code(), 10281);
+            }
+            other => panic!("expected NonTransferableTokenTradeableError, got {other:?}"),
+        }
+    }
+
+    /// A configuration update that makes a non-transferable token tradeable proposes the same
+    /// configuration a contract update would, and is refused by the same check: whether the
+    /// trade mode is the token's own or only proposed.
+    #[test]
+    fn should_refuse_making_a_non_transferable_token_tradeable_through_its_configuration_item() {
+        let mut configuration = not_tradeable();
+        configuration.set_transferable(false);
+        let platform_version = protocol_version_admitting_tradeable();
+
+        let proposed =
+            configuration.validate_trade_mode(&TokenTradeMode::Tradeable, 0, platform_version);
+        assert!(matches!(
+            proposed.errors.as_slice(),
+            [ConsensusError::BasicError(
+                BasicError::NonTransferableTokenTradeableError(_)
+            )]
+        ));
+
+        configuration.apply_token_configuration_item(
+            TokenConfigurationChangeItem::MarketplaceTradeMode(TokenTradeMode::Tradeable),
+        );
+        let applied = configuration.validate_marketplace_rules(0, platform_version);
+        assert_eq!(applied.errors, proposed.errors);
+    }
+
+    /// Proposing the mode every token may have is never refused.
+    #[test]
+    fn should_accept_proposing_not_tradeable_for_a_non_transferable_token() {
+        let mut configuration = not_tradeable();
+        configuration.set_transferable(false);
+        assert!(configuration
+            .validate_trade_mode(&TokenTradeMode::NotTradeable, 0, protocol_version_14())
+            .is_valid());
     }
 }

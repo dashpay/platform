@@ -85,7 +85,9 @@
 //! merged proof budgets it in.
 //!
 //! Direction: grovedb merges only queries that agree on their walk
-//! direction, so every component walks in the page's. Counts and by-id
+//! direction, so every component walks in the page's: the direction of
+//! the page's OUTERMOST index level, which is not always its `orderBy`
+//! (see `page_direction`). Counts and by-id
 //! joins are aligned freely — their selected sets do not depend on it —
 //! while a documents lookup the caller left unordered on its bound field
 //! inherits it (which decides WHICH rows a limited lookup returns under a
@@ -102,19 +104,21 @@ use crate::error::Error;
 use crate::query::drive_document_count_query::point_lookup_count_entries;
 use crate::query::index_only_synthesis::synthesize_index_only_document;
 #[cfg(feature = "server")]
+use crate::query::is_absent_path;
+#[cfg(feature = "server")]
 use crate::query::moderated_join::fetch_removals;
 use crate::query::moderated_join::{
     decode_removals, pair_missing_with_removals, removals_path_query,
 };
 use crate::query::{
-    DriveDocumentCountQuery, DriveDocumentQuery, InternalClauses, OrderClause, SplitCountEntry,
-    WhereClause, WhereOperator,
+    key_array_element_clauses, DriveDocumentCountQuery, DriveDocumentQuery, InternalClauses,
+    OrderClause, SplitCountEntry, WhereClause, WhereOperator,
 };
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceDeclaration,
-    DocumentReferenceKind, DocumentTypeRef,
+    DecodedValueBudget, DocumentPropertyReferenceTarget, DocumentPropertyType,
+    DocumentReferenceDeclaration, DocumentReferenceKind, DocumentTypeRef, Index,
 };
 use dpp::data_contract::DataContract;
 use dpp::document::serialization_traits::DocumentPlatformConversionMethodsV0;
@@ -123,6 +127,7 @@ use dpp::identifier::Identifier;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
 use dpp::platform_value::Value;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use grovedb::{Element, PathQuery};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -131,6 +136,29 @@ use std::collections::{BTreeMap, BTreeSet};
 /// whole enrichment (quotes, four counts, reposts, profiles, names,
 /// the viewer's marks) with room to spare.
 pub const MAX_SUB_QUERIES: usize = 10;
+
+/// Maximum additional decoded [`Value`]s retained via overlapping document clones
+/// across components of one verified composite response before signature verification.
+///
+/// Distinct proved documents are each bounded proportionally to their own encoded
+/// byte length ([`Document::from_bytes_bounded`]), so non-overlapping queries never
+/// draw from this cap. Overlapping joins that clone already-decoded documents into
+/// additional components charge each extra copy here so an unauthenticated peer
+/// cannot amplify a ~300 KiB proof into >100 MiB of cloned arrays across ten joins.
+pub(crate) const MAX_COMPOSITE_CLONED_DECODED_VALUES: usize = 524_288;
+
+/// Whether composite document decoding enforces client-side decoded-value bounds
+/// and overlapping-clone guards (`Bounded`) or preserves unbounded server reads
+/// (`Unbounded`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CompositeDecodeMode {
+    /// Server-side execution path (unbounded).
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    Unbounded,
+    /// Client-side proof verification path (per-document proportional budget plus
+    /// overlapping-clone guard).
+    Bounded,
+}
 
 /// The most values one binding can derive: a derived `IN` clause admits
 /// at most this many (`WhereClause::in_values`), so the page limit and
@@ -189,7 +217,11 @@ pub struct DriveSubQuery<'a> {
     /// with it: a bound field the caller did not order by is appended in
     /// the page's direction (a minimal request never conflicts), and an
     /// explicit ordering that disagrees is refused, because changing it
-    /// for the proof would change the rows its limit selects.
+    /// for the proof would change the rows its limit selects. That
+    /// direction is ascending for a page with equality clauses only,
+    /// whatever the page's own ordering is (unless the type is indexOnly
+    /// and ordered by the index's terminal, which it then follows), and the
+    /// ordering of the `in` or range clause for a page that has one.
     pub order_by: Vec<OrderClause>,
     /// Required for a documents lookup on a non-unique index: it caps the
     /// rows the lookup returns in total, in walk order, exactly as the
@@ -306,6 +338,30 @@ fn merge_error_to_shape_error(error: grovedb::Error) -> Error {
     }
 }
 
+/// An unserved cap is a property of the read-only query, not a storage fault.
+/// This execution check does not affect block execution or proof construction.
+#[cfg(feature = "server")]
+fn check_composite_instance_limits(
+    path_query: &PathQuery,
+    platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    if platform_version
+        .drive
+        .grove_version
+        .grovedb_versions
+        .path_query_methods
+        .per_instance_query_limits
+        == 0
+        && path_query.has_instance_limits()
+    {
+        return Err(unsupported(
+            "composite query limits require a protocol version that supports per-instance limits"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// The bound identifier a document carries for `field`, or `None` when
 /// the property is absent.
 fn document_bound_value(document: &Document, field: &str) -> Result<Option<Identifier>, Error> {
@@ -344,7 +400,7 @@ fn sorted_values(values: &[Identifier]) -> Vec<Identifier> {
 /// The document reference a property type declares, of either kind. Only
 /// a scalar reference counts: a binding reads one identifier out of the
 /// property, and a typed array whose elements are references holds many,
-/// is no index property and so is never a join field.
+/// read only by their elements (`contains`), so it is never a join field.
 fn document_reference_of(
     property_type: &DocumentPropertyType,
 ) -> Option<DocumentReferenceDeclaration<'_>> {
@@ -455,6 +511,22 @@ impl<'a> DriveDocumentQuery<'a> {
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
         let label = |message: &str| unsupported(format!("sub-query {}: {}", index, message));
+
+        // A sub-query's documents are read out of the merged proof as they
+        // were walked, without the repeats a `containsAny` walk reaches a
+        // document under (`DriveDocumentQuery::drop_repeated_element_matches`
+        // runs on a page only), and a count sub-query answers per bound
+        // value, not per element. So a sub-query reads one element at most.
+        if sub_query
+            .where_clauses
+            .iter()
+            .any(|clause| clause.operator == WhereOperator::ContainsAny)
+        {
+            return Err(label(
+                "containsAny is not supported in a sub-query: a document holding several of \
+                 the elements would be returned or counted once per element; use contains",
+            ));
+        }
 
         let Some(binding) = &sub_query.binding else {
             // A sibling: an independent documents query.
@@ -1174,12 +1246,20 @@ impl<'a> DriveDocumentQuery<'a> {
         &'b self,
         sub_query: &'b DriveSubQuery<'a>,
         values: &[Identifier],
-        _platform_version: &PlatformVersion,
+        platform_version: &PlatformVersion,
     ) -> Result<DriveDocumentCountQuery<'b>, Error> {
         let Some(binding) = &sub_query.binding else {
             return Err(unsupported("a count sub-query must be bound".to_string()));
         };
-        let mut where_clauses = sub_query.where_clauses.clone();
+        // A typed array's `contains` pin is keyed as the equality its index
+        // level holds, as the count surface keys it; a sub-query reads one
+        // element at most (see `validate_sub_query`).
+        let mut where_clauses = key_array_element_clauses(
+            sub_query.where_clauses.clone(),
+            sub_query.document_type,
+            false,
+            platform_version,
+        )?;
         where_clauses.push(WhereClause {
             field: binding.field.clone(),
             operator: WhereOperator::In,
@@ -1194,10 +1274,11 @@ impl<'a> DriveDocumentQuery<'a> {
             sub_query.document_type.indexes(),
             &where_clauses,
             &[],
+            platform_version,
         )
         .ok_or_else(|| {
             unsupported(format!(
-                "count sub-query on \"{}\" needs a `countable: true` index covering its fixed \
+                "count sub-query on \"{}\" needs a `countable: true` (or summableOffCountIndex) index covering its fixed \
                  clauses and the bound field \"{}\"",
                 sub_query.document_type.name(),
                 binding.field,
@@ -1248,6 +1329,26 @@ impl<'a> DriveDocumentQuery<'a> {
 
     /// The page's walk direction: what every component of the merged
     /// proof walks in, and what an unordered documents sub-query inherits.
+    ///
+    /// This is the direction of the page's OUTERMOST index level, the root
+    /// of its path query, and not of the page's `orderBy`:
+    ///
+    /// - with an `in` or a range clause, that clause's level (the first of
+    ///   them in the index), walked as the field is ordered;
+    /// - with equality clauses only, the last equality's level, walked
+    ///   ascending. The ordering of a later index property applies below it.
+    ///   An indexOnly type ordered by the index's terminal is the exception:
+    ///   its root is the terminal level, walked as ordered;
+    /// - with no clause, the index's first property, walked as ordered.
+    ///
+    /// So a feed page `hashtag == x` ordered by `$createdAt` descending
+    /// counts as ascending, and its next page, which adds a range clause on
+    /// `$createdAt`, as descending.
+    ///
+    /// It decides the merged query, which the verifier builds again: another
+    /// answer here gives another proof, and other rows for a limited lookup
+    /// left unordered. Nodes and clients of protocol version 14 and later
+    /// rely on it, so changing it needs a protocol version gate.
     fn page_direction(&self, platform_version: &PlatformVersion) -> Result<bool, Error> {
         Ok(self
             .page_path_query(platform_version)?
@@ -1277,14 +1378,24 @@ impl<'a> DriveDocumentQuery<'a> {
             && !sub_query.is_by_id_join()
             && path_query.query.query.left_to_right != direction
         {
+            let direction = if direction { "ascending" } else { "descending" };
+            let page_rule = "the direction the page's outermost index level is walked in (as \
+                 its first `in` or range field in the index is ordered, or without clauses its \
+                 first orderBy field; with equality clauses only ascending, whatever its \
+                 orderBy, unless the type is indexOnly and ordered by the index's terminal)";
             return Err(unsupported(if sub_query.binding.is_none() {
-                "a sibling sub-query's ordering must match the page's direction; order it \
-                 explicitly by its index property, in the page's direction"
-                    .to_string()
+                format!(
+                    "a sibling sub-query's outermost index level must be {direction}, \
+                     {page_rule}; the sibling's own level follows the same rule: order its \
+                     first `in` or range field {direction}, and with equality clauses only add \
+                     a range clause on the index property after them"
+                )
             } else {
-                "a documents sub-query's outer ordering must match the page's direction; \
-                 changing it for the merged proof would change its result"
-                    .to_string()
+                format!(
+                    "a documents sub-query's outer ordering must be {direction}, {page_rule}; \
+                     order the sub-query's first `in` or range field in the index {direction} \
+                     (the bound field, left unordered, follows the page)"
+                )
             }));
         }
         // Joins restore first-appearance order after decoding. Counts
@@ -1449,14 +1560,20 @@ impl<'a> DriveDocumentQuery<'a> {
 
     /// Decodes the proved entries of a documents component: stored
     /// documents from item elements, indexOnly projections synthesized
-    /// from their proved positions.
+    /// from their proved positions. Under [`CompositeDecodeMode::Bounded`],
+    /// each stored document is decoded under a decoded-value budget
+    /// proportional to its encoded byte length ([`Document::from_bytes_bounded`]).
     pub(crate) fn decode_document_trios(
         query: &DriveDocumentQuery<'a>,
         trios: Vec<PresentTrio>,
+        decode_mode: CompositeDecodeMode,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<Document>, Error> {
         if query.document_type.index_only() {
             let index = query.index_only_query_index(platform_version)?;
+            // Edited in place to pass the platform version, which picks the
+            // key generation synthesis decodes with: only an indexOnly type
+            // reaches this line, and only protocol version 14 parses one.
             return trios
                 .into_iter()
                 .map(|(path, key, element)| {
@@ -1467,6 +1584,7 @@ impl<'a> DriveDocumentQuery<'a> {
                         &path,
                         &key,
                         Some(&element),
+                        platform_version,
                     )
                 })
                 .collect();
@@ -1475,8 +1593,19 @@ impl<'a> DriveDocumentQuery<'a> {
             .into_iter()
             .map(|(_, _, element)| {
                 let serialized = element.into_item_bytes().map_err(Error::from)?;
-                Document::from_bytes(serialized.as_slice(), query.document_type, platform_version)
-                    .map_err(|e| Error::Protocol(Box::new(e)))
+                match decode_mode {
+                    CompositeDecodeMode::Bounded => Document::from_bytes_bounded(
+                        serialized.as_slice(),
+                        query.document_type,
+                        platform_version,
+                    ),
+                    CompositeDecodeMode::Unbounded => Document::from_bytes(
+                        serialized.as_slice(),
+                        query.document_type,
+                        platform_version,
+                    ),
+                }
+                .map_err(|e| Error::Protocol(Box::new(e)))
             })
             .collect()
     }
@@ -1490,6 +1619,7 @@ impl<'a> DriveDocumentQuery<'a> {
         values: &[Identifier],
         direction: bool,
         trios: Vec<PresentTrio>,
+        decode_mode: CompositeDecodeMode,
         platform_version: &PlatformVersion,
     ) -> Result<Vec<Document>, Error> {
         let query = self.sub_query_document_query_with_direction(
@@ -1498,8 +1628,8 @@ impl<'a> DriveDocumentQuery<'a> {
             direction,
             platform_version,
         )?;
-        let documents = Self::decode_document_trios(&query, trios, platform_version)?;
-        self.assemble_documents(sub_query, values, &documents)
+        let documents = Self::decode_document_trios(&query, trios, decode_mode, platform_version)?;
+        self.assemble_documents(sub_query, values, &documents, None, None)
     }
 
     /// Decodes the proved entries of a count component: one entry per
@@ -1507,9 +1637,14 @@ impl<'a> DriveDocumentQuery<'a> {
     /// past the base path when the walk descended through trailing
     /// equalities, and IS the key otherwise (the same layout
     /// `verify_point_lookup_count_proof` reads).
-    fn decode_count_trios(base_path_len: usize, trios: Vec<PresentTrio>) -> Vec<SplitCountEntry> {
+    fn decode_count_trios(
+        index: &Index,
+        base_path_len: usize,
+        trios: Vec<PresentTrio>,
+    ) -> Vec<SplitCountEntry> {
         // A composite count is always bound, so it always carries an `IN`.
         let mut entries = point_lookup_count_entries(
+            index,
             base_path_len,
             true,
             trios
@@ -1656,20 +1791,43 @@ impl<'a> DriveDocumentQuery<'a> {
         sub_query: &DriveSubQuery<'a>,
         values: &[Identifier],
         documents: &[Document],
+        mut claimed: Option<&mut BTreeSet<usize>>,
+        mut clone_budget: Option<&mut DecodedValueBudget>,
     ) -> Result<Vec<Document>, Error> {
+        let mut claim_and_clone =
+            |position: usize, document: &Document| -> Result<Document, Error> {
+                // The first component to claim `documents[position]` owns the cost already
+                // admitted by per-document proportional decoding. Every additional component
+                // retaining a clone charges `clone_budget` before cloning so overlapping
+                // joins cannot amplify memory unboundedly before signature verification.
+                if let Some(claimed) = claimed.as_deref_mut() {
+                    if !claimed.insert(position) {
+                        if let Some(clone_budget) = clone_budget.as_deref_mut() {
+                            clone_budget
+                                .charge_document(document)
+                                .map_err(ProtocolError::DataContractError)?;
+                        }
+                    }
+                }
+                Ok(document.clone())
+            };
         let Some(binding) = &sub_query.binding else {
-            return Ok(documents.to_vec());
+            return documents
+                .iter()
+                .enumerate()
+                .map(|(position, document)| claim_and_clone(position, document))
+                .collect();
         };
         let admitted: BTreeSet<Identifier> = values.iter().copied().collect();
         if sub_query.is_by_id_join() {
-            let mut by_id: BTreeMap<Identifier, &Document> = BTreeMap::new();
-            for document in documents {
+            let mut by_id: BTreeMap<Identifier, (usize, &Document)> = BTreeMap::new();
+            for (position, document) in documents.iter().enumerate() {
                 let id = document.id();
                 if !admitted.contains(&id) {
                     // Another join on the same type owns it.
                     continue;
                 }
-                if by_id.insert(id, document).is_some() {
+                if by_id.insert(id, (position, document)).is_some() {
                     return Err(corrupted_proof(format!(
                         "composite join results carry document {} twice",
                         id
@@ -1680,7 +1838,9 @@ impl<'a> DriveDocumentQuery<'a> {
             let mut ordered = Vec::with_capacity(values.len());
             for value in values {
                 match by_id.remove(value) {
-                    Some(document) => ordered.push(document.clone()),
+                    Some((position, document)) => {
+                        ordered.push(claim_and_clone(position, document)?);
+                    }
                     None if target_is_permanent => {
                         return Err(corrupted_proof(format!(
                             "composite join results are missing referenced document {}: a \
@@ -1698,9 +1858,11 @@ impl<'a> DriveDocumentQuery<'a> {
             return Ok(ordered);
         }
         let mut mine = Vec::new();
-        for document in documents {
+        for (position, document) in documents.iter().enumerate() {
             match document_bound_value(document, &binding.field)? {
-                Some(value) if admitted.contains(&value) => mine.push(document.clone()),
+                Some(value) if admitted.contains(&value) => {
+                    mine.push(claim_and_clone(position, document)?);
+                }
                 _ => {}
             }
         }
@@ -1734,7 +1896,10 @@ impl<'a> DriveDocumentQuery<'a> {
     /// component's result. Every trio must land in a component, and
     /// every decoded item must be claimed by one — an entry the
     /// derivation never asked for means the responding node steered the
-    /// composition.
+    /// composition. `sum_bearing_items_are_documents` reads every item
+    /// variant as a document (the composite verifier from version 1), where
+    /// version 0 reads only a plain `Item` as one.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn assemble_from_trios(
         &self,
         derived: &[DerivedValues],
@@ -1742,8 +1907,16 @@ impl<'a> DriveDocumentQuery<'a> {
         sub_path_queries: &[Option<PathQuery>],
         removal_path_queries: &[PathQuery],
         trios: Vec<ProvedTrio>,
+        sum_bearing_items_are_documents: bool,
+        decode_mode: CompositeDecodeMode,
         platform_version: &PlatformVersion,
     ) -> Result<CompositeDocumentsResult, Error> {
+        let mut clone_budget = match decode_mode {
+            CompositeDecodeMode::Bounded => {
+                Some(DecodedValueBudget::new(MAX_COMPOSITE_CLONED_DECODED_VALUES))
+            }
+            CompositeDecodeMode::Unbounded => None,
+        };
         // Group documents by base path. Counts instead route by their
         // complete terminal positions: a shared base and bound value can
         // still select different trailing equality values. A terminal may
@@ -1795,7 +1968,17 @@ impl<'a> DriveDocumentQuery<'a> {
                 entries.push((key, element));
                 continue;
             }
-            if !matches!(element, Element::Item(..)) {
+            // A document is an item; a count is a tree or a counter. From the
+            // composite verifier's version 1 (`sum_bearing_items_are_documents`),
+            // the sum-bearing items of a `documentsSummable` type or a
+            // `summable` indexOnly index are documents too (the items
+            // `decode_document_trios` reads), which version 0 reads as counts.
+            let is_document = if sum_bearing_items_are_documents {
+                element.has_basic_item()
+            } else {
+                matches!(element, Element::Item(..))
+            };
+            if !is_document {
                 let position = (path, key);
                 let members = count_members_by_position.get(&position).ok_or_else(|| {
                     corrupted_proof(
@@ -1844,9 +2027,12 @@ impl<'a> DriveDocumentQuery<'a> {
             // Every documents member of a group addresses the same
             // type, so any member's query decodes the group.
             let documents = match documents_members[0] {
-                Component::Page => {
-                    Self::decode_document_trios(self, document_trios, platform_version)?
-                }
+                Component::Page => Self::decode_document_trios(
+                    self,
+                    document_trios,
+                    decode_mode,
+                    platform_version,
+                )?,
                 Component::Sub(index) => {
                     let query = self.sub_query_document_query_with_direction(
                         &self.sub_queries[index],
@@ -1854,7 +2040,12 @@ impl<'a> DriveDocumentQuery<'a> {
                         direction,
                         platform_version,
                     )?;
-                    Self::decode_document_trios(&query, document_trios, platform_version)?
+                    Self::decode_document_trios(
+                        &query,
+                        document_trios,
+                        decode_mode,
+                        platform_version,
+                    )?
                 }
             };
             let mut claimed: BTreeSet<usize> = BTreeSet::new();
@@ -1873,7 +2064,13 @@ impl<'a> DriveDocumentQuery<'a> {
                                 .as_ref()
                                 .is_none_or(|ids| ids.contains(&document.id()));
                             if is_mine {
-                                claimed.insert(position);
+                                if !claimed.insert(position) {
+                                    if let Some(clone_budget) = clone_budget.as_mut() {
+                                        clone_budget
+                                            .charge_document(document)
+                                            .map_err(ProtocolError::DataContractError)?;
+                                    }
+                                }
                                 mine.push(document.clone());
                             }
                         }
@@ -1881,15 +2078,13 @@ impl<'a> DriveDocumentQuery<'a> {
                     }
                     Component::Sub(index) => {
                         let sub_query = &self.sub_queries[*index];
-                        let mine =
-                            self.assemble_documents(sub_query, &derived[*index], &documents)?;
-                        let mine_ids: BTreeSet<Identifier> =
-                            mine.iter().map(|document| document.id()).collect();
-                        for (position, document) in documents.iter().enumerate() {
-                            if mine_ids.contains(&document.id()) {
-                                claimed.insert(position);
-                            }
-                        }
+                        let mine = self.assemble_documents(
+                            sub_query,
+                            &derived[*index],
+                            &documents,
+                            Some(&mut claimed),
+                            clone_budget.as_mut(),
+                        )?;
                         sub_results[*index] = Some(SubQueryResult::Documents(mine));
                     }
                 }
@@ -1910,7 +2105,17 @@ impl<'a> DriveDocumentQuery<'a> {
             let Some(path_query) = &sub_path_queries[index] else {
                 continue;
             };
-            let entries = Self::decode_count_trios(path_query.path.len(), count_trios);
+            // Only the covering index is read here, which the bound field's
+            // clause resolves whatever identifiers it holds: one value spares
+            // sorting every derived value into a clause again
+            let values = &derived[index];
+            let count_query = self.sub_query_count_query(
+                &self.sub_queries[index],
+                &values[..values.len().min(1)],
+                platform_version,
+            )?;
+            let entries =
+                Self::decode_count_trios(count_query.index, path_query.path.len(), count_trios);
             sub_results[index] = Some(SubQueryResult::Counts(Self::assemble_counts(
                 &derived[index],
                 entries,
@@ -1946,27 +2151,20 @@ impl<'a> DriveDocumentQuery<'a> {
     /// the primary tree.
     fn page_ids(&self) -> Result<BTreeSet<Identifier>, Error> {
         let mut ids = BTreeSet::new();
+        // The clauses hold the client's values, so a malformed one is the request's fault, with
+        // the plain query path's errors.
         if let Some(clause) = &self.internal_clauses.primary_key_equal_clause {
             ids.insert(clause.value.to_identifier().map_err(|_| {
-                Error::Drive(DriveError::CorruptedCodeExecution(
-                    "a primary-key equality clause holds an identifier",
+                Error::Query(QuerySyntaxError::InvalidWhereClauseComponents(
+                    "primary key equality must compare an identifier",
                 ))
             })?);
         }
         if let Some(clause) = &self.internal_clauses.primary_key_in_clause {
-            for value in clause
-                .in_values()
-                .into_data()
-                .map_err(|_| {
-                    Error::Drive(DriveError::CorruptedCodeExecution(
-                        "a primary-key in clause holds an array",
-                    ))
-                })?
-                .iter()
-            {
+            for value in clause.in_values().into_data_with_error()??.iter() {
                 ids.insert(value.to_identifier().map_err(|_| {
-                    Error::Drive(DriveError::CorruptedCodeExecution(
-                        "a primary-key in clause holds identifiers",
+                    Error::Query(QuerySyntaxError::InvalidWhereClauseComponents(
+                        "primary key IN must contain identifiers",
                     ))
                 })?);
             }
@@ -2031,22 +2229,6 @@ impl<'a> DriveDocumentQuery<'a> {
     }
 }
 
-/// Whether a grovedb error says the queried path does not exist yet (no
-/// document of the type, no entry under the index), which a query
-/// answers with no rows.
-#[cfg(feature = "server")]
-fn is_absent_path(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::GroveDB(e) if matches!(
-            e.as_ref(),
-            grovedb::Error::PathKeyNotFound(_)
-                | grovedb::Error::PathNotFound(_)
-                | grovedb::Error::PathParentLayerNotFound(_)
-        )
-    )
-}
-
 #[cfg(feature = "server")]
 impl<'a> DriveDocumentQuery<'a> {
     /// Materializes a documents component without a proof, from the
@@ -2058,8 +2240,9 @@ impl<'a> DriveDocumentQuery<'a> {
     /// so the two can fill a page differently. Everything derived from
     /// the page rides on this selection, so it has to be the proof's.
     /// indexOnly projections are synthesized from their positions,
-    /// stored documents deserialized.
-    fn materialize_component(
+    /// stored documents deserialized. A chained query reads its inner
+    /// page through here too.
+    pub(crate) fn materialize_component(
         query: &DriveDocumentQuery<'a>,
         path_query: &PathQuery,
         drive: &crate::drive::Drive,
@@ -2083,6 +2266,7 @@ impl<'a> DriveDocumentQuery<'a> {
             return Self::decode_document_trios(
                 query,
                 results.to_path_key_elements(),
+                CompositeDecodeMode::Unbounded,
                 platform_version,
             );
         }
@@ -2142,6 +2326,7 @@ impl<'a> DriveDocumentQuery<'a> {
                     direction,
                     platform_version,
                 )?;
+                check_composite_instance_limits(&path_query, platform_version)?;
                 let documents = Self::materialize_component(
                     &query,
                     &path_query,
@@ -2150,15 +2335,16 @@ impl<'a> DriveDocumentQuery<'a> {
                     drive_operations,
                     platform_version,
                 )?;
-                Ok(SubQueryResult::Documents(
-                    self.assemble_documents(sub_query, values, &documents)?,
-                ))
+                Ok(SubQueryResult::Documents(self.assemble_documents(
+                    sub_query, values, &documents, None, None,
+                )?))
             }
             SubQueryKind::Count => {
-                let path_query = self
-                    .sub_query_count_query(sub_query, values, platform_version)?
-                    .point_lookup_count_path_query(platform_version)?;
+                let count_query =
+                    self.sub_query_count_query(sub_query, values, platform_version)?;
+                let path_query = count_query.point_lookup_count_path_query(platform_version)?;
                 let base_path_len = path_query.path.len();
+                check_composite_instance_limits(&path_query, platform_version)?;
                 let (results, _skipped) = match drive.grove_get_path_query(
                     &path_query,
                     transaction,
@@ -2167,14 +2353,7 @@ impl<'a> DriveDocumentQuery<'a> {
                     &platform_version.drive,
                 ) {
                     // No count tree yet under this index: every count is zero.
-                    Err(Error::GroveDB(e))
-                        if matches!(
-                            e.as_ref(),
-                            grovedb::Error::PathKeyNotFound(_)
-                                | grovedb::Error::PathNotFound(_)
-                                | grovedb::Error::PathParentLayerNotFound(_)
-                        ) =>
-                    {
+                    Err(error) if is_absent_path(&error) => {
                         return Ok(SubQueryResult::Counts(Vec::new()));
                     }
                     other => other?,
@@ -2187,7 +2366,7 @@ impl<'a> DriveDocumentQuery<'a> {
                         _ => None,
                     })
                     .collect();
-                let entries = Self::decode_count_trios(base_path_len, trios);
+                let entries = Self::decode_count_trios(count_query.index, base_path_len, trios);
                 Ok(SubQueryResult::Counts(Self::assemble_counts(
                     values, entries,
                 )?))
@@ -2207,6 +2386,26 @@ impl<'a> DriveDocumentQuery<'a> {
 
         let page_path_query = self.page_path_query(platform_version)?;
         let direction = page_path_query.query.query.left_to_right;
+        // Documents are serialized whole, as a documents query's are: refused
+        // before any read when an indexOnly page or documents sub-query reads
+        // through an index lacking a property. A sub-query is judged with one
+        // representative value: the index it resolves may be a pivot index the
+        // read itself, binding more values than its limit, passes over for one
+        // holding more properties, so this can refuse a read its real values
+        // would have served, never admit one they would not.
+        self.refuse_an_uncovered_index_only_projection(platform_version)?;
+        for sub_query in &self.sub_queries {
+            if sub_query.kind == SubQueryKind::Documents && sub_query.document_type.index_only() {
+                self.sub_query_document_query_with_direction(
+                    sub_query,
+                    &[Identifier::default()],
+                    direction,
+                    platform_version,
+                )?
+                .refuse_an_uncovered_index_only_projection(platform_version)?;
+            }
+        }
+        check_composite_instance_limits(&page_path_query, platform_version)?;
         let page_documents = Self::materialize_component(
             self,
             &page_path_query,
@@ -2299,6 +2498,7 @@ impl<'a> DriveDocumentQuery<'a> {
                 .root_hash(None, &platform_version.drive.grove_version)
                 .unwrap()?;
 
+            check_composite_instance_limits(&page_path_query, platform_version)?;
             let page_documents = Self::materialize_component(
                 self,
                 &page_path_query,
@@ -2342,6 +2542,7 @@ impl<'a> DriveDocumentQuery<'a> {
                 &removal_path_queries,
                 platform_version,
             )?;
+            check_composite_instance_limits(&merged_query, platform_version)?;
             let proof = drive
                 .grove
                 .prove_query(&merged_query, None, &platform_version.drive.grove_version)

@@ -21,6 +21,7 @@ use drive::drive::document::ContestWindows;
 use drive::error::drive::DriveError;
 use drive::query::TransactionArg;
 use crate::error::Error;
+use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::uniqueness::validate_uniqueness_with_fee;
 use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0};
 use crate::execution::validation::state_transition::batch::action_validation::document::document_base_transaction_action::DocumentBaseTransitionActionValidation;
@@ -96,11 +97,18 @@ impl DocumentCreateTransitionActionStateValidationV1 for DocumentCreateTransitio
             // An index whose entries outlive a delete may hold an entry an
             // earlier document with the same values left: the create keeps
             // it rather than colliding, so it is not probed. The rest of the
-            // create's entries still decide whether it is a duplicate.
+            // create's entries still decide whether it is a duplicate. A
+            // summableOffCountIndex index keeps no entries (it yields no paths),
+            // so it decides nothing. Nor is an index of a typed array (protocol
+            // version 14) probed: registration puts the whole key of another
+            // probed index, one keeping each document once, inside its key
+            // without the array, so a create colliding on one of its element
+            // entries collides on that index's entry, and the reads per element
+            // would never be the first to find it.
             for index in document_type
                 .indexes()
                 .values()
-                .filter(|index| !index.outlives_delete)
+                .filter(|index| !index.outlives_delete && index.indexed_array.is_none())
             {
                 let entry_exists = platform
                     .drive
@@ -122,15 +130,15 @@ impl DocumentCreateTransitionActionStateValidationV1 for DocumentCreateTransitio
 
             // Every probe is a stateful grove read validators actually
             // perform — bill them all, on the duplicate path included.
-            let fee_result = drive::drive::Drive::calculate_fee(
-                None,
-                Some(probe_operations),
-                &block_info.epoch,
-                platform.drive.config.epochs_per_era,
-                platform_version,
-                None,
-            )
-            .map_err(Error::Drive)?;
+            let fee_result = platform
+                .drive
+                .calculate_fee(
+                    None,
+                    Some(probe_operations),
+                    &block_info.epoch,
+                    platform_version,
+                )
+                .map_err(Error::Drive)?;
             execution_context
                 .add_operation(ValidationOperation::PrecalculatedOperation(fee_result));
 
@@ -180,17 +188,25 @@ impl DocumentCreateTransitionActionStateValidationV1 for DocumentCreateTransitio
         // this means for example having overlapping unique indexes
 
         if document_type.indexes().values().any(|index| index.unique) {
-            let validation_result = platform
-                .drive
-                .validate_document_create_transition_action_uniqueness(
-                    contract,
-                    document_type,
-                    self,
-                    owner_id,
-                    transaction,
-                    platform_version,
-                )
-                .map_err(Error::Drive)?;
+            let validation_result = validate_uniqueness_with_fee(
+                platform.drive,
+                block_info,
+                execution_context,
+                |operations| {
+                    platform
+                        .drive
+                        .validate_document_create_transition_action_uniqueness(
+                            contract,
+                            document_type,
+                            self,
+                            owner_id,
+                            transaction,
+                            operations,
+                            platform_version,
+                        )
+                },
+                platform_version,
+            )?;
 
             if !validation_result.is_valid() {
                 return Ok(validation_result);
@@ -295,6 +311,21 @@ impl DocumentCreateTransitionActionStateValidationV1 for DocumentCreateTransitio
                                     block_info.time_ms,
                                     join_time_allowed,
                                 )))))
+                        }
+
+                        // In a vote among documents (protocol version 15) each document is a
+                        // contender of its own, kept under its id, which the check above
+                        // found no contender under: an identity may enter several. No
+                        // contract registered before that version declares the resolution,
+                        // so every other contest reads its owner's contender as it always did
+                        if contested_document_resource_vote_poll
+                            .index()
+                            .map_err(Error::Drive)?
+                            .contested_index
+                            .as_ref()
+                            .is_some_and(|contested| contested.resolution.contenders_are_documents())
+                        {
+                            return Ok(SimpleConsensusValidationResult::new());
                         }
 
                         // we need to also make sure that we are not already a contestant

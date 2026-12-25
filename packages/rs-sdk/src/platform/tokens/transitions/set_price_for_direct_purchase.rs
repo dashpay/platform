@@ -4,7 +4,7 @@
 //! for tokens that can be purchased directly.
 
 use crate::platform::tokens::builders::set_price::TokenChangeDirectPurchasePriceTransitionBuilder;
-use crate::platform::transition::broadcast::BroadcastStateTransition;
+use crate::platform::transition::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use crate::{Error, Sdk};
 use dpp::data_contract::group::GroupSumPower;
 use dpp::document::Document;
@@ -66,6 +66,26 @@ impl Sdk {
         signing_key: &IdentityPublicKey,
         signer: &S,
     ) -> Result<SetPriceResult, Error> {
+        self.token_set_price_for_direct_purchase_with_wait_result(
+            set_price_transition_builder,
+            signing_key,
+            signer,
+        )
+        .await
+        .map(|waited| waited.value)
+    }
+
+    /// [`Sdk::token_set_price_for_direct_purchase`] that returns its result with what the wait
+    /// established: the guarantee, the owner's balance, the metadata, the receipt and the state
+    /// before the transition's block.
+    pub async fn token_set_price_for_direct_purchase_with_wait_result<
+        S: Signer<IdentityPublicKey>,
+    >(
+        &self,
+        set_price_transition_builder: TokenChangeDirectPurchasePriceTransitionBuilder,
+        signing_key: &IdentityPublicKey,
+        signer: &S,
+    ) -> Result<TypedWaitResult<SetPriceResult>, Error> {
         let platform_version = self.version();
 
         let put_settings = set_price_transition_builder.settings;
@@ -74,34 +94,36 @@ impl Sdk {
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        let proof_result = state_transition
+        state_transition
             // Whether this operation's proof binds execution depends on the token's
             // keeps-history configuration (and group usage), which the SDK cannot
             // know statically: accept the affected-state tag and treat no-history
             // results as height-pinned snapshots, not execution evidence.
-            .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(self, put_settings)
-            .await?;
-
-        match proof_result {
-            StateTransitionProofResult::VerifiedTokenPricingSchedule(owner_id, schedule) => {
-                Ok(SetPriceResult::PricingSchedule(owner_id, schedule))
-            }
-            StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
-                Ok(SetPriceResult::HistoricalDocument(doc))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
-                Ok(SetPriceResult::GroupActionWithDocument(power, doc))
-            }
-            StateTransitionProofResult::VerifiedTokenGroupActionWithTokenPricingSchedule(power, status, schedule) => {
-                Ok(SetPriceResult::GroupActionWithPricingSchedule(power, status, schedule))
-            }
-            _ => Err(Error::DriveProofError(
-                drive::error::proof::ProofError::UnexpectedResultProof(
-                    "Expected VerifiedTokenPricingSchedule, VerifiedTokenActionWithDocument, VerifiedTokenGroupActionWithDocument, or VerifiedTokenGroupActionWithTokenPricingSchedule for set price transition".to_string(),
-                ),
-                vec![],
-                Default::default(),
-            )),
-        }
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
+                self,
+                put_settings,
+            )
+            .await?
+            .try_map(|proof_result| match proof_result {
+                StateTransitionProofResult::VerifiedTokenPricingSchedule(owner_id, schedule) => {
+                    Ok(SetPriceResult::PricingSchedule(owner_id, schedule))
+                }
+                StateTransitionProofResult::VerifiedTokenActionWithDocument(doc) => {
+                    Ok(SetPriceResult::HistoricalDocument(doc))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithDocument(power, doc) => {
+                    Ok(SetPriceResult::GroupActionWithDocument(power, doc))
+                }
+                StateTransitionProofResult::VerifiedTokenGroupActionWithTokenPricingSchedule(power, status, schedule) => {
+                    Ok(SetPriceResult::GroupActionWithPricingSchedule(power, status, schedule))
+                }
+                _ => Err(Error::DriveProofError(
+                    drive::error::proof::ProofError::UnexpectedResultProof(
+                        "Expected VerifiedTokenPricingSchedule, VerifiedTokenActionWithDocument, VerifiedTokenGroupActionWithDocument, or VerifiedTokenGroupActionWithTokenPricingSchedule for set price transition".to_string(),
+                    ),
+                    vec![],
+                    Default::default(),
+                )),
+            })
     }
 }

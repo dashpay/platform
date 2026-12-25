@@ -49,7 +49,9 @@ The storage depends on what is already stored, so it comes in two scenarios:
 The estimate also splits the storage by index: the layers an index shares with
 other indexes (a common prefix of properties, paid once for the document) and
 the layers only it uses, so an index's cost on its own is its shared layers
-plus its own. A `skipIfAbsent` index that skips the document writes nothing,
+plus its own. An index naming a typed array writes one set of entries per
+distinct element of the document's list (the worst case holds `maxItems`
+distinct elements), and nothing for an empty list. A `skipIfAbsent` index that skips the document writes nothing,
 and adds no layer, just as Drive builds none for it; the rows of a ranked
 level under a time window with a `ttl` are priced like the window, as
 processing.
@@ -63,6 +65,10 @@ before each insert.
 
 - **Exact:** verifying the signature (15,000 credits for an ECDSA key, 300,000
   for BLS) and fetching the signing key and the identity's balance (18,000).
+  From protocol version 16 also hashing the batch's signable bytes
+  (`signedBytesHash`): 100 credits and 5,000 for each whole 64-byte block,
+  15,100 for a small document. Only the estimate with the archive fee
+  (`documentCreateCost`) has this part, because it builds the batch.
 - **Estimated:** the work of the writes (seeks, hashing and rewriting the path
   to each new element in its tree and above), for an assumed number of stored
   documents, each with its own values (1,000 by default); and the small reads

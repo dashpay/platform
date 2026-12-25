@@ -10,6 +10,7 @@ use super::super::{DriveDocumentSumQuery, SumEntry};
 use crate::drive::Drive;
 use crate::error::query::QuerySyntaxError;
 use crate::error::Error;
+use crate::query::sum_width::element_sum;
 use crate::query::ResolvedTimeRange;
 use crate::query::WhereClause;
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -25,7 +26,7 @@ impl Drive {
     ///
     /// Single summed entry with empty key.
     #[allow(clippy::too_many_arguments)]
-    pub fn execute_document_sum_total_no_proof(
+    pub(crate) fn execute_document_sum_total_no_proof(
         &self,
         contract_id: [u8; 32],
         document_type: DocumentTypeRef,
@@ -59,7 +60,7 @@ impl Drive {
             return Ok(vec![SumEntry {
                 in_key: None,
                 key: vec![],
-                sum: Some(sum),
+                sum: Some(i128::from(sum)),
             }]);
         }
 
@@ -68,6 +69,7 @@ impl Drive {
             &where_clauses,
             &sum_property,
             resolved_time_ranges,
+            platform_version,
         )
         .ok_or_else(|| {
             Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(
@@ -130,6 +132,6 @@ impl Drive {
                      insert_contract_operations_v0 must have created it",
                 ))
             })?;
-        Ok(element.sum_value_or_default())
+        element_sum(&element)
     }
 }

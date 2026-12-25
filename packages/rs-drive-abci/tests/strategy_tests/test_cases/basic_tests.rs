@@ -8,6 +8,7 @@ mod tests {
     use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0Getters;
     use dpp::dashcore_rpc::json::QuorumType;
     use std::collections::BTreeMap;
+    use std::num::{NonZeroU16, NonZeroU32};
     use strategy_tests::{IdentityInsertInfo, StartAddresses, StartIdentities, Strategy};
 
     use drive_abci::config::{
@@ -462,15 +463,15 @@ mod tests {
             chain_lock: ChainLockConfig {
                 quorum_type: QuorumType::Llmq100_67,
                 quorum_size: 3,
-                quorum_window: 24,
-                quorum_active_signers: 24,
+                quorum_window: NonZeroU32::new(24).unwrap(),
+                quorum_active_signers: NonZeroU16::new(24).unwrap(),
                 quorum_rotation: false,
             },
             instant_lock: InstantLockConfig {
                 quorum_type: QuorumType::Llmq100_67,
                 quorum_size: 3,
-                quorum_window: 24,
-                quorum_active_signers: 24,
+                quorum_window: NonZeroU32::new(24).unwrap(),
+                quorum_active_signers: NonZeroU16::new(24).unwrap(),
                 quorum_rotation: false,
             },
             execution: ExecutionConfig {
@@ -599,7 +600,10 @@ mod tests {
 
                 ..Default::default()
             },
-            max_tx_bytes_per_block: 3500,
+            // Each identity create is 667 bytes (from protocol version 16 its five keys are
+            // ML_DSA_65_HASH256 keys, which carry no proof of possession), so three fit and the
+            // fourth would pass the limit.
+            max_tx_bytes_per_block: 2300,
             ..Default::default()
         };
         let config = PlatformConfig {

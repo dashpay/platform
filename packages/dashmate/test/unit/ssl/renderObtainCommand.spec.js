@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import renderObtainCommand from '../../../src/ssl/renderObtainCommand.js';
 import { SAFE_ACTION, ISSUANCE_STATUS } from '../../../src/ssl/renewalGuidance.js';
+import { RENEWAL_FAILURE_CODES } from '../../../src/ssl/renewal-failure.js';
 
 const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'src');
 
@@ -64,6 +65,29 @@ describe('renderObtainCommand', () => {
       expect(rendered).to.not.contain('ssl obtain');
       expect(rendered).to.contain(expected);
     });
+  });
+
+  // The cause is known and needs nothing sent anywhere: the helper refused
+  // before asking for anything, and renews by itself once the node runs the
+  // newer dashmate. Sending the operator to support for it sends them away
+  // from the one thing that repairs it.
+  it('should explain an outdated helper instead of sending it to support', () => {
+    const rendered = renderObtainCommand({
+      configName: 'mainnet',
+      guidance: {
+        safeAction: SAFE_ACTION.DO_NOT_OBTAIN,
+        issuanceStatus: ISSUANCE_STATUS.NONE,
+        code: RENEWAL_FAILURE_CODES.HELPER_OUTDATED,
+      },
+    });
+
+    expect(rendered).to.not.contain('ssl obtain');
+    expect(rendered).to.not.contain('Dash support');
+    expect(rendered).to.not.contain('doctor report');
+    expect(rendered).to.not.contain('dashmate restart');
+    expect(rendered).to.contain('none was requested');
+    expect(rendered).to.contain('runs the newer dashmate');
+    expect(rendered).to.contain('dashmate doctor --config mainnet');
   });
 
   it('should send a working node to the automatic attempt instead', () => {

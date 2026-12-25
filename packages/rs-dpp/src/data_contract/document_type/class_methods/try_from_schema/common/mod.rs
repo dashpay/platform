@@ -24,13 +24,23 @@ use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
 #[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
+use crate::data_contract::document_type::class_methods::shared_validation::TypedBuild;
+use crate::data_contract::document_type::definition::v0::abilities as definition_abilities;
+use crate::data_contract::document_type::definition::v0::index::Index as DefinedIndex;
+use crate::data_contract::document_type::definition::v0::property::Property as DefinedProperty;
+use crate::data_contract::document_type::definition::v0::rule::Rule as DefinedRule;
+use crate::data_contract::document_type::definition::v0::support::SortedMap;
+use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::definition::SchemaDefinitions;
 use crate::data_contract::document_type::index::{
-    parse_derived_index_property_name, DerivedIndexPropertyName,
-};
-use crate::data_contract::document_type::index::{
-    Index, IndexGrammarAdmissions, IntegerRangeKeyType,
+    reads_through_reference, Index, IndexGrammarAdmissions, IntegerRangeKeyType,
 };
 use crate::data_contract::document_type::index_level::IndexLevel;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::property::array::TypedArrayProperty;
 use crate::data_contract::document_type::property::DocumentProperty;
 use crate::data_contract::document_type::property::DocumentPropertyType;
 use crate::data_contract::document_type::property::{
@@ -38,25 +48,33 @@ use crate::data_contract::document_type::property::{
     KeyIdReference, KeyReferenceIdentityProperty, PropertyReference, ReferenceHolder,
 };
 use crate::data_contract::document_type::property_constraints::{
-    parse_property_constraint_condition, PropertyConstraint, SystemProperty, STORED_DOCUMENT_PREFIX,
+    parse_property_constraint_condition, typed as typed_rules, PropertyConstraint, SystemProperty,
 };
 use crate::data_contract::document_type::property_names::moderator_abilities::{
     delete_settled, CHANGE_FIELDS, DELETE, DELETE_KEEPS_FIELDS, DELETE_KEEPS_RECORD,
     DELETE_REFUNDS_OWNER, DELETE_SETTLED, DELETE_WITHIN,
 };
 use crate::data_contract::document_type::property_names::{
-    CAN_BE_DELETED, CREATION_RESTRICTION_MODE, DOCUMENTS_AVERAGEABLE, DOCUMENTS_COUNTABLE,
-    DOCUMENTS_KEEP_HISTORY, DOCUMENTS_MUTABLE, DOCUMENTS_SUMMABLE, INDEX_ONLY,
-    KEEPS_PRICING_HISTORY, KEEPS_PURCHASE_HISTORY, KEEPS_TRANSFER_HISTORY, MODERATOR_ABILITIES,
-    RANGE_AVERAGEABLE, RANGE_COUNTABLE, RANGE_SUMMABLE, TRADE_MODE, TRANSFERABLE,
+    CAN_BE_DELETED, CAN_BE_DELETED_ONLY_WHEN_CONSUMED, CAN_BE_ERASED, CREATION_RESTRICTION_MODE,
+    DOCUMENTS_AVERAGEABLE, DOCUMENTS_COUNTABLE, DOCUMENTS_KEEP_HISTORY, DOCUMENTS_MUTABLE,
+    DOCUMENTS_SUMMABLE, INDEX_ONLY, KEEPS_PRICING_HISTORY, KEEPS_PURCHASE_HISTORY,
+    KEEPS_TRANSFER_HISTORY, MODERATOR_ABILITIES, RANGE_AVERAGEABLE, RANGE_COUNTABLE,
+    RANGE_SUMMABLE, TRADE_MODE, TRANSFERABLE,
 };
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::schema::validation_schema::DocumentSchemaValidator;
 use crate::data_contract::document_type::token_costs::v0::TokenCostsV0;
 use crate::data_contract::document_type::token_costs::TokenCosts;
 use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::DocumentTypeRef;
-use crate::data_contract::document_type::{property_names, DocumentType};
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::MAX_DOCUMENT_TYPE_NAME_LENGTH;
+use crate::data_contract::document_type::{property_names, ContestedPatterns, DocumentType};
+use crate::data_contract::document_type::{
+    PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS, PRIVATE_DOCUMENT_TYPE_KEYWORDS_V1,
+};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
@@ -72,6 +90,7 @@ use crate::ProtocolError;
 use platform_value::{Identifier, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::TryInto;
+use std::num::{NonZeroU16, NonZeroU32};
 
 use crate::balances::credits::TokenAmount;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
@@ -81,12 +100,22 @@ use crate::tokens::token_amount_on_contract_token::{
 };
 use indexmap::IndexMap;
 
-use super::{insert_values, insert_values_nested};
+#[cfg(feature = "validation")]
+use super::native_schema;
+use super::typed_keywords;
+use super::typed_properties;
+use super::typed_properties::TypedSource;
+#[cfg(feature = "validation")]
+use super::typed_schema_check;
+use super::{
+    insert_defined_values, insert_defined_values_nested, insert_values, insert_values_nested,
+};
 
 #[cfg(feature = "validation")]
 use crate::consensus::basic::data_contract::{
     ContestedUniqueIndexOnMutableDocumentTypeError, ContestedUniqueIndexWithUniqueIndexError,
-    InvalidDocumentTypeNameError, RedundantDocumentPaidForByTokenWithContractId,
+    InvalidDocumentTypeNameError, NonTransferableTokenPaymentMustBurnError,
+    RedundantDocumentPaidForByTokenWithContractId,
     TokenPaymentByBurningOnlyAllowedOnInternalTokenError,
 };
 #[cfg(feature = "validation")]
@@ -105,16 +134,19 @@ use crate::consensus::basic::UnsupportedFeatureError;
 #[cfg(feature = "validation")]
 use crate::consensus::ConsensusError;
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::schema::validate_max_depth;
+use crate::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Getters;
+#[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+use crate::data_contract::document_type::schema::legacy_schema_check_not_built;
 #[cfg(feature = "validation")]
-use crate::data_contract::document_type::validator::StatelessJsonSchemaLazyValidator;
-#[cfg(feature = "validation")]
-use crate::validation::meta_validators::{
-    DOCUMENT_META_SCHEMA_V0, DOCUMENT_META_SCHEMA_V1, DOCUMENT_META_SCHEMA_V2,
-    DOCUMENT_META_SCHEMA_V3,
+use crate::data_contract::document_type::schema::{
+    validate_definition_max_depth, validate_max_depth, MaxDepthValidationResult,
 };
 #[cfg(feature = "validation")]
-use jsonschema::JSONSchema;
+use crate::data_contract::document_type::validator::StatelessJsonSchemaLazyValidator;
+#[cfg(all(test, feature = "legacy-schema-validation"))]
+use crate::validation::crate_reference;
+#[cfg(feature = "validation")]
+use crate::validation::ConsensusValidationResult;
 #[cfg(feature = "validation")]
 use std::collections::HashSet;
 
@@ -140,8 +172,19 @@ use crate::consensus::basic::data_contract::{
 ///
 /// This type and its no-op exist only for generation 3; without it there is no
 /// per-property hook in the core at all.
-pub(super) type RankedIndexKeyLengthCheck =
-    fn(&str, &Index, &str, &DocumentPropertyType, &PlatformVersion) -> Result<(), ProtocolError>;
+///
+/// Its arguments: the document type's name, the index, the index property whose
+/// level the check reads, the name a refusal reports the bound under (the
+/// property itself, or `<array>.items` for the elements of a typed array), the
+/// type of the keyed value and the platform version.
+pub(super) type RankedIndexKeyLengthCheck = fn(
+    &str,
+    &Index,
+    &str,
+    &str,
+    &DocumentPropertyType,
+    &PlatformVersion,
+) -> Result<(), ProtocolError>;
 
 /// The [`RankedIndexKeyLengthCheck`] for a generation that has no ranking axes
 /// to constrain — i.e. every generation whose index grammar rejects the
@@ -150,6 +193,7 @@ pub(super) fn no_ranked_index_key_length_check(
     _document_type_name: &str,
     _index: &Index,
     _index_property_name: &str,
+    _reported_property_name: &str,
     _property_type: &DocumentPropertyType,
     _platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
@@ -187,7 +231,9 @@ pub(super) fn no_ranked_index_structure_check(
 /// is exactly what a build without generation 3 does not need, so it can be
 /// removed as a block. See the `RANKED` markers through this module for the
 /// matching call sites.
+#[derive(Clone, Copy)]
 pub(super) struct ParserGeneration {
+    pub admit_lifecycle: bool,
     // ---- present in every generation ----
     /// The `document_type_schema` table value to select the document
     /// meta-schema with. Read by the *driver*, not down here.
@@ -251,6 +297,10 @@ pub(super) struct ParserGeneration {
     /// (conditional-participation indexOnly indexes). Forwarded to
     /// [`Index::try_from_value_map`] exactly like the admissions above.
     pub admit_index_skip_if_absent: bool,
+    /// Whether the index grammar admits the `summableOffCountIndex` keyword (summableOffCountIndex
+    /// indexOnly indexes). Forwarded to [`Index::try_from_value_map`] exactly
+    /// like the admissions above.
+    pub admit_index_summable_off_count_index: bool,
     /// Whether `rangeCountable: true` promotes an omitted `countable` to
     /// `"countable"` (generation 3 and later), as the doctype-level
     /// `rangeCountable` has always implied `documentsCountable`. Forwarded to
@@ -271,6 +321,12 @@ pub(super) struct ParserGeneration {
     /// `apply_derived_index_properties` then judges the reference and the index, and the
     /// contract's parse the referenced field.
     pub admit_derived_index_properties: bool,
+    /// Whether an index may name a typed array property, keying the document once by each
+    /// of its distinct elements. Admitted at generation 3; `validate_index_properties`,
+    /// `validate_indexed_array_index`, `validate_indexed_array_element` and
+    /// `validate_index_entries_per_document` judge the array and the index. Earlier
+    /// generations refuse the array as an index property type, as they always have.
+    pub admit_indexed_arrays: bool,
 }
 
 /// Reject a document type whose name is not a non-empty ASCII
@@ -281,7 +337,7 @@ pub(super) fn validate_document_type_name(name: &str) -> Result<(), ProtocolErro
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         || name.is_empty()
-        || name.len() > 64
+        || name.len() > MAX_DOCUMENT_TYPE_NAME_LENGTH
     {
         return Err(ProtocolError::ConsensusError(Box::new(
             InvalidDocumentTypeNameError::new(name.to_string()).into(),
@@ -299,13 +355,38 @@ pub(super) fn validate_document_type_name(name: &str) -> Result<(), ProtocolErro
 /// done either way and the fee must not depend on whether the schema turned out
 /// to be valid.
 #[cfg(feature = "validation")]
-pub(super) fn validate_schema_depth_and_account_for_size(
+pub(in crate::data_contract::document_type::class_methods) fn validate_schema_depth_and_account_for_size(
     root_schema: &Value,
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    let mut result = validate_max_depth(root_schema, platform_version)?;
+    let result = validate_max_depth(root_schema, platform_version)?;
+    account_for_depth_and_size(result, validation_operations)
+}
 
+/// [`validate_schema_depth_and_account_for_size`] for a document type built from its typed
+/// `definition`, with the contract's `definitions`: the walk of the schema they write back to
+/// ([`validate_definition_max_depth`]), without `definition` the walk of a contract of tokens
+/// alone, and the same refusal and the same operation recorded. Registration records the size
+/// of a definition in bytes, in place of the values the walk counts
+/// (`DefinitionSizeBilling`).
+#[cfg(feature = "validation")]
+pub(in crate::data_contract::document_type::class_methods) fn validate_definition_depth_and_account_for_size(
+    definition: Option<&DocumentTypeDefinitionV0>,
+    definitions: Option<&SortedMap<DefinedProperty>>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let result = validate_definition_max_depth(definition, definitions, platform_version)?;
+    account_for_depth_and_size(result, validation_operations)
+}
+
+/// Records the size a depth walk measured, `result`, and refuses with its first error.
+#[cfg(feature = "validation")]
+fn account_for_depth_and_size(
+    mut result: ConsensusValidationResult<MaxDepthValidationResult>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<(), ProtocolError> {
     if !result.is_valid() {
         let error = result.errors.remove(0);
 
@@ -327,62 +408,64 @@ pub(super) fn validate_schema_depth_and_account_for_size(
     Ok(())
 }
 
-/// Pick the document meta-schema for a `document_type_schema` table value.
+/// The schema check of full validation through protocol version 14: the enriched schema,
+/// converted to its validating JSON form, is held to the generation's document meta-schema,
+/// then to what compiling it refuses
+/// ([`native_schema::check_document_type_schema_as_meta_schema`]). The schema as compiled is
+/// left in `json_schema_validator`, the type's, for the documents checked on the type built
+/// here: those versions checked them against the schema as registration had compiled it.
 ///
-/// This is a total function of the table value alone: the version tables pair
-/// each `try_from_schema` generation with its `document_type_schema`, so the
-/// pairing is enforced where it is authored, not re-checked down here. The
-/// grammar a generation admits is gated by its own `ParserGeneration` flags,
-/// not by which meta-schema validated the JSON.
-#[cfg(feature = "validation")]
-pub(super) fn select_document_meta_schema(
-    document_type_schema_version: u16,
-    method_name: &str,
-) -> Result<&'static JSONSchema, ProtocolError> {
-    Ok(match document_type_schema_version {
-        0 => &*DOCUMENT_META_SCHEMA_V0,
-        1 => &*DOCUMENT_META_SCHEMA_V1,
-        2 => &*DOCUMENT_META_SCHEMA_V2,
-        3 => &*DOCUMENT_META_SCHEMA_V3,
-        version => {
-            return Err(ProtocolError::UnknownVersionMismatch {
-                method: method_name.to_string(),
-                known_versions: vec![0, 1, 2, 3],
-                received: version,
-            })
-        }
-    })
-}
-
-/// Compile the enriched schema to its validating JSON form, check it against
-/// the generation's document meta-schema, and prime the document validator.
-#[cfg(feature = "validation")]
+/// Those versions decided it through the `jsonschema` crate, which Platform's own code
+/// replaces, deciding the same; a test of this crate can still select the crate
+/// (`crate_reference`) to compare the two.
+///
+/// A build without the `legacy-schema-validation` feature, as a client's is, holds none of
+/// it and refuses the check as not supported (below).
+#[cfg(feature = "legacy-schema-validation")]
 pub(super) fn validate_against_meta_schema_and_compile(
     root_schema: &Value,
+    json_schema_validator: &StatelessJsonSchemaLazyValidator,
     document_type_schema_version: u16,
     meta_schema_method_name: &str,
-    json_schema_validator: &StatelessJsonSchemaLazyValidator,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
-    // Make sure JSON Schema is compilable
-    let root_json_schema = root_schema.try_to_validating_json().map_err(|e| {
-        ProtocolError::ConsensusError(
-            ConsensusError::BasicError(BasicError::ValueError(e.into())).into(),
-        )
-    })?;
-
-    // Select the appropriate document meta-schema based on platform version
-    let meta_schema =
-        select_document_meta_schema(document_type_schema_version, meta_schema_method_name)?;
-
-    // Validate against JSON Schema
-    meta_schema
-        .validate(&root_json_schema)
-        .map_err(|mut errs| ConsensusError::from(errs.next().unwrap()))?;
-
-    json_schema_validator.compile(&root_json_schema, platform_version)?;
-
+    #[cfg(test)]
+    if crate_reference::selected() {
+        return crate_reference::check_document_type_schema(
+            root_schema,
+            document_type_schema_version,
+            meta_schema_method_name,
+            platform_version,
+        );
+    }
+    let compiled = native_schema::check_document_type_schema_as_meta_schema(
+        root_schema,
+        document_type_schema_version,
+        meta_schema_method_name,
+        platform_version,
+    )?;
+    json_schema_validator.keep_legacy_schema(compiled);
     Ok(())
+}
+
+/// [`validate_against_meta_schema_and_compile`] of a build without the
+/// `legacy-schema-validation` feature, as a client's is: the check is refused as not
+/// supported. Through protocol version 14 a schema is held to JSON Schema, which only a node
+/// builds (`legacy_schema`), and a caller that asked for full validation is not handed a
+/// schema nothing checked. A system contract, whose source is this crate's own, is built
+/// without full validation where it is not built in
+/// (`DataContractFactory::create_own_with_id`).
+#[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+pub(super) fn validate_against_meta_schema_and_compile(
+    _root_schema: &Value,
+    _json_schema_validator: &StatelessJsonSchemaLazyValidator,
+    _document_type_schema_version: u16,
+    _meta_schema_method_name: &str,
+    _platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    Err(legacy_schema_check_not_built(
+        "the full validation of a document type's schema",
+    ))
 }
 
 /// Read the three document-history subscription flags, or return all-`false`
@@ -455,22 +538,40 @@ struct CoreParseContext<'a> {
     /// generation admitting the keyword can ever pass `true` (the caller
     /// reads it off the schema); generations 1 and 2 always pass `false`.
     index_only: bool,
+    /// Whether the document type being parsed declared `canBeDeleted: "onlyWhenConsumed"`,
+    /// which [`parse_document_type_flags`] reads as `false` for the owner's delete instead of
+    /// reading `canBeDeleted` as a boolean. Only a generation admitting the value can ever pass
+    /// `true` (the caller reads it off the schema with
+    /// [`parse_can_be_deleted_only_when_consumed_keyword`]); generations 1 and 2 always pass
+    /// `false`.
+    deleted_only_when_consumed: bool,
+    /// The typed definition the document type is built from, when it is built from one: a
+    /// stage that has a typed reader then takes its keyword from it. `None` for a document
+    /// type registered or loaded from its schema, where every stage reads the schema.
+    definition: Option<&'a DocumentTypeDefinitionV0>,
+    /// The typed definitions of the contract, when the document type is built from its
+    /// definition and the contract has any: what a property's `$ref` refers to.
+    definitions: Option<&'a SortedMap<DefinedProperty>>,
+    /// When the patterns of the contested indexes a typed definition declares are compiled.
+    /// Read where an index is read from a definition; a document type built from its schema
+    /// reads its indexes as it always did, and never reads this.
+    contested_patterns: ContestedPatterns,
     generation: &'a ParserGeneration,
     platform_version: &'a PlatformVersion,
 }
 
 /// The document-type level switches, each falling back to the contract-level
 /// default when the schema does not override it.
-struct DocumentTypeFlags {
-    documents_keep_history: bool,
-    documents_keep_transfer_history: bool,
-    documents_keep_purchase_history: bool,
-    documents_keep_pricing_history: bool,
-    documents_mutable: bool,
-    documents_can_be_deleted: bool,
-    documents_transferable: Transferable,
-    trade_mode: TradeMode,
-    creation_restriction_mode: CreationRestrictionMode,
+pub(super) struct DocumentTypeFlags {
+    pub(super) documents_keep_history: bool,
+    pub(super) documents_keep_transfer_history: bool,
+    pub(super) documents_keep_purchase_history: bool,
+    pub(super) documents_keep_pricing_history: bool,
+    pub(super) documents_mutable: bool,
+    pub(super) documents_can_be_deleted: bool,
+    pub(super) documents_transferable: Transferable,
+    pub(super) trade_mode: TradeMode,
+    pub(super) creation_restriction_mode: CreationRestrictionMode,
 }
 
 /// The document type's properties, in both the shapes the parse produces.
@@ -511,14 +612,17 @@ pub(super) fn parse_document_type_core(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    build: Option<&mut TypedBuild<'_, '_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool, // we don't need to validate if loaded from state
     index_only: bool,
+    deleted_only_when_consumed: bool,
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
     generation: &ParserGeneration,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV1, ProtocolError> {
+    let typed = build.as_ref().map(|build| build.source);
     let ctx = CoreParseContext {
         data_contract_id,
         data_contract_system_version,
@@ -528,16 +632,27 @@ pub(super) fn parse_document_type_core(
         data_contact_config,
         full_validation,
         index_only,
+        deleted_only_when_consumed,
+        definition: typed.map(|typed| typed.definition),
+        definitions: typed.and_then(|typed| typed.definitions),
+        contested_patterns: typed.map_or(ContestedPatterns::CompiledOnBuild, |typed| {
+            typed.contested_patterns
+        }),
         generation,
         platform_version,
     };
 
-    // Create a full root JSON Schema from shorten contract document type schema
-    let root_schema = DocumentType::enrich_with_base_schema(
-        schema.clone(),
-        schema_defs.map(|defs| Value::from(defs.clone())),
-        platform_version,
-    )?;
+    // Create a full root JSON Schema from shorten contract document type schema. A document type
+    // built from its definition reads neither `schema` nor `schema_defs`: every stage below
+    // reads the definition
+    let root_schema = match ctx.definition {
+        Some(_) => None,
+        None => Some(DocumentType::enrich_with_base_schema(
+            schema.clone(),
+            schema_defs.map(|defs| Value::from(defs.clone())),
+            platform_version,
+        )?),
+    };
 
     #[cfg(not(feature = "validation"))]
     if full_validation {
@@ -551,25 +666,44 @@ pub(super) fn parse_document_type_core(
 
     #[cfg(feature = "validation")]
     if full_validation {
-        validate_document_type_schema(
-            &ctx,
-            &root_schema,
-            &json_schema_validator,
-            validation_operations,
-        )?;
+        match (ctx.definition, &root_schema) {
+            (Some(definition), _) => validate_document_type_definition(
+                &ctx,
+                definition,
+                build
+                    .and_then(|build| build.shared.as_mut())
+                    .map(|(shared, size)| (&mut **shared, *size)),
+                validation_operations,
+            )?,
+            (None, Some(root_schema)) => validate_document_type_schema(
+                &ctx,
+                root_schema,
+                &json_schema_validator,
+                validation_operations,
+            )?,
+            (None, None) => return Err(no_root_schema()),
+        }
     }
 
     // This has already been validated, but we leave the map_err here for consistency
-    let schema_map = schema.to_map().map_err(|err| {
-        consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
-            format!("document schema must be an object: {err}"),
-        ))
-    })?;
+    let schema_map: &[(Value, Value)] = match ctx.definition {
+        Some(_) => &[],
+        None => schema.to_map().map_err(|err| {
+            consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
+                format!("document schema must be an object: {err}"),
+            ))
+        })?,
+    };
 
     let flags = parse_document_type_flags(&ctx, schema_map)?;
 
-    let properties =
-        parse_document_properties(&ctx, schema_map, &root_schema, validation_operations)?;
+    let properties = match (ctx.definition, &root_schema) {
+        (Some(definition), _) => parse_defined_properties(&ctx, definition, validation_operations)?,
+        (None, Some(root_schema)) => {
+            parse_document_properties(&ctx, schema_map, root_schema, validation_operations)?
+        }
+        (None, None) => return Err(no_root_schema()),
+    };
 
     let (indices, index_structure) = parse_indices(
         &ctx,
@@ -650,8 +784,8 @@ pub(super) fn parse_document_type_core(
 
 /// Everything `full_validation` asks of the schema before anything is parsed
 /// out of it: the document type's name, the enriched schema's depth (and the
-/// fee for its size), and the schema itself against this generation's document
-/// meta-schema — which also primes the document validator.
+/// fee for its size), and the schema itself, as `check_document_type_schema`
+/// checks it.
 #[cfg(feature = "validation")]
 fn validate_document_type_schema(
     ctx: &CoreParseContext<'_>,
@@ -669,15 +803,342 @@ fn validate_document_type_schema(
         ctx.platform_version,
     )?;
 
-    validate_against_meta_schema_and_compile(
-        root_schema,
-        ctx.generation.document_type_schema_version,
-        ctx.generation.meta_schema_method_name,
-        json_schema_validator,
-        ctx.platform_version,
-    )?;
+    check_document_type_schema(ctx, root_schema, json_schema_validator)
+}
 
+/// [`validate_document_type_schema`] for a document type built from its typed `definition`, in
+/// its order: the name, the depth of the schema the definition writes back to (and the fee for
+/// its size), walked from the definition, then the definition checked as one, with the rules
+/// the schema check makes of that schema.
+#[cfg(feature = "validation")]
+fn validate_document_type_definition(
+    ctx: &CoreParseContext<'_>,
+    definition: &DocumentTypeDefinitionV0,
+    mut shared: Option<(&mut SharedValidation<'_>, u64)>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<(), ProtocolError> {
+    validate_document_type_name(ctx.name)?;
+
+    let mut definitions_to_check = ctx.definitions;
+    let mut accepted_size = None;
+    if let Some((shared, size)) = &mut shared {
+        let SchemaDefinitions::V0(entries) = shared.definitions;
+        if shared
+            .depth
+            .accepts(definition, entries, ctx.platform_version)?
+        {
+            accepted_size = Some(*size);
+        }
+        if shared.grammar_checked {
+            definitions_to_check = None;
+        }
+    }
+    if let Some(size) = accepted_size {
+        // The exact walk would bill this same encoded size through DefinitionSizeBilling.
+        validation_operations.extend(std::iter::once(
+            ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
+        ));
+    } else {
+        validate_definition_depth_and_account_for_size(
+            Some(definition),
+            ctx.definitions,
+            validation_operations,
+            ctx.platform_version,
+        )?;
+    }
+
+    // Checked with the rules the native check of the same generation makes of the schema the
+    // definition writes back to
+    match ctx
+        .platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        0 | 1 => typed_schema_check::check_document_type_definition(
+            ctx.name,
+            definition,
+            definitions_to_check,
+            ctx.platform_version,
+        ),
+        3 => typed_schema_check::check_document_type_definition_admitting_permissions(
+            ctx.name,
+            definition,
+            definitions_to_check,
+            ctx.platform_version,
+        ),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::check_document_type_schema".to_string(),
+            known_versions: vec![0, 1, 3],
+            received: version,
+        }),
+    }?;
+    if let Some((shared, _)) = shared {
+        shared.grammar_checked = true;
+    }
     Ok(())
+}
+
+/// The error of a parse of a schema without the root schema it builds: one is built for every
+/// document type parsed from its schema, and only a type built from its definition goes without.
+fn no_root_schema() -> ProtocolError {
+    ProtocolError::CorruptedCodeExecution(
+        "a document type is parsed from its schema without the root schema it builds".to_string(),
+    )
+}
+
+/// The first rule of full validation under `check_document_type_schema` 1 (protocol version
+/// 15), run by the parser on the `schema` of the type `name` and the contract's `schema_defs`
+/// as sent, before it expands their property type shorthands: no object of either names a
+/// key twice ([`native_schema::refuse_a_repeated_doctype_key`]). Version 3 refuses it as 1
+/// does; version 0 refuses nothing.
+///
+/// The walk reads up to the whole schema and `$defs`, whatever their references say, and
+/// sets `read` to the number of values it read, refused or not, for the parser to bill when
+/// it is refused before it records the schema's size
+/// ([`validate_schema_depth_and_account_for_size`]). Version 3 walks as 1 does; version 0
+/// walks nothing and leaves `read` as it is.
+#[cfg(feature = "validation")]
+pub(super) fn refuse_a_repeated_doctype_key(
+    schema: &Value,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    name: &str,
+    read: &mut Option<u64>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        // Generation 3 holds a schema to generation 1's rules, `permissions` admitted
+        0 => Ok(()),
+        1 | 3 => {
+            let mut values_read = 0;
+            let walked = native_schema::refuse_a_repeated_doctype_key(
+                schema,
+                schema_defs,
+                name,
+                &mut values_read,
+            );
+            *read = Some(values_read);
+            walked
+        }
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::check_document_type_schema".to_string(),
+            known_versions: vec![0, 1, 3],
+            received: version,
+        }),
+    }
+}
+
+/// [`refuse_a_repeated_doctype_key`] for a document type built from its typed definition, which
+/// names no key twice: every group of its keywords and every map of names holds a name once,
+/// and so does the schema it writes back to. Version 1 refuses nothing and records that the
+/// walk ran, which holds back the size the depth check records until the parse is judged, as
+/// it does for a schema; the size is the one registration records for a definition
+/// (`DefinitionSizeBilling`), so the count of values read is not kept. Version 3 does as 1
+/// does; version 0 walks nothing.
+#[cfg(feature = "validation")]
+pub(super) fn definition_repeats_no_doctype_key(
+    read: &mut Option<u64>,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        0 => Ok(()),
+        1 | 3 => {
+            *read = Some(0);
+            Ok(())
+        }
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::check_document_type_schema".to_string(),
+            known_versions: vec![0, 1, 3],
+            received: version,
+        }),
+    }
+}
+
+/// A rule of full validation under `check_document_type_schema` 1 (protocol version 15): the
+/// contested `index` of the type `name` must be decided by its index values
+/// ([`Index::contest_is_decided_by_index_values`]), or a document outside the contest could
+/// take the values of a document in it and leave the contest's award no unique index entry to
+/// take. Version 3 refuses it as 1 does. Version 0 refuses nothing, so a contract registered
+/// earlier keeps such a contest; the document create's state validation guards it from
+/// protocol version 15.
+#[cfg(feature = "validation")]
+fn refuse_a_contest_not_decided_by_index_values(
+    index: &Index,
+    flattened_document_properties: &IndexMap<String, DocumentProperty>,
+    name: &str,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        // Generation 3 holds a schema to generation 1's rules, `permissions` admitted
+        0 => Ok(()),
+        1 | 3 => {
+            if index.contest_is_decided_by_index_values(flattened_document_properties) {
+                Ok(())
+            } else {
+                Err(consensus_or_protocol_data_contract_error(
+                    DataContractError::InvalidContractStructure(format!(
+                        "the contest of index \"{}\" on document type \"{name}\" must be decided \
+                         by the index values: every `fieldMatches` field must be a property of \
+                         the index, and a match on a string that may be empty must judge \"\" \
+                         and \"\\0\" alike, which share one index key",
+                        index.name
+                    )),
+                ))
+            }
+        }
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::check_document_type_schema".to_string(),
+            known_versions: vec![0, 1, 3],
+            received: version,
+        }),
+    }
+}
+
+/// A rule of full validation under `check_document_type_schema` 1 (protocol version 15): the
+/// contested `index` of the type `name` must be keyed by top-level properties of the document
+/// ([`Index::contest_is_keyed_by_top_level_properties`]), or no contested create could open or
+/// join its contest. Version 3 refuses it as 1 does. Version 0 refuses nothing, so a contract
+/// registered earlier keeps such an index.
+#[cfg(feature = "validation")]
+fn refuse_a_contest_keyed_by_a_nested_or_system_property(
+    index: &Index,
+    name: &str,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        // Generation 3 holds a schema to generation 1's rules, `permissions` admitted
+        0 => Ok(()),
+        1 | 3 => {
+            if index.contest_is_keyed_by_top_level_properties() {
+                Ok(())
+            } else {
+                Err(consensus_or_protocol_data_contract_error(
+                    DataContractError::InvalidContractStructure(format!(
+                        "the contest of index \"{}\" on document type \"{name}\" must be keyed \
+                         by top-level properties of the document: a property path or a system \
+                         property (starting with `$`) can not key a contest",
+                        index.name
+                    )),
+                ))
+            }
+        }
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::check_document_type_schema".to_string(),
+            known_versions: vec![0, 1, 3],
+            received: version,
+        }),
+    }
+}
+
+/// The schema check of full validation, versioned on `check_document_type_schema`: 0 checks
+/// the enriched schema against the document meta-schema the generation names and against what
+/// compiling it refuses ([`validate_against_meta_schema_and_compile`]); 1 (protocol version
+/// 15) checks it against the rules of protocol version 15 ([`native_schema`]), those of
+/// document meta-schema v3 with its own, once [`refuse_a_repeated_doctype_key`] has run on it
+/// as sent. 3 makes the rules of 1 with `permissions` among the keys a schema may
+/// hold.
+#[cfg(feature = "validation")]
+fn check_document_type_schema(
+    ctx: &CoreParseContext<'_>,
+    root_schema: &Value,
+    json_schema_validator: &StatelessJsonSchemaLazyValidator,
+) -> Result<(), ProtocolError> {
+    // A definition is checked as one, by `validate_document_type_definition`
+    match ctx
+        .platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        0 => validate_against_meta_schema_and_compile(
+            root_schema,
+            json_schema_validator,
+            ctx.generation.document_type_schema_version,
+            ctx.generation.meta_schema_method_name,
+            ctx.platform_version,
+        ),
+        1 => native_schema::check_document_type_schema(root_schema, ctx.platform_version),
+        3 => native_schema::check_document_type_schema_admitting_permissions(
+            root_schema,
+            ctx.platform_version,
+        ),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::check_document_type_schema".to_string(),
+            known_versions: vec![0, 1, 3],
+            received: version,
+        }),
+    }
+}
+
+/// Under full validation, the requirement `check_document_type_schema` 1 (protocol version
+/// 15) adds once a document type is parsed: the type, whose expanded schema is `schema`, with
+/// the contract's expanded `$defs`, must have a typed validation schema, which its documents
+/// are checked against natively. Version 3 requires it as 1 does; version 0 requires
+/// nothing. Run last, so that a schema the
+/// parser refuses is refused with the parser's error. Returns the native validator version 1
+/// built, for the type to keep. A type built from its typed definition, `typed`, has its
+/// validator built from the definition; `typed` is `None` for every type built from its schema.
+#[cfg(feature = "validation")]
+pub(super) fn require_validation_schema(
+    schema: &Value,
+    schema_defs: Option<&BTreeMap<String, Value>>,
+    build: Option<TypedBuild<'_, '_>>,
+    platform_version: &PlatformVersion,
+) -> Result<Option<DocumentSchemaValidator>, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+    {
+        // Generation 3 requires what generation 1 does
+        0 => Ok(None),
+        1 | 3 => match build {
+            Some(build) => native_schema::check_definition_validation_schema(
+                build.source.definition,
+                build.source.definitions,
+                build.shared.map(|(shared, _)| shared),
+                platform_version,
+            )
+            .map(Some),
+            None => native_schema::check_validation_schema(schema, schema_defs, platform_version)
+                .map(Some),
+        },
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::require_validation_schema".to_string(),
+            known_versions: vec![0, 1, 3],
+            received: version,
+        }),
+    }
 }
 
 /// The document-type level switches, read straight off the schema map.
@@ -685,6 +1146,15 @@ fn parse_document_type_flags(
     ctx: &CoreParseContext<'_>,
     schema_map: &[(Value, Value)],
 ) -> Result<DocumentTypeFlags, ProtocolError> {
+    if let Some(definition) = ctx.definition {
+        return typed_keywords::flags(
+            definition,
+            ctx.data_contact_config,
+            ctx.deleted_only_when_consumed,
+            ctx.generation.admit_history,
+        );
+    }
+
     // Do documents of this type keep history? (Overrides contract value)
     let documents_keep_history: bool =
         Value::inner_optional_bool_value(schema_map, DOCUMENTS_KEEP_HISTORY)
@@ -705,14 +1175,18 @@ fn parse_document_type_flags(
         .map_err(consensus_or_protocol_value_error)?
         .unwrap_or(ctx.data_contact_config.documents_mutable_contract_default());
 
-    // Can documents of this type be deleted? (Overrides contract value)
-    let documents_can_be_deleted: bool =
+    // Can documents of this type be deleted by their owners? (Overrides contract value)
+    // `"onlyWhenConsumed"` says they can not: only a `refersTo` with `consume` deletes them
+    let documents_can_be_deleted: bool = if ctx.deleted_only_when_consumed {
+        false
+    } else {
         Value::inner_optional_bool_value(schema_map, CAN_BE_DELETED)
             .map_err(consensus_or_protocol_value_error)?
             .unwrap_or(
                 ctx.data_contact_config
                     .documents_can_be_deleted_contract_default(),
-            );
+            )
+    };
 
     // Are documents of this type transferable?
     let documents_transferable_u8: u8 =
@@ -772,29 +1246,16 @@ fn parse_document_properties(
     .unwrap_or_default();
 
     #[cfg(feature = "validation")]
-    if ctx.full_validation {
-        validation_operations.extend(std::iter::once(
-            ProtocolValidationOperation::DocumentTypeSchemaPropertyValidation(
-                property_values.values().len() as u64,
-            ),
-        ));
-
-        // We should validate that the positions are continuous
-        for (pos, value) in property_values.values().enumerate() {
-            if value.get_integer::<u32>(property_names::POSITION)? != pos as u32 {
-                return Err(ConsensusError::BasicError(
-                    BasicError::MissingPositionsInDocumentTypePropertiesError(
-                        MissingPositionsInDocumentTypePropertiesError::new(
-                            pos as u32,
-                            ctx.data_contract_id,
-                            ctx.name.to_string(),
-                        ),
-                    ),
-                )
-                .into());
-            }
-        }
-    }
+    validate_property_positions(
+        ctx,
+        property_values.values().len(),
+        property_values.values().map(|value| {
+            value
+                .get_integer::<u32>(property_names::POSITION)
+                .map_err(ProtocolError::from)
+        }),
+        validation_operations,
+    )?;
 
     // Prepare internal data for efficient querying
     let mut flattened_document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
@@ -839,6 +1300,7 @@ fn parse_document_properties(
             property_key,
             property_value,
             root_schema,
+            &mut Vec::new(),
             ctx.data_contact_config,
             ctx.platform_version,
         )
@@ -863,6 +1325,119 @@ fn parse_document_properties(
     })
 }
 
+/// Under full validation, records how many properties the type declares and refuses positions
+/// that are not `0, 1, 2, ...` in the order of `positions`, each read as the type declares it.
+#[cfg(feature = "validation")]
+fn validate_property_positions(
+    ctx: &CoreParseContext<'_>,
+    count: usize,
+    positions: impl Iterator<Item = Result<u32, ProtocolError>>,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<(), ProtocolError> {
+    if ctx.full_validation {
+        validation_operations.extend(std::iter::once(
+            ProtocolValidationOperation::DocumentTypeSchemaPropertyValidation(count as u64),
+        ));
+
+        // We should validate that the positions are continuous
+        for (pos, position) in positions.enumerate() {
+            if position? != pos as u32 {
+                return Err(ConsensusError::BasicError(
+                    BasicError::MissingPositionsInDocumentTypePropertiesError(
+                        MissingPositionsInDocumentTypePropertiesError::new(
+                            pos as u32,
+                            ctx.data_contract_id,
+                            ctx.name.to_string(),
+                        ),
+                    ),
+                )
+                .into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`parse_document_properties`] for a document type built from its typed `definition`: the
+/// properties in the order of their positions, which and at what depth are required or
+/// transient, and each property read from the definition, a `$ref` by the name of the contract's
+/// definition it names ([`super::insert_defined_values`]). It reads no schema.
+#[cfg_attr(not(feature = "validation"), allow(unused_variables))]
+fn parse_defined_properties(
+    ctx: &CoreParseContext<'_>,
+    definition: &DocumentTypeDefinitionV0,
+    validation_operations: &mut impl Extend<ProtocolValidationOperation>,
+) -> Result<ParsedProperties, ProtocolError> {
+    let ordered = typed_properties::in_position_order(definition)?;
+
+    #[cfg(feature = "validation")]
+    validate_property_positions(
+        ctx,
+        ordered.len(),
+        ordered.iter().map(|(_, position, _)| {
+            u32::try_from(*position)
+                .map_err(|_| ProtocolError::from(platform_value::Error::IntegerSizeError))
+        }),
+        validation_operations,
+    )?;
+
+    let mut flattened_document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
+    let mut document_properties: IndexMap<String, DocumentProperty> = IndexMap::new();
+
+    let required_fields = typed_properties::required_fields(definition);
+    let transient_fields = typed_properties::transient_fields(definition);
+
+    let source = TypedSource {
+        definition,
+        definitions: ctx.definitions,
+        contested_patterns: ctx.contested_patterns,
+    };
+    for (property_key, _, property) in ordered {
+        let typed = typed_properties::TypedProperty::of_the_document_type(source, property);
+        insert_defined_values(
+            &mut flattened_document_properties,
+            &required_fields,
+            &transient_fields,
+            property_key.clone(),
+            typed,
+            ctx.platform_version,
+        )
+        .map_err(consensus_or_protocol_data_contract_error)?;
+
+        insert_defined_values_nested(
+            &mut document_properties,
+            &required_fields,
+            &transient_fields,
+            true,
+            property_key,
+            typed,
+            &mut Vec::new(),
+            ctx.platform_version,
+        )
+        .map_err(consensus_or_protocol_data_contract_error)?;
+    }
+
+    super::validate_distinct_from_targets(
+        &flattened_document_properties,
+        ctx.name,
+        ctx.platform_version,
+    )
+    .map_err(consensus_or_protocol_data_contract_error)?;
+
+    Ok(ParsedProperties {
+        flattened_document_properties,
+        document_properties,
+        required_fields,
+        transient_fields,
+    })
+}
+
+/// An index as a document type declares it: its schema, or the index of a typed definition.
+enum IndexDeclaration<'a> {
+    Written(&'a Value),
+    Typed(&'a DefinedIndex),
+}
+
 /// The document type's indices: the index grammar this generation admits,
 /// the admission checks for index features it does not have, the per-index
 /// validation limits, and the index tree built from the result.
@@ -872,6 +1447,9 @@ fn parse_document_properties(
 ///
 /// `flags`, `flattened_document_properties` and `validation_operations` are
 /// only read by the validation-gated checks.
+///
+/// Each index is read from the typed definition the document type is built from, where there
+/// is one, and from the schema otherwise; every check after that read is the same.
 #[cfg_attr(not(feature = "validation"), allow(unused_variables))]
 fn parse_indices(
     ctx: &CoreParseContext<'_>,
@@ -882,8 +1460,17 @@ fn parse_indices(
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<(BTreeMap<String, Index>, IndexLevel), ProtocolError> {
     // Initialize indices
-    let index_values = Value::inner_optional_array_slice_value(schema_map, property_names::INDICES)
-        .map_err(consensus_or_protocol_value_error)?;
+    // Each index as it is declared: in the schema, or in the definition the document type is
+    // built from
+    let index_declarations: Option<Vec<IndexDeclaration<'_>>> = match ctx.definition {
+        Some(definition) => definition
+            .indices
+            .as_ref()
+            .map(|indices| indices.iter().map(IndexDeclaration::Typed).collect()),
+        None => Value::inner_optional_array_slice_value(schema_map, property_names::INDICES)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(|index_values| index_values.iter().map(IndexDeclaration::Written).collect()),
+    };
 
     #[cfg(feature = "validation")]
     let mut index_names: HashSet<String> = HashSet::new();
@@ -899,11 +1486,11 @@ fn parse_indices(
     #[cfg(feature = "validation")]
     let mut contested_indices_count = 0;
 
-    let indices: BTreeMap<String, Index> = index_values
-        .map(|index_values| {
-            index_values
-                .iter()
-                .map(|index_value| {
+    let indices: BTreeMap<String, Index> = index_declarations
+        .map(|index_declarations| {
+            index_declarations
+                .into_iter()
+                .map(|index_declaration| {
                     // RANKED: whether the `ranked*` keywords are part of the
                     // grammar at all is the generation's own constant. When it
                     // is `false` they fall through to the unknown-key arm and
@@ -911,26 +1498,46 @@ fn parse_indices(
                     // produced — which is what `TryFrom<&[(Value, Value)]> for
                     // Index` does, so without generation 3 this whole call
                     // collapses back to `.as_slice().try_into()`.
-                    let mut index: Index = Index::try_from_value_map(
-                        index_value
-                            .to_map()
-                            .map_err(consensus_or_protocol_value_error)?
-                            .as_slice(),
-                        IndexGrammarAdmissions {
-                            ranked: ctx.generation.admit_ranked,
-                            time_range: ctx.generation.admit_time_range,
-                            integer_range: ctx.generation.admit_integer_range,
-                            terminal: ctx.generation.admit_index_terminal,
-                            preallocated: ctx.generation.admit_index_preallocated,
-                            outlives_delete: ctx.generation.admit_index_outlives_delete,
-                            skip_if_absent: ctx.generation.admit_index_skip_if_absent,
-                            range_countable_implies_countable: ctx
-                                .generation
-                                .admit_range_countable_implies_countable,
-                            no_locking_resolution: ctx.generation.admit_index_no_locking_resolution,
-                        },
-                    )
-                    .map_err(consensus_or_protocol_data_contract_error)?;
+                    // A contested index's `resolution` is read as the platform version's
+                    // tables say (`ContestedIndexResolution::try_from_schema_value`): that
+                    // is a method version, not a property of the generation, since
+                    // protocol version 14 parses generation 3 and version 15 parses generation 4.
+                    let admissions = IndexGrammarAdmissions {
+                        ranked: ctx.generation.admit_ranked,
+                        time_range: ctx.generation.admit_time_range,
+                        integer_range: ctx.generation.admit_integer_range,
+                        terminal: ctx.generation.admit_index_terminal,
+                        preallocated: ctx.generation.admit_index_preallocated,
+                        outlives_delete: ctx.generation.admit_index_outlives_delete,
+                        skip_if_absent: ctx.generation.admit_index_skip_if_absent,
+                        summable_off_count_index: ctx
+                            .generation
+                            .admit_index_summable_off_count_index,
+                        range_countable_implies_countable: ctx
+                            .generation
+                            .admit_range_countable_implies_countable,
+                        no_locking_resolution: ctx.generation.admit_index_no_locking_resolution,
+                    };
+                    let mut index: Index = match index_declaration {
+                        IndexDeclaration::Written(index_value) => {
+                            Index::try_from_value_map_for_platform_version(
+                                index_value
+                                    .to_map()
+                                    .map_err(consensus_or_protocol_value_error)?
+                                    .as_slice(),
+                                admissions,
+                                ctx.platform_version,
+                            )?
+                        }
+                        IndexDeclaration::Typed(index) => {
+                            Index::try_from_definition_for_platform_version(
+                                index,
+                                admissions,
+                                ctx.contested_patterns,
+                                ctx.platform_version,
+                            )?
+                        }
+                    };
 
                     // INTEGER RANGE: the index grammar cannot see property
                     // types, so the source's key encoding is resolved here,
@@ -964,6 +1571,9 @@ fn parse_indices(
                     // parse (validating or not), before the index structure is
                     // built from it. System properties are never in a skip set;
                     // `apply_index_only` refuses the index when none remains.
+                    // Nor is a value read through a reference: whether it can
+                    // be absent depends on the referenced type, which this
+                    // parse does not see, so only the array form skips on one.
                     if index.skip_if_absent && index.skip_if_absent_properties.is_empty() {
                         index.skip_if_absent_properties = index
                             .properties
@@ -971,6 +1581,39 @@ fn parse_indices(
                             .filter(|property| {
                                 !property.name.starts_with('$')
                                     && !required_fields.contains(&property.name)
+                                    && !reads_through_reference(
+                                        &property.name,
+                                        flattened_document_properties,
+                                    )
+                            })
+                            .map(|property| property.name.clone())
+                            .collect();
+                    }
+
+                    // INDEXED ARRAYS: a typed array in an index keys the document once by
+                    // each of its distinct elements, so a document holding none writes nothing
+                    // into the index: the array is always in the index's skip set, in
+                    // index-property order with the declared skip properties. Resolved here, on
+                    // every parse (validating or not), because the write walkers read the skip
+                    // set. `skip_if_absent` keeps what the contract declared, so the keyword's
+                    // query rules do not apply: an indexed array is read through `contains`.
+                    // `indexed_array` says which member of the set the array is, for the query
+                    // gate (a second array is refused below, under full validation).
+                    if ctx.generation.admit_indexed_arrays {
+                        let indexed_array = index
+                            .typed_arrays(flattened_document_properties)
+                            .next()
+                            .map(|(_, name, _)| name.to_string());
+                        index.indexed_array = indexed_array;
+                    }
+                    if index.indexed_array.is_some() {
+                        let declared = std::mem::take(&mut index.skip_if_absent_properties);
+                        index.skip_if_absent_properties = index
+                            .properties
+                            .iter()
+                            .filter(|property| {
+                                declared.contains(&property.name)
+                                    || index.indexed_array.as_ref() == Some(&property.name)
                             })
                             .map(|property| property.name.clone())
                             .collect();
@@ -1300,6 +1943,29 @@ fn parse_indices(
                             flags,
                             flattened_document_properties,
                         )?;
+
+                        // A contest decided by more than its index values (protocol version 15)
+                        refuse_a_contest_not_decided_by_index_values(
+                            &index,
+                            flattened_document_properties,
+                            ctx.name,
+                            ctx.platform_version,
+                        )?;
+
+                        // A contest keyed by a nested or system property (protocol version 15)
+                        refuse_a_contest_keyed_by_a_nested_or_system_property(
+                            &index,
+                            ctx.name,
+                            ctx.platform_version,
+                        )?;
+
+                        if ctx.generation.admit_indexed_arrays {
+                            validate_indexed_array_index(
+                                ctx,
+                                &index,
+                                flattened_document_properties,
+                            )?;
+                        }
                     }
 
                     Ok((index.name.clone(), index))
@@ -1317,11 +1983,13 @@ fn parse_indices(
     // query planner, the update-immutability comparison) reading one
     // canonical spelling: both spellings of the same index parse to equal
     // `Index` values. `apply_index_only` then validates the normalized set.
+    // A `summableOffCountIndex` index keeps no entries and so has no member
+    // key: it stays without a terminal.
     let mut indices = indices;
     if ctx.index_only {
         use crate::document::property_names::OWNER_ID;
         for index in indices.values_mut() {
-            if index.terminal.is_none() {
+            if index.terminal.is_none() && !index.is_summable_off_count_index() {
                 index.terminal = Some(vec![OWNER_ID.to_string()]);
             }
         }
@@ -1382,10 +2050,218 @@ fn parse_indices(
         }
     }
 
-    let index_structure =
+    // INDEXED ARRAYS: one document writes an entry per window and distinct element of each
+    // index, so a type with an indexed array is held to a total across its indexes.
+    #[cfg(feature = "validation")]
+    if ctx.full_validation && ctx.generation.admit_indexed_arrays {
+        validate_index_entries_per_document(ctx, &indices, flattened_document_properties)?;
+    }
+
+    let mut index_structure =
         IndexLevel::try_from_indices(indices.values(), ctx.name, ctx.platform_version)?;
 
+    // INDEXED ARRAYS: the levels named after a typed array fan the document out over its
+    // elements in every walker. An array property is only ever a typed array, so its name
+    // marks its level wherever indexes reach it.
+    if ctx.generation.admit_indexed_arrays {
+        let indexed_arrays: BTreeMap<String, u16> = indices
+            .values()
+            .filter_map(|index| {
+                let array = index.indexed_array.as_ref()?;
+                index
+                    .indexed_array_fan_out(flattened_document_properties)
+                    .map(|(_, max_items)| (array.clone(), max_items))
+            })
+            .collect();
+        if !indexed_arrays.is_empty() {
+            index_structure.stamp_indexed_arrays(&indexed_arrays);
+        }
+    }
+
     Ok((indices, index_structure))
+}
+
+/// The rules an index naming a typed array must follow beyond its element's key limits
+/// (checked by `validate_index_properties`). Every document is entered once per distinct
+/// element, so:
+///
+/// - the array is a top-level property, and the index's only array;
+/// - the index is not unique or contested: an element shared by two documents is no
+///   conflict, and a contest is over one value;
+/// - it keeps `nullSearchable` at `true`: a document without elements is never entered, so
+///   `false` would say nothing;
+/// - no ranking sits at a level above the array, where a document would count once per
+///   element;
+/// - the array holds at most `max_indexed_array_items` elements, or
+///   `max_windowed_indexed_array_items` when the index also groups by a window.
+///
+/// An indexOnly type's index of a typed array also follows the rules
+/// `apply_index_only` checks on every parse (`index_only_array_index_error`).
+#[cfg(feature = "validation")]
+fn validate_indexed_array_index(
+    ctx: &CoreParseContext<'_>,
+    index: &Index,
+    flattened_document_properties: &IndexMap<String, DocumentProperty>,
+) -> Result<(), ProtocolError> {
+    let arrays: Vec<(usize, &str, &TypedArrayProperty)> =
+        index.typed_arrays(flattened_document_properties).collect();
+    let Some(&(position, array_name, typed_array)) = arrays.first() else {
+        return Ok(());
+    };
+    let refused = |reason: String| {
+        Err(consensus_or_protocol_data_contract_error(
+            DataContractError::InvalidContractStructure(format!(
+                "index \"{}\" of document type \"{}\" names the typed array \"{}\": {}",
+                index.name, ctx.name, array_name, reason
+            )),
+        ))
+    };
+    if let Some((_, second, _)) = arrays.get(1) {
+        return refused(format!(
+            "an index keys by the elements of one typed array, and it also names \"{second}\""
+        ));
+    }
+    if array_name.contains('.') {
+        return refused(
+            "an indexed typed array must be a top-level property of the document type, not \
+             a property inside an object"
+                .to_string(),
+        );
+    }
+    if index.contested_index.is_some() {
+        return refused(
+            "a contested index is over one value, and a typed array holds many".to_string(),
+        );
+    }
+    if index.unique {
+        return refused(
+            "a unique index can not key by the elements of a typed array: two documents \
+             sharing an element are no conflict"
+                .to_string(),
+        );
+    }
+    if !index.null_searchable {
+        return refused(
+            "nullSearchable must stay true: a document without elements is never entered in \
+             the index"
+                .to_string(),
+        );
+    }
+    let ranked_above = index
+        .at_level_positions(index.ranked_at_levels())
+        .find(|ranked_position| *ranked_position < position)
+        .map(|ranked_position| &index.properties[ranked_position].name);
+    if let Some(ranked) = ranked_above {
+        return refused(format!(
+            "a ranking at \"{ranked}\", above the array, would count a document once per \
+             element"
+        ));
+    }
+    let windowed = index.bucketing().is_some();
+    let limit = if windowed {
+        ctx.platform_version
+            .system_limits
+            .max_windowed_indexed_array_items
+    } else {
+        ctx.platform_version.system_limits.max_indexed_array_items
+    };
+    if let Some(limit) = limit {
+        if typed_array.max_items > limit {
+            let reason = if windowed {
+                format!(
+                    "should be less or equal {limit} on an index that also has a timeRange or \
+                     integerRange window: the document is entered once per window and element"
+                )
+            } else {
+                format!(
+                    "should be less or equal {limit} on an indexed typed array: the document is \
+                     entered once per element"
+                )
+            };
+            return Err(ProtocolError::ConsensusError(Box::new(
+                InvalidIndexedPropertyConstraintError::new(
+                    ctx.name.to_owned(),
+                    index.name.to_owned(),
+                    array_name.to_owned(),
+                    "maxItems".to_string(),
+                    reason,
+                )
+                .into(),
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The element rules of an indexed typed array, beyond the key limits of its element type:
+/// a byte array element declares `minItems` of at least 1, since an empty byte array is keyed
+/// like a missing value.
+#[cfg(feature = "validation")]
+fn validate_indexed_array_element(
+    document_type_name: &str,
+    index_name: &str,
+    array_name: &str,
+    typed_array: &TypedArrayProperty,
+) -> Result<(), ProtocolError> {
+    if let DocumentPropertyType::ByteArray(sizes) = typed_array.item_type.as_ref() {
+        if sizes.min_size.is_none_or(|min_size| min_size < 1) {
+            return Err(ProtocolError::ConsensusError(Box::new(
+                InvalidIndexedPropertyConstraintError::new(
+                    document_type_name.to_owned(),
+                    index_name.to_owned(),
+                    format!("{array_name}.items"),
+                    "minItems".to_string(),
+                    "should be at least 1 on the byte array elements of an indexed typed \
+                     array: an empty byte array is keyed like a missing value"
+                        .to_string(),
+                )
+                .into(),
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The cap on the index entries one document of a type with an indexed typed array writes:
+/// each index counts 1, times its windows, times its array's `maxItems`.
+#[cfg(feature = "validation")]
+fn validate_index_entries_per_document(
+    ctx: &CoreParseContext<'_>,
+    indices: &BTreeMap<String, Index>,
+    flattened_document_properties: &IndexMap<String, DocumentProperty>,
+) -> Result<(), ProtocolError> {
+    let Some(limit) = ctx
+        .platform_version
+        .system_limits
+        .max_index_entries_per_document
+    else {
+        return Ok(());
+    };
+    let mut has_indexed_array = false;
+    let mut entries: u64 = 0;
+    for index in indices.values() {
+        let elements = index
+            .indexed_array_fan_out(flattened_document_properties)
+            .map(|(_, max_items)| u64::from(max_items));
+        has_indexed_array |= elements.is_some();
+        entries = entries.saturating_add(
+            index
+                .windows_per_document()
+                .saturating_mul(elements.unwrap_or(1).max(1)),
+        );
+    }
+    if has_indexed_array && entries > u64::from(limit) {
+        return Err(consensus_or_protocol_data_contract_error(
+            DataContractError::InvalidContractStructure(format!(
+                "a document of type \"{}\" can write {} index entries across its indexes \
+                 (each index once per window and per element of its typed array), over the \
+                 maximum of {}: lower an indexed array's maxItems, a window's overlap or the \
+                 number of indexes",
+                ctx.name, entries, limit
+            )),
+        ));
+    }
+    Ok(())
 }
 
 /// The per-property half of index validation: an already-indexed system
@@ -1424,14 +2300,7 @@ fn validate_index_properties(
         // the index and the referenced field are judged once the whole type, and then the
         // whole contract, is parsed
         if ctx.generation.admit_derived_index_properties
-            && !matches!(
-                parse_derived_index_property_name(
-                    &index_property.name,
-                    flattened_document_properties,
-                    ctx.data_contract_id,
-                ),
-                DerivedIndexPropertyName::NotDerived
-            )
+            && reads_through_reference(&index_property.name, flattened_document_properties)
         {
             return Ok(());
         }
@@ -1458,6 +2327,38 @@ fn validate_index_properties(
                     ))
                 })?;
 
+            // INDEXED ARRAYS: a typed array is keyed by each of its elements, so the key
+            // limits judge the element type
+            if ctx.generation.admit_indexed_arrays {
+                if let DocumentPropertyType::TypedArray(typed_array) =
+                    &property_definition.property_type
+                {
+                    // Both checks report an element bound under the `items` schema that
+                    // declares it; the ranked one reads the array's own level
+                    let elements = format!("{}.items", index_property.name);
+                    (ctx.generation.ranked_index_key_length_check)(
+                        ctx.name,
+                        index,
+                        index_property.name.as_str(),
+                        &elements,
+                        &typed_array.item_type,
+                        ctx.platform_version,
+                    )?;
+                    check_indexable_property_shape(
+                        ctx.name,
+                        &index.name,
+                        &elements,
+                        &typed_array.item_type,
+                    )?;
+                    return validate_indexed_array_element(
+                        ctx.name,
+                        &index.name,
+                        &index_property.name,
+                        typed_array,
+                    );
+                }
+            }
+
             // RANKED: a ranking axis tightens the generic key
             // limits below: the property's encoded value
             // becomes the item key of a grovedb indexed
@@ -1473,6 +2374,7 @@ fn validate_index_properties(
             (ctx.generation.ranked_index_key_length_check)(
                 ctx.name,
                 index,
+                index_property.name.as_str(),
                 index_property.name.as_str(),
                 &property_definition.property_type,
                 ctx.platform_version,
@@ -1505,9 +2407,12 @@ pub(super) fn check_indexable_property_shape(
     property_type: &DocumentPropertyType,
 ) -> Result<(), ProtocolError> {
     match property_type {
-        // Array and objects aren't supported for indexing yet. A typed array
-        // is stored inline in the document, with no index entry per element
-        // and no query operator (see Drive's `allowed_ops_for_type`).
+        // Arrays and objects are no index keys. From generation 3 an index
+        // position naming a typed array is judged by its element type (the
+        // typed-array branch of `validate_index_properties`), so a typed array
+        // reaches this arm only where no index keys it by its elements: under
+        // an earlier generation, as an indexOnly terminal, or as the field a
+        // derived index property reads.
         DocumentPropertyType::Array(_)
         | DocumentPropertyType::Object(_)
         | DocumentPropertyType::VariableTypeArray(_)
@@ -1581,24 +2486,37 @@ fn parse_paths_and_key_requirements(
             .document_type_versions,
     )?;
 
-    let security_level_requirement = schema
-        .get_optional_integer::<u8>(property_names::SECURITY_LEVEL_REQUIREMENT)
-        .map_err(consensus_or_protocol_value_error)?
-        .map(SecurityLevel::try_from)
-        .transpose()?
-        .unwrap_or(SecurityLevel::HIGH);
+    let security_level_requirement = match ctx.definition {
+        Some(definition) => typed_keywords::security_level_requirement(definition)?,
+        None => schema
+            .get_optional_integer::<u8>(property_names::SECURITY_LEVEL_REQUIREMENT)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(SecurityLevel::try_from)
+            .transpose()?
+            .unwrap_or(SecurityLevel::HIGH),
+    };
 
-    let requires_identity_encryption_bounded_key = schema
-        .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_ENCRYPTION_BOUNDED_KEY)
-        .map_err(consensus_or_protocol_value_error)?
-        .map(StorageKeyRequirements::try_from)
-        .transpose()?;
+    let requires_identity_encryption_bounded_key = match ctx.definition {
+        Some(definition) => typed_keywords::bounded_key_requirement(
+            definition.requires_identity_encryption_bounded_key,
+        )?,
+        None => schema
+            .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_ENCRYPTION_BOUNDED_KEY)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(StorageKeyRequirements::try_from)
+            .transpose()?,
+    };
 
-    let requires_identity_decryption_bounded_key = schema
-        .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_DECRYPTION_BOUNDED_KEY)
-        .map_err(consensus_or_protocol_value_error)?
-        .map(StorageKeyRequirements::try_from)
-        .transpose()?;
+    let requires_identity_decryption_bounded_key = match ctx.definition {
+        Some(definition) => typed_keywords::bounded_key_requirement(
+            definition.requires_identity_decryption_bounded_key,
+        )?,
+        None => schema
+            .get_optional_integer::<u8>(property_names::REQUIRES_IDENTITY_DECRYPTION_BOUNDED_KEY)
+            .map_err(consensus_or_protocol_value_error)?
+            .map(StorageKeyRequirements::try_from)
+            .transpose()?,
+    };
 
     Ok(PathsAndKeyRequirements {
         identifier_paths,
@@ -1609,14 +2527,171 @@ fn parse_paths_and_key_requirements(
     })
 }
 
+/// The rules of registration on what one action costs in tokens, `key` naming the action: a
+/// cost in a token of this contract names a position the contract has, and burns the token
+/// when it is not transferable; a cost in a token of another contract does not name this
+/// contract, and is not burnt.
+#[cfg(feature = "validation")]
+fn token_cost_rules(
+    ctx: &CoreParseContext<'_>,
+    key: &str,
+    target_contract_id: Option<Identifier>,
+    token_contract_position: TokenContractPosition,
+    effect: DocumentActionTokenEffect,
+) -> Result<(), ProtocolError> {
+    // contract id is none if we are on our own contract
+    if target_contract_id.is_none()
+        && !ctx
+            .token_configurations
+            .contains_key(&token_contract_position)
+    {
+        return Err(ProtocolError::ConsensusError(
+            ConsensusError::BasicError(BasicError::InvalidTokenPositionError(
+                InvalidTokenPositionError::new(
+                    ctx.token_configurations
+                        .last_key_value()
+                        .map(|(position, _)| *position),
+                    token_contract_position,
+                ),
+            ))
+            .into(),
+        ));
+    }
+
+    // A non-transferable token pays only by burning: paying the contract
+    // owner would move it to another identity. Only a format 1 token
+    // configuration can be non-transferable, and the pre-activation gate
+    // refuses that format before protocol version 14, so no earlier version
+    // reaches this refusal.
+    if target_contract_id.is_none()
+        && effect == DocumentActionTokenEffect::TransferTokenToContractOwner
+        && ctx
+            .token_configurations
+            .get(&token_contract_position)
+            .is_some_and(|configuration| !configuration.is_transferable())
+    {
+        return Err(ProtocolError::ConsensusError(
+            ConsensusError::BasicError(BasicError::NonTransferableTokenPaymentMustBurnError(
+                NonTransferableTokenPaymentMustBurnError::new(
+                    token_contract_position,
+                    key.to_string(),
+                ),
+            ))
+            .into(),
+        ));
+    }
+
+    // If contractId is present and user tries to burn, bail out:
+    if let Some(target_contract_id) = target_contract_id {
+        if target_contract_id == ctx.data_contract_id {
+            // we are in the same contract, but we set the data contract id
+            return Err(ProtocolError::ConsensusError(
+                ConsensusError::BasicError(
+                    BasicError::RedundantDocumentPaidForByTokenWithContractId(
+                        RedundantDocumentPaidForByTokenWithContractId::new(target_contract_id),
+                    ),
+                )
+                .into(),
+            ));
+        }
+        if effect == DocumentActionTokenEffect::BurnToken {
+            return Err(ProtocolError::ConsensusError(
+                ConsensusError::BasicError(
+                    BasicError::TokenPaymentByBurningOnlyAllowedOnInternalTokenError(
+                        TokenPaymentByBurningOnlyAllowedOnInternalTokenError::new(
+                            target_contract_id,
+                            token_contract_position,
+                            key.to_string(),
+                        ),
+                    ),
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `tokenCost` read from a typed definition, held under full validation to the rules
+/// [`parse_token_costs`] holds a schema's to ([`token_cost_rules`]), action by action in the
+/// order it reads them.
+#[cfg_attr(not(feature = "validation"), allow(unused_variables))]
+fn token_costs_from_definition(
+    ctx: &CoreParseContext<'_>,
+    definition: &DocumentTypeDefinitionV0,
+) -> Result<TokenCosts, ProtocolError> {
+    let cost = |declared: Option<&definition_abilities::TokenCost>,
+                key: &str|
+     -> Result<Option<DocumentActionTokenCost>, ProtocolError> {
+        let Some(declared) = declared else {
+            return Ok(None);
+        };
+        let target_contract_id = declared
+            .contract_id
+            .map(|contract_id| Identifier::new(contract_id.0));
+        // The error the reader of a schema gives for a position past a token position's
+        let token_contract_position = TokenContractPosition::try_from(declared.token_position)
+            .map_err(|_| platform_value::Error::IntegerSizeError)?;
+        let effect = declared
+            .effect
+            .map(|effect| u64::from(effect.code()).try_into())
+            .transpose()?
+            .unwrap_or(DocumentActionTokenEffect::TransferTokenToContractOwner);
+
+        #[cfg(feature = "validation")]
+        if ctx.full_validation {
+            token_cost_rules(
+                ctx,
+                key,
+                target_contract_id,
+                token_contract_position,
+                effect,
+            )?;
+        }
+
+        let gas_fees_paid_by = declared
+            .gas_fees_paid_by
+            .map(|paid_by| u64::from(paid_by.code()).try_into())
+            .transpose()?
+            .unwrap_or(GasFeesPaidBy::DocumentOwner);
+
+        Ok(Some(DocumentActionTokenCost {
+            contract_id: target_contract_id,
+            token_contract_position,
+            token_amount: declared.amount,
+            effect,
+            gas_fees_paid_by,
+            optional: declared.optional.unwrap_or_default(),
+        }))
+    };
+    let costs = definition.token_cost.as_ref();
+    Ok(TokenCostsV0 {
+        create: cost(costs.and_then(|costs| costs.create.as_ref()), "create")?,
+        replace: cost(costs.and_then(|costs| costs.replace.as_ref()), "replace")?,
+        delete: cost(costs.and_then(|costs| costs.delete.as_ref()), "delete")?,
+        transfer: cost(costs.and_then(|costs| costs.transfer.as_ref()), "transfer")?,
+        update_price: cost(
+            costs.and_then(|costs| costs.update_price.as_ref()),
+            "update_price",
+        )?,
+        purchase: cost(costs.and_then(|costs| costs.purchase.as_ref()), "purchase")?,
+    }
+    .into())
+}
+
 /// The token costs attached to each document action.
 ///
 /// `ctx` is only read by the validation-gated checks on those costs.
+#[rustfmt::skip]
 #[cfg_attr(not(feature = "validation"), allow(unused_variables))]
 fn parse_token_costs(
     ctx: &CoreParseContext<'_>,
     schema: &Value,
 ) -> Result<TokenCosts, ProtocolError> {
+    if let Some(definition) = ctx.definition {
+        return token_costs_from_definition(ctx, definition);
+    }
+
     let token_costs_value = schema.get_optional_value(property_names::TOKEN_COST)?;
 
     let extract_cost = |key: &str| -> Result<Option<DocumentActionTokenCost>, ProtocolError> {
@@ -1650,47 +2725,13 @@ fn parse_token_costs(
 
                     #[cfg(feature = "validation")]
                     if ctx.full_validation {
-                        // contract id is none if we are on our own contract
-                        if target_contract_id.is_none() && !ctx.token_configurations.contains_key(&token_contract_position) {
-                            return Err(ProtocolError::ConsensusError(
-                                ConsensusError::BasicError(
-                                    BasicError::InvalidTokenPositionError(
-                                        InvalidTokenPositionError::new(
-                                            ctx.token_configurations.last_key_value().map(|(position, _)| *position),
-                                            token_contract_position,
-                                        ),
-                                    ),
-                                )
-                                    .into(),
-                            ));
-                        }
-
-                        // If contractId is present and user tries to burn, bail out:
-                        if let Some(target_contract_id) = target_contract_id {
-                            if target_contract_id == ctx.data_contract_id {
-                                // we are in the same contract, but we set the data contract id
-                                return Err(ProtocolError::ConsensusError(
-                                    ConsensusError::BasicError(
-                                        BasicError::RedundantDocumentPaidForByTokenWithContractId(RedundantDocumentPaidForByTokenWithContractId::new(target_contract_id))
-                                    )
-                                        .into(),
-                                ));
-                            }
-                            if effect == DocumentActionTokenEffect::BurnToken {
-                                return Err(ProtocolError::ConsensusError(
-                                    ConsensusError::BasicError(
-                                        BasicError::TokenPaymentByBurningOnlyAllowedOnInternalTokenError(
-                                            TokenPaymentByBurningOnlyAllowedOnInternalTokenError::new(
-                                                target_contract_id,
-                                                token_contract_position,
-                                                key.to_string(),
-                                            ),
-                                        ),
-                                    )
-                                        .into(),
-                                ));
-                            }
-                        }
+                        token_cost_rules(
+                            ctx,
+                            key,
+                            target_contract_id,
+                            token_contract_position,
+                            effect,
+                        )?;
                     }
 
                     // Extract an optional string and map it to the enum, defaulting if missing or unrecognized.
@@ -1756,15 +2797,14 @@ pub(super) fn parse_doctype_aggregate_keywords(
     // and the rule that follows from it.
     let schema_map_opt = schema.to_map().ok();
 
-    let documents_countable = schema_map_opt
+    let documents_countable_opt = schema_map_opt
         .as_ref()
         .and_then(|schema_map| {
             Value::inner_optional_bool_value(schema_map, DOCUMENTS_COUNTABLE)
                 .map_err(consensus_or_protocol_value_error)
                 .transpose()
         })
-        .transpose()?
-        .unwrap_or(false);
+        .transpose()?;
 
     // Keep the raw `Option<bool>` so the averageable desugar below
     // can distinguish "field absent (default false)" from
@@ -1779,7 +2819,6 @@ pub(super) fn parse_doctype_aggregate_keywords(
                 .transpose()
         })
         .transpose()?;
-    let range_countable = range_countable_opt.unwrap_or(false);
 
     // `documentsSummable` names the integer property whose values are
     // summed across all documents of this type. When set, the primary
@@ -1822,7 +2861,6 @@ pub(super) fn parse_doctype_aggregate_keywords(
                 .transpose()
         })
         .transpose()?;
-    let range_summable = range_summable_opt.unwrap_or(false);
 
     // `documentsAverageable` is syntactic sugar for
     // `documentsCountable: true` + `documentsSummable: "<prop>"`.
@@ -1864,6 +2902,55 @@ pub(super) fn parse_doctype_aggregate_keywords(
         .transpose()?
         .unwrap_or(false);
 
+    desugar_doctype_aggregates(
+        DeclaredDoctypeAggregates {
+            documents_countable: documents_countable_opt,
+            range_countable: range_countable_opt,
+            documents_summable,
+            range_summable: range_summable_opt,
+            documents_averageable,
+            range_averageable,
+        },
+        name,
+    )
+}
+
+/// The doctype-level aggregate keywords as a document type declares them, each read and none
+/// yet weighed against another: what [`parse_doctype_aggregate_keywords`] reads off a schema,
+/// and what a typed definition holds in its fields.
+pub(super) struct DeclaredDoctypeAggregates {
+    /// `documentsCountable`, `None` when left out.
+    pub(super) documents_countable: Option<bool>,
+    /// `rangeCountable`, `None` when left out.
+    pub(super) range_countable: Option<bool>,
+    /// `documentsSummable`.
+    pub(super) documents_summable: Option<String>,
+    /// `rangeSummable`, `None` when left out.
+    pub(super) range_summable: Option<bool>,
+    /// `documentsAverageable`.
+    pub(super) documents_averageable: Option<String>,
+    /// `rangeAverageable`, `false` when left out.
+    pub(super) range_averageable: bool,
+}
+
+/// Desugars the `documentsAverageable` and `rangeAverageable` shorthands into the count and
+/// sum flags they stand for, and refuses the declarations that contradict one another.
+pub(super) fn desugar_doctype_aggregates(
+    declared: DeclaredDoctypeAggregates,
+    name: &str,
+) -> Result<DoctypeAggregates, ProtocolError> {
+    let DeclaredDoctypeAggregates {
+        documents_countable: documents_countable_opt,
+        range_countable: range_countable_opt,
+        documents_summable,
+        range_summable: range_summable_opt,
+        documents_averageable,
+        range_averageable,
+    } = declared;
+    let documents_countable = documents_countable_opt.unwrap_or(false);
+    let range_countable = range_countable_opt.unwrap_or(false);
+    let range_summable = range_summable_opt.unwrap_or(false);
+
     // Desugar averageable into count + sum flags. Conflict rules
     // mirror the per-index dispatch: if both `averageable` and
     // `documentsSummable` are set, the property names must match;
@@ -1888,24 +2975,17 @@ pub(super) fn parse_doctype_aggregate_keywords(
             }
             // averageable implies countable; explicit
             // `documentsCountable: false` alongside is a contradiction.
-            if let Some(schema_map) = schema_map_opt.as_ref() {
-                if let Some(explicit_countable) =
-                    Value::inner_optional_bool_value(schema_map, DOCUMENTS_COUNTABLE)
-                        .map_err(consensus_or_protocol_value_error)?
-                {
-                    if !explicit_countable {
-                        return Err(ProtocolError::DataContractError(
-                            DataContractError::InvalidContractStructure(format!(
-                                "documentsAverageable=\"{}\" on document type \"{}\" \
-                                 implies documentsCountable: true, but the schema \
-                                 explicitly sets documentsCountable: false. Remove the \
-                                 explicit false (or drop documentsAverageable in favor \
-                                 of just documentsSummable).",
-                                avg_prop, name,
-                            )),
-                        ));
-                    }
-                }
+            if documents_countable_opt == Some(false) {
+                return Err(ProtocolError::DataContractError(
+                    DataContractError::InvalidContractStructure(format!(
+                        "documentsAverageable=\"{}\" on document type \"{}\" \
+                         implies documentsCountable: true, but the schema \
+                         explicitly sets documentsCountable: false. Remove the \
+                         explicit false (or drop documentsAverageable in favor \
+                         of just documentsSummable).",
+                        avg_prop, name,
+                    )),
+                ));
             }
             // When `rangeAverageable: true` is set, BOTH range axes
             // are promoted. Reject explicit-`false` contradictions
@@ -2346,25 +3426,20 @@ pub(super) fn parse_moderator_abilities_keyword(
                 )));
             }
             let leader = Value::inner_optional_bool_value(settled_map, delete_settled::LEADER)
-                .map_err(consensus_or_protocol_value_error)?
-                .unwrap_or(false);
+                .map_err(consensus_or_protocol_value_error)?;
             let approvals =
                 Value::inner_optional_integer_value::<u16>(settled_map, delete_settled::APPROVALS)
-                    .map_err(consensus_or_protocol_value_error)?
-                    .unwrap_or(1);
+                    .map_err(consensus_or_protocol_value_error)?;
             let approvers_predate_document = Value::inner_optional_bool_value(
                 settled_map,
                 delete_settled::APPROVERS_PREDATE_DOCUMENT,
             )
-            .map_err(consensus_or_protocol_value_error)?
-            // On by default only where it protects something: a rule one approval meets, the
-            // leader meets alone, so the members it adds give it nothing.
-            .unwrap_or(approvals > 1);
-            Some(SettledDeletionRule {
+            .map_err(consensus_or_protocol_value_error)?;
+            Some(settled_deletion_rule(
                 leader,
                 approvals,
                 approvers_predate_document,
-            })
+            ))
         }
     };
     let delete_keeps_fields = match Value::get_optional_from_map(abilities_map, DELETE_KEEPS_FIELDS)
@@ -2428,6 +3503,23 @@ pub(super) fn parse_moderator_abilities_keyword(
         delete_keeps_fields,
         change_fields,
     })
+}
+
+/// The rule of a `deleteSettled` from what it declares, each left out where `None`: the
+/// leader's approval is not asked for, one approval is, and the approvers must predate the
+/// document only where that protects something. A rule one approval meets, the leader meets
+/// alone, so the members it adds give it nothing: it is on by default from two approvals.
+pub(super) fn settled_deletion_rule(
+    leader: Option<bool>,
+    approvals: Option<u16>,
+    approvers_predate_document: Option<bool>,
+) -> SettledDeletionRule {
+    let approvals = approvals.unwrap_or(1);
+    SettledDeletionRule {
+        leader: leader.unwrap_or(false),
+        approvals,
+        approvers_predate_document: approvers_predate_document.unwrap_or(approvals > 1),
+    }
 }
 
 /// Applies the `moderatorAbilities` object and checks what each of its keys
@@ -2890,7 +3982,8 @@ fn apply_delete_keeps_fields(
 /// The top-level properties of `document_type` that a reference declared on it
 /// reads when a document is written: each property holding a reference, and
 /// the referring side of every `where`, `findBy` source (a function's params
-/// included) and key id property, for every leaf of every reference expression, the
+/// included), `chooseFirst` function param and key id property, and every property a
+/// reference naming its target through the referring document reads it from, for every leaf of every reference expression, the
 /// `ownerRefersTo` and `creatorRefersTo` declarations included. System
 /// properties (`$ownerId`) are left out: they are no property a moderator can
 /// name.
@@ -2912,57 +4005,47 @@ fn properties_read_by_references(document_type: DocumentTypeRef<'_>) -> BTreeSet
             continue;
         };
         for leaf in target.leaves() {
-            let agreement = match leaf {
-                DocumentPropertyReferenceTarget::PermanentDocument {
-                    property_agreement, ..
-                }
-                | DocumentPropertyReferenceTarget::DeletableDocument {
-                    property_agreement, ..
-                }
-                | DocumentPropertyReferenceTarget::ModeratedDocument {
-                    property_agreement, ..
-                } => Some(property_agreement),
-                DocumentPropertyReferenceTarget::PermanentDocumentLookup {
-                    property_agreement,
-                    lookup,
-                    ..
-                }
-                | DocumentPropertyReferenceTarget::DeletableDocumentLookup {
-                    property_agreement,
-                    lookup,
-                    ..
-                } => {
-                    read.extend(lookup.referring_properties().map(top_level_property));
-                    // A computed key's params: the key is judged on the create only, so a
-                    // change would leave the document no longer hashing to what it revealed
-                    if let Some((_, key)) = lookup.hash_key() {
-                        read.extend(key.properties_read().map(top_level_property));
-                    }
-                    Some(property_agreement)
-                }
-                DocumentPropertyReferenceTarget::ListElement(list_element) => {
-                    Some(&list_element.property_agreement)
-                }
-                DocumentPropertyReferenceTarget::IdentityPublicKey {
-                    key_id_property, ..
-                } => {
-                    read.insert(top_level_property(key_id_property));
-                    None
-                }
-                DocumentPropertyReferenceTarget::Identity
-                | DocumentPropertyReferenceTarget::Contract { .. }
-                | DocumentPropertyReferenceTarget::Token
-                | DocumentPropertyReferenceTarget::AnyOf(_)
-                | DocumentPropertyReferenceTarget::AllOf(_) => None,
-            };
-            if let Some(agreement) = agreement {
-                read.extend(
-                    agreement
-                        .keys()
-                        .filter(|property| !property.starts_with('$'))
-                        .map(|property| top_level_property(property)),
-                );
+            if let DocumentPropertyReferenceTarget::IdentityPublicKey {
+                key_id_property, ..
+            } = leaf
+            {
+                read.insert(top_level_property(key_id_property));
             }
+            // A reference naming its target through the referring document reads where it
+            // points there: the contract id, the document type name, and every property a
+            // slot takes its property name from. A change to one of them outside a replace
+            // would leave the stored reference pointing at something nobody checked
+            if let Some(dynamic) = leaf.as_dynamic_document_reference() {
+                read.extend(dynamic.target_properties().map(top_level_property));
+            }
+            let Some(declaration) = leaf.as_any_document_reference() else {
+                continue;
+            };
+            if let Some(lookup) = declaration.lookup {
+                read.extend(lookup.referring_properties().map(top_level_property));
+                // A computed key's params: the key is judged on the create only, so a
+                // change would leave the document no longer hashing to what it revealed
+                if let Some((_, key)) = lookup.hash_key() {
+                    read.extend(key.properties_read().map(top_level_property));
+                }
+                // The `chooseFirst` `validWhen` function's params, for the same reason
+                if let Some(choose_first) = &lookup.choose_first {
+                    read.extend(
+                        choose_first
+                            .valid_when
+                            .properties_read()
+                            .map(top_level_property),
+                    );
+                }
+            }
+            // The `where` of a list element names the property holding its
+            // document's `$id` too
+            read.extend(
+                declaration
+                    .where_referring_properties()
+                    .filter(|property| !property.starts_with('$'))
+                    .map(top_level_property),
+            );
         }
     }
     read
@@ -3075,6 +4158,477 @@ pub(super) fn apply_documents_ttl(
     Ok(())
 }
 
+/// Whether a document type schema declares the doctype-level `private` keyword, versioned on
+/// `parse_private_document`. `None`, every protocol version before 15, reads nothing and
+/// answers `false`, as those versions parsed before the keyword existed: their registration
+/// refuses the key from protocol version 12 on (meta-schemas v1 to v3 close the doctype
+/// level), and no stored contract carries it (the protocol version 12 migration stripped every
+/// doctype-level key meta-schema v1 does not declare from the contracts admitted under
+/// meta-schema v0). Both generations hold a schema declaring it to the doctype-level keywords a private type
+/// may declare ([`PRIVATE_DOCUMENT_TYPE_KEYWORDS`]).
+///
+/// Run on every parse before any stage reads a doctype-level keyword, so that a keyword a
+/// private type may not declare is refused as such, whatever its value, and on the schema as
+/// sent, where a key may repeat: a private type's schema may name no key twice. The parse
+/// reads the first entry of a repeated key, where the native schema check and JSON readers
+/// keep the last, so the type the chain parsed could differ from the one its schema shows (a
+/// field it refuses, a flag it reads otherwise). The declaration's shape is read after the
+/// core parse ([`parse_private_document_keyword`]).
+pub(super) fn declares_private_document(
+    schema: &Value,
+    definition: Option<&DocumentTypeDefinitionV0>,
+    name: &str,
+    platform_version: &PlatformVersion,
+) -> Result<bool, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_private_document
+    {
+        None => Ok(false),
+        // Generation 0 (protocol version 15, shipped) is unchanged: the keyword list it holds a
+        // private type to became an argument, and it passes the list it always read.
+        Some(0) => match definition {
+            Some(definition) => typed_keywords::declares_private_document(
+                definition,
+                name,
+                &PRIVATE_DOCUMENT_TYPE_KEYWORDS,
+            ),
+            None => declares_private_document_v0(schema, name, &PRIVATE_DOCUMENT_TYPE_KEYWORDS),
+        },
+        // Generation 1 extends the declaration inside `private` (buckets), and lets a private
+        // type close itself to new entries (`creationRestrictionMode` 2).
+        Some(1) => match definition {
+            Some(definition) => typed_keywords::declares_private_document_v1(definition, name),
+            None => declares_private_document_v1(schema, name),
+        },
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::parse_private_document".to_string(),
+            known_versions: vec![0, 1],
+            received: version,
+        }),
+    }
+}
+
+/// Generation 1 (protocol version 16): as generation 0, and a private type may also declare
+/// `creationRestrictionMode`, as 0 (anyone appends, the default) or 2 (nobody does: the type
+/// stays in the contract so that the entries its stores hold can still be read, and takes no
+/// new one). 1 is refused: it lets the contract owner alone create, and nobody appends a
+/// private entry as an identity.
+fn declares_private_document_v1(schema: &Value, name: &str) -> Result<bool, ProtocolError> {
+    if !declares_private_document_v0(schema, name, &PRIVATE_DOCUMENT_TYPE_KEYWORDS_V1)? {
+        return Ok(false);
+    }
+    let owner_only = schema
+        .to_map()
+        .ok()
+        .and_then(|schema_map| {
+            Value::get_optional_from_map(schema_map, property_names::CREATION_RESTRICTION_MODE)
+        })
+        .and_then(|mode| mode.to_integer::<u64>().ok())
+        == Some(CreationRestrictionMode::OwnerOnly as u64);
+    if owner_only {
+        return Err(private_owner_only_creation_error(name));
+    }
+    Ok(true)
+}
+
+/// The refusal of a private type whose `creationRestrictionMode` is 1.
+pub(super) fn private_owner_only_creation_error(name: &str) -> ProtocolError {
+    consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(format!(
+        "private document type \"{name}\" declares `{}` 1: only the contract owner would \
+             create its documents, and nobody appends a private entry as an identity; declare 0 \
+             (anyone appends) or 2 (nobody does)",
+        property_names::CREATION_RESTRICTION_MODE,
+    )))
+}
+
+fn declares_private_document_v0(
+    schema: &Value,
+    name: &str,
+    keywords: &[&str],
+) -> Result<bool, ProtocolError> {
+    // A schema that is not an object carries no keyword: the core parser refuses it
+    let Ok(schema_map) = schema.to_map() else {
+        return Ok(false);
+    };
+    if !schema_map
+        .iter()
+        .any(|(key, _)| key.as_text() == Some(property_names::PRIVATE))
+    {
+        return Ok(false);
+    }
+    let structure_error = |message: String| {
+        consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
+            format!("private document type \"{name}\" {message}"),
+        ))
+    };
+    let mut declared = BTreeSet::new();
+    for keyword in schema_map.iter().filter_map(|(key, _)| key.as_text()) {
+        if !declared.insert(keyword) {
+            return Err(structure_error(format!(
+                "declares `{keyword}` more than once: a reader keeping its first entry and one \
+                 keeping its last would see different types"
+            )));
+        }
+        if !keywords.contains(&keyword) {
+            return Err(structure_error(format!(
+                "declares `{keyword}`: the chain never reads a private entry, so it could keep \
+                 no promise about one; a private type declares only {}",
+                keywords.join(", "),
+            )));
+        }
+    }
+    Ok(true)
+}
+
+/// Read the schema form after `declares_private_document` has checked the generation.
+/// Protocol version 15 always uses the original one-store parser.
+pub(super) fn parse_private_document_keyword(
+    schema: &Value,
+    name: &str,
+    platform_version: &PlatformVersion,
+) -> Result<Option<PrivateDocumentConfig>, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_private_document
+    {
+        Some(0) => parse_private_document_keyword_v0(schema, name),
+        Some(1) => parse_private_document_keyword_v1(schema, name),
+        None => Ok(None),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::parse_private_document".to_string(),
+            known_versions: vec![0, 1],
+            received: version,
+        }),
+    }
+}
+
+/// A system contract's source and the schema written back from a definition may declare
+/// `buckets` alongside `entrySize`. Require both distinct keys even without full validation.
+/// `apply_private_document` holds each to its limit as it does for a typed definition.
+fn parse_private_document_keyword_v1(
+    schema: &Value,
+    name: &str,
+) -> Result<Option<PrivateDocumentConfig>, ProtocolError> {
+    let Some(declaration) = schema
+        .to_map()
+        .ok()
+        .and_then(|map| Value::get_optional_from_map(map, property_names::PRIVATE))
+        .and_then(|value| value.to_map().ok())
+        .filter(|map| map.len() == 2)
+    else {
+        return parse_private_document_keyword_v0(schema, name);
+    };
+    let entry_size = Value::inner_integer_value::<u32>(declaration, property_names::ENTRY_SIZE)
+        .ok()
+        .and_then(NonZeroU32::new);
+    let buckets = Value::inner_integer_value::<u16>(declaration, property_names::BUCKETS)
+        .ok()
+        .and_then(NonZeroU16::new);
+    match (entry_size, buckets) {
+        (Some(size), Some(count)) => Ok(Some(PrivateDocumentConfig::with_buckets(size, count))),
+        _ => Err(consensus_or_protocol_data_contract_error(
+            DataContractError::InvalidContractStructure(format!(
+                "document type \"{name}\" must declare positive integers for `entrySize` and `buckets` in `private`"
+            )),
+        )),
+    }
+}
+
+/// Reads the `private` declaration (`{ "entrySize": n }`, an integer from 1 that fits a u32,
+/// and no other key) off the schema of a type [`declares_private_document`] found declaring
+/// it, once, after the core parse. Under full validation the core parse runs the native schema
+/// check first, which refuses a declaration that is not an object, lacks `entrySize`, holds
+/// another key or an `entrySize` out of range, with the error the meta-schema would have
+/// given. The shape is still enforced here, on every parse, and here alone for what that
+/// check admits and a u32 read refuses: an `entrySize` written as a float (`704.0`), or
+/// repeated inside the declaration.
+fn parse_private_document_keyword_v0(
+    schema: &Value,
+    name: &str,
+) -> Result<Option<PrivateDocumentConfig>, ProtocolError> {
+    // A schema that is not an object carries no keyword: the core parser refused it already
+    let Ok(schema_map) = schema.to_map() else {
+        return Ok(None);
+    };
+    let Some(declaration) = schema_map
+        .iter()
+        .find(|(key, _)| key.as_text() == Some(property_names::PRIVATE))
+        .map(|(_, declaration)| declaration)
+    else {
+        return Ok(None);
+    };
+    // `null` included: a declaration is an object
+    let malformed = || {
+        consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
+            format!(
+                "document type \"{name}\" declares `{}`, which must be an object holding only \
+                 `{}`, the bytes each entry takes, an integer from 1",
+                property_names::PRIVATE,
+                property_names::ENTRY_SIZE,
+            ),
+        ))
+    };
+    let Ok(declaration) = declaration.to_map() else {
+        return Err(malformed());
+    };
+    if declaration.len() != 1 {
+        return Err(malformed());
+    }
+    let entry_size =
+        Value::inner_optional_integer_value::<u32>(declaration, property_names::ENTRY_SIZE)
+            .map_err(|_| malformed())?;
+    match entry_size.and_then(NonZeroU32::new) {
+        Some(entry_size) => Ok(Some(PrivateDocumentConfig::new(entry_size))),
+        None => Err(malformed()),
+    }
+}
+
+/// Records the `private` keyword on a generation-3 type, holding it to what a private type
+/// may declare beyond its keywords, which [`declares_private_document`] held it to before the
+/// core parse. A private type's documents are fixed-size encrypted entries an anonymous
+/// shielded transition appends: nobody owns, replaces or deletes one, and the chain never reads
+/// inside one, so it could keep no promise a document type makes about its documents. On every
+/// parse, as `ttl` does, it refuses:
+///
+/// * documents the type, or the contract's defaults where the type says nothing, leaves
+///   mutable, deletable (by their owner or by a consume) or keeping history;
+/// * a system field (`$ownerId`, `$createdAt`, ...) named in `properties`, `required` or
+///   `dependentRequired`: an entry has none;
+/// * a property, at any depth, declaring what the chain would check on each document it
+///   writes: a `refersTo`, `distinctFrom`, `generatedFrom`, `encryptedFor` or `requiredSince`;
+/// * a type the contract's elected moderators moderate: a ban, suspension or warning bars an
+///   identity from writing, and nobody writes a private entry as an identity.
+///
+/// Under full validation (registration) it also holds `entrySize` to
+/// `max_private_document_entry_size`; a contract read back from state passed it.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply_private_document(
+    document_type: &mut DocumentTypeV2,
+    definition: Option<&DocumentTypeDefinitionV0>,
+    private_document: Option<PrivateDocumentConfig>,
+    deleted_only_when_consumed: bool,
+    data_contract_config: &DataContractConfig,
+    name: &str,
+    full_validation: bool,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let Some(private_document) = private_document else {
+        return Ok(());
+    };
+    let structure_error = |message: String| {
+        consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
+            format!("private document type \"{name}\" {message}"),
+        ))
+    };
+
+    // The names `dependentRequired` makes depend on each other (the key is declared once at
+    // most: `declares_private_document` refused a repeated one), read from the definition of a
+    // type built from one
+    let mut dependent_required_fields: Vec<&str> = Vec::new();
+    match definition {
+        Some(definition) => {
+            for (field, dependents) in definition
+                .dependent_required
+                .iter()
+                .flat_map(|dependent_required| dependent_required.iter())
+            {
+                dependent_required_fields.push(field);
+                dependent_required_fields.extend(dependents.iter().map(String::as_str));
+            }
+        }
+        None => {
+            let dependent_required = document_type
+                .schema
+                .to_map()
+                .ok()
+                .and_then(|schema_map| {
+                    Value::get_optional_from_map(schema_map, property_names::DEPENDENT_REQUIRED)
+                })
+                .and_then(Value::as_map);
+            for (field, dependents) in dependent_required.into_iter().flatten() {
+                dependent_required_fields.extend(field.as_text());
+                dependent_required_fields.extend(
+                    dependents
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_text),
+                );
+            }
+        }
+    }
+
+    if document_type.documents_mutable {
+        return Err(structure_error(format!(
+            "would have mutable documents: nobody replaces a private entry, so set `{}: false` \
+             (the contract's default applies where the type says nothing)",
+            property_names::DOCUMENTS_MUTABLE,
+        )));
+    }
+    // `"onlyWhenConsumed"` is recorded on the type only after this runs
+    // (`apply_deleted_only_when_consumed`): the driver passes what it read before the core parse
+    if document_type.documents_can_be_deleted || deleted_only_when_consumed {
+        return Err(structure_error(format!(
+            "would have deletable documents: nobody deletes a private entry, so set `{}: false` \
+             (the contract's default applies where the type says nothing)",
+            property_names::CAN_BE_DELETED,
+        )));
+    }
+    if document_type.documents_keep_history {
+        return Err(structure_error(format!(
+            "would keep the history of its documents: a private entry never changes, so set \
+             `{}: false` (the contract's default applies where the type says nothing)",
+            property_names::DOCUMENTS_KEEP_HISTORY,
+        )));
+    }
+
+    let system_field = document_type
+        .properties
+        .keys()
+        .map(String::as_str)
+        .chain(document_type.required_fields.iter().map(String::as_str))
+        .chain(dependent_required_fields)
+        .find(|field| field.starts_with('$'));
+    if let Some(system_field) = system_field {
+        return Err(structure_error(format!(
+            "names the system field `{system_field}`: a private entry has no owner, revision or \
+             time of its own, only the bytes a client appends"
+        )));
+    }
+
+    if let Some((holder, _)) = DocumentTypeRef::V2(document_type)
+        .reference_declarations()
+        .next()
+    {
+        return Err(structure_error(format!(
+            "declares {}: the chain never reads a private entry, so it could check no reference \
+             one makes",
+            holder.describe(),
+        )));
+    }
+    if let Some((path, declared)) = first_property_checked_on_write(&document_type.properties, "") {
+        return Err(structure_error(format!(
+            "declares `{declared}` on property \"{path}\": the chain never reads a private \
+             entry, so it could check nothing `{declared}` says about one"
+        )));
+    }
+
+    if data_contract_config
+        .moderation()
+        .and_then(|moderation| moderation.moderators.elected())
+        .is_some_and(|elected| elected.moderates_document_type(name))
+    {
+        return Err(structure_error(
+            "is moderated by the contract's elected moderators: a ban, suspension or warning \
+             bars an identity from writing, and nobody writes a private entry as an identity"
+                .to_string(),
+        ));
+    }
+
+    if full_validation {
+        private_document.ensure_entry_size_within_limit(name, platform_version)?;
+        private_document.ensure_buckets_within_limit(name, platform_version)?;
+    }
+
+    document_type.private_document = Some(private_document);
+    Ok(())
+}
+
+/// The first property of `properties`, at any depth, objects included, that declares what the
+/// chain would check on each document it writes, with its dotted path (below `prefix`) and the
+/// keyword: a `distinctFrom`, `generatedFrom`, `encryptedFor` or `requiredSince`.
+fn first_property_checked_on_write(
+    properties: &IndexMap<String, DocumentProperty>,
+    prefix: &str,
+) -> Option<(String, &'static str)> {
+    for (name, property) in properties {
+        let path = if prefix.is_empty() {
+            name.clone()
+        } else {
+            format!("{prefix}.{name}")
+        };
+        let declared = if property.distinct_from.is_some() {
+            Some(property_names::DISTINCT_FROM)
+        } else if property.generated_from.is_some() {
+            Some(property_names::GENERATED_FROM)
+        } else if property.encrypted_for.is_some() {
+            Some(property_names::ENCRYPTED_FOR)
+        } else if property.required_since.is_some() {
+            Some(property_names::REQUIRED_SINCE)
+        } else {
+            None
+        };
+        if let Some(declared) = declared {
+            return Some((path, declared));
+        }
+        if let DocumentPropertyType::Object(members) = &property.property_type {
+            if let Some(found) = first_property_checked_on_write(members, &path) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// Whether a document type schema sets `canBeDeleted: "onlyWhenConsumed"`, read before the
+/// core parser consumes `schema`, through the map accessor every doctype keyword is read with
+/// (the first entry under the key), same shape as [`parse_index_only_keyword`]. Only the
+/// generation-3 driver calls this: it passes the answer to the core parse, which then reads
+/// the owner's delete as `false`, and records it on the parsed type
+/// ([`apply_deleted_only_when_consumed`]). Any other value is left to the core parse, which
+/// reads `canBeDeleted` as a boolean.
+pub(super) fn parse_can_be_deleted_only_when_consumed_keyword(schema: &Value) -> bool {
+    schema.to_map().ok().is_some_and(|schema_map| {
+        Value::get_optional_from_map(schema_map, CAN_BE_DELETED).and_then(Value::as_text)
+            == Some(CAN_BE_DELETED_ONLY_WHEN_CONSUMED)
+    })
+}
+
+/// Records `canBeDeleted: "onlyWhenConsumed"` on a generation-3 type: its owner can not delete
+/// a document (the core parse read `documents_can_be_deleted` as `false`), and a create whose
+/// `refersTo` declares `consume` can. Its documents can then leave state, so the type is a
+/// `deletableDocument` target. Runs after `apply_index_only`, and refuses, on every parse as
+/// `ttl` does, a type whose documents nothing could consume: one that keeps history, which
+/// the storage layer never deletes from, and an indexOnly one, which has no stored row a
+/// reference finds.
+pub(super) fn apply_deleted_only_when_consumed(
+    document_type: &mut DocumentTypeV2,
+    deleted_only_when_consumed: bool,
+    name: &str,
+) -> Result<(), ProtocolError> {
+    if !deleted_only_when_consumed {
+        return Ok(());
+    }
+    let structure_error = |message: String| {
+        consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
+            message,
+        ))
+    };
+    if document_type.documents_keep_history {
+        return Err(structure_error(format!(
+            "document type \"{name}\" sets both `documentsKeepHistory: true` and \
+             `canBeDeleted: \"onlyWhenConsumed\"`, but the storage layer refuses to delete a \
+             document whose type keeps history, so nothing could consume one: set \
+             `canBeDeleted` to false",
+        )));
+    }
+    if document_type.index_only {
+        return Err(structure_error(format!(
+            "indexOnly document type \"{name}\" must not set `canBeDeleted: \"onlyWhenConsumed\"`: \
+             there is no stored row a reference could find and consume",
+        )));
+    }
+    document_type.documents_deleted_only_when_consumed = true;
+    Ok(())
+}
+
 /// Reads a doctype-level array of top-level property names (`entryPayload`,
 /// or `changeFields` inside `moderatorAbilities`) before the core parse
 /// consumes `schema`, same shape as [`parse_index_only_keyword`]. Only the
@@ -3123,16 +4677,24 @@ pub(super) fn parse_property_name_list_keyword(
         .collect()
 }
 
+/// A condition as it is declared: the value a schema writes for it, or the rule a typed
+/// definition holds.
+#[derive(Debug)]
+pub(super) enum DeclaredCondition<'a> {
+    Written(Value),
+    Typed(&'a DefinedRule),
+}
+
 /// What the `immutable` keyword lists (protocol version 14), read before the
 /// core parse consumes `schema`.
 #[derive(Debug, Default)]
-pub(super) struct ImmutableKeyword {
+pub(super) struct ImmutableKeyword<'a> {
     /// The properties listed by name, frozen at document creation.
     pub(super) always: BTreeSet<String>,
     /// The properties listed with a condition, each with its `when` as
     /// declared: its paths are judged against the parsed document type, so it
     /// is parsed by [`apply_immutable_fields`].
-    pub(super) conditional: BTreeMap<String, Value>,
+    pub(super) conditional: BTreeMap<String, DeclaredCondition<'a>>,
 }
 
 /// Reads the doctype-level `immutable` keyword: an array whose entries are a
@@ -3150,7 +4712,7 @@ pub(super) struct ImmutableKeyword {
 pub(super) fn parse_immutable_keyword(
     schema: &Value,
     name: &str,
-) -> Result<ImmutableKeyword, ProtocolError> {
+) -> Result<ImmutableKeyword<'static>, ProtocolError> {
     let structure_error = |message: String| {
         consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
             message,
@@ -3227,7 +4789,9 @@ pub(super) fn parse_immutable_keyword(
                 listed.always.insert(property);
             }
             Some(when) => {
-                listed.conditional.insert(property, when);
+                listed
+                    .conditional
+                    .insert(property, DeclaredCondition::Written(when));
             }
         }
     }
@@ -3254,10 +4818,12 @@ pub(super) fn parse_immutable_keyword(
 /// schema lints rather than storage-layout invariants, so stored contracts
 /// bypass them, which keeps a later tightening from ever making a committed
 /// contract unreadable.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply_immutable_fields(
     document_type: &mut DocumentTypeV2,
-    listed: ImmutableKeyword,
+    listed: ImmutableKeyword<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     name: &str,
     full_validation: bool,
     platform_version: &PlatformVersion,
@@ -3278,6 +4844,7 @@ pub(super) fn apply_immutable_fields(
             document_type,
             &when,
             schema_defs,
+            typed,
             name,
             property_names::IMMUTABLE,
             &format!("condition of \"{property}\""),
@@ -3335,21 +4902,258 @@ pub(super) fn apply_immutable_fields(
     Ok(())
 }
 
+/// The `summableOffCountIndex` rules an indexOnly document type checks, for one summableOffCountIndex
+/// index: the reason it is refused, or `None`.
+///
+/// - The source is another index of the type that holds every document
+///   exactly once: it keeps entries (it is not a summableOffCountIndex index itself), skips no
+///   document, outlives no delete and involves no `$createdAt` (no window
+///   fans a document out).
+/// - Every source property is a property of the summableOffCountIndex index, so a group
+///   here never merges several source groups.
+/// - Every other property is fixed by the source: a referring value of a
+///   `where` on a same-contract `permanentDocument` or `moderatedDocument`
+///   reference a source property holds ([`Index::count_index_derivations`]), so
+///   a source group never spreads over several groups here.
+/// - No other index continues below the summableOffCountIndex index's last property:
+///   that value position holds the group's counter, not a tree.
+fn summable_off_count_index_error(
+    index_name: &str,
+    index: &Index,
+    source_name: &str,
+    document_type: &DocumentTypeV2,
+    document_type_name: &str,
+) -> Option<String> {
+    let prefix = format!(
+        "summableOffCountIndex index \"{index_name}\" on indexOnly document type \"{document_type_name}\""
+    );
+    let Some(source) = document_type.indices.get(source_name) else {
+        return Some(format!(
+            "{prefix} sums the count of \"{source_name}\", which is not an index of the \
+             document type"
+        ));
+    };
+    if source.is_summable_off_count_index() {
+        return Some(format!(
+            "{prefix} sums the count of \"{source_name}\", which is a summableOffCountIndex index itself and \
+             keeps no entries"
+        ));
+    }
+    // One summed value per document type, as for property sums: sum queries
+    // name it, and they name this one by the source index. (A property sum
+    // named like the source is refused below, the source sharing a
+    // property's name.)
+    if let Some((other_name, other_value)) =
+        document_type
+            .indices
+            .iter()
+            .find_map(|(other_name, other)| {
+                other
+                    .summed_value_name()
+                    .filter(|other_value| *other_value != source_name)
+                    .map(|other_value| (other_name, other_value))
+            })
+    {
+        return Some(format!(
+            "{prefix} sums the count of \"{source_name}\", but index \"{other_name}\" sums \
+             \"{other_value}\": a document type keeps one summed value, which sum queries name"
+        ));
+    }
+    if document_type.flattened_properties.contains_key(source_name) {
+        return Some(format!(
+            "{prefix} sums the count of \"{source_name}\", which is also a property of the \
+             document type: sum queries name the source index for the summed value, so it must \
+             not share its name with a property"
+        ));
+    }
+    if !source.keys_each_live_document_by_its_values() {
+        return Some(format!(
+            "{prefix} sums the count of \"{source_name}\", which must hold every document \
+             exactly once: it may not skip documents (skipIfAbsent), keep the entries of deleted \
+             ones (outlivesDelete), involve $createdAt or name a typed array"
+        ));
+    }
+    if let Some(missing) = source.properties.iter().find(|source_property| {
+        !index
+            .properties
+            .iter()
+            .any(|property| property.name == source_property.name)
+    }) {
+        return Some(format!(
+            "{prefix} lacks \"{}\", a property of its source \"{source_name}\": every source \
+             property must be a property of the summableOffCountIndex index, or one of its groups would \
+             count several source groups",
+            missing.name
+        ));
+    }
+    if let Err(property) = index.count_index_derivations(
+        source,
+        &document_type.flattened_properties,
+        document_type.data_contract_id,
+    ) {
+        let hint = if index.indexed_array.as_deref() == Some(property) {
+            list_binding_hint(
+                index,
+                "a counter's group is one element, and only an equality enters every \
+                 document of a source group under the same elements",
+            )
+        } else {
+            String::new()
+        };
+        return Some(format!(
+            "{prefix} has \"{property}\", which is neither a property of its source \
+             \"{source_name}\" nor fixed by it: it must be a referring value of a `where` on a \
+             same-contract permanentDocument or moderatedDocument reference by id (no findBy or \
+             inList) held by a property of \"{source_name}\", or one source group would spread \
+             over several groups{hint}"
+        ));
+    }
+    let depth = index.properties.len();
+    if let Some((other_name, _)) = document_type.indices.iter().find(|(_, other)| {
+        other.properties.len() > depth && index.shares_leading_levels(other, depth)
+    }) {
+        return Some(format!(
+            "{prefix} is continued by index \"{other_name}\", which lists its properties first: \
+             the value position of a summableOffCountIndex index's last property holds the group's \
+             counter, so no other index can continue below it"
+        ));
+    }
+    None
+}
+
+/// The names an indexOnly index keys its entries by: its properties, then its
+/// terminal components.
+fn index_key_names(index: &Index) -> impl Iterator<Item = &str> {
+    index
+        .properties
+        .iter()
+        .map(|property| property.name.as_str())
+        .chain(index.terminal_components().iter().map(String::as_str))
+}
+
+/// Whether one of `indices` keeps exactly one entry for every live document
+/// ([`Index::keys_each_live_document_by_its_values`]) and has its whole key
+/// ([`index_key_names`]) inside `key`: two documents in state can then never
+/// share an entry keyed by `key`, since they would share that index's entry,
+/// which a create probes as a duplicate.
+fn keyed_by_a_document_index(indices: &BTreeMap<String, Index>, key: &BTreeSet<&str>) -> bool {
+    indices.values().any(|other| {
+        other.keys_each_live_document_by_its_values()
+            && index_key_names(other).all(|name| key.contains(name))
+    })
+}
+
+/// For an index naming a typed array, the sentence a `preallocated` or
+/// `summableOffCountIndex` refusal adds: the array is fixed only by a `where` making it
+/// equal to a typed array of the referenced document, because `why`. Empty for every
+/// other index.
+fn list_binding_hint(index: &Index, why: &str) -> String {
+    match index.indexed_array.as_deref() {
+        Some(array_name) => format!(
+            ". The typed array \"{array_name}\" is fixed only by a `where` making it equal to \
+             a typed array of the referenced document (as `\"{array_name}\": \"{array_name}\"`), \
+             not by `contains` or `containsAll`: {why}"
+        ),
+        None => String::new(),
+    }
+}
+
+/// The rules an indexOnly document type checks for one index naming a typed array
+/// (protocol version 14), beyond those every indexed array follows
+/// (`validate_indexed_array_index`): the reason it is refused, or `None`.
+///
+/// Such an index enters a document once per element, while every other index of an
+/// indexOnly type keeps one entry per document and refuses a create whose entry is
+/// already there. So:
+///
+/// - Another index of the type keeps exactly one entry for every live document
+///   ([`Index::keys_each_live_document_by_its_values`]), and its whole key (its
+///   properties and terminal) is part of this index's key without the array. Two live
+///   documents sharing an entry here would share that index's entry, which their create
+///   refuses: the array index is no uniqueness rule of its own, and no entry of it ever
+///   stands for two documents.
+/// - The array declares `uniqueItems`, so every element of a list has an entry of its own.
+/// - It names one array, a top-level property: the rules every indexed array follows
+///   run under full validation only, and these are what the entry probes and the row
+///   commitment rely on, so an indexOnly type checks them on every parse too.
+///
+/// A `summableOffCountIndex` index keeps one counter per group and no entries, so the
+/// first rule has nothing to keep apart there. Whether the index may be `preallocated` or
+/// a `summableOffCountIndex` index is those keywords' own rules to judge
+/// (`Index::preallocation_bindings`, `summable_off_count_index_error`): they bind the
+/// array only through a `where` equality with a typed array of the referenced document,
+/// and their refusals say so for an index naming one.
+fn index_only_array_index_error(
+    index_name: &str,
+    index: &Index,
+    document_type: &DocumentTypeV2,
+    document_type_name: &str,
+) -> Option<String> {
+    let array_name = index.indexed_array.as_deref()?;
+    let prefix = format!(
+        "index \"{index_name}\" on indexOnly document type \"{document_type_name}\" names the \
+         typed array \"{array_name}\""
+    );
+    if let Some((_, second, _)) = index
+        .typed_arrays(&document_type.flattened_properties)
+        .nth(1)
+    {
+        return Some(format!(
+            "{prefix} and also \"{second}\": an index keys by the elements of one typed array"
+        ));
+    }
+    if array_name.contains('.') {
+        return Some(format!(
+            "{prefix}, which is inside an object: an indexed typed array is a top-level \
+             property of the document type"
+        ));
+    }
+    let unique_items = index
+        .typed_arrays(&document_type.flattened_properties)
+        .next()
+        .is_some_and(|(_, _, typed_array)| typed_array.unique_items);
+    if !unique_items {
+        return Some(format!(
+            "{prefix}, which must declare `uniqueItems: true`: the index keeps an entry for \
+             every element of a list, and a list repeating an element would hold fewer \
+             entries than elements"
+        ));
+    }
+    if index.is_summable_off_count_index() {
+        return None;
+    }
+    let key: BTreeSet<&str> = index_key_names(index)
+        .filter(|name| *name != array_name)
+        .collect();
+    if !keyed_by_a_document_index(&document_type.indices, &key) {
+        return Some(format!(
+            "{prefix}, but its key without the array (its other properties and its terminal) \
+             holds the whole key of no index that keeps one entry for every document (an \
+             index that sets neither skipIfAbsent nor outlivesDelete, involves no $createdAt \
+             and names no typed array): every index of an indexOnly type refuses a create \
+             whose entry is already there, so without one two documents sharing an element \
+             would collide here. Add such an index, or the properties of one to this index"
+        ));
+    }
+    None
+}
+
 /// Parses a condition a replace is judged by, the `when` of an `immutable`
 /// entry or a type's `retractedWhen`. It takes the grammar of a
 /// `propertyConstraints` rule, and what it reads is checked as a rule's reads
-/// are ([`super::validate_property_constraint_reads`]), on every parse. Beyond
-/// a rule, it may read the stored document through `$old.`, as a replace
-/// judges it on the document it writes, and may read no `countOf` or `sumOf`:
-/// it reads the document alone, so a replace judges it without reading state.
+/// are ([`super::validate_property_constraint_reads`]), on every parse: the
+/// stored document through `$old.` included, as a replace judges it on the
+/// document it writes. Unlike a rule, it may read no `countOf` or `sumOf`: it
+/// reads the document alone, so a replace judges it without reading state.
 /// Under full validation it stays within the node limit of a rule and lists no
 /// condition twice. Every message reads `document type "{name}" {keyword}
 /// {subject} ...`.
 #[allow(clippy::too_many_arguments)]
 fn parse_replace_condition(
     document_type: &DocumentTypeV2,
-    when: &Value,
+    when: &DeclaredCondition<'_>,
     schema_defs: Option<&BTreeMap<String, Value>>,
+    typed: Option<TypedSource<'_>>,
     name: &str,
     keyword: &str,
     subject: &str,
@@ -3366,25 +5170,30 @@ fn parse_replace_condition(
             "document type \"{name}\" {keyword} {message}"
         ))
     };
-    let property_kind = |path: &str| {
-        super::property_equality_kind(
-            &document_type.flattened_properties,
-            path.strip_prefix(STORED_DOCUMENT_PREFIX).unwrap_or(path),
-        )
-    };
-    let condition =
-        parse_property_constraint_condition(when, name, &property_kind).map_err(|message| {
-            consensus_or_protocol_data_contract_error(condition_error(format!(
-                "{subject} {message}"
-            )))
-        })?;
+    // The parse reads a path through `$old.` as the path after it
+    let property_kind =
+        |path: &str| super::property_equality_kind(&document_type.flattened_properties, path);
+    let condition = match when {
+        DeclaredCondition::Written(when) => {
+            parse_property_constraint_condition(when, name, &property_kind, platform_version)
+        }
+        DeclaredCondition::Typed(when) => {
+            typed_rules::constraint_condition(when, name, &property_kind, platform_version)
+        }
+    }
+    .map_err(|message| {
+        consensus_or_protocol_data_contract_error(condition_error(format!("{subject} {message}")))
+    })?;
     super::validate_property_constraint_reads(
         document_type,
         schema_defs,
+        typed,
         subject,
         &condition,
         true,
+        false,
         &condition_error,
+        platform_version,
     )
     .map_err(consensus_or_protocol_data_contract_error)?;
     if !condition.aggregate_reads().is_empty() {
@@ -3434,6 +5243,7 @@ fn parse_replace_condition(
 /// on every parse. Runs after the core parse, whose properties it reads.
 pub(super) fn apply_retracted_when(
     document_type: &mut DocumentTypeV2,
+    typed: Option<TypedSource<'_>>,
     data_contract_config: &DataContractConfig,
     schema_defs: Option<&BTreeMap<String, Value>>,
     name: &str,
@@ -3446,13 +5256,22 @@ pub(super) fn apply_retracted_when(
             message,
         ))
     };
-    let Some(when) = document_type
-        .schema
-        .to_map()
-        .ok()
-        .and_then(|schema_map| Value::get_optional_from_map(schema_map, keyword))
-        .cloned()
-    else {
+    // The condition as it is declared: by the definition the document type is built from, or
+    // by the schema
+    let declared = match typed.map(|typed| typed.definition) {
+        Some(definition) => definition
+            .retracted_when
+            .as_ref()
+            .map(DeclaredCondition::Typed),
+        None => document_type
+            .schema
+            .to_map()
+            .ok()
+            .and_then(|schema_map| Value::get_optional_from_map(schema_map, keyword))
+            .cloned()
+            .map(DeclaredCondition::Written),
+    };
+    let Some(when) = declared else {
         return Ok(());
     };
     if !document_type.documents_mutable {
@@ -3476,12 +5295,22 @@ pub(super) fn apply_retracted_when(
         document_type,
         &when,
         schema_defs,
+        typed,
         name,
         keyword,
         "condition",
         full_validation,
         platform_version,
     )?;
+    // The condition says what a retracted document holds, whoever writes it, so it reads no
+    // actor. Only `parse_property_constraints` 2 reads the actor, so this refuses nothing under
+    // an earlier generation
+    if condition.reads_actor() {
+        return Err(structure_error(format!(
+            "document type \"{name}\" {keyword} reads {ACTOR_ID}: it says what a retracted \
+             document holds, whoever writes it"
+        )));
+    }
     document_type.retracted_when = Some(condition);
     Ok(())
 }
@@ -3492,9 +5321,13 @@ pub(super) fn apply_retracted_when(
 /// - The skip set is non-empty: an index none of whose properties is optional
 ///   could never skip.
 /// - Every skip property is a top-level (non-dotted) schema property that is
-///   not a system property and not listed in `required`. Its presence is then
-///   a single lookup, the same for every walker, and it can actually be
-///   absent.
+///   not a system property and not listed in `required`, or a derived index
+///   property, which reads through a reference of the type. Its presence is
+///   then a single lookup, the same for every walker: Drive puts a derived
+///   value into the document's properties under the derived name before it
+///   keys the document. Whether a schema property can actually be absent is
+///   judged here; a derived one is judged where the referenced type is in
+///   hand (`resolve_derived_index_properties`).
 /// - No ranking level sits above the index's deepest skip property. Such a
 ///   level would count only the documents carrying the deeper property, but a
 ///   query may only read a skip index when it binds every skip property, so
@@ -3504,17 +5337,41 @@ fn skip_if_absent_index_error(
     index: &Index,
     document_type_name: &str,
     required_fields: &BTreeSet<String>,
+    flattened_properties: &IndexMap<String, DocumentProperty>,
 ) -> Option<String> {
-    if index.skip_if_absent_properties.is_empty() {
+    // The skip set the keyword declares: an indexed typed array is in every skip set of an
+    // index naming it whether the keyword is declared or not, and an empty list is absent
+    // whether the array is required or not, so the rules on declared skip properties do
+    // not judge it. The ranking rule at the end still reads the whole skip set, the array
+    // included: a ranking above the array is refused there too, as
+    // `validate_indexed_array_index` refuses it under full validation.
+    let declared_skip_properties: Vec<&String> = index
+        .skip_if_absent_properties
+        .iter()
+        .filter(|property| index.indexed_array.as_ref() != Some(*property))
+        .collect();
+    if declared_skip_properties.is_empty() {
+        // The array alone: the index skips a document without elements whether the keyword
+        // is declared or not, so the keyword adds nothing.
+        if let Some(array) = &index.indexed_array {
+            return Some(format!(
+                "index \"{}\" on document type \"{}\" declares `skipIfAbsent`, but its only \
+                 skip property is the typed array \"{}\", which every index naming it skips \
+                 on already: a document whose list is empty or absent is never entered. \
+                 Remove the flag, or name another optional property of the index",
+                index_name, document_type_name, array,
+            ));
+        }
         return Some(format!(
             "index \"{}\" on document type \"{}\" declares `skipIfAbsent`, but none of its \
              properties is optional: a required or system property can never be absent, so \
              the index could never skip — remove the flag, or remove a property from \
-             `required`",
+             `required` (`true` leaves out a value read through a reference: name one in \
+             the array form to skip on it)",
             index_name, document_type_name,
         ));
     }
-    for skip_property in index.skip_if_absent_properties.iter() {
+    for skip_property in declared_skip_properties {
         if skip_property.starts_with('$') {
             return Some(format!(
                 "index \"{}\" on document type \"{}\" skips on system property \"{}\": a skip \
@@ -3523,7 +5380,9 @@ fn skip_if_absent_index_error(
                 index_name, document_type_name, skip_property,
             ));
         }
-        if skip_property.contains('.') {
+        if skip_property.contains('.')
+            && !reads_through_reference(skip_property, flattened_properties)
+        {
             return Some(format!(
                 "index \"{}\" on document type \"{}\" skips on nested property \"{}\": a skip \
                  property must be a top-level property, so that presence is a single lookup \
@@ -3548,13 +5407,9 @@ fn skip_if_absent_index_error(
         .rev()
         .find(|(_, property)| index.skip_if_absent_properties.contains(&property.name));
     if let Some((deepest_skip_position, deepest_skip_property)) = deepest_skip {
-        for ranked_at in index.ranked_countable_at.iter() {
-            let above = index
-                .properties
-                .iter()
-                .position(|property| property.name == *ranked_at)
-                .is_some_and(|position| position < deepest_skip_position);
-            if above {
+        for position in index.at_level_positions(index.ranked_at_levels()) {
+            if position < deepest_skip_position {
+                let ranked_at = &index.properties[position].name;
                 return Some(format!(
                     "index \"{}\" on document type \"{}\" ranks at \"{}\", above its skip \
                      property \"{}\": that ranking would count only documents carrying \"{}\", \
@@ -3663,6 +5518,20 @@ pub(super) fn apply_index_only(
                 index_name, name,
             )));
         }
+        // And for `summableOffCountIndex`: a stored type's index entries are references to
+        // stored rows, whose count its own count trees already keep.
+        if let Some((index_name, _)) = document_type
+            .indices
+            .iter()
+            .find(|(_, index)| index.is_summable_off_count_index())
+        {
+            return Err(structure_error(format!(
+                "index \"{}\" on document type \"{}\" declares `summableOffCountIndex`, which is only \
+                 allowed on indexOnly document types (set `indexOnly: true` on the document \
+                 type, or remove the keyword)",
+                index_name, name,
+            )));
+        }
         // And for `outlivesDelete`: a stored document is deleted by id, its
         // stored row saying where each of its entries is, so a delete never
         // lacks a value to find one by.
@@ -3685,9 +5554,13 @@ pub(super) fn apply_index_only(
             if !index.skip_if_absent {
                 continue;
             }
-            if let Some(message) =
-                skip_if_absent_index_error(index_name, index, name, &document_type.required_fields)
-            {
+            if let Some(message) = skip_if_absent_index_error(
+                index_name,
+                index,
+                name,
+                &document_type.required_fields,
+                &document_type.flattened_properties,
+            ) {
                 return Err(structure_error(message));
             }
             // A contest is decided over the document's full value tuple; a
@@ -3732,27 +5605,18 @@ pub(super) fn apply_index_only(
                 })
             {
                 let last = position + 1 == index.properties.len();
-                let ranks_here = index.ranked_countable_at.contains(&skip_property.name)
-                    || (last
-                        && (index.ranked_countable
-                            || index.ranked_summable
-                            || index.ranked_averageable));
+                let ranks_here = index.ranked_at_levels().any(|at| *at == skip_property.name)
+                    || (last && index.ranks_its_last_property());
                 if !ranks_here {
                     continue;
                 }
-                let prefix: Vec<String> = (0..=position)
-                    .map(|at| index.level_key(at, &index.properties[at].name))
-                    .collect();
                 if let Some((other_name, _)) =
                     document_type.indices.iter().find(|(other_name, other)| {
                         *other_name != index_name
                             && !other
                                 .skip_if_absent_properties
                                 .contains(&skip_property.name)
-                            && other.properties.len() > position
-                            && (0..=position).all(|at| {
-                                other.level_key(at, &other.properties[at].name) == prefix[at]
-                            })
+                            && index.shares_leading_levels(other, position + 1)
                     })
                 {
                     return Err(structure_error(format!(
@@ -3964,10 +5828,7 @@ pub(super) fn apply_index_only(
                 || index.range_countable
                 || index.summable.is_some()
                 || index.range_summable
-                || index.ranked_countable
-                || !index.ranked_countable_at.is_empty()
-                || index.ranked_summable
-                || index.ranked_averageable
+                || index.declares_any_ranking()
                 || index.is_bucketed()
                 || index.skip_if_absent
                 || index.preallocated
@@ -4009,15 +5870,28 @@ pub(super) fn apply_index_only(
                 index_name, name,
             )));
         }
+        // An index of a typed array (protocol version 14) enters a document once
+        // per element: see `index_only_array_index_error` for when another index
+        // must keep each document's entries apart (not for a counter index,
+        // which keeps none). Whether it may be `preallocated` or a
+        // `summableOffCountIndex` index is judged by those keywords' rules below.
+        if let Some(message) = index_only_array_index_error(index_name, index, document_type, name)
+        {
+            return Err(structure_error(message));
+        }
         // `skipIfAbsent`: the skip set's members, and the levels an
         // aggregate may sit at, follow the rules every document type shares.
         // What only an indexOnly type needs (every optional property of an
         // index is in its skip set, and each has a skip index of its own) is
         // checked with coverage below.
         if index.skip_if_absent {
-            if let Some(message) =
-                skip_if_absent_index_error(index_name, index, name, &document_type.required_fields)
-            {
+            if let Some(message) = skip_if_absent_index_error(
+                index_name,
+                index,
+                name,
+                &document_type.required_fields,
+                &document_type.flattened_properties,
+            ) {
                 return Err(structure_error(message));
             }
         }
@@ -4061,11 +5935,13 @@ pub(super) fn apply_index_only(
         // (canonical property, i64-safe integer type, `required`
         // membership) run for every doctype, indexOnly included.
 
-        // `parse_indices` gives every index of an indexOnly type a terminal,
-        // and the index parser refuses an empty one, so a contract cannot get
-        // here: this is the parser failing, not the contract.
+        // `parse_indices` gives every index of an indexOnly type but a
+        // summableOffCountIndex one a terminal, and the index parser refuses an empty
+        // one, so a contract cannot get here: this is the parser failing, not
+        // the contract. A summableOffCountIndex index keeps no entries, so it has no
+        // member key to check.
         let components = index.terminal_components();
-        if components.is_empty() {
+        if components.is_empty() && !index.is_summable_off_count_index() {
             return Err(ProtocolError::CorruptedCodeExecution(format!(
                 "index \"{}\" on indexOnly document type \"{}\" has no terminal after \
                  normalization: internal parser error",
@@ -4095,7 +5971,7 @@ pub(super) fn apply_index_only(
         // key through the same tree-key encoding the prefix levels use (the
         // walkers and probes via `get_raw_for_document_type`, queries and
         // executed proofs via `serialize_value_for_key`, synthesis via
-        // `decode_value_for_tree_keys`), so a component needs no particular
+        // `deserialize_value_for_key`), so a component needs no particular
         // width or meaning — only the shape limits every indexed value
         // carries. Structural uniqueness spans the whole key: one entry per
         // (prefix values, terminal values).
@@ -4232,13 +6108,10 @@ pub(super) fn apply_index_only(
         // documents — its own owner-bearing row and a victim's owner-less
         // row — and remove an entry it never created; binding every entry
         // to its owner closes that, at the cost of the (unneeded) global-
-        // uniqueness-without-owner shape.
-        if !index.terminal_contains(OWNER_ID)
-            && !index
-                .properties
-                .iter()
-                .any(|property| property.name == OWNER_ID)
-        {
+        // uniqueness-without-owner shape. A summableOffCountIndex index keeps no
+        // entries: a delete takes its count back only once the entries of
+        // the indexes that keep them, its source among them, matched.
+        if !index.is_summable_off_count_index() && !index.involves(OWNER_ID) {
             return Err(structure_error(format!(
                 "index \"{}\" on indexOnly document type \"{}\" must include $ownerId (as \
                  a property or as the terminal): every entry must be bound to its owner so \
@@ -4332,24 +6205,12 @@ pub(super) fn apply_index_only(
             // document, whose entry the create probes as a duplicate. The
             // entry then stands for no other live document than the one
             // writing it.
-            let key: BTreeSet<&str> = index
-                .properties
-                .iter()
-                .map(|property| property.name.as_str())
-                .chain(index.terminal_components().iter().map(String::as_str))
+            let key: BTreeSet<&str> = index_key_names(index)
                 .filter(|name| *name != CREATED_AT)
                 .collect();
-            let keyed_by_a_cleared_index = document_type.indices.values().any(|other| {
-                !other.outlives_delete
-                    && !other.skip_if_absent
-                    && other
-                        .properties
-                        .iter()
-                        .map(|property| property.name.as_str())
-                        .chain(other.terminal_components().iter().map(String::as_str))
-                        .all(|name| key.contains(name))
-            });
-            if !keyed_by_a_cleared_index {
+            // (An index involving `$createdAt` never fits that key, so the
+            // shared predicate's `$createdAt` term changes nothing here.)
+            if !keyed_by_a_document_index(&document_type.indices, &key) {
                 return Err(structure_error(format!(
                     "index \"{}\" on indexOnly document type \"{}\" declares \
                      `outlivesDelete`, but its key (its properties but $createdAt, and its \
@@ -4389,9 +6250,29 @@ pub(super) fn apply_index_only(
                  referenced document's $ownerId or $creatorId). The referring document's \
                  OWN system properties like $ownerId cannot be determined by the \
                  referenced document, so a preallocated index may carry $ownerId only as \
-                 its terminal",
-                index_name, name,
+                 its terminal{}",
+                index_name,
+                name,
+                list_binding_hint(
+                    index,
+                    "the preallocated path is fixed by one referenced \
+                    document, and only an equality fixes the elements every list referencing \
+                    it holds"
+                ),
             )));
+        }
+        // `summableOffCountIndex`: a summableOffCountIndex index keeps, per group, the number of its
+        // source's entries in that group. The count is lossless when the
+        // source holds every document exactly once and a group here holds
+        // exactly the documents of one source group. That the values fixing
+        // a group never change is judged with the referenced types, by the
+        // parse of the whole contract (`validate_summable_off_count_indexes_lossless`).
+        if let Some(source_name) = &index.summable_off_count_index {
+            if let Some(message) =
+                summable_off_count_index_error(index_name, index, source_name, document_type, name)
+            {
+                return Err(structure_error(message));
+            }
         }
     }
 
@@ -4405,16 +6286,13 @@ pub(super) fn apply_index_only(
     // the type would work while transition-proof requests failed. (Every
     // index already embeds `$ownerId`, so any `$createdAt`-free non-skip
     // index qualifies as the proof index.) Nor may it outlive deletes: a
-    // delete's proof shows the entry gone, which such an index keeps.
-    let has_proof_index = document_type.indices.values().any(|index| {
-        !index.skip_if_absent
-            && !index.outlives_delete
-            && !index.terminal_contains(CREATED_AT)
-            && !index
-                .properties
-                .iter()
-                .any(|property| property.name == CREATED_AT)
-    });
+    // delete's proof shows the entry gone, which such an index keeps, nor
+    // name a typed array, whose index has no entry for an empty list (the
+    // array rule above already wants such an index beside every array index).
+    let has_proof_index = document_type
+        .indices
+        .values()
+        .any(Index::keys_each_live_document_by_its_values);
     if !has_proof_index {
         return Err(structure_error(format!(
             "indexOnly document type \"{}\" must declare at least one index that neither \
@@ -4448,6 +6326,28 @@ pub(super) fn apply_index_only(
         .flat_map(|index| index.skip_if_absent_properties.iter())
         .map(String::as_str)
         .collect();
+    // A summableOffCountIndex index keeps no value per document, so it covers nothing.
+    // The properties of one that its source lacks are fixed by the source's
+    // references (checked above): a client that lost them reads them back
+    // from the referenced document, so they need no index of their own.
+    let fixed_by_a_source: BTreeSet<&str> = document_type
+        .indices
+        .values()
+        .filter_map(|index| {
+            let source = document_type
+                .indices
+                .get(index.summable_off_count_index.as_deref()?)?;
+            index
+                .count_index_derivations(
+                    source,
+                    &document_type.flattened_properties,
+                    document_type.data_contract_id,
+                )
+                .ok()
+        })
+        .flatten()
+        .map(|derivation| derivation.property)
+        .collect();
     for (property_name, property) in document_type.flattened_properties.iter() {
         if matches!(property.property_type, DocumentPropertyType::Object(_)) {
             // Containers are covered through their flattened leaves.
@@ -4468,14 +6368,12 @@ pub(super) fn apply_index_only(
                 property_name, name,
             )));
         }
-        let holds_property = |index: &Index| {
-            index.terminal_contains(property_name)
-                || index
-                    .properties
-                    .iter()
-                    .any(|index_property| index_property.name == *property_name)
-        };
-        if optional {
+        let holds_property =
+            |index: &Index| !index.is_summable_off_count_index() && index.involves(property_name);
+        if fixed_by_a_source.contains(property_name.as_str()) {
+            // Covered by its source's reference; the rules every index
+            // holding an optional property follows still apply below.
+        } else if optional {
             // A time-windowed index keeps a value only in its windows, which
             // document queries do not read and a `ttl` drains, so it cannot be
             // where an optional value is kept.
@@ -4495,21 +6393,29 @@ pub(super) fn apply_index_only(
                     property_name, name, property_name,
                 )));
             }
-        } else if !document_type
-            .indices
-            .values()
-            .any(|index| !index.skip_if_absent && !index.outlives_delete && holds_property(index))
-        {
+        } else if !document_type.indices.values().any(|index| {
+            !index.skip_if_absent
+                && !index.outlives_delete
+                && holds_property(index)
+                // An index of a typed array (protocol version 14) has no entry
+                // for a list without elements, so it keeps no other property of
+                // such a document: it holds only the array itself for sure
+                && index
+                    .indexed_array
+                    .as_deref()
+                    .is_none_or(|array| array == property_name)
+        }) {
             // Nor may an outlivesDelete index be the only one holding it: a
             // delete carries every schema property, and could not be checked
             // against entries it leaves
             return Err(structure_error(format!(
                 "property \"{}\" on indexOnly document type \"{}\" does not appear in any \
-                 index that neither sets skipIfAbsent nor outlivesDelete (as a property or \
-                 terminal): on an indexOnly type only indexed values exist and are \
-                 recoverable, a skipIfAbsent index holds no value at all for documents it \
-                 skips, and an outlivesDelete index is not checked by a delete, so the \
-                 property would be silently dropped",
+                 index that neither sets skipIfAbsent nor outlivesDelete, nor names a typed \
+                 array other than the property (as a property or terminal): on an indexOnly \
+                 type only indexed values exist and are recoverable, a skipIfAbsent index \
+                 holds no value at all for documents it skips, an index of a typed array none \
+                 for a document whose list is empty, and an outlivesDelete index is not \
+                 checked by a delete, so the property would be silently dropped",
                 property_name, name,
             )));
         }
@@ -4587,4 +6493,104 @@ fn unrequired_ancestor(property_name: &str, required_fields: &BTreeSet<String>) 
         ancestor.push_str(segment);
     }
     None
+}
+
+pub(super) fn parse_can_be_erased_keyword(schema: &Value) -> Result<bool, ProtocolError> {
+    let schema_map_opt = schema.to_map().ok();
+
+    Ok(schema_map_opt
+        .as_ref()
+        .and_then(|schema_map| {
+            Value::inner_optional_bool_value(schema_map, CAN_BE_ERASED)
+                .map_err(consensus_or_protocol_value_error)
+                .transpose()
+        })
+        .transpose()?
+        .unwrap_or(false))
+}
+
+/// Write the `canBeErased` flag onto the parsed document type after checking
+/// the two settings it depends on.
+///
+/// Erase purges the retained revisions of a document that has already been
+/// deleted, so a type that keeps no history has nothing to purge and a type
+/// whose documents can never be deleted can never reach the state erase acts
+/// on. Both are rejected rather than silently ignored: a document type whose
+/// declared behavior and reachable behavior disagree is a contract-authoring
+/// error, not a default.
+///
+/// Runs regardless of `full_validation`, like [`apply_index_only`]: the flag
+/// governs an irreversible operation, so a stored contract must never come
+/// back out of the parser with the flag set on a type that cannot support it.
+pub(super) fn apply_can_be_erased(
+    document_type: &mut DocumentTypeV2,
+    can_be_erased: bool,
+    name: &str,
+) -> Result<(), ProtocolError> {
+    if !can_be_erased {
+        return Ok(());
+    }
+
+    // A consensus error, not a bare data-contract error: only the consensus
+    // variant becomes a paid rejection with a nonce bump when a signed contract
+    // create or update carries the combination. The bare variant would escape as
+    // an internal execution error and cost the submitter nothing.
+    let structure_error = |message: String| {
+        consensus_or_protocol_data_contract_error(DataContractError::InvalidContractStructure(
+            message,
+        ))
+    };
+
+    if !document_type.documents_keep_history {
+        return Err(structure_error(format!(
+            "document type \"{}\" sets `canBeErased: true` but does not keep history: erase \
+             removes retained revisions, and a type without history has none",
+            name,
+        )));
+    }
+    if !document_type.documents_can_be_deleted {
+        return Err(structure_error(format!(
+            "document type \"{}\" sets `canBeErased: true` but `canBeDeleted: false`: erase \
+             applies to deleted documents only, so its documents could never be erased",
+            name,
+        )));
+    }
+
+    document_type.documents_can_be_erased = true;
+    Ok(())
+}
+
+/// Reject a keep-history document type that carries a contested index.
+///
+/// A contested resource is awarded by block processing, outside state
+/// transition validation, at an id derived from the winner rather than from
+/// the contested values. On a keep-history type that award can land on an id
+/// whose retained history already exists, which the storage guard turns into a
+/// deterministic block failure on every validator. Making the combination safe
+/// needs changes to the contested machinery itself, so until then the two are
+/// kept apart at contract registration.
+pub(super) fn reject_contested_keep_history(
+    document_type: &DocumentTypeV2,
+    name: &str,
+) -> Result<(), ProtocolError> {
+    if !document_type.documents_keep_history {
+        return Ok(());
+    }
+    if let Some((index_name, _)) = document_type
+        .indices
+        .iter()
+        .find(|(_, index)| index.contested_index.is_some())
+    {
+        // Consensus error for the same reason as `apply_can_be_erased`: a
+        // signed contract carrying this combination must be a paid rejection.
+        return Err(consensus_or_protocol_data_contract_error(
+            DataContractError::InvalidContractStructure(format!(
+                "document type \"{}\" sets `documentsKeepHistory: true` and declares the \
+                 contested index \"{}\": a contested resource is awarded outside transition \
+                 validation and cannot be combined with retained history",
+                name, index_name,
+            )),
+        ));
+    }
+    Ok(())
 }

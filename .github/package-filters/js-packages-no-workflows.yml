@@ -16,6 +16,15 @@
 '@dashevo/moderation-charters-contract': &moderation-charters-contract
   - packages/moderation-charters-contract/**
 
+'@dashevo/decision-proposals-contract': &decision-proposals-contract
+  - packages/decision-proposals-contract/**
+
+'@dashevo/token-market-contract': &token-market-contract
+  - packages/token-market-contract/**
+
+'@dashevo/key-exchange-contract': &key-exchange-contract
+  - packages/key-exchange-contract/**
+
 '@dashevo/dashpay-contract': &dashpay-contract
   - packages/dashpay-contract/**
 
@@ -43,6 +52,9 @@
   - *keyword-search-contract
   - *app-connect-contract
   - *moderation-charters-contract
+  - *decision-proposals-contract
+  - *token-market-contract
+  - *key-exchange-contract
   - packages/rs-platform-serialization/**
   - packages/rs-platform-serialization-derive/**
   - packages/rs-platform-value/**
@@ -65,6 +77,7 @@
 
 '@dashevo/wasm-dpp2': &wasm-dpp2
   - packages/wasm-dpp2/**
+  - packages/scripts/build-wasm.sh
   - *wasm-dpp
 
 '@dashevo/dapi-grpc': &dapi-grpc
@@ -112,6 +125,7 @@ dashmate:
 
 '@dashevo/wasm-sdk': &wasm-sdk
   - packages/wasm-sdk/**
+  - packages/scripts/build-wasm.sh
   - packages/rs-drive-proof-verifier/**
   - packages/rs-sdk/**
   - packages/rs-dapi-client/**
@@ -126,3 +140,13 @@ dashmate:
 '@dashevo/evo-sdk': &evo-sdk
   - packages/js-evo-sdk/**
   - *wasm-sdk
+
+# Its tests check the package as npm publishes it: the bundle, its entry points and their
+# declarations, which change with the package's own sources alone. Whether the bindings still
+# build with the Rust crates they build on (compiled and linked for wasm32, then through
+# wasm-bindgen) is checked by the Rust wasm32 job (tests-rs-wasm.yml), which runs when those
+# crates change, so they are left out here: they would start a whole `yarn build` on every
+# change to them.
+wasm-drive-verify:
+  - packages/wasm-drive-verify/**
+  - packages/scripts/build-wasm.sh

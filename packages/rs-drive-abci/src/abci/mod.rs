@@ -9,3 +9,6 @@ pub mod app;
 mod handler;
 
 pub use error::AbciError;
+
+#[cfg(test)]
+pub(crate) use handler::check_tx;

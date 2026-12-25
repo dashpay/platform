@@ -1,20 +1,25 @@
 //! Core identity operations for ManagedIdentity
 
-use super::key_storage::{DpnsNameInfo, IdentityStatus};
+use super::key_storage::{DpnsFetch, DpnsNameInfo, IdentityStatus};
 use super::ManagedIdentity;
-use crate::changeset::{IdentityChangeSet, IdentityEntry, IdentityKeyEntry, IdentityKeysChangeSet};
+use crate::changeset::{
+    IdentityChangeSet, IdentityEntry, IdentityKeyEntry, IdentityKeysChangeSet, KeyWithBreadcrumb,
+    PersistenceError,
+};
 use crate::wallet::persister::WalletPersister;
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::Identity;
+use crate::BlockTime;
+use dash_sdk::platform::dpns_usernames::convert_to_homograph_safe_chars;
+use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
+use dpp::identity::identity_public_key::accessors::v0::{
+    IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+};
+use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
+use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::identity::{KeyID, TimestampMillis};
 use dpp::prelude::Identifier;
 use dpp::util::hash::ripemd160_sha256;
 use std::collections::BTreeMap;
 
-/// Compute the 20-byte RIPEMD160(SHA256) hash of the DPP public-key
-/// bytes. Shared between `keys_snapshot_changeset` so the FFI surface
-/// always carries a consistent pre-hashed form.
 fn pubkey_hash_of(pub_key: &dpp::identity::IdentityPublicKey) -> [u8; 20] {
     let mut out = [0u8; 20];
     out.copy_from_slice(ripemd160_sha256(pub_key.data().as_slice()).as_slice());
@@ -22,15 +27,6 @@ fn pubkey_hash_of(pub_key: &dpp::identity::IdentityPublicKey) -> [u8; 20] {
 }
 
 impl ManagedIdentity {
-    /// Helper: produce an [`IdentityChangeSet`] containing a scalar-only
-    /// [`IdentityEntry`] snapshot of `self`.
-    ///
-    /// Every scalar mutation method on `ManagedIdentity` calls this
-    /// after mutating state so that the returned changeset faithfully
-    /// describes the resulting identity. Public keys + private-key
-    /// storage are snapshotted separately via
-    /// [`Self::keys_snapshot_changeset`] so scalar mutations don't drag
-    /// the full key payload through every persist.
     pub(crate) fn snapshot_changeset(&self) -> IdentityChangeSet {
         let mut cs = IdentityChangeSet::default();
         cs.identities
@@ -38,17 +34,6 @@ impl ManagedIdentity {
         cs
     }
 
-    /// Helper: produce an [`IdentityKeysChangeSet`] containing one
-    /// [`IdentityKeyEntry`] upsert per registered public key on this
-    /// identity.
-    ///
-    /// Private-key bytes / derivation breadcrumbs do not ride along
-    /// here — `ManagedIdentity` carries no `key_storage`,
-    /// so every emitted entry has `wallet_id == None` and
-    /// `derivation_indices == None`. Callers that need the
-    /// breadcrumb (e.g. registration / discovery) emit a dedicated
-    /// `IdentityKeysChangeSet` themselves with the right
-    /// `(wallet_id, identity_index, key_index)` pair.
     pub(crate) fn keys_snapshot_changeset(&self) -> IdentityKeysChangeSet {
         let identity_id = self.id();
         let mut upserts = BTreeMap::new();
@@ -72,9 +57,7 @@ impl ManagedIdentity {
     }
 
     /// Create a new wallet-owned managed identity with its BIP-9 HD
-    /// identity index. The resulting `identity_index` field is
-    /// `Some(identity_index)` — use [`Self::new_out_of_wallet`] for
-    /// observed identities that have no derivation context.
+    /// identity index.
     pub fn new(identity: Identity, identity_index: u32) -> Self {
         Self {
             identity,
@@ -87,15 +70,15 @@ impl ManagedIdentity {
             contested_dpns_names: Vec::new(),
             wallet_id: None,
             dashpay: Default::default(),
+            key_exchanges: Default::default(),
         }
     }
 
     /// Create a new out-of-wallet managed identity (observed read-only).
     ///
-    /// Out-of-wallet identities don't belong to any local wallet, so
-    /// `identity_index` is `None` and `wallet_id` is left as `None` —
-    /// signing / derivation paths must guard on these and reject the
-    /// out-of-wallet case explicitly.
+    /// Out-of-wallet identities don't belong to any local wallet, so `identity_index` is `None` and
+    /// `wallet_id` is left as `None` — signing / derivation paths must guard on these and reject
+    /// the out-of-wallet case explicitly.
     pub fn new_out_of_wallet(identity: Identity) -> Self {
         Self {
             identity,
@@ -108,6 +91,7 @@ impl ManagedIdentity {
             contested_dpns_names: Vec::new(),
             wallet_id: None,
             dashpay: Default::default(),
+            key_exchanges: Default::default(),
         }
     }
 
@@ -116,11 +100,10 @@ impl ManagedIdentity {
     /// Persists the resulting changeset via `persister` and returns `()`.
     /// Pass `None` to clear the profile.
     ///
-    /// TODO: This is `pub` transitionally — evo-tool's backend tasks
-    /// still fetch/create DashPay profiles themselves and push results
-    /// back here. `IdentityWallet::sync_profiles` now covers the
-    /// happy path; once evo-tool's `platform_wallet_cache.rs` migrates
-    /// off the direct setter, this should drop to `pub(crate)`.
+    /// TODO: This is `pub` transitionally — evo-tool's backend tasks still fetch/create DashPay
+    /// profiles themselves and push results back here. `IdentityWallet::sync_profiles` now covers
+    /// the happy path; once evo-tool's `platform_wallet_cache.rs` migrates off the direct setter,
+    /// this should drop to `pub(crate)`.
     pub fn set_dashpay_profile(
         &mut self,
         profile: Option<crate::wallet::identity::DashPayProfile>,
@@ -135,10 +118,9 @@ impl ManagedIdentity {
 
     /// Record a DashPay payment under its transaction id.
     ///
-    /// If an entry with the same `tx_id` already exists, it is
-    /// overwritten (last-write-wins) — the expected use case is
-    /// updating the status field from `Pending` to `Confirmed` or
-    /// `Failed` after broadcast.
+    /// If an entry with the same `tx_id` already exists, it is overwritten (last-write-wins) — the
+    /// expected use case is updating the status field from `Pending` to `Confirmed` or `Failed`
+    /// after broadcast.
     ///
     /// Persists the resulting changeset via `persister` and returns `()`.
     ///
@@ -157,20 +139,11 @@ impl ManagedIdentity {
         // dropping a Sent entry + memo that has no on-chain recovery (the
         // self-healing sweep callers re-derive Received from UTXOs next pass).
         // A failed overwrite restores the previous entry rather than deleting
-        // it. Either way the persist result is returned, not swallowed: the
-        // user-initiated send path (`send_payment`) surfaces it in the UI.
+        // it. Either way the persist result is returned, not swallowed. The
+        // send paths log it instead of failing a payment already on the wire;
+        // the sent-payment reconstruction rebuilds the entry, without the memo.
         let previous = self.dashpay.payments.insert(tx_id.clone(), entry.clone());
         let mut cs: crate::changeset::PlatformWalletChangeSet = self.snapshot_changeset().into();
-        // Ride the changed row on `dashpay_payments_overlay` as well: the
-        // identity snapshot above carries the FULL payments map (blob-style
-        // persisters overwrite the whole entry), so a delta-style persister
-        // projecting the snapshot would replay the identity's complete
-        // history on every recorded payment — unbounded per-call work as
-        // history grows, against the `PlatformWalletPersistence` bounded-
-        // work guidance. The single-row overlay is the bounded carrier
-        // those persisters (the FFI vtable) project instead; every payment
-        // mutation funnels through this method, so the overlay sees every
-        // write.
         cs.dashpay_payments_overlay = Some(BTreeMap::from([(
             self.id(),
             BTreeMap::from([(tx_id.clone(), entry)]),
@@ -190,9 +163,7 @@ impl ManagedIdentity {
     }
 
     /// All DashPay payments to or from `contact_id` (keyed by txid), newest
-    /// first. Both `send_payment` and the receival recorder stamp
-    /// `counterparty_id`, so this is the per-contact tx history without a
-    /// separate tx→contact reverse-lookup table.
+    /// first.
     pub fn payments_for_contact(
         &self,
         contact_id: &Identifier,
@@ -242,14 +213,67 @@ impl ManagedIdentity {
         }
     }
 
-    /// Replace the DPNS-name list wholesale.
+    /// Merge fetched DPNS names into the list, skipping labels already
+    /// present, and persist the result as one snapshot. Returns how many
+    /// names were added; nothing is persisted when that is zero.
+    pub fn merge_dpns_names(
+        &mut self,
+        names: impl IntoIterator<Item = DpnsNameInfo>,
+        persister: &WalletPersister,
+    ) -> u32 {
+        let mut merged = self.dpns_names.clone();
+        let mut added = 0u32;
+        for name in names {
+            if merged.iter().any(|existing| existing.label == name.label) {
+                continue;
+            }
+            merged.push(name);
+            added += 1;
+        }
+        if added > 0 {
+            self.set_dpns_names(merged, persister);
+        }
+        added
+    }
+
+    /// Apply one DPNS username fetch for this identity; returns how many
+    /// labels are new.
     ///
-    /// Use this when a sync round (or a confirmed sale/transfer) has the
-    /// canonical set of names owned by this identity. `IdentityChangeSet::merge`
-    /// and replay both treat this field as a complete last-write-wins
-    /// snapshot, so names that left the identity (sold / transferred
-    /// away) are removed, including by an empty snapshot — the same
-    /// policy as [`Self::set_contested_dpns_names`].
+    /// A wallet-owned identity only ever merges new labels ([`Self::merge_dpns_names`]): the DPNS
+    /// marketplace sweep discovers its departures from this list and classifies them (sale,
+    /// transfer, deletion), so a username fetch must not remove a label first. A
+    /// [`DpnsFetch::Partial`] fetch cannot prove that a missing label left, so it only merges too.
+    /// Either way one snapshot at most.
+    pub fn apply_fetched_dpns_names(
+        &mut self,
+        names: Vec<DpnsNameInfo>,
+        fetch: DpnsFetch,
+        persister: &WalletPersister,
+    ) -> u32 {
+        if fetch == DpnsFetch::Partial || self.wallet_id.is_some() {
+            return self.merge_dpns_names(names, persister);
+        }
+        let mut next: Vec<DpnsNameInfo> = self
+            .dpns_names
+            .iter()
+            .filter(|known| names.iter().any(|name| name.label == known.label))
+            .cloned()
+            .collect();
+        let mut added = 0u32;
+        for name in names {
+            if next.iter().any(|existing| existing.label == name.label) {
+                continue;
+            }
+            next.push(name);
+            added += 1;
+        }
+        if next != self.dpns_names {
+            self.set_dpns_names(next, persister);
+        }
+        added
+    }
+
+    /// Replace the DPNS-name list wholesale.
     pub fn set_dpns_names(&mut self, names: Vec<DpnsNameInfo>, persister: &WalletPersister) {
         self.dpns_names = names;
         let cs = self.snapshot_changeset();
@@ -273,57 +297,153 @@ impl ManagedIdentity {
         }
     }
 
-    /// Append a contested DPNS label this identity is contending for.
-    ///
-    /// Dedup is enforced — the same label isn't added twice. When a
-    /// contest resolves (won), the caller should move the label from
-    /// `contested_dpns_names` onto `dpns_names` via a separate
-    /// mutation; on lock / loss, the label just gets dropped. Both
-    /// cases are out of scope for this method.
-    ///
-    /// Persists the resulting snapshot via `persister`.
+    /// Append a contested DPNS label (normalized, as a contest is known) this identity is
+    /// contending for, and drop the name from [`Self::dpns_names`] as
+    /// [`Self::set_contested_dpns_names`] does. No changeset when neither list changes.
     pub fn add_contested_dpns_name(&mut self, label: String, persister: &WalletPersister) {
-        if self.contested_dpns_names.contains(&label) {
+        let added = !self.contested_dpns_names.contains(&label);
+        if added {
+            self.contested_dpns_names.push(label);
+        }
+        let dropped = self.drop_owned_names_in_a_contest();
+        if !added && !dropped {
             return;
         }
-        self.contested_dpns_names.push(label);
         let cs = self.snapshot_changeset();
         if let Err(e) = persister.store(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
 
-    /// Replace the contested-name list wholesale.
-    ///
-    /// Use this when a sync round pulls the canonical set of
-    /// contested names from Platform. `IdentityChangeSet::merge` and replay
-    /// both treat this field as a complete last-write-wins snapshot so
-    /// resolved contests are removed, including by an empty snapshot.
+    /// Replace the contested-name list wholesale, and drop every name in it from
+    /// [`Self::dpns_names`]: nobody owns a name while its contest runs, so a label there is one
+    /// an earlier wallet stored when it registered the name, not one the identity owns. Both
+    /// lists go in one changeset.
     pub fn set_contested_dpns_names(&mut self, labels: Vec<String>, persister: &WalletPersister) {
         self.contested_dpns_names = labels;
+        self.drop_owned_names_in_a_contest();
         let cs = self.snapshot_changeset();
         if let Err(e) = persister.store(cs.into()) {
             tracing::error!("Failed to persist changeset: {}", e);
         }
     }
 
-    /// Layer an `IdentityPublicKey` onto this identity's
-    /// `public_keys` map and emit a single-key
-    /// [`IdentityKeysChangeSet`] upsert carrying the full derivation
-    /// breadcrumb.
-    ///
-    /// `wallet_id` and `(identity_index, key_index)` together let the
-    /// client (iOS Keychain) re-derive the matching private key from
-    /// the wallet seed at the DIP-9 identity authentication path.
-    /// Pass `None` for a watch-only key the wallet didn't derive.
+    /// Remove from [`Self::dpns_names`] every name whose normalized label is in
+    /// [`Self::contested_dpns_names`]; whether any was removed.
+    fn drop_owned_names_in_a_contest(&mut self) -> bool {
+        let before = self.dpns_names.len();
+        let contested = &self.contested_dpns_names;
+        self.dpns_names
+            .retain(|name| !contested.contains(&convert_to_homograph_safe_chars(&name.label)));
+        self.dpns_names.len() != before
+    }
+
+    /// Fold an identity fetched from Platform, at `block_time` (its proof's
+    /// block), into the cached one.
+    pub fn take_fetched_identity(&mut self, fetched: &Identity, block_time: BlockTime) -> bool {
+        let balance = self.identity.balance();
+        let cached = self.identity.public_keys().clone();
+        let taken = fetched.revision() >= self.identity.revision();
+        let mut keys = if taken {
+            self.identity = fetched.clone();
+            self.identity.set_balance(balance);
+            fetched.public_keys().clone()
+        } else {
+            cached.clone()
+        };
+        for (key_id, key) in keys.iter_mut() {
+            if let Some(fetched_key) = fetched.public_keys().get(key_id) {
+                if let Some(folded) = fold_fetched_key(cached.get(key_id), fetched_key, taken) {
+                    *key = folded;
+                }
+            }
+        }
+        self.identity.set_public_keys(keys);
+        self.take_fetched_balance(fetched.balance(), block_time);
+        taken
+    }
+
+    /// Fold `fetched` (see [`Self::take_fetched_identity`]) and store the row of every key the fold
+    /// adds or changes (a disable, a raised limit, a key added at a newer revision, on this device
+    /// or another) with the identity's scalar snapshot as one changeset, so the stored key set
+    /// matches the stored revision after a restart.
+    pub fn store_fetched_identity(
+        &mut self,
+        fetched: &Identity,
+        block_time: BlockTime,
+        persister: &WalletPersister,
+    ) -> Result<(), PersistenceError> {
+        let before = self.identity.public_keys().clone();
+        self.take_fetched_identity(fetched, block_time);
+        let identity_id = self.id();
+        let mut keys_cs = IdentityKeysChangeSet::default();
+        for (key_id, key) in self.identity.public_keys() {
+            if before.get(key_id) == Some(key) {
+                continue;
+            }
+            keys_cs.upserts.insert(
+                (identity_id, *key_id),
+                IdentityKeyEntry {
+                    identity_id,
+                    key_id: *key_id,
+                    public_key: key.clone(),
+                    public_key_hash: pubkey_hash_of(key),
+                    wallet_id: None,
+                    derivation_indices: None,
+                },
+            );
+        }
+        self.store_keys_and_balance(keys_cs, persister)
+    }
+
+    /// Fold `fetched` (see [`Self::take_fetched_identity`]) with the key `decisions` derived for
+    /// it, and store the folded keys with their breadcrumbs and the identity's scalar snapshot as
+    /// one changeset (see `store_keys_and_balance`).
+    pub fn store_fetched_identity_keys(
+        &mut self,
+        fetched: &Identity,
+        decisions: Vec<KeyWithBreadcrumb>,
+        block_time: BlockTime,
+        persister: &WalletPersister,
+    ) -> Result<(), PersistenceError> {
+        let decisions = self.key_decisions_for_fetch(fetched, decisions);
+        self.take_fetched_identity(fetched, block_time);
+        let keys_cs = self.layer_keys(decisions);
+        self.store_keys_and_balance(keys_cs, persister)
+    }
+
+    /// The key decisions to store for `decisions` built from `fetched`, each key folded as
+    /// [`Self::take_fetched_identity`] folds it, so storing its breadcrumb (a key's derivation
+    /// never changes) stores what the fold holds: never a raised limit taken back, nor a disable an
+    /// older fetch lacks. For a fetch at the cache's revision or above that is the fetched key. For
+    /// an older fetch it is the cache's copy, disabled when only the fetch's copy is; either way
+    /// each limit is the higher of the two. A key the cache lacks is left out of an older fetch's
+    /// decisions, since an older answer cannot show whether a later update disabled it, and a fetch
+    /// at least as new will bring it.
+    fn key_decisions_for_fetch(
+        &self,
+        fetched: &Identity,
+        decisions: Vec<KeyWithBreadcrumb>,
+    ) -> Vec<KeyWithBreadcrumb> {
+        let taken = fetched.revision() >= self.identity.revision();
+        decisions
+            .into_iter()
+            .filter_map(|mut decision| {
+                let cached = self.identity.public_keys().get(&decision.key.id());
+                decision.key = fold_fetched_key(cached, &decision.key, taken)?;
+                Some(decision)
+            })
+            .collect()
+    }
+
+    /// Layer an `IdentityPublicKey` onto this identity's `public_keys` map and emit a single-key
+    /// [`IdentityKeysChangeSet`] upsert carrying the full derivation breadcrumb.
     pub fn add_key(
         &mut self,
         public_key: dpp::identity::IdentityPublicKey,
         derivation_breadcrumb: Option<crate::changeset::KeyDerivationBreadcrumb>,
         persister: &WalletPersister,
     ) -> Result<(), crate::changeset::PersistenceError> {
-        // Single-key form of [`Self::add_keys`] — one canonical
-        // key-layering + changeset path so the two can't drift.
         self.add_keys(
             vec![crate::changeset::KeyWithBreadcrumb {
                 key: public_key,
@@ -333,30 +453,42 @@ impl ManagedIdentity {
         )
     }
 
-    /// Layer several `IdentityPublicKey`s onto this identity and emit ONE
-    /// batched [`IdentityKeysChangeSet`] carrying each key's derivation
-    /// breadcrumb (`Some((wallet_id, identity_index, key_index))`) or
-    /// `None` for a watch-only key the wallet can't re-derive.
-    ///
-    /// The single-write batch form of [`Self::add_key`], used by discovery
-    /// to materialize every re-derivable key of a freshly found identity in
-    /// one persist round (rather than one round per key) and to carry the
-    /// authoritative per-key breadcrumb set in a single changeset (no
-    /// order-dependent watch-only-then-override). No-op on an empty list.
+    /// Layer several `IdentityPublicKey`s onto this identity and emit ONE batched
+    /// [`IdentityKeysChangeSet`] carrying each key's derivation breadcrumb (`Some((wallet_id,
+    /// identity_index, key_index))`) or `None` for a watch-only key the wallet can't re-derive.
     pub fn add_keys(
         &mut self,
-        keys: Vec<crate::changeset::KeyWithBreadcrumb>,
+        keys: Vec<KeyWithBreadcrumb>,
         persister: &WalletPersister,
-    ) -> Result<(), crate::changeset::PersistenceError> {
-        use dpp::identity::accessors::IdentitySettersV0;
-
+    ) -> Result<(), PersistenceError> {
         if keys.is_empty() {
             return Ok(());
         }
+        self.store_keys_with_snapshot(keys, persister)
+    }
+
+    /// Layer `keys` in memory and store them with the identity's scalar snapshot as one changeset,
+    /// even when `keys` is empty (the snapshot alone, e.g. a landed revision).
+    pub fn store_keys_with_snapshot(
+        &mut self,
+        keys: Vec<KeyWithBreadcrumb>,
+        persister: &WalletPersister,
+    ) -> Result<(), PersistenceError> {
+        let keys_cs = self.layer_keys(keys);
+        let cs = crate::changeset::PlatformWalletChangeSet {
+            identities: Some(self.snapshot_changeset()),
+            identity_keys: Some(keys_cs),
+            ..Default::default()
+        };
+        persister.store(cs)?;
+        Ok(())
+    }
+
+    fn layer_keys(&mut self, keys: Vec<KeyWithBreadcrumb>) -> IdentityKeysChangeSet {
         let identity_id = self.id();
         let mut current = self.identity.public_keys().clone();
         let mut keys_cs = IdentityKeysChangeSet::default();
-        for crate::changeset::KeyWithBreadcrumb {
+        for KeyWithBreadcrumb {
             key: public_key,
             breadcrumb,
         } in keys
@@ -387,39 +519,17 @@ impl ManagedIdentity {
             );
         }
         self.identity.set_public_keys(current);
-        let cs = crate::changeset::PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        };
-        // Surface the persist failure — these rows carry the per-key
-        // derivation breadcrumb + verified scalar that make an imported /
-        // restored identity signable. Swallowing a failed store here would
-        // leave the keys in memory but absent from the client store, so the
-        // identity comes back watch-only after restart with no signal.
-        persister.store(cs)?;
-        Ok(())
+        keys_cs
     }
 
     /// Replace one public key of the identity with `public_key`, the key as it is stored
     /// after a key limits update, and emit a single-key [`IdentityKeysChangeSet`] upsert for
     /// it: the limits-side counterpart to [`Self::add_key`] and [`Self::disable_keys`].
-    ///
-    /// The key is layered by id, so a key the identity did not hold is added. The entry carries
-    /// no derivation breadcrumb: a limits update changes nothing about where the key came from,
-    /// and the managed identity does not know per key whether it was derived from the wallet
-    /// seed or supplied from outside. Every persister keeps the breadcrumb it already holds for
-    /// the key when an upsert arrives without one, so the private-key linkage survives the
-    /// upsert; inventing coordinates here would overwrite it for an external key.
-    ///
-    /// Does **not** touch the identity revision: a key limits update claims none.
     pub fn replace_key(
         &mut self,
         public_key: dpp::identity::IdentityPublicKey,
         persister: &WalletPersister,
     ) -> Result<(), crate::changeset::PersistenceError> {
-        use dpp::identity::accessors::IdentitySettersV0;
-
         let identity_id = self.id();
         let key_id = public_key.id();
         let public_key_hash = pubkey_hash_of(&public_key);
@@ -453,49 +563,22 @@ impl ManagedIdentity {
     /// emit a single-key [`IdentityKeysChangeSet`] upsert per affected
     /// key — the disable-side counterpart to [`Self::add_key`].
     ///
-    /// Mirrors `add_key`'s persistence shape: the matching
-    /// `IdentityPublicKey` records are mutated in place on the DPP
-    /// `Identity` (so every signing / introspection path sees the
-    /// disabled flag immediately) and a combined changeset is persisted
-    /// so the client's `PersistentPublicKey.disabledAt` rows flip
-    /// without a network re-fetch. Each emitted entry reuses the same
-    /// `(wallet_id, identity_index, key_index)` derivation breadcrumb
-    /// `add_key` carries, so the client re-derives idempotently and
-    /// keeps the key's existing private-key linkage rather than
-    /// dropping it on the upsert. Out-of-wallet identities (no
-    /// derivation context) emit a breadcrumb-less entry, matching
-    /// their watch-only state.
-    ///
-    /// `key_ids` not present on the identity are skipped (logged) and
-    /// no changeset is emitted when nothing matched. `disabled_at` is
-    /// the timestamp stamped on every matching key — callers pass the
-    /// local broadcast time; the next Platform refresh reconciles it to
-    /// the authoritative on-chain block time.
-    ///
-    /// Does **not** touch the identity revision — the caller bumps it
-    /// alongside the update transition.
+    /// Mirrors `add_key`'s persistence shape: the matching `IdentityPublicKey` records are mutated
+    /// in place on the DPP `Identity` (so every signing / introspection path sees the disabled flag
+    /// immediately) and a combined changeset is persisted so the client's
+    /// `PersistentPublicKey.disabledAt` rows flip without a network re-fetch. Each emitted entry
+    /// carries no derivation breadcrumb: the persisters keep the one the key's row already holds,
+    /// so a key the wallet derived keeps its private-key linkage, and a key it did not derive (one
+    /// another client added) is never given the coordinates of the identity's wallet slot, which
+    /// derive another key.
     pub fn disable_keys(
         &mut self,
         key_ids: &[KeyID],
         disabled_at: TimestampMillis,
         persister: &WalletPersister,
     ) {
-        use dpp::identity::accessors::IdentitySettersV0;
-        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-
         let identity_id = self.id();
 
-        // Reconstruct the derivation breadcrumb from the cached
-        // wallet/identity slot. Wallet-owned identities carry both
-        // halves; out-of-wallet ones have neither (and no private key
-        // to preserve), so they fall through to a watch-only entry.
-        let breadcrumb = match (self.wallet_id, self.identity_index) {
-            (Some(wallet_id), Some(identity_index)) => Some((wallet_id, identity_index)),
-            _ => None,
-        };
-
-        // Operate on a clone of the key map, mirroring `add_key`, then
-        // write it back once all matching keys have been stamped.
         let mut keys = self.identity.public_keys().clone();
         let mut keys_cs = IdentityKeysChangeSet::default();
 
@@ -512,17 +595,6 @@ impl ManagedIdentity {
             public_key.set_disabled_at(disabled_at);
             let public_key_hash = pubkey_hash_of(public_key);
 
-            let (wallet_id, derivation_indices) = match breadcrumb {
-                Some((wallet_id, identity_index)) => (
-                    Some(wallet_id),
-                    Some(crate::changeset::IdentityKeyDerivationIndices {
-                        identity_index,
-                        key_index: key_id,
-                    }),
-                ),
-                None => (None, None),
-            };
-
             keys_cs.upserts.insert(
                 (identity_id, key_id),
                 IdentityKeyEntry {
@@ -530,14 +602,12 @@ impl ManagedIdentity {
                     key_id,
                     public_key: public_key.clone(),
                     public_key_hash,
-                    wallet_id,
-                    derivation_indices,
+                    wallet_id: None,
+                    derivation_indices: None,
                 },
             );
         }
 
-        // Nothing matched — leave state untouched rather than churning a
-        // no-op changeset.
         if keys_cs.upserts.is_empty() {
             return;
         }
@@ -555,435 +625,52 @@ impl ManagedIdentity {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+fn fold_fetched_key(
+    cached: Option<&IdentityPublicKey>,
+    fetched: &IdentityPublicKey,
+    taken: bool,
+) -> Option<IdentityPublicKey> {
+    if !taken {
+        return cached
+            .map(|cached| with_raised_limits(with_disable_from(cached, fetched), fetched));
+    }
+    let key = fetched.clone();
+    let Some(cached) = cached else {
+        return Some(key);
     };
-    use crate::wallet::identity::PaymentEntry;
-    use crate::wallet::platform_wallet::WalletId;
-    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::v0::IdentityV0;
-    use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
-    use std::collections::BTreeMap;
-    use std::sync::Mutex;
-
-    /// Persister that records every store so a test can inspect the exact
-    /// changeset `add_keys` emits.
-    #[derive(Default)]
-    struct CapturingPersister {
-        stores: Mutex<Vec<PlatformWalletChangeSet>>,
-    }
-    impl PlatformWalletPersistence for CapturingPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.stores.lock().unwrap().push(changeset);
-            Ok(())
-        }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
-    /// Persister whose every `store` fails — pins that a key-persist failure
-    /// is surfaced, not swallowed.
-    struct FailingPersister;
-    impl PlatformWalletPersistence for FailingPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Err(PersistenceError::backend("add_keys store armed to fail"))
-        }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
-    fn key(id: KeyID) -> IdentityPublicKey {
-        IdentityPublicKey::V0(IdentityPublicKeyV0 {
-            id,
-            purpose: Purpose::AUTHENTICATION,
-            security_level: SecurityLevel::HIGH,
-            contract_bounds: None,
-            key_type: KeyType::ECDSA_SECP256K1,
-            read_only: false,
-            data: dpp::platform_value::BinaryData::new(vec![0x02; 33]),
-            disabled_at: None,
-        })
-    }
-
-    /// `add_keys` records each key's breadcrumb (or `None` for watch-only)
-    /// in one batched changeset and lands every key in the DPP identity.
-    /// Pins the materialization side of the imported-identity-signing fix.
-    #[test]
-    fn add_keys_emits_breadcrumbs_per_key() {
-        let identity = Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        });
-        let mut managed = ManagedIdentity::new(identity, 0);
-        let wallet_id: WalletId = [0xAB; 32];
-        let persister = std::sync::Arc::new(CapturingPersister::default());
-        let p = WalletPersister::new(wallet_id, std::sync::Arc::clone(&persister) as _);
-
-        // Key 0 is re-derivable (breadcrumb), key 1 is watch-only (None).
-        managed
-            .add_keys(
-                vec![
-                    crate::changeset::KeyWithBreadcrumb {
-                        key: key(0),
-                        breadcrumb: Some((wallet_id, 7, 0)),
-                    },
-                    crate::changeset::KeyWithBreadcrumb {
-                        key: key(1),
-                        breadcrumb: None,
-                    },
-                ],
-                &p,
-            )
-            .expect("add_keys persists in test");
-
-        // Both keys landed in the DPP identity.
-        assert_eq!(managed.identity.public_keys().len(), 2);
-
-        let stores = persister.stores.lock().unwrap();
-        let upserts = &stores
-            .last()
-            .expect("a changeset was stored")
-            .identity_keys
-            .as_ref()
-            .expect("identity_keys present")
-            .upserts;
-        let id = managed.id();
-        assert_eq!(
-            upserts[&(id, 0)].derivation_indices,
-            Some(crate::changeset::IdentityKeyDerivationIndices {
-                identity_index: 7,
-                key_index: 0,
-            }),
-            "reproducible key carries its breadcrumb"
-        );
-        assert_eq!(upserts[&(id, 0)].wallet_id, Some(wallet_id));
-        assert_eq!(
-            upserts[&(id, 1)].derivation_indices,
-            None,
-            "watch-only key carries no breadcrumb"
-        );
-        assert_eq!(upserts[&(id, 1)].wallet_id, None);
-    }
-
-    /// `replace_key` emits the updated key without a derivation breadcrumb. The managed
-    /// identity does not track per key whether it was wallet-derived, so coordinates built
-    /// from `(wallet_id, identity_index, key_id)` would be invented for an external key and
-    /// overwrite the linkage the client persisted; every persister keeps its existing
-    /// breadcrumb when an upsert carries none.
-    #[test]
-    fn replace_key_carries_no_breadcrumb() {
-        use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
-
-        let identity = Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        });
-        let mut managed = ManagedIdentity::new(identity, 7);
-        let wallet_id: WalletId = [0xAB; 32];
-        managed.wallet_id = Some(wallet_id);
-        let persister = std::sync::Arc::new(CapturingPersister::default());
-        let p = WalletPersister::new(wallet_id, std::sync::Arc::clone(&persister) as _);
-
-        // Key 1 came from outside the wallet: no breadcrumb.
-        managed
-            .add_keys(
-                vec![crate::changeset::KeyWithBreadcrumb {
-                    key: key(1),
-                    breadcrumb: None,
-                }],
-                &p,
-            )
-            .expect("add_keys persists in test");
-
-        managed
-            .replace_key(key(1).with_limits(Some(1_000), None), &p)
-            .expect("replace_key persists in test");
-
-        let stores = persister.stores.lock().unwrap();
-        let cs = stores.last().expect("a changeset was stored");
-        let id = managed.id();
-        let entry = &cs
-            .identity_keys
-            .as_ref()
-            .expect("identity_keys present")
-            .upserts[&(id, 1)];
-        assert_eq!(entry.public_key.total_budget(), Some(1_000));
-        assert_eq!(
-            entry.derivation_indices, None,
-            "a limits-only upsert must not invent derivation coordinates"
-        );
-        assert_eq!(entry.wallet_id, None);
-        assert!(cs.identities.is_some(), "the identity snapshot rides along");
-        assert_eq!(
-            managed.identity.public_keys()[&1].total_budget(),
-            Some(1_000),
-            "the in-memory key is replaced"
-        );
-    }
-
-    /// An empty `add_keys` is a no-op — no changeset stored.
-    #[test]
-    fn add_keys_empty_is_noop() {
-        let identity = Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        });
-        let mut managed = ManagedIdentity::new(identity, 0);
-        let persister = std::sync::Arc::new(CapturingPersister::default());
-        let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
-        managed
-            .add_keys(Vec::new(), &p)
-            .expect("empty add_keys is a no-op Ok");
-        assert!(
-            persister.stores.lock().unwrap().is_empty(),
-            "empty add_keys stores nothing"
-        );
-    }
-
-    /// A failed key-persist must SURFACE as `Err`, not be swallowed — else an
-    /// imported / restored identity comes back watch-only after restart with no
-    /// signal. The pre-fix `add_keys` logged the error and returned `()`.
-    #[test]
-    fn add_keys_surfaces_persist_failure() {
-        let identity = Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        });
-        let mut managed = ManagedIdentity::new(identity, 0);
-        let wallet_id: WalletId = [0xAB; 32];
-        let p = WalletPersister::new(wallet_id, std::sync::Arc::new(FailingPersister) as _);
-
-        let result = managed.add_keys(
-            vec![crate::changeset::KeyWithBreadcrumb {
-                key: key(0),
-                breadcrumb: Some((wallet_id, 7, 0)),
-            }],
-            &p,
-        );
-        assert!(
-            result.is_err(),
-            "a failed key-persist must surface, not be swallowed"
-        );
-    }
-
-    /// Recording a payment emits BOTH carriers with the right granularity:
-    /// the identity snapshot keeps the full payments map (blob-style
-    /// persisters overwrite the whole entry) while
-    /// `dashpay_payments_overlay` carries EXACTLY the one changed
-    /// `(owner, txid)` row — never the accumulated history. Delta-style
-    /// persisters (the FFI vtable) project only the overlay, so this
-    /// single-row shape is what keeps per-store work bounded as history
-    /// grows: N recorded payments must emit N overlay rows total, not
-    /// 1 + 2 + … + N.
-    #[test]
-    fn record_dashpay_payment_emits_single_row_overlay() {
-        let owner_id = Identifier::from([1u8; 32]);
-        let identity = Identity::V0(IdentityV0 {
-            id: owner_id,
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        });
-        let mut managed = ManagedIdentity::new(identity, 0);
-        let capturing = std::sync::Arc::new(CapturingPersister::default());
-        let p = WalletPersister::new([0xAB; 32], capturing.clone() as _);
-        let alice = Identifier::from([0xAA; 32]);
-
-        managed
-            .record_dashpay_payment(
-                "tx1".into(),
-                PaymentEntry::new_sent(alice, 100, Some("rent".into())),
-                &p,
-            )
-            .expect("record tx1");
-        managed
-            .record_dashpay_payment(
-                "tx2".into(),
-                PaymentEntry::new_received(alice, 250, None),
-                &p,
-            )
-            .expect("record tx2");
-
-        let stores = capturing.stores.lock().unwrap();
-        assert_eq!(stores.len(), 2);
-
-        // Second store: the snapshot map has both rows, the overlay only
-        // the newly recorded one.
-        let cs = &stores[1];
-        let snapshot = cs
-            .identities
-            .as_ref()
-            .expect("identity snapshot rides along")
-            .identities
-            .get(&owner_id)
-            .expect("owner entry");
-        assert_eq!(
-            snapshot.dashpay_payments.len(),
-            2,
-            "full map on the blob carrier"
-        );
-        let overlay = cs
-            .dashpay_payments_overlay
-            .as_ref()
-            .expect("overlay must carry the delta")
-            .get(&owner_id)
-            .expect("owner overlay");
-        assert_eq!(
-            overlay.len(),
-            1,
-            "the overlay must carry only the changed row, not the history"
-        );
-        let row = overlay.get("tx2").expect("the just-recorded txid");
-        assert_eq!(row.amount_duffs, 250);
-
-        // A status flip re-emits the same single (owner, txid) row.
-        let mut confirmed = PaymentEntry::new_sent(alice, 100, Some("rent".into()));
-        confirmed.status = crate::wallet::identity::PaymentStatus::Confirmed;
-        drop(stores);
-        managed
-            .record_dashpay_payment("tx1".into(), confirmed.clone(), &p)
-            .expect("flip tx1");
-        let stores = capturing.stores.lock().unwrap();
-        let overlay = stores[2]
-            .dashpay_payments_overlay
-            .as_ref()
-            .expect("overlay on the flip")
-            .get(&owner_id)
-            .expect("owner overlay");
-        assert_eq!(overlay.len(), 1);
-        assert_eq!(overlay.get("tx1"), Some(&confirmed));
-    }
-
-    /// A failed payment persist must NOT strand the entry in memory — else a
-    /// caller's `contains_key` retry guard skips the next sweep's re-attempt
-    /// and the Sent entry + memo (no on-chain recovery) is permanently lost.
-    /// Pre-fix, `record_dashpay_payment` inserted before persisting, so a
-    /// failed store left the entry in memory.
-    #[test]
-    fn record_dashpay_payment_rolls_back_fresh_on_persist_failure() {
-        let identity = Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        });
-        let mut managed = ManagedIdentity::new(identity, 0);
-        let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
-        let alice = Identifier::from([0xAA; 32]);
-
-        let result = managed.record_dashpay_payment(
-            "tx1".into(),
-            PaymentEntry::new_sent(alice, 100, Some("rent".into())),
-            &p,
-        );
-        assert!(result.is_err(), "a failed payment persist must surface");
-        assert!(
-            !managed.dashpay.payments.contains_key("tx1"),
-            "a failed persist must not strand the entry in memory, else the \
-             contains_key retry guard skips the re-attempt"
-        );
-    }
-
-    /// A failed *overwrite* (e.g. Pending→Confirmed) must restore the previous
-    /// entry, not leave the un-persisted new value (or delete the row).
-    #[test]
-    fn record_dashpay_payment_restores_previous_on_failed_overwrite() {
-        let identity = Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        });
-        let mut managed = ManagedIdentity::new(identity, 0);
-        let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
-        let alice = Identifier::from([0xAA; 32]);
-
-        // Pre-existing (persisted) entry.
-        managed
-            .dashpay
-            .payments
-            .insert("tx1".into(), PaymentEntry::new_sent(alice, 100, None));
-
-        // Overwrite attempt fails to persist → previous must survive intact.
-        let result = managed.record_dashpay_payment(
-            "tx1".into(),
-            PaymentEntry::new_sent(alice, 999, Some("changed".into())),
-            &p,
-        );
-        assert!(result.is_err());
-        let kept = managed
-            .dashpay
-            .payments
-            .get("tx1")
-            .expect("previous survives");
-        assert_eq!(
-            kept.amount_duffs, 100,
-            "a failed overwrite must restore the previous entry, not the un-persisted new value"
-        );
-    }
-
-    #[test]
-    fn payments_for_contact_filters_by_counterparty() {
-        let identity = Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
-            public_keys: BTreeMap::new(),
-            balance: 0,
-            revision: 0,
-        });
-        let mut managed = ManagedIdentity::new(identity, 0);
-        let alice = Identifier::from([0xAA; 32]);
-        let bob = Identifier::from([0xBB; 32]);
-
-        managed
-            .dashpay
-            .payments
-            .insert("t1".into(), PaymentEntry::new_sent(alice, 100, None));
-        managed
-            .dashpay
-            .payments
-            .insert("t2".into(), PaymentEntry::new_received(bob, 200, None));
-        managed
-            .dashpay
-            .payments
-            .insert("t3".into(), PaymentEntry::new_sent(alice, 300, None));
-
-        let for_alice = managed.payments_for_contact(&alice);
-        assert_eq!(for_alice.len(), 2, "both sent payments to alice");
-        assert!(for_alice.iter().all(|(_, p)| p.counterparty_id == alice));
-        assert_eq!(managed.payments_for_contact(&bob).len(), 1);
-        assert_eq!(
-            managed
-                .payments_for_contact(&Identifier::from([0xCC; 32]))
-                .len(),
-            0,
-            "unknown contact has no payments"
-        );
-    }
+    Some(with_raised_limits(key, cached))
 }
+
+/// `key` with each of its limits raised to `other`'s where that is higher. Consensus only ever
+/// raises a key's limits (a budget top-up, a later expiry; anything else is refused as not raising
+/// it) and never adds or removes one, so the higher value is the newer one whichever answer carries
+/// it, and a delayed answer cannot take a raise back. A limit only one copy has is therefore one
+/// the other copy lost, so it is taken from whichever copy has it.
+pub(crate) fn with_raised_limits(
+    key: IdentityPublicKey,
+    other: &IdentityPublicKey,
+) -> IdentityPublicKey {
+    fn higher(own: Option<u64>, other: Option<u64>) -> Option<u64> {
+        match (own, other) {
+            (Some(own), Some(other)) => Some(own.max(other)),
+            (own, other) => own.or(other),
+        }
+    }
+    let total_budget = higher(key.total_budget(), other.total_budget());
+    let expires_at = higher(key.expires_at(), other.expires_at());
+    if (total_budget, expires_at) == (key.total_budget(), key.expires_at()) {
+        return key;
+    }
+    key.with_limits(total_budget, expires_at)
+}
+
+fn with_disable_from(cached: &IdentityPublicKey, fetched: &IdentityPublicKey) -> IdentityPublicKey {
+    let mut key = cached.clone();
+    if let Some(disabled_at) = cached.disabled_at().or(fetched.disabled_at()) {
+        key.set_disabled_at(disabled_at);
+    }
+    key
+}
+
+#[cfg(test)]
+mod tests;

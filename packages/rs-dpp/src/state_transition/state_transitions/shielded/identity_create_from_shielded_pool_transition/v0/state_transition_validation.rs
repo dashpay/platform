@@ -1,9 +1,11 @@
+use crate::address_funds::validate_credited_address_types;
 use crate::consensus::basic::identity::MissingMasterPublicKeyError;
 use crate::consensus::basic::invalid_identifier_error::InvalidIdentifierError;
 use crate::consensus::basic::state_transition::ShieldedInvalidDenominationError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::state::identity::max_identity_public_key_limit_reached_error::MaxIdentityPublicKeyLimitReachedError;
 use crate::consensus::state::state_error::StateError;
+use crate::shielded::is_allowed_identity_create_denomination;
 use crate::state_transition::identity_create_from_shielded_pool_transition::derive_identity_id_from_actions;
 use crate::state_transition::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0;
 use crate::state_transition::state_transitions::shielded::common_validation::{
@@ -59,12 +61,9 @@ impl StateTransitionStructureValidation for IdentityCreateFromShieldedPoolTransi
         // exit to a small fixed set is what makes every identity-creation exit of a given size
         // indistinguishable on-chain (maximizing the anonymity set). An empty set (pre-v12) rejects
         // every denomination, but the transition is already gated off pre-v12 by `is_allowed`.
-        let denominations = platform_version
-            .drive_abci
-            .validation_and_processing
-            .event_constants
-            .shielded_identity_create_denominations;
-        if !denominations.contains(&self.denomination) {
+        // The predicate is exactly that set-membership test over this version's table, so every
+        // protocol version selecting this generation keeps its accept set.
+        if !is_allowed_identity_create_denomination(self.denomination, platform_version) {
             return SimpleConsensusValidationResult::new_with_error(
                 BasicError::ShieldedInvalidDenominationError(
                     ShieldedInvalidDenominationError::new(self.denomination),
@@ -109,13 +108,21 @@ impl StateTransitionStructureValidation for IdentityCreateFromShieldedPoolTransi
             );
         }
 
-        SimpleConsensusValidationResult::new()
+        // The address credited when the identity cannot be created may not be a P2PKH or a P2SH
+        // address from protocol version 16, types that may no longer receive credits. Added in
+        // place: `deprecated_output_address_types` is `None` in the tables of every earlier
+        // protocol version, where this refuses nothing and the result is what it was.
+        validate_credited_address_types(
+            [&self.send_to_address_on_creation_failure],
+            platform_version,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address_funds::PlatformAddress;
     use crate::consensus::ConsensusError;
     use crate::identity::{KeyType, Purpose, SecurityLevel};
     use crate::shielded::SerializedAction;
@@ -159,9 +166,7 @@ mod tests {
             anchor: [7u8; 32],
             proof: vec![8u8; 100],
             binding_signature: [9u8; 64],
-            send_to_address_on_creation_failure: crate::address_funds::PlatformAddress::P2pkh(
-                [0u8; 20],
-            ),
+            send_to_address_on_creation_failure: PlatformAddress::P2pqkh([0u8; 32]),
             identity_id,
         }
     }
@@ -337,5 +342,52 @@ mod tests {
                 BasicError::ShieldedEmptyProofError(_)
             )]
         );
+    }
+
+    #[test]
+    fn should_refuse_a_p2pkh_or_p2sh_address_to_send_to_on_creation_failure() {
+        let platform_version = PlatformVersion::latest();
+        for address in [
+            PlatformAddress::P2pkh([0u8; 20]),
+            PlatformAddress::P2sh([0u8; 20]),
+        ] {
+            let mut t = valid_transition();
+            t.send_to_address_on_creation_failure = address;
+            let result = t.validate_structure(platform_version);
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::DeprecatedPlatformAddressTypeError(error)
+                )] if error.address() == &address
+            );
+        }
+    }
+
+    #[test]
+    fn should_accept_a_post_quantum_address_to_send_to_on_creation_failure() {
+        let platform_version = PlatformVersion::latest();
+        for address in [
+            PlatformAddress::P2pqkh([0u8; 32]),
+            PlatformAddress::P2pqsh([0u8; 32]),
+        ] {
+            let mut t = valid_transition();
+            t.send_to_address_on_creation_failure = address;
+            let result = t.validate_structure(platform_version);
+            assert!(result.is_valid(), "{address}: {:?}", result.errors);
+        }
+    }
+
+    #[test]
+    fn should_accept_a_p2pkh_or_p2sh_address_to_send_to_on_creation_failure_protocol_version_15() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        for address in [
+            PlatformAddress::P2pkh([0u8; 20]),
+            PlatformAddress::P2sh([0u8; 20]),
+        ] {
+            let mut t = valid_transition();
+            t.send_to_address_on_creation_failure = address;
+            let result = t.validate_structure(platform_version);
+            assert!(result.is_valid(), "{address}: {:?}", result.errors);
+        }
     }
 }

@@ -4,20 +4,125 @@ pub mod test_utils {
     use crate::sdk::SDKWrapper;
     use crate::signer::{SignCompletionCallback, SignerVTable, VTableSigner};
     use crate::types::{DashSDKPutSettings, SDKHandle};
+    use dash_context_provider::{ContractSource, SpvContextProvider};
     use dash_sdk::dpp::data_contract::DataContractFactory;
     use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+    use dash_sdk::dpp::identity::v0::IdentityV0;
+    use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
     use dash_sdk::dpp::platform_value::platform_value;
     use dash_sdk::dpp::platform_value::BinaryData;
     use dash_sdk::dpp::prelude::{DataContract, Identifier};
+    use dash_sdk::dpp::version::PlatformVersion;
     use dash_sdk::platform::transition::put_settings::PutSettings;
+    use rs_sdk_trusted_context_provider::LocalContextResolver;
     use std::ffi::CString;
     use std::os::raw::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     // Helper function to create a mock SDK handle
     pub fn create_mock_sdk_handle() -> *mut SDKHandle {
         let wrapper = Box::new(SDKWrapper::new_mock());
         Box::into_raw(wrapper) as *mut SDKHandle
+    }
+
+    /// A mock SDK handle pinned to the latest protocol version, for calls that need a feature
+    /// the default mock's version does not have yet.
+    pub fn create_mock_sdk_handle_at_latest_version() -> *mut SDKHandle {
+        let mut wrapper = SDKWrapper::new_mock();
+        wrapper.sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(dash_sdk::dpp::version::PlatformVersion::latest())
+            .build()
+            .expect("a mock SDK at the latest version");
+        Box::into_raw(Box::new(wrapper)) as *mut SDKHandle
+    }
+
+    /// A mock SDK handle that builds at the latest protocol version, on a network a verified
+    /// answer showed at `network_version`.
+    pub fn create_mock_sdk_handle_on_network(network_version: u32) -> *mut SDKHandle {
+        let handle = create_mock_sdk_handle_at_latest_version();
+        // SAFETY: the handle was just made from a boxed SDKWrapper.
+        let wrapper = unsafe { &*(handle as *const SDKWrapper) };
+        wrapper
+            .sdk
+            .mock_verified_protocol_version(network_version)
+            .expect("a mock SDK takes a verified protocol version");
+        handle
+    }
+
+    /// A new identity whose only key is a secp256k1 AUTHENTICATION MASTER key at id 0: a
+    /// classical master key, which Platform refuses for a new identity from protocol version 16.
+    pub fn create_identity_with_classical_master_key() -> Box<Identity> {
+        let key = *create_mock_identity_public_key_with_id(0);
+        Box::new(Identity::V0(IdentityV0 {
+            id: Identifier::default(),
+            public_keys: [(0, key)].into(),
+            balance: 0,
+            revision: 0,
+        }))
+    }
+
+    /// Counts the signatures asked of the signer in the `AtomicUsize` its context holds a share
+    /// of, and answers each with a 65-byte all-zero signature.
+    unsafe extern "C" fn counting_sign_callback(
+        signer: *const c_void,
+        _pubkey_bytes: *const u8,
+        _pubkey_len: usize,
+        _key_type: u8,
+        _data: *const u8,
+        _data_len: usize,
+        completion_ctx: *mut c_void,
+        completion: SignCompletionCallback,
+    ) {
+        (*(signer as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
+        let signature = [0u8; 65];
+        completion(
+            completion_ctx,
+            signature.as_ptr(),
+            signature.len(),
+            0,
+            std::ptr::null(),
+        );
+    }
+
+    /// Releases the counting signer's share of its counter.
+    unsafe extern "C" fn counting_destroy_callback(signer: *mut c_void) {
+        drop(Arc::from_raw(signer as *const AtomicUsize));
+    }
+
+    /// A signer that counts every signature asked of it, and its counter, so a test can tell
+    /// whether a call signed anything. The signer holds its own share of the counter, so either
+    /// may outlive the other.
+    pub fn create_counting_signer() -> (Box<VTableSigner>, Arc<AtomicUsize>) {
+        let signed = Arc::new(AtomicUsize::new(0));
+        let vtable = Box::into_raw(Box::new(SignerVTable {
+            sign_async: counting_sign_callback,
+            can_sign_with: mock_can_sign_callback,
+            destroy: counting_destroy_callback,
+        }));
+        let context = Arc::into_raw(Arc::clone(&signed)) as *mut c_void;
+        // SAFETY: the vtable was just made with Box::into_raw and the signer owns it from here;
+        // the context is a share of `signed`, which the signer's destroy callback releases.
+        let signer = Box::new(unsafe { VTableSigner::from_callback(context, vtable, true) });
+        (signer, signed)
+    }
+
+    /// A current SPV provider that resolves local contracts without a trusted-provider cache.
+    pub fn create_mock_sdk_handle_with_current_contracts(
+        contracts: Vec<DataContract>,
+    ) -> *mut SDKHandle {
+        let local_contracts = LocalContextResolver::new();
+        local_contracts.add_known_contracts(contracts);
+        let wrapper = SDKWrapper::new_mock();
+        assert!(wrapper.trusted_provider.is_none());
+        wrapper
+            .sdk
+            .set_context_provider(SpvContextProvider::new(
+                Arc::new(local_contracts) as Arc<dyn ContractSource>,
+                wrapper.sdk.network,
+            ))
+            .expect("a provider for the mock SDK's network");
+        Box::into_raw(Box::new(wrapper)) as *mut SDKHandle
     }
 
     // Helper function to destroy a mock SDK handle
@@ -119,6 +224,7 @@ pub mod test_utils {
             allow_signing_with_any_security_level: false,
             allow_signing_with_any_purpose: false,
             wait_timeout_ms: 0,
+            skip_state_before_block: false,
         }
     }
 
@@ -142,6 +248,7 @@ pub mod test_utils {
             } else {
                 None
             },
+            prove_state_before_block: None,
         }
     }
 
@@ -166,7 +273,7 @@ pub mod test_utils {
 
     // Helper function to create a mock data contract
     pub fn create_mock_data_contract() -> Box<DataContract> {
-        let protocol_version = 1;
+        let protocol_version = PlatformVersion::latest().protocol_version;
 
         let documents = platform_value!({
             "testDoc": {

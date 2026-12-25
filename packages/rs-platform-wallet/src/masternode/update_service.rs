@@ -1,126 +1,131 @@
 //! ProUpServTx (provider update service) orchestration.
-//!
-//! Revives a PoSe-banned masternode or evonode by re-asserting its current
-//! service values in a ProUpServTx signed with the operator BLS key. The
-//! payload commits to the funding inputs (`inputs_hash`) and each funding
-//! input's ECDSA sighash covers the finished payload, so the build order is
-//! fixed: select and reserve inputs → write `inputs_hash` → BLS-sign the
-//! payload → ECDSA-sign the inputs → broadcast. key-wallet's
-//! `TransactionBuilder::set_payload_finalizer` is the seam that makes steps
-//! two and three possible between selection and input signing.
-//!
-//! This is deliberately revive-only: every payload field except the payout
-//! script is copied verbatim from the live masternode-list entry, and the
-//! payout script follows a hard rule (see
-//! [`resolve_operator_payout_script`]) so an unban can never silently clear
-//! an operator payout on-chain.
 
-use dashcore::blockdata::script::ScriptBuf;
-use dashcore::blockdata::transaction::special_transaction::provider_registration::ProviderMasternodeType;
-use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
+use crate::WalletResult;
+use dashcore::address::NetworkUnchecked;
+use dashcore::blockdata::script::{Script, ScriptBuf};
+use dashcore::blockdata::transaction::special_transaction::coinbase::CoinbasePayload;
+use dashcore::blockdata::transaction::special_transaction::provider_registration::{
+    ProviderMasternodeType, ProviderRegistrationPayload,
+};
+use dashcore::blockdata::transaction::special_transaction::provider_update_service::{
+    ProTxVersion, ProviderUpdateServicePayload,
+};
 use dashcore::blockdata::transaction::special_transaction::{
     SpecialTransactionBasePayloadEncodable, TransactionPayload,
 };
 use dashcore::bls_sig_utils::BLSSignature;
-use dashcore::blsful::{Bls12381G2Impl, SecretKey as BlsSecretKey, SignatureSchemes};
-use dashcore::hash_types::InputsHash;
-use dashcore::hashes::Hash;
-use dashcore::platform_node_id::PlatformNodeId;
-use dashcore::{Address as DashAddress, Network, Transaction, Txid};
+use dashcore::hash_types::{InputsHash, SpecialTransactionPayloadHash};
+use dashcore::hashes::sha256d;
+use dashcore::sml::masternode_list_entry::net_info::{
+    Bip155Network, ExtNetInfo, ExtNetInfoError, NetInfoEntry, NetInfoPurpose,
+};
+use dashcore::sml::masternode_list_entry::{
+    EntryMasternodeType, MasternodeListEntry, MasternodeNetInfo,
+};
+use dashcore::{Address as DashAddress, Network, PlatformNodeId, Transaction, Txid};
+use dpp::bls::SecretKey as BlsSecretKey;
 use key_wallet::wallet::managed_wallet_info::transaction_builder::{
     BuilderError, TransactionBuilder, TransactionSigner,
 };
-use std::net::{IpAddr, SocketAddr};
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use zeroize::Zeroizing;
 
-use super::list::MasternodeListSummary;
+use super::list::{all_socket_addresses, MasternodeListSummary};
 use super::locator::bls_public_keys;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::spv::SpvRuntime;
+use crate::wallet::core::core_transaction_builder;
 use crate::wallet::core::{CoreWallet, SignedCoreTransaction, SEND_FUNDING_SOURCES};
 use crate::wallet::platform_wallet::PlatformWallet;
 
 /// What an update-service (unban) request lets the caller choose. Everything
 /// else — service address, masternode type, platform node id and HTTP port —
-/// is copied from the live masternode-list entry.
+/// is taken from the live masternode-list entry.
 #[derive(Debug, Clone)]
 pub struct MasternodeUpdateServiceParams {
     /// ProRegTx hash of the masternode to update, in WIRE order (the same
     /// order `MasternodeListSummary::pro_tx_hash` uses).
     pub pro_tx_hash: [u8; 32],
-    /// Platform P2P port for an evonode payload. The masternode list does
-    /// not carry it, so the caller must supply it for an evonode; it must be
-    /// `None` for a regular masternode.
+    /// Platform P2P port for an evonode payload; `None` for a regular masternode. Pass it for every
+    /// evonode: a pre-v3 list entry does not carry it, so it is required there, while a v3 entry's
+    /// address map is re-asserted as is, so there it is optional and must match a Platform P2P port
+    /// the entry lists. Once V24 is active, a pre-v3 evonode's update writes this port into its new
+    /// v3 address map, after which this wallet re-asserts it and cannot change it; on mainnet that
+    /// update takes only port 26656.
     pub platform_p2p_port: Option<u16>,
-    /// Operator payout address. Consensus REPLACES the current operator
-    /// payout script with this payload's, and an empty script clears it —
-    /// see [`resolve_operator_payout_script`] for the rule that keeps that
-    /// from happening silently.
+    /// Operator payout address. Consensus REPLACES the current operator payout script with this
+    /// payload's, and an empty script clears it — see [`resolve_operator_payout_script`] for the
+    /// rule that keeps that from happening silently.
     pub operator_payout_address: Option<String>,
 }
 
-/// Build, operator-BLS-sign, fund, input-sign, and broadcast a ProUpServTx
-/// that re-asserts `pro_tx_hash`'s current service values — the transaction
-/// Core produces for `protx update_service` — which revives the masternode
-/// if it is PoSe-banned.
+/// Build, operator-BLS-sign, fund, input-sign, and broadcast a ProUpServTx that re-asserts
+/// `pro_tx_hash`'s current service values — the transaction Core produces for `protx
+/// update_service` — which revives the masternode if it is PoSe-banned.
 ///
-/// `operator_secret` is the operator's BLS12-381 secret scalar in big-endian
-/// bytes (the same convention as [`bls_public_keys`]); it is verified against
-/// the masternode-list entry's operator public key (both basic and legacy
-/// serializations) before any network work. `signer` signs the wallet's
-/// funding inputs and never sees the operator key.
-///
-/// The fee is paid from `wallet`'s core funds ([`SEND_FUNDING_SOURCES`]).
-/// On a definitively rejected broadcast the reserved inputs are released;
-/// on an ambiguous outcome the error is
-/// [`PlatformWalletError::TransactionBroadcastUnconfirmed`] and the inputs
-/// stay reserved for the wallet's normal reconciliation.
+/// `operator_secret` is the operator's BLS12-381 secret scalar in big-endian bytes (the same
+/// convention as [`bls_public_keys`]); it is verified against the masternode-list entry's operator
+/// public key (both basic and legacy serializations) before any network work. `signer` signs the
+/// wallet's funding inputs and never sees the operator key.
 pub async fn execute_masternode_update_service<S: TransactionSigner + ?Sized + Sync>(
     wallet: &PlatformWallet,
     spv: &SpvRuntime,
     params: MasternodeUpdateServiceParams,
     operator_secret: Zeroizing<[u8; 32]>,
     signer: &S,
-) -> Result<Txid, PlatformWalletError> {
+) -> WalletResult<Txid> {
     let signed =
         prepare_masternode_update_service(wallet, spv, params, operator_secret, signer).await?;
-    wallet.core().broadcast_finalized_transaction(&signed).await
+    broadcast_special_transaction_guarded(wallet.core(), &signed).await
 }
 
-/// Everything [`execute_masternode_update_service`] does except the
-/// broadcast: the same preflights, payload, funding, operator-BLS signature
-/// and input signatures, stopping at a fully signed transaction whose inputs
-/// stay reserved.
-///
-/// For hosts that show the ProUpServTx before sending it. The returned
-/// transaction is exactly what a broadcast would put on the network, so a
-/// preview built from it cannot drift from what is sent. The caller then
-/// either broadcasts it (`CoreWallet::broadcast_finalized_transaction`) or
-/// abandons it (`CoreWallet::abandon_transaction`) — dropping it without
-/// either strands the reservation until the TTL backstop reclaims it.
+/// Broadcast a prepared masternode special transaction under the wallet generation's lifecycle
+/// gate. The prepare paths drop every manager lock across their awaits (network fetches, the
+/// external signer), so the host can remove — or re-create — the wallet between signing and this
+/// send; broadcasting then would publish a dead generation's transaction, which can conflict with
+/// inputs a re-created generation has since selected (`dashpay/platform#4185`). The gate is held
+/// across BOTH the liveness check and the send, so a teardown cannot interleave between them — the
+/// same protection `core_wallet_broadcast_signed_transaction` gives the prepare-then-broadcast
+/// flow. On a dead generation the transaction is abandoned (generation-bound, so a logged no-op
+/// after a genuine removal) and the send refused.
+pub async fn broadcast_special_transaction_guarded<B>(
+    core: &CoreWallet<B>,
+    signed: &SignedCoreTransaction,
+) -> WalletResult<Txid>
+where
+    B: TransactionBroadcaster + ?Sized,
+{
+    let _lifecycle = core.generation_payment_guard().await;
+    if !core.is_current_generation().await {
+        core.abandon_transaction(signed).await;
+        return Err(PlatformWalletError::WalletNotFound(
+            "the wallet was removed (or re-created) while the transaction was being \
+             prepared; it was NOT broadcast and its funding reservation was reconciled"
+                .to_string(),
+        ));
+    }
+    core.broadcast_finalized_transaction(signed).await
+}
+
+/// Everything [`execute_masternode_update_service`] does except the broadcast: the same preflights,
+/// payload, funding, operator-BLS signature and input signatures, stopping at a fully signed
+/// transaction whose inputs stay reserved.
 pub async fn prepare_masternode_update_service<S: TransactionSigner + ?Sized + Sync>(
     wallet: &PlatformWallet,
     spv: &SpvRuntime,
     params: MasternodeUpdateServiceParams,
     operator_secret: Zeroizing<[u8; 32]>,
     signer: &S,
-) -> Result<SignedCoreTransaction, PlatformWalletError> {
-    let summaries = spv
-        .masternode_list_summaries()
+) -> WalletResult<SignedCoreTransaction> {
+    let entries = spv
+        .current_masternode_list_entries()
         .await
         .ok_or(PlatformWalletError::MasternodeListUnavailable)?;
-    let entry = summaries
-        .iter()
-        .find(|entry| entry.pro_tx_hash == params.pro_tx_hash)
-        .ok_or_else(|| {
-            PlatformWalletError::InvalidParameter(format!(
-                "masternode {} is not in the masternode list",
-                display_hex(&params.pro_tx_hash)
-            ))
-        })?;
+    let (entry, list_shows_v24) = update_service_target(&entries, &params.pro_tx_hash)?;
 
-    verify_operator_secret(&entry.operator_public_key, &operator_secret)?;
+    verify_operator_secret(entry.operator_public_key.as_ref(), &operator_secret)?;
 
     let operator_reward = fetch_operator_reward(wallet, &params.pro_tx_hash).await?;
     let script_payout = resolve_operator_payout_script(
@@ -129,80 +134,573 @@ pub async fn prepare_masternode_update_service<S: TransactionSigner + ?Sized + S
         wallet.network(),
     )?;
 
-    let placeholder =
-        prepare_update_service_placeholder(entry, params.platform_p2p_port, script_payout)?;
+    let placeholder = entry_placeholder(
+        entry,
+        &entries,
+        wallet.network(),
+        list_shows_v24,
+        params.platform_p2p_port,
+        script_payout,
+        spv.latest_coinbase(),
+    )
+    .await?;
 
     build_sign_update_service(wallet.core(), placeholder, operator_secret, signer).await
 }
 
-/// The `operatorReward` (basis points) the masternode was registered with,
-/// read from its ProRegTx via DAPI Core. Fails closed when the transaction
-/// cannot be fetched — the payout rule cannot be applied without it.
+async fn entry_placeholder(
+    entry: &MasternodeListEntry,
+    entries: &[MasternodeListEntry],
+    network: Network,
+    list_shows_v24: bool,
+    platform_p2p_port: Option<u16>,
+    script_payout: ScriptBuf,
+    latest_coinbase: impl Future<Output = Option<CoinbasePayload>>,
+) -> WalletResult<ProviderUpdateServicePayload> {
+    let placeholder = update_service_placeholder(
+        list_shows_v24,
+        |v24_active| {
+            prepare_update_service_placeholder(
+                entry,
+                network,
+                v24_active,
+                platform_p2p_port,
+                script_payout.clone(),
+            )
+        },
+        latest_coinbase,
+    )
+    .await?;
+    let summaries: Vec<MasternodeListSummary> = entries
+        .iter()
+        .map(MasternodeListSummary::from_entry)
+        .collect();
+    require_unused_endpoints(&placeholder, &summaries)?;
+    Ok(placeholder)
+}
+
+pub(crate) fn update_service_target<'a>(
+    entries: &'a [MasternodeListEntry],
+    pro_tx_hash: &[u8; 32],
+) -> WalletResult<(&'a MasternodeListEntry, bool)> {
+    let entry = entries
+        .iter()
+        .find(|entry| entry.pro_reg_tx_hash.as_byte_array() == pro_tx_hash)
+        .ok_or_else(|| {
+            PlatformWalletError::InvalidParameter(format!(
+                "masternode {} is not in the masternode list",
+                display_hex(pro_tx_hash)
+            ))
+        })?;
+    let list_shows_v24 = entries
+        .iter()
+        .any(|entry| entry.version >= ProTxVersion::ExtAddr as u16);
+    Ok((entry, list_shows_v24))
+}
+
+const V24_COINBASE_PAYLOAD_VERSION: u16 = 4;
+
+fn refused_after_v24(payload: &ProviderUpdateServicePayload) -> bool {
+    payload.mn_type == Some(ProviderMasternodeType::HighPerformance as u16)
+        && payload.version < ProTxVersion::ExtAddr as u16
+}
+
+async fn update_service_placeholder(
+    list_shows_v24: bool,
+    build: impl Fn(bool) -> WalletResult<ProviderUpdateServicePayload>,
+    latest_coinbase: impl Future<Output = Option<CoinbasePayload>>,
+) -> WalletResult<ProviderUpdateServicePayload> {
+    let placeholder = build(list_shows_v24)?;
+    if !refused_after_v24(&placeholder) {
+        return Ok(placeholder);
+    }
+    let coinbase = latest_coinbase.await.ok_or_else(|| {
+        PlatformWalletError::TransactionBuild(
+            "cannot tell whether Dash Core's V24 fork is active (the SPV client has no \
+             coinbase from a masternode list diff yet); try again once it has synced"
+                .to_string(),
+        )
+    })?;
+    if coinbase.version >= V24_COINBASE_PAYLOAD_VERSION {
+        return build(true);
+    }
+    Ok(placeholder)
+}
+
 async fn fetch_operator_reward(
     wallet: &PlatformWallet,
     pro_tx_hash: &[u8; 32],
-) -> Result<u16, PlatformWalletError> {
-    let display = display_hex(pro_tx_hash);
+) -> WalletResult<u16> {
+    let transaction = fetch_registration_transaction(wallet, pro_tx_hash).await?;
+    Ok(registration_payload(&transaction)?.operator_reward)
+}
+
+/// The explicit service values a stage-two reactivation re-asserts — captured from the list entry
+/// BEFORE a registrar update erased them, since a ProUpRegTx that changes the operator key resets
+/// the entry's service fields. For an evonode all three platform values are required; for a regular
+/// masternode all must be `None`.
+#[derive(Debug, Clone)]
+pub struct UpdateServiceValues {
+    /// Core P2P endpoint as `"ip:port"`.
+    pub service_address: String,
+    pub platform_node_id: Option<[u8; 20]>,
+    pub platform_p2p_port: Option<u16>,
+    pub platform_http_port: Option<u16>,
+}
+
+/// [`execute_masternode_update_service`] with caller-supplied service values instead of copying the
+/// live list entry — the reactivation half of an operator-key rotation, whose ProUpRegTx left the
+/// entry banned with its service fields reset (so there is nothing to copy).
+///
+/// Every other preflight is unchanged: the entry must still exist, the operator secret must match
+/// ITS operator key (after a rotation confirms, that is the new wallet key), and the payout rule
+/// reads the ProRegTx's `operatorReward`. The payload version follows Dash Core v24's rules (see
+/// [`prepare_update_service_placeholder_from_values`]); an entry whose version-3 address map still
+/// lists addresses is refused, which a reset entry never is.
+pub async fn execute_masternode_update_service_with_values<S: TransactionSigner + ?Sized + Sync>(
+    wallet: &PlatformWallet,
+    spv: &SpvRuntime,
+    pro_tx_hash: [u8; 32],
+    values: UpdateServiceValues,
+    operator_payout_address: Option<String>,
+    operator_secret: Zeroizing<[u8; 32]>,
+    signer: &S,
+) -> WalletResult<Txid> {
+    let signed = prepare_masternode_update_service_with_values(
+        wallet,
+        spv,
+        pro_tx_hash,
+        values,
+        operator_payout_address,
+        operator_secret,
+        signer,
+    )
+    .await?;
+    broadcast_special_transaction_guarded(wallet.core(), &signed).await
+}
+
+/// Prepare-only sibling of [`execute_masternode_update_service_with_values`]; ownership contract as
+/// [`prepare_masternode_update_service`].
+pub async fn prepare_masternode_update_service_with_values<S: TransactionSigner + ?Sized + Sync>(
+    wallet: &PlatformWallet,
+    spv: &SpvRuntime,
+    pro_tx_hash: [u8; 32],
+    values: UpdateServiceValues,
+    operator_payout_address: Option<String>,
+    operator_secret: Zeroizing<[u8; 32]>,
+    signer: &S,
+) -> WalletResult<SignedCoreTransaction> {
+    let entries = spv
+        .current_masternode_list_entries()
+        .await
+        .ok_or(PlatformWalletError::MasternodeListUnavailable)?;
+    let (entry, list_shows_v24) = update_service_target(&entries, &pro_tx_hash)?;
+
+    verify_operator_secret(entry.operator_public_key.as_ref(), &operator_secret)?;
+
+    let summaries: Vec<MasternodeListSummary> = entries
+        .iter()
+        .map(MasternodeListSummary::from_entry)
+        .collect();
+    let summary = MasternodeListSummary::from_entry(entry);
+    validate_update_service_values(wallet.network(), &summary, &values, &summaries)?;
+
+    let operator_reward = fetch_operator_reward(wallet, &pro_tx_hash).await?;
+    let script_payout = resolve_operator_payout_script(
+        operator_reward,
+        operator_payout_address.as_deref(),
+        wallet.network(),
+    )?;
+
+    let placeholder = values_placeholder(
+        entry,
+        list_shows_v24,
+        &values,
+        script_payout,
+        &summaries,
+        spv.latest_coinbase(),
+    )
+    .await?;
+
+    build_sign_update_service(wallet.core(), placeholder, operator_secret, signer).await
+}
+
+async fn values_placeholder(
+    entry: &MasternodeListEntry,
+    list_shows_v24: bool,
+    values: &UpdateServiceValues,
+    script_payout: ScriptBuf,
+    summaries: &[MasternodeListSummary],
+    latest_coinbase: impl Future<Output = Option<CoinbasePayload>>,
+) -> WalletResult<ProviderUpdateServicePayload> {
+    let placeholder = update_service_placeholder(
+        list_shows_v24,
+        |v24_active| {
+            prepare_update_service_placeholder_from_values(
+                entry,
+                v24_active,
+                values,
+                script_payout.clone(),
+            )
+        },
+        latest_coinbase,
+    )
+    .await?;
+    require_unused_endpoints(&placeholder, summaries)?;
+    Ok(placeholder)
+}
+
+/// Refuse a payload listing an endpoint another masternode already advertises. Core's
+/// `CheckProUpServTx` checks every address a payload submits, not only the Core P2P one: a
+/// version-3 evonode map also lists the Platform P2P and HTTPS endpoints at the same IP, and each
+/// must be unused (`bad-protx-dup-netinfo-entry`). [`validate_update_service_values`] sees only the
+/// values, before the version is known, so the map that was actually built is checked here, before
+/// anything is funded.
+fn require_unused_endpoints(
+    payload: &ProviderUpdateServicePayload,
+    summaries: &[MasternodeListSummary],
+) -> WalletResult<()> {
+    let target = payload.pro_tx_hash.to_byte_array();
+    let endpoints = all_socket_addresses(&payload.service_address);
+    for other in summaries.iter().filter(|other| other.pro_tx_hash != target) {
+        if let Some(taken) = endpoints
+            .iter()
+            .find(|endpoint| other.service_addresses.contains(endpoint))
+        {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "{taken} is already advertised by masternode {} \
+                 (`bad-protx-dup-netinfo-entry`); every address this update registers, the \
+                 platform ones included, must be unused",
+                display_hex(&other.pro_tx_hash)
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare_update_service_placeholder_from_values(
+    entry: &MasternodeListEntry,
+    v24_active: bool,
+    values: &UpdateServiceValues,
+    script_payout: ScriptBuf,
+) -> WalletResult<ProviderUpdateServicePayload> {
+    let entry_is_v3 = match &entry.service_address {
+        MasternodeNetInfo::Extended(net_info) if !net_info.purposes.is_empty() => {
+            return Err(PlatformWalletError::InvalidParameter(
+                "this masternode still advertises a version-3 address map; the supplied values \
+                 name a single address and would replace the whole map, so use the plain \
+                 update-service (unban) path, which re-asserts the map as it is"
+                    .to_string(),
+            ));
+        }
+        MasternodeNetInfo::Extended(_) => true,
+        MasternodeNetInfo::Legacy(_) => false,
+    };
+    let service: SocketAddr = values.service_address.parse().map_err(|e| {
+        PlatformWalletError::InvalidParameter(format!(
+            "service address is not a valid ip:port: {e}"
+        ))
+    })?;
+
+    let (mn_type, platform) = match &entry.mn_type {
+        EntryMasternodeType::HighPerformance { .. } => {
+            let (Some(node_id), Some(p2p), Some(http)) = (
+                values.platform_node_id,
+                values.platform_p2p_port,
+                values.platform_http_port,
+            ) else {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "an evonode payload requires the platform node id, P2P port and HTTP port"
+                        .to_string(),
+                ));
+            };
+            (
+                ProviderMasternodeType::HighPerformance,
+                Some((PlatformNodeId::from_byte_array(node_id), p2p, http)),
+            )
+        }
+        EntryMasternodeType::Regular => {
+            if values.platform_node_id.is_some()
+                || values.platform_p2p_port.is_some()
+                || values.platform_http_port.is_some()
+            {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "platform values were given, but this masternode is not an evonode".to_string(),
+                ));
+            }
+            (ProviderMasternodeType::Regular, None)
+        }
+    };
+
+    let (version, service_address, scalar_platform_ports) = match platform {
+        Some((_, p2p, http)) if entry_is_v3 || v24_active => {
+            let net_info = legacy_evonode_net_info(service, p2p, http);
+            require_core_accepts_converted_net_info(&net_info)?;
+            (
+                ProTxVersion::ExtAddr,
+                MasternodeNetInfo::Extended(net_info),
+                None,
+            )
+        }
+        Some((_, p2p, http)) => (
+            ProTxVersion::BasicBLS,
+            MasternodeNetInfo::Legacy(service),
+            Some((p2p, http)),
+        ),
+        None if entry_is_v3 => {
+            let net_info = ExtNetInfo {
+                version: 1,
+                purposes: vec![(
+                    NetInfoPurpose::CoreP2P,
+                    vec![service_entry(service.ip(), service.port())],
+                )],
+            };
+            require_core_accepts_converted_net_info(&net_info)?;
+            (
+                ProTxVersion::ExtAddr,
+                MasternodeNetInfo::Extended(net_info),
+                None,
+            )
+        }
+        None => (
+            ProTxVersion::BasicBLS,
+            MasternodeNetInfo::Legacy(service),
+            None,
+        ),
+    };
+    let (scalar_p2p_port, scalar_http_port) = scalar_platform_ports.unzip();
+
+    Ok(ProviderUpdateServicePayload {
+        version: version as u16,
+        mn_type: Some(mn_type as u16),
+        pro_tx_hash: Txid::from_byte_array(entry.pro_reg_tx_hash.to_byte_array()),
+        service_address,
+        script_payout,
+        inputs_hash: InputsHash::all_zeros(),
+        platform_node_id: platform.map(|(node_id, _, _)| node_id),
+        platform_p2p_port: scalar_p2p_port,
+        platform_http_port: scalar_http_port,
+        payload_sig: BLSSignature::from([0u8; 96]),
+    })
+}
+
+const MAINNET_CORE_P2P_PORT: u16 = Network::Mainnet.default_p2p_port();
+const MAINNET_PLATFORM_P2P_PORT: u16 = 26656;
+const MAINNET_PLATFORM_HTTP_PORT: u16 = 443;
+
+fn ipv4_is_routable(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let shared = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64; // RFC 6598
+    let benchmarking = octets[0] == 198 && (octets[1] & 0xFE) == 18; // RFC 2544
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || octets[0] == 0
+        || shared
+        || benchmarking)
+}
+
+pub(crate) fn validate_update_service_values(
+    network: Network,
+    entry: &MasternodeListSummary,
+    values: &UpdateServiceValues,
+    summaries: &[MasternodeListSummary],
+) -> WalletResult<()> {
+    let service: SocketAddr = values.service_address.parse().map_err(|e| {
+        PlatformWalletError::InvalidParameter(format!(
+            "service address is not a valid ip:port: {e}"
+        ))
+    })?;
+
+    let IpAddr::V4(ip) = service.ip() else {
+        return Err(PlatformWalletError::InvalidParameter(
+            "the service address must be IPv4 — consensus accepts only IPv4 services in a \
+             version-2 payload (`bad-protx-netinfo-addr-type`)"
+                .to_string(),
+        ));
+    };
+    if service.port() == 0 {
+        return Err(PlatformWalletError::InvalidParameter(
+            "the service port must not be 0".to_string(),
+        ));
+    }
+    if ip.is_unspecified() || ip.is_broadcast() {
+        return Err(PlatformWalletError::InvalidParameter(format!(
+            "service address {ip} is not a valid address on any network \
+             (`bad-protx-netinfo-entry`)"
+        )));
+    }
+    if network != Network::Regtest && !ipv4_is_routable(ip) {
+        return Err(PlatformWalletError::InvalidParameter(format!(
+            "service address {ip} is not routable — consensus rejects reserved and private \
+             ranges (`bad-protx-netinfo-addr-unroutable`)"
+        )));
+    }
+    let on_mainnet = network == Network::Mainnet;
+    if on_mainnet != (service.port() == MAINNET_CORE_P2P_PORT) {
+        return Err(PlatformWalletError::InvalidParameter(format!(
+            "service port {}: consensus requires port {MAINNET_CORE_P2P_PORT} on mainnet and \
+             forbids it on every other network (`bad-protx-netinfo-port`)",
+            service.port()
+        )));
+    }
+
+    if let Some(node_id) = values.platform_node_id {
+        if node_id == [0u8; 20] {
+            return Err(PlatformWalletError::InvalidParameter(
+                "the platform node id must not be all zeroes (`bad-protx-platform-nodeid`)"
+                    .to_string(),
+            ));
+        }
+    }
+    for (port, name, mainnet_default) in [
+        (
+            values.platform_p2p_port,
+            "platform P2P",
+            MAINNET_PLATFORM_P2P_PORT,
+        ),
+        (
+            values.platform_http_port,
+            "platform HTTP",
+            MAINNET_PLATFORM_HTTP_PORT,
+        ),
+    ] {
+        let Some(port) = port else { continue };
+        if port == 0 {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "the {name} port must not be 0"
+            )));
+        }
+        if on_mainnet && port != mainnet_default {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "the {name} port must be {mainnet_default} on mainnet, got {port}"
+            )));
+        }
+        if port == MAINNET_CORE_P2P_PORT {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "the {name} port must not be the mainnet Core P2P port \
+                 ({MAINNET_CORE_P2P_PORT})"
+            )));
+        }
+        if port == service.port() {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "the {name} port must differ from the Core P2P service port \
+                 (`bad-protx-platform-dup-ports`)"
+            )));
+        }
+    }
+    if let (Some(p2p), Some(http)) = (values.platform_p2p_port, values.platform_http_port) {
+        if p2p == http {
+            return Err(PlatformWalletError::InvalidParameter(
+                "the platform P2P and HTTP ports must differ \
+                 (`bad-protx-platform-dup-ports`)"
+                    .to_string(),
+            ));
+        }
+    }
+
+    for other in summaries
+        .iter()
+        .filter(|other| other.pro_tx_hash != entry.pro_tx_hash)
+    {
+        if other.service_addresses.contains(&service) {
+            return Err(PlatformWalletError::InvalidParameter(format!(
+                "service address {service} is already advertised by masternode {} \
+                 (`bad-protx-dup-netinfo-entry`)",
+                display_hex(&other.pro_tx_hash)
+            )));
+        }
+        if let Some(node_id) = values.platform_node_id {
+            if other.platform_node_id == Some(node_id) {
+                return Err(PlatformWalletError::InvalidParameter(format!(
+                    "the platform node id is already used by masternode {} \
+                     (`bad-protx-dup-platformnodeid`)",
+                    display_hex(&other.pro_tx_hash)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn fetch_transaction_checked(
+    wallet: &PlatformWallet,
+    txid_wire: &[u8; 32],
+    what: &str,
+) -> WalletResult<Transaction> {
+    let display = display_hex(txid_wire);
     let fetched = wallet
         .sdk()
         .get_transaction(&display)
-        .await
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "failed to fetch the registration transaction: {e}"
-            ))
-        })?
+        .await?
         .ok_or_else(|| {
-            PlatformWalletError::InvalidParameter(format!(
-                "registration transaction {display} was not found; cannot determine the \
-                 operator reward"
-            ))
+            PlatformWalletError::InvalidParameter(format!("{what} {display} was not found"))
         })?;
-    operator_reward_from_registration(pro_tx_hash, &fetched.transaction)
+    let transaction = fetched.transaction;
+    require_requested_transaction(&transaction, txid_wire, what)?;
+    Ok(transaction)
 }
 
-/// Read `operatorReward` out of a fetched registration transaction,
-/// binding the response to the request first: DAPI's get-transaction reply
-/// is not authenticated, so the decoded transaction must hash to the
-/// requested proTxHash before its payload is trusted. Only the operator
-/// reward is read from it; the service values come from the synced
-/// masternode list's entry for that proTxHash. Without the hash check a
-/// reply carrying an unrelated zero-reward ProRegTx would steer
-/// [`resolve_operator_payout_script`] into clearing a real operator payout.
-pub(crate) fn operator_reward_from_registration(
-    pro_tx_hash: &[u8; 32],
-    transaction: &dashcore::Transaction,
-) -> Result<u16, PlatformWalletError> {
-    let expected = Txid::from_byte_array(*pro_tx_hash);
+pub(crate) fn require_requested_transaction(
+    transaction: &Transaction,
+    txid_wire: &[u8; 32],
+    what: &str,
+) -> WalletResult<()> {
+    let expected = Txid::from_byte_array(*txid_wire);
     let actual = transaction.txid();
     if actual != expected {
         return Err(PlatformWalletError::InvalidIdentityData(format!(
-            "DAPI returned transaction {actual} for requested registration transaction \
-             {expected}"
+            "DAPI returned transaction {actual} for requested {what} {expected}"
         )));
     }
+    Ok(())
+}
+
+pub(crate) async fn fetch_registration_transaction(
+    wallet: &PlatformWallet,
+    pro_tx_hash: &[u8; 32],
+) -> WalletResult<Transaction> {
+    fetch_transaction_checked(wallet, pro_tx_hash, "registration transaction").await
+}
+
+pub(crate) fn registration_payload(
+    transaction: &Transaction,
+) -> WalletResult<&ProviderRegistrationPayload> {
     match &transaction.special_transaction_payload {
-        Some(TransactionPayload::ProviderRegistrationPayloadType(registration)) => {
-            Ok(registration.operator_reward)
-        }
+        Some(TransactionPayload::ProviderRegistrationPayloadType(registration)) => Ok(registration),
         _ => Err(PlatformWalletError::InvalidParameter(format!(
-            "transaction {expected} is not a provider registration transaction"
+            "transaction {} is not a provider registration transaction",
+            transaction.txid()
         ))),
     }
 }
 
-/// The operator payout rule, decided with the wallet owner (2026-08-27):
-/// the payload's payout script REPLACES the current one at consensus level
-/// and an empty script clears it, while consensus also forbids a payout
-/// script entirely when the masternode's `operatorReward` is zero. So:
-/// reward 0 ⇒ the script is always empty and an address must not be given;
-/// reward non-zero ⇒ the caller must supply the address explicitly — never
-/// default to empty, which would silently clear the operator's payout.
+pub(crate) fn require_standard_payout_script(script: &Script) -> WalletResult<()> {
+    if script.is_p2pkh() || script.is_p2sh() {
+        Ok(())
+    } else {
+        Err(PlatformWalletError::InvalidParameter(
+            "the payout address must be a standard P2PKH or P2SH address — consensus rejects \
+             every other payout script type"
+                .to_string(),
+        ))
+    }
+}
+
+/// The operator payout rule, decided with the wallet owner (2026-08-27): the payload's payout
+/// script REPLACES the current one at consensus level and an empty script clears it, while
+/// consensus also forbids a payout script entirely when the masternode's `operatorReward` is zero.
+/// So: reward 0 ⇒ the script is always empty and an address must not be given; reward non-zero ⇒
+/// the caller must supply the address explicitly — never default to empty, which would silently
+/// clear the operator's payout.
 pub(crate) fn resolve_operator_payout_script(
     operator_reward: u16,
     operator_payout_address: Option<&str>,
     network: Network,
-) -> Result<ScriptBuf, PlatformWalletError> {
+) -> WalletResult<ScriptBuf> {
     match (operator_reward, operator_payout_address) {
         (0, None) => Ok(ScriptBuf::new()),
         (0, Some(_)) => Err(PlatformWalletError::InvalidParameter(
@@ -217,32 +715,39 @@ pub(crate) fn resolve_operator_payout_script(
             reward % 100
         ))),
         (_, Some(address)) => {
-            let address = address
-                .parse::<DashAddress<dashcore::address::NetworkUnchecked>>()
-                .map_err(|e| {
-                    PlatformWalletError::InvalidParameter(format!(
-                        "operator payout address is not a valid Dash address: {e}"
-                    ))
-                })?
-                .require_network(network)
-                .map_err(|e| {
-                    PlatformWalletError::InvalidParameter(format!(
-                        "operator payout address is for another network: {e}"
-                    ))
-                })?;
-            Ok(address.script_pubkey())
+            payout_script_for_address(address, network, "operator payout address")
         }
     }
 }
 
-/// Refuse an operator secret whose public key does not match the
-/// masternode-list entry, before any network work. The entry may carry the
-/// basic (v19+) or legacy serialization of the same key, so both are
-/// accepted — mirroring `verify_masternode_key`.
+/// The payout script a provider transaction carries for `address`: the address must parse, belong
+/// to `network`, and be P2PKH or P2SH (see [`require_standard_payout_script`]). `what` names the
+/// address in the refusal.
+pub(crate) fn payout_script_for_address(
+    address: &str,
+    network: Network,
+    what: &str,
+) -> WalletResult<ScriptBuf> {
+    let address = address
+        .parse::<DashAddress<NetworkUnchecked>>()
+        .map_err(|e| {
+            PlatformWalletError::InvalidParameter(format!(
+                "{what} is not a valid Dash address: {e}"
+            ))
+        })?
+        .require_network(network)
+        .map_err(|e| {
+            PlatformWalletError::InvalidParameter(format!("{what} is for another network: {e}"))
+        })?;
+    let script = address.script_pubkey();
+    require_standard_payout_script(&script)?;
+    Ok(script)
+}
+
 pub(crate) fn verify_operator_secret(
     expected_operator_key: &[u8; 48],
     operator_secret: &[u8; 32],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let (basic, legacy) = bls_public_keys(operator_secret).ok_or_else(|| {
         PlatformWalletError::InvalidParameter(
             "the operator key is not a valid BLS secret key".to_string(),
@@ -256,118 +761,230 @@ pub(crate) fn verify_operator_secret(
     Ok(())
 }
 
-/// The placeholder payload for the builder: every field final except the two
-/// selection-dependent ones (`inputs_hash`, `payload_sig`), which are zeroed
-/// and filled by the payload finalizer after input selection. Always version
-/// 2 (BasicBLS) — every current network is past the v19 hard fork.
 pub(crate) fn prepare_update_service_placeholder(
-    entry: &MasternodeListSummary,
+    entry: &MasternodeListEntry,
+    network: Network,
+    v24_active: bool,
     platform_p2p_port: Option<u16>,
     script_payout: ScriptBuf,
-) -> Result<ProviderUpdateServicePayload, PlatformWalletError> {
-    // A v3 extended entry advertises an endpoint map the version-2 payload
-    // cannot express: Core would replace the whole map with the single
-    // address below, downgrading the entry and discarding live endpoints.
-    // Refuse until a v3 ProUpServTx payload exists to re-assert it.
-    if entry.has_extended_net_info {
-        return Err(PlatformWalletError::InvalidParameter(
-            "this masternode advertises v3 extended network info; a version-2 update-service \
-             payload would replace its whole endpoint map with a single address, so it cannot \
-             be re-asserted from this wallet yet"
-                .to_string(),
-        ));
-    }
-    let service = entry.service_address.ok_or_else(|| {
-        PlatformWalletError::InvalidParameter(
-            "the masternode's service address is not a plain IP:port entry, so it cannot be \
-             re-asserted from the masternode list"
-                .to_string(),
-        )
-    })?;
-    let (ip_address, port) = service_payload_fields(service);
-
-    // The platform triplet is serialized only when mn_type is HighPerformance,
-    // so the evonode/regular split must be explicit here — a missing mn_type
-    // would silently drop the platform fields on the wire.
-    let (mn_type, platform_node_id, platform_p2p_port, platform_http_port) = if entry.is_evonode {
-        let node_id = entry.platform_node_id.ok_or_else(|| {
-            PlatformWalletError::InvalidParameter(
-                "the masternode list entry is an evonode without a platform node id".to_string(),
-            )
-        })?;
-        let http_port = entry.platform_http_port.ok_or_else(|| {
-            PlatformWalletError::InvalidParameter(
-                "the masternode list entry is an evonode without a platform HTTP port".to_string(),
-            )
-        })?;
-        let p2p_port = platform_p2p_port.ok_or_else(|| {
-            PlatformWalletError::InvalidParameter(
-                "an evonode payload requires the platform P2P port (the masternode list does \
-                 not carry it)"
-                    .to_string(),
-            )
-        })?;
-        (
-            Some(ProviderMasternodeType::HighPerformance as u16),
-            Some(PlatformNodeId::from_byte_array(node_id)),
-            Some(p2p_port),
-            Some(http_port),
-        )
-    } else {
-        if platform_p2p_port.is_some() {
-            return Err(PlatformWalletError::InvalidParameter(
-                "a platform P2P port was given, but this masternode is not an evonode".to_string(),
-            ));
+) -> WalletResult<ProviderUpdateServicePayload> {
+    let (mn_type, platform_node_id) = match &entry.mn_type {
+        EntryMasternodeType::HighPerformance {
+            platform_node_id, ..
+        } => (
+            ProviderMasternodeType::HighPerformance,
+            Some(*platform_node_id),
+        ),
+        EntryMasternodeType::Regular => {
+            if platform_p2p_port.is_some() {
+                return Err(PlatformWalletError::InvalidParameter(
+                    "a platform P2P port was given, but this masternode is not an evonode"
+                        .to_string(),
+                ));
+            }
+            (ProviderMasternodeType::Regular, None)
         }
-        (
-            Some(ProviderMasternodeType::Regular as u16),
-            None,
-            None,
-            None,
-        )
     };
 
-    Ok(ProviderUpdateServicePayload::new(
-        mn_type,
-        Txid::from_byte_array(entry.pro_tx_hash),
-        ip_address,
-        port,
+    let (version, service_address, scalar_platform_ports) =
+        match (&entry.service_address, &entry.mn_type) {
+            (MasternodeNetInfo::Extended(net_info), _) => {
+                if net_info.purposes.is_empty() {
+                    return Err(nothing_to_reassert());
+                }
+                if let Some(port) = platform_p2p_port {
+                    require_listed_platform_p2p_port(net_info, port)?;
+                }
+                (
+                    ProTxVersion::ExtAddr,
+                    MasternodeNetInfo::Extended(net_info.clone()),
+                    None,
+                )
+            }
+            (MasternodeNetInfo::Legacy(service), _)
+                if service.ip().is_unspecified() || service.port() == 0 =>
+            {
+                return Err(nothing_to_reassert());
+            }
+            (MasternodeNetInfo::Legacy(service), EntryMasternodeType::Regular) => (
+                ProTxVersion::BasicBLS,
+                MasternodeNetInfo::Legacy(*service),
+                None,
+            ),
+            (
+                MasternodeNetInfo::Legacy(service),
+                EntryMasternodeType::HighPerformance {
+                    platform_http_port, ..
+                },
+            ) => {
+                let p2p_port = platform_p2p_port.ok_or_else(|| {
+                    PlatformWalletError::InvalidParameter(
+                        "an evonode payload requires the platform P2P port (a pre-v3 masternode \
+                         list entry does not carry it)"
+                            .to_string(),
+                    )
+                })?;
+                if v24_active {
+                    if network == Network::Mainnet && p2p_port != MAINNET_PLATFORM_P2P_PORT {
+                        return Err(PlatformWalletError::InvalidParameter(format!(
+                            "platform P2P port {p2p_port} is not the mainnet evonode port \
+                             {MAINNET_PLATFORM_P2P_PORT}"
+                        )));
+                    }
+                    let net_info = legacy_evonode_net_info(*service, p2p_port, *platform_http_port);
+                    require_core_accepts_converted_net_info(&net_info)?;
+                    (
+                        ProTxVersion::ExtAddr,
+                        MasternodeNetInfo::Extended(net_info),
+                        None,
+                    )
+                } else {
+                    (
+                        ProTxVersion::BasicBLS,
+                        MasternodeNetInfo::Legacy(*service),
+                        Some((p2p_port, *platform_http_port)),
+                    )
+                }
+            }
+        };
+    let (scalar_p2p_port, scalar_http_port) = scalar_platform_ports.unzip();
+
+    Ok(ProviderUpdateServicePayload {
+        version: version as u16,
+        mn_type: Some(mn_type as u16),
+        pro_tx_hash: Txid::from_byte_array(entry.pro_reg_tx_hash.to_byte_array()),
+        service_address,
         script_payout,
-        InputsHash::all_zeros(),
+        inputs_hash: InputsHash::all_zeros(),
         platform_node_id,
-        platform_p2p_port,
-        platform_http_port,
-        BLSSignature::from([0u8; 96]),
-    ))
+        platform_p2p_port: scalar_p2p_port,
+        platform_http_port: scalar_http_port,
+        payload_sig: BLSSignature::from([0u8; 96]),
+    })
 }
 
-/// A service socket address as the payload encodes it: the IPv6 (or
-/// IPv4-mapped-IPv6) octets as a little-endian `u128`, and the port in host
-/// order (the payload serializer byte-swaps it on the wire).
-pub(crate) fn service_payload_fields(service: SocketAddr) -> (u128, u16) {
-    let octets = match service.ip() {
-        IpAddr::V4(v4) => v4.to_ipv6_mapped().octets(),
-        IpAddr::V6(v6) => v6.octets(),
+fn nothing_to_reassert() -> PlatformWalletError {
+    PlatformWalletError::InvalidParameter(
+        "the masternode list entry has no service address this wallet can re-assert; set its \
+         addresses with Dash Core's `protx update_service` or `update_service_evo` first"
+            .to_string(),
+    )
+}
+
+/// A version-3 evonode's address map is re-asserted as is, so a platform P2P port the caller gives
+/// must be one the map already lists; any other would be silently dropped.
+fn require_listed_platform_p2p_port(net_info: &ExtNetInfo, port: u16) -> WalletResult<()> {
+    let listed: Vec<u16> = net_info
+        .purposes
+        .iter()
+        .filter(|(purpose, _)| *purpose == NetInfoPurpose::PlatformP2P)
+        .flat_map(|(_, entries)| entries)
+        .filter_map(NetInfoEntry::port)
+        .collect();
+    if listed.contains(&port) {
+        return Ok(());
+    }
+    Err(PlatformWalletError::InvalidParameter(format!(
+        "platform P2P port {port} does not match this evonode's on-chain platform P2P ports \
+         {listed:?}; its registered endpoints are re-asserted as they are, so give an on-chain \
+         port or none"
+    )))
+}
+
+/// Dash Core v24 refuses a version-3 address map (`ExtNetInfo::Validate`) with
+/// `bad-protx-netinfo-port` for port 0 and for every port `IsBadPort` lists, except 443 for
+/// Platform HTTPS, and with `bad-protx-dup-netinfo-entry` when it lists one address twice;
+/// rust-dashcore's [`ExtNetInfo::validate_ports_and_duplicates`] applies those rules. Pre-v3
+/// entries were never held to them, so a legacy evonode can carry such a port, and its conversion
+/// gives all its services the same IP, so two services on one port repeat an address. The
+/// conversion is refused here before anything is built rather than broadcast to a network that
+/// never confirms it.
+fn require_core_accepts_converted_net_info(net_info: &ExtNetInfo) -> WalletResult<()> {
+    let Err(error) = net_info.validate_ports_and_duplicates() else {
+        return Ok(());
     };
-    (u128::from_le_bytes(octets), service.port())
+    let ports: Vec<(NetInfoPurpose, u16)> = net_info
+        .purposes
+        .iter()
+        .flat_map(|(purpose, entries)| {
+            entries
+                .iter()
+                .filter_map(|entry| Some((*purpose, entry.port()?)))
+        })
+        .collect();
+    match error {
+        ExtNetInfoError::BadPort(port) => {
+            if let Some((purpose, _)) = ports.iter().find(|(_, listed)| *listed == port) {
+                return Err(PlatformWalletError::InvalidParameter(format!(
+                    "Dash Core v24 refuses {purpose:?} port {port}, which this update would write \
+                     into the evonode's version-3 address map: ports 0 to 1023 (except 443 for \
+                     Platform HTTPS) and some well-known service ports are refused there; move \
+                     the service to another port and register it with Dash Core's `protx \
+                     update_service_evo`"
+                )));
+            }
+        }
+        ExtNetInfoError::Duplicate => {
+            for (index, (purpose, port)) in ports.iter().enumerate() {
+                if let Some((other, _)) = ports[..index].iter().find(|(_, other)| other == port) {
+                    return Err(PlatformWalletError::InvalidParameter(format!(
+                        "{other:?} and {purpose:?} would both use port {port}, and Dash Core v24 \
+                         refuses a version-3 address map that lists the same address twice; give \
+                         each service its own port"
+                    )));
+                }
+            }
+        }
+        _ => {}
+    }
+    Err(PlatformWalletError::InvalidParameter(format!(
+        "Dash Core v24 refuses the version-3 address map this update would write into the \
+         evonode ({error}); register its addresses with Dash Core's `protx update_service_evo`"
+    )))
 }
 
-/// The funding builder for a ProUpServTx: the placeholder payload, the
-/// finalizer that commits it to the selected inputs and signs it, and one
-/// zero-value data output.
-///
-/// A ProUpServTx moves no value, so without that output a selection whose
-/// surplus is below the dust limit (all of it booked as fee, no change
-/// output) leaves the transaction with no outputs, which consensus refuses.
-/// The data output is the placeholder Dash Core's own `protx
-/// update_service` adds for the same reason, so the transaction always
-/// carries an output; change is still returned whenever the surplus clears
-/// the dust limit.
+fn legacy_evonode_net_info(
+    service: SocketAddr,
+    platform_p2p_port: u16,
+    platform_http_port: u16,
+) -> ExtNetInfo {
+    let ip = service.ip();
+    ExtNetInfo {
+        version: 1,
+        purposes: vec![
+            (
+                NetInfoPurpose::CoreP2P,
+                vec![service_entry(ip, service.port())],
+            ),
+            (
+                NetInfoPurpose::PlatformP2P,
+                vec![service_entry(ip, platform_p2p_port)],
+            ),
+            (
+                NetInfoPurpose::PlatformHttps,
+                vec![service_entry(ip, platform_http_port)],
+            ),
+        ],
+    }
+}
+
+fn service_entry(ip: IpAddr, port: u16) -> NetInfoEntry {
+    let (network, addr) = match ip.to_canonical() {
+        IpAddr::V4(ip) => (Bip155Network::Ipv4, ip.octets().to_vec()),
+        IpAddr::V6(ip) => (Bip155Network::Ipv6, ip.octets().to_vec()),
+    };
+    NetInfoEntry::Service {
+        network,
+        addr,
+        port,
+    }
+}
+
 pub(crate) fn update_service_builder(
     placeholder: ProviderUpdateServicePayload,
     operator_secret: Zeroizing<[u8; 32]>,
-) -> Result<TransactionBuilder, PlatformWalletError> {
-    Ok(TransactionBuilder::new()
+) -> WalletResult<TransactionBuilder> {
+    Ok(core_transaction_builder()
         .add_op_return(&[])
         .map_err(|e| PlatformWalletError::TransactionBuild(e.to_string()))?
         .set_special_payload(TransactionPayload::ProviderUpdateServicePayloadType(
@@ -378,14 +995,6 @@ pub(crate) fn update_service_builder(
         }))
 }
 
-/// The payload finalizer: write `inputs_hash` over the selected inputs and
-/// the operator-BLS `payload_sig` (basic scheme over `base_payload_hash()`,
-/// modern serialization: the exact convention `verify_message_digest`
-/// checks real mainnet signatures with).
-///
-/// Refuses a transaction without outputs before signing anything. key-wallet
-/// releases the build's reservation on any finalizer error, so the refusal
-/// leaves the selected inputs spendable.
 pub(crate) fn finalize_update_service_payload(
     unsigned: &Transaction,
     operator_secret: &[u8; 32],
@@ -404,44 +1013,34 @@ pub(crate) fn finalize_update_service_payload(
     };
     let mut finalized = placeholder.clone();
     finalized.inputs_hash = unsigned.hash_inputs();
+    let mut engine = sha256d::Hash::engine();
+    finalized
+        .base_payload_data_encode(&mut engine)
+        .map_err(|e| {
+            BuilderError::InvalidData(format!("the ProUpServTx payload cannot be encoded: {e}"))
+        })?;
+    let sign_hash =
+        SpecialTransactionPayloadHash::from_raw_hash(sha256d::Hash::from_engine(engine));
 
-    let secret = Option::<BlsSecretKey<Bls12381G2Impl>>::from(
-        BlsSecretKey::<Bls12381G2Impl>::from_be_bytes(operator_secret),
-    )
-    .ok_or_else(|| {
+    let secret = BlsSecretKey::from_be_bytes(operator_secret).ok_or_else(|| {
         BuilderError::SigningFailed("the operator key is not a valid BLS secret".into())
     })?;
     let signature = secret
-        .sign(
-            SignatureSchemes::Basic,
-            finalized.base_payload_hash().as_byte_array(),
-        )
+        .sign(sign_hash.as_byte_array())
         .map_err(|e| BuilderError::SigningFailed(format!("BLS payload signing failed: {e}")))?;
-    let signature_bytes: [u8; 96] = signature
-        .to_bytes_with_mode(dashcore::blsful::SerializationFormat::Modern)
-        .as_slice()
-        .try_into()
-        .map_err(|_| {
-            BuilderError::SigningFailed("BLS signature did not serialize to 96 bytes".into())
-        })?;
+    let signature_bytes = signature.to_bytes();
     finalized.payload_sig = BLSSignature::from(signature_bytes);
     Ok(TransactionPayload::ProviderUpdateServicePayloadType(
         finalized,
     ))
 }
 
-/// Fund and finalize the ProUpServTx: input selection reserves the funding
-/// inputs, the payload finalizer writes `inputs_hash` and the operator-BLS
-/// `payload_sig`, and only then are the inputs ECDSA-signed, since their
-/// sighashes cover the finished payload.
-///
-/// Stops at the signed transaction; the caller broadcasts or abandons it.
 pub(crate) async fn build_sign_update_service<B, S>(
     core: &CoreWallet<B>,
     placeholder: ProviderUpdateServicePayload,
     operator_secret: Zeroizing<[u8; 32]>,
     signer: &S,
-) -> Result<SignedCoreTransaction, PlatformWalletError>
+) -> WalletResult<SignedCoreTransaction>
 where
     B: TransactionBroadcaster + ?Sized,
     S: TransactionSigner + ?Sized + Sync,
@@ -451,477 +1050,9 @@ where
         .await
 }
 
-fn display_hex(pro_tx_hash: &[u8; 32]) -> String {
-    let mut display = *pro_tx_hash;
-    display.reverse();
-    hex::encode(display)
+pub(crate) fn display_hex(pro_tx_hash: &[u8; 32]) -> String {
+    Txid::from_byte_array(*pro_tx_hash).to_string()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::list::test_support::{evonode, masternode};
-    use super::*;
-    use crate::broadcaster::BroadcastError;
-    use crate::test_support::{
-        funded_wallet_manager, funded_wallet_manager_with_outputs, WalletSigner,
-    };
-    use dashcore::blsful::{PublicKey as BlsPublicKey, Signature as BlsSignature};
-    use key_wallet::account::StandardAccountType;
-    use std::sync::{Arc, Mutex};
-
-    /// A fixed valid BLS12-381 secret scalar (big-endian, below the group
-    /// order) so the test keypair is deterministic.
-    const OPERATOR_SECRET: [u8; 32] = [7u8; 32];
-
-    fn operator_entry(seed: u8, evo: bool) -> MasternodeListSummary {
-        let (basic, _) = bls_public_keys(&OPERATOR_SECRET).expect("valid test scalar");
-        let mut entry = if evo { evonode(seed) } else { masternode(seed) };
-        entry.operator_public_key = basic;
-        entry
-    }
-
-    #[derive(Default)]
-    struct RecordingBroadcaster {
-        sent: Mutex<Vec<Transaction>>,
-    }
-
-    #[async_trait::async_trait]
-    impl TransactionBroadcaster for RecordingBroadcaster {
-        async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
-            self.sent
-                .lock()
-                .expect("broadcaster lock")
-                .push(transaction.clone());
-            Ok(transaction.txid())
-        }
-    }
-
-    impl RecordingBroadcaster {
-        fn sent_count(&self) -> usize {
-            self.sent.lock().expect("broadcaster lock").len()
-        }
-    }
-
-    /// A BIP44-funded core wallet holding one UTXO per value in `outputs`,
-    /// with a broadcaster that records what it is given.
-    async fn core_with_outputs(
-        outputs: &[u64],
-    ) -> (
-        CoreWallet<RecordingBroadcaster>,
-        Arc<RecordingBroadcaster>,
-        WalletSigner,
-    ) {
-        let (wallet_manager, wallet_id, generation, signer) =
-            funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let broadcaster = Arc::new(RecordingBroadcaster::default());
-        let core = CoreWallet::new(
-            sdk,
-            wallet_manager,
-            wallet_id,
-            broadcaster.clone(),
-            generation,
-        );
-        (core, broadcaster, signer)
-    }
-
-    fn regular_placeholder() -> ProviderUpdateServicePayload {
-        let entry = operator_entry(0x44, false);
-        prepare_update_service_placeholder(&entry, None, ScriptBuf::new()).expect("placeholder")
-    }
-
-    /// The IPv4-mapped little-endian encoding, pinned against the known
-    /// testnet ProUpServTx vector in dashcore's own payload tests
-    /// (52.36.64.148:19999).
-    #[test]
-    fn service_fields_match_the_known_testnet_vector() {
-        let service: SocketAddr = "52.36.64.148:19999".parse().expect("socket address");
-        let (ip_address, port) = service_payload_fields(service);
-        let expected: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 52, 36, 64, 148];
-        assert_eq!(ip_address.to_le_bytes(), expected);
-        assert_eq!(port, 19999);
-    }
-
-    #[test]
-    fn payout_rule_reward_zero_requires_no_address() {
-        let script = resolve_operator_payout_script(0, None, Network::Testnet)
-            .expect("reward 0 with no address");
-        assert!(script.is_empty(), "reward 0 always sends the empty script");
-
-        let dummy = DashAddress::dummy(Network::Testnet, 3).to_string();
-        let err = resolve_operator_payout_script(0, Some(&dummy), Network::Testnet)
-            .expect_err("reward 0 with an address must be refused");
-        assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
-    }
-
-    #[test]
-    fn payout_rule_nonzero_reward_requires_an_explicit_address() {
-        let err = resolve_operator_payout_script(500, None, Network::Testnet)
-            .expect_err("a non-zero reward with no address must be refused, never cleared");
-        assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
-
-        let dummy = DashAddress::dummy(Network::Testnet, 3);
-        let script =
-            resolve_operator_payout_script(500, Some(&dummy.to_string()), Network::Testnet)
-                .expect("explicit address accepted");
-        assert_eq!(script, dummy.script_pubkey());
-    }
-
-    #[test]
-    fn payout_rule_rejects_an_address_for_another_network() {
-        let mainnet = DashAddress::dummy(Network::Mainnet, 3).to_string();
-        let err = resolve_operator_payout_script(500, Some(&mainnet), Network::Testnet)
-            .expect_err("network mismatch must be refused");
-        assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
-    }
-
-    #[test]
-    fn operator_secret_matches_basic_or_legacy_serialization_only() {
-        let (basic, legacy) = bls_public_keys(&OPERATOR_SECRET).expect("valid test scalar");
-
-        verify_operator_secret(&basic, &OPERATOR_SECRET).expect("basic serialization matches");
-        verify_operator_secret(&legacy, &OPERATOR_SECRET).expect("legacy serialization matches");
-
-        let err = verify_operator_secret(&[0x42; 48], &OPERATOR_SECRET)
-            .expect_err("a different operator key must be refused");
-        assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
-
-        // 0xFF.. exceeds the BLS12-381 scalar field order.
-        let err = verify_operator_secret(&basic, &[0xFF; 32])
-            .expect_err("an out-of-range scalar must be refused");
-        assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
-    }
-
-    #[test]
-    fn placeholder_for_a_regular_masternode_omits_the_platform_fields() {
-        let entry = operator_entry(0x11, false);
-        let payload = prepare_update_service_placeholder(&entry, None, ScriptBuf::new())
-            .expect("regular placeholder");
-        assert_eq!(
-            payload.version,
-            ProviderUpdateServicePayload::CURRENT_VERSION
-        );
-        assert_eq!(
-            payload.mn_type,
-            Some(ProviderMasternodeType::Regular as u16)
-        );
-        assert_eq!(
-            payload.pro_tx_hash,
-            Txid::from_byte_array(entry.pro_tx_hash)
-        );
-        assert_eq!(payload.platform_node_id, None);
-        assert_eq!(payload.platform_p2p_port, None);
-        assert_eq!(payload.platform_http_port, None);
-        assert_eq!(payload.inputs_hash, InputsHash::all_zeros());
-        assert_eq!(payload.payload_sig, BLSSignature::from([0u8; 96]));
-
-        let err = prepare_update_service_placeholder(&entry, Some(26656), ScriptBuf::new())
-            .expect_err("a platform P2P port on a regular masternode must be refused");
-        assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
-    }
-
-    #[test]
-    fn placeholder_for_an_evonode_requires_and_carries_the_platform_triplet() {
-        let entry = operator_entry(0x22, true);
-        let payload = prepare_update_service_placeholder(&entry, Some(26656), ScriptBuf::new())
-            .expect("evonode placeholder");
-        assert_eq!(
-            payload.mn_type,
-            Some(ProviderMasternodeType::HighPerformance as u16)
-        );
-        assert_eq!(
-            payload.platform_node_id,
-            entry.platform_node_id.map(PlatformNodeId::from_byte_array)
-        );
-        assert_eq!(payload.platform_p2p_port, Some(26656));
-        assert_eq!(payload.platform_http_port, entry.platform_http_port);
-
-        let err = prepare_update_service_placeholder(&entry, None, ScriptBuf::new())
-            .expect_err("an evonode payload without the P2P port must be refused");
-        assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
-    }
-
-    #[test]
-    fn placeholder_refuses_a_v3_extended_net_info_entry() {
-        // A v2 payload would replace the whole endpoint map with the primary
-        // address — refuse even though a routable primary exists.
-        let mut entry = operator_entry(0x55, false);
-        entry.has_extended_net_info = true;
-        assert!(
-            entry.service_address.is_some(),
-            "primary address present and routable"
-        );
-        let err = prepare_update_service_placeholder(&entry, None, ScriptBuf::new())
-            .expect_err("an extended-net-info entry must be refused");
-        assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
-    }
-
-    fn registration_transaction(operator_reward: u16) -> Transaction {
-        use dashcore::blockdata::transaction::special_transaction::provider_registration::ProviderRegistrationPayload;
-        use dashcore::bls_sig_utils::BLSPublicKey;
-        use dashcore::{OutPoint, PubkeyHash};
-
-        Transaction {
-            version: 3,
-            lock_time: 0,
-            input: vec![],
-            output: vec![],
-            special_transaction_payload: Some(TransactionPayload::ProviderRegistrationPayloadType(
-                ProviderRegistrationPayload {
-                    version: ProviderRegistrationPayload::CURRENT_VERSION,
-                    masternode_type: ProviderMasternodeType::Regular,
-                    masternode_mode: 0,
-                    collateral_outpoint: OutPoint {
-                        txid: Txid::all_zeros(),
-                        vout: 0,
-                    },
-                    service_address: "10.0.0.1:9999".parse().expect("socket address"),
-                    owner_key_hash: PubkeyHash::from_byte_array([1; 20]),
-                    operator_public_key: BLSPublicKey::from([2; 48]),
-                    voting_key_hash: PubkeyHash::from_byte_array([3; 20]),
-                    operator_reward,
-                    script_payout: ScriptBuf::new(),
-                    inputs_hash: InputsHash::all_zeros(),
-                    signature: vec![],
-                    platform_node_id: None,
-                    platform_p2p_port: None,
-                    platform_http_port: None,
-                },
-            )),
-        }
-    }
-
-    /// The DAPI get-transaction reply is unauthenticated: the payload is
-    /// trusted only after the decoded transaction hashes to the requested
-    /// proTxHash.
-    #[test]
-    fn operator_reward_binds_the_fetched_transaction_to_the_request() {
-        let transaction = registration_transaction(500);
-        let matching = transaction.txid().to_byte_array();
-
-        let reward = operator_reward_from_registration(&matching, &transaction)
-            .expect("a matching registration transaction is accepted");
-        assert_eq!(reward, 500);
-
-        let err = operator_reward_from_registration(&[0x99; 32], &transaction)
-            .expect_err("a transaction that does not hash to the request must be refused");
-        assert!(matches!(err, PlatformWalletError::InvalidIdentityData(_)));
-
-        // The right txid but not a ProRegTx payload.
-        let mut not_registration = registration_transaction(0);
-        not_registration.special_transaction_payload = None;
-        let plain_txid = not_registration.txid().to_byte_array();
-        let err = operator_reward_from_registration(&plain_txid, &not_registration)
-            .expect_err("a non-registration transaction must be refused");
-        assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
-    }
-
-    #[test]
-    fn placeholder_refuses_an_entry_without_a_plain_service_address() {
-        let mut entry = operator_entry(0x33, false);
-        entry.service_address = None;
-        let err = prepare_update_service_placeholder(&entry, None, ScriptBuf::new())
-            .expect_err("no service address to re-assert");
-        assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
-    }
-
-    #[tokio::test]
-    async fn builds_signs_and_broadcasts_a_pro_up_serv_tx() {
-        let (wallet_manager, wallet_id, generation, signer) =
-            funded_wallet_manager(StandardAccountType::BIP44Account).await;
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let broadcaster = Arc::new(RecordingBroadcaster::default());
-        let core = CoreWallet::new(
-            sdk,
-            wallet_manager,
-            wallet_id,
-            broadcaster.clone(),
-            generation,
-        );
-
-        let entry = operator_entry(0x44, true);
-        let placeholder = prepare_update_service_placeholder(&entry, Some(26656), ScriptBuf::new())
-            .expect("placeholder");
-
-        let prepared =
-            build_sign_update_service(&core, placeholder, Zeroizing::new(OPERATOR_SECRET), &signer)
-                .await
-                .expect("update service builds and signs");
-
-        // Building signs but must not send: the preview flow shows this exact
-        // transaction before the user decides.
-        assert!(
-            broadcaster
-                .sent
-                .lock()
-                .expect("broadcaster lock")
-                .is_empty(),
-            "preparing must not broadcast"
-        );
-
-        let txid = core
-            .broadcast_finalized_transaction(&prepared)
-            .await
-            .expect("prepared transaction broadcasts");
-
-        let sent = broadcaster.sent.lock().expect("broadcaster lock");
-        assert_eq!(sent.len(), 1, "exactly one transaction broadcast");
-        let tx = &sent[0];
-        assert_eq!(tx.txid(), txid);
-        assert_eq!(tx.version, 3);
-        assert!(
-            !tx.output.is_empty(),
-            "a ProUpServTx always carries an output"
-        );
-        assert!(
-            tx.input.iter().all(|input| !input.script_sig.is_empty()),
-            "every funding input is ECDSA-signed"
-        );
-
-        let Some(TransactionPayload::ProviderUpdateServicePayloadType(payload)) =
-            &tx.special_transaction_payload
-        else {
-            panic!("the broadcast transaction must carry the ProUpServTx payload");
-        };
-        assert_eq!(
-            payload.inputs_hash,
-            tx.hash_inputs(),
-            "inputs_hash commits to the selected inputs"
-        );
-        assert_eq!(
-            payload.mn_type,
-            Some(ProviderMasternodeType::HighPerformance as u16)
-        );
-        assert_eq!(payload.platform_p2p_port, Some(26656));
-        assert_eq!(payload.platform_http_port, entry.platform_http_port);
-        assert_ne!(payload.payload_sig, BLSSignature::from([0u8; 96]));
-
-        // The payload signature verifies under the basic scheme against the
-        // operator public key, over base_payload_hash — the exact convention
-        // `verify_message_digest` checks real mainnet signatures with.
-        let secret = Option::<BlsSecretKey<Bls12381G2Impl>>::from(
-            BlsSecretKey::<Bls12381G2Impl>::from_be_bytes(&OPERATOR_SECRET),
-        )
-        .expect("valid test scalar");
-        let public_key = BlsPublicKey::from(&secret);
-        let signature: BlsSignature<Bls12381G2Impl> = payload
-            .payload_sig
-            .try_into()
-            .expect("compressed signature decodes");
-        signature
-            .verify(&public_key, payload.base_payload_hash().as_byte_array())
-            .expect("operator BLS signature verifies over base_payload_hash");
-    }
-
-    /// A lone 600-duff UTXO covers the fee but leaves less than the dust
-    /// limit over, so no change output is added. The zero-value data output
-    /// still gives the transaction an output.
-    #[tokio::test]
-    async fn should_carry_an_output_when_the_only_utxo_leaves_no_change() {
-        let (core, broadcaster, signer) = core_with_outputs(&[600]).await;
-
-        let prepared = build_sign_update_service(
-            &core,
-            regular_placeholder(),
-            Zeroizing::new(OPERATOR_SECRET),
-            &signer,
-        )
-        .await
-        .expect("600 duffs pay the fee");
-
-        let tx = prepared.transaction();
-        assert_eq!(tx.input.len(), 1);
-        assert_eq!(tx.output.len(), 1, "one output even with no change");
-        assert!(tx.output[0].script_pubkey.is_op_return());
-        assert_eq!(tx.output[0].value, 0, "the data output moves no value");
-        assert_eq!(prepared.fee(), 600, "the sub-dust surplus is the fee");
-        assert_eq!(broadcaster.sent_count(), 0, "preparing must not broadcast");
-    }
-
-    /// Branch-and-bound prefers the small UTXO, whose surplus is booked as
-    /// fee; the transaction still carries an output.
-    #[tokio::test]
-    async fn should_carry_an_output_when_selection_prefers_the_small_utxo() {
-        let (core, _broadcaster, signer) = core_with_outputs(&[1_000_000_000, 600]).await;
-
-        let prepared = build_sign_update_service(
-            &core,
-            regular_placeholder(),
-            Zeroizing::new(OPERATOR_SECRET),
-            &signer,
-        )
-        .await
-        .expect("update service builds");
-
-        let tx = prepared.transaction();
-        assert!(
-            !tx.output.is_empty(),
-            "a ProUpServTx always carries an output"
-        );
-        let Some(TransactionPayload::ProviderUpdateServicePayloadType(payload)) =
-            &tx.special_transaction_payload
-        else {
-            panic!("the transaction must carry the ProUpServTx payload");
-        };
-        assert_eq!(payload.inputs_hash, tx.hash_inputs());
-    }
-
-    /// A wallet that cannot cover the fee fails in coin selection, before
-    /// anything is reserved, signed or sent.
-    #[tokio::test]
-    async fn should_fail_before_broadcast_when_the_fee_cannot_be_covered() {
-        let (core, broadcaster, signer) = core_with_outputs(&[200]).await;
-
-        let err = build_sign_update_service(
-            &core,
-            regular_placeholder(),
-            Zeroizing::new(OPERATOR_SECRET),
-            &signer,
-        )
-        .await
-        .expect_err("200 duffs cannot pay the fee");
-
-        assert!(
-            matches!(err, PlatformWalletError::CorePooledInsufficientFunds { .. }),
-            "an insufficient-funds error, got {err:?}"
-        );
-        assert_eq!(broadcaster.sent_count(), 0, "nothing is broadcast");
-    }
-
-    /// Without the data output a lone 600-duff UTXO assembles into a
-    /// transaction with no outputs. The finalizer refuses it before signing,
-    /// and the refusal releases the reservation: the same UTXO funds the
-    /// next build.
-    #[tokio::test]
-    async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
-        let (core, broadcaster, signer) = core_with_outputs(&[600]).await;
-
-        let secret = Zeroizing::new(OPERATOR_SECRET);
-        let without_output = TransactionBuilder::new()
-            .set_special_payload(TransactionPayload::ProviderUpdateServicePayloadType(
-                regular_placeholder(),
-            ))
-            .set_payload_finalizer(move |unsigned| {
-                finalize_update_service_payload(unsigned, &secret)
-            });
-        let err = core
-            .finalize_transaction(without_output, &SEND_FUNDING_SOURCES, 0, &signer)
-            .await
-            .expect_err("a transaction with no outputs is refused");
-        assert!(
-            matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs")),
-            "the refusal names the missing outputs, got {err:?}"
-        );
-        assert_eq!(broadcaster.sent_count(), 0, "nothing is broadcast");
-
-        let rebuilt = build_sign_update_service(
-            &core,
-            regular_placeholder(),
-            Zeroizing::new(OPERATOR_SECRET),
-            &signer,
-        )
-        .await
-        .expect("the released UTXO funds the next build");
-        assert_eq!(rebuilt.transaction().input.len(), 1);
-    }
-}
+mod tests;

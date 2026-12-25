@@ -8,6 +8,16 @@ use crate::version::mocks::v2_test::TEST_PLATFORM_V2;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
 #[cfg(feature = "mock-versions")]
+use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
+#[cfg(feature = "mock-versions")]
+use crate::version::mocks::v6_test::TEST_PLATFORM_V6;
+#[cfg(feature = "mock-versions")]
+use crate::version::mocks::v7_test::TEST_PLATFORM_V7;
+#[cfg(feature = "mock-versions")]
+use crate::version::mocks::v8_test::TEST_PLATFORM_V8;
+#[cfg(feature = "mock-versions")]
+use crate::version::mocks::v9_test::TEST_PLATFORM_V9;
+#[cfg(feature = "mock-versions")]
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::system_data_contract_versions::SystemDataContractVersions;
 #[cfg(feature = "mock-versions")]
@@ -23,6 +33,8 @@ use crate::version::v12::PLATFORM_V12;
 use crate::version::v13::PLATFORM_V13;
 use crate::version::v14::PLATFORM_V14;
 use crate::version::v15::PLATFORM_V15;
+use crate::version::v16::PLATFORM_V16;
+use crate::version::v17::PLATFORM_V17;
 use crate::version::v2::PLATFORM_V2;
 use crate::version::v3::PLATFORM_V3;
 use crate::version::v4::PLATFORM_V4;
@@ -63,15 +75,25 @@ pub const PLATFORM_VERSIONS: &[PlatformVersion] = &[
     PLATFORM_V13,
     PLATFORM_V14,
     PLATFORM_V15,
+    PLATFORM_V16,
+    PLATFORM_V17,
 ];
 
 #[cfg(feature = "mock-versions")]
 // We use OnceLock to be able to modify the version mocks
 pub static PLATFORM_TEST_VERSIONS: OnceLock<Vec<PlatformVersion>> = OnceLock::new();
 #[cfg(feature = "mock-versions")]
-const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[TEST_PLATFORM_V2, TEST_PLATFORM_V3];
+const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
+    TEST_PLATFORM_V2,
+    TEST_PLATFORM_V3,
+    TEST_PLATFORM_V4,
+    TEST_PLATFORM_V6,
+    TEST_PLATFORM_V7,
+    TEST_PLATFORM_V8,
+    TEST_PLATFORM_V9,
+];
 
-pub const LATEST_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V15;
+pub const LATEST_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V17;
 
 pub const DESIRED_PLATFORM_VERSION: &PlatformVersion = LATEST_PLATFORM_VERSION;
 
@@ -83,15 +105,11 @@ impl PlatformVersion {
                 if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
                     let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
 
-                    // Init default set of test versions
-                    let versions = PLATFORM_TEST_VERSIONS
-                        .get_or_init(|| vec![TEST_PLATFORM_V2, TEST_PLATFORM_V3]);
-
-                    return versions.get(test_version as usize - 2).ok_or(
+                    return Self::get_optional(version).ok_or_else(|| {
                         PlatformVersionError::UnknownVersionError(format!(
                             "no test platform version {test_version}"
-                        )),
-                    );
+                        ))
+                    });
                 }
             }
             PLATFORM_VERSIONS.get(version as usize - 1).ok_or_else(|| {
@@ -109,13 +127,10 @@ impl PlatformVersion {
             #[cfg(feature = "mock-versions")]
             {
                 if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
-                    let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
-
-                    // Init default set of test versions
-                    let versions = PLATFORM_TEST_VERSIONS
-                        .get_or_init(|| vec![TEST_PLATFORM_V2, TEST_PLATFORM_V3]);
-
-                    return versions.get(test_version as usize - 2);
+                    return PLATFORM_TEST_VERSIONS
+                        .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS))
+                        .iter()
+                        .find(|mock| mock.protocol_version == version);
                 }
             }
             PLATFORM_VERSIONS.get(version as usize - 1)
@@ -127,36 +142,9 @@ impl PlatformVersion {
     pub fn get_version_or_latest<'a>(
         version: Option<ProtocolVersion>,
     ) -> Result<&'a Self, PlatformVersionError> {
-        if let Some(version) = version {
-            if version > 0 {
-                #[cfg(feature = "mock-versions")]
-                {
-                    if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
-                        let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
-
-                        // Init default set of test versions
-                        let versions = PLATFORM_TEST_VERSIONS
-                            .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
-
-                        return versions.get(test_version as usize - 2).ok_or(
-                            PlatformVersionError::UnknownVersionError(format!(
-                                "no test platform version {test_version}"
-                            )),
-                        );
-                    }
-                }
-                PLATFORM_VERSIONS.get(version as usize - 1).ok_or(
-                    PlatformVersionError::UnknownVersionError(format!(
-                        "no platform version {version}"
-                    )),
-                )
-            } else {
-                Err(PlatformVersionError::UnknownVersionError(format!(
-                    "no platform version {version}"
-                )))
-            }
-        } else {
-            Ok(Self::latest())
+        match version {
+            Some(version) => Self::get(version),
+            None => Ok(Self::latest()),
         }
     }
 
@@ -182,6 +170,232 @@ impl PlatformVersion {
         PLATFORM_TEST_VERSIONS
             .set(versions)
             .expect("failed to set test versions")
+    }
+}
+
+#[cfg(test)]
+mod authorization_split_tests {
+    use super::*;
+
+    // Split CheckTx calls processor generation 1 directly for its pre-execution checks.
+    #[test]
+    fn should_pair_check_tx_generation_one_with_processor_generation_one() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            if version.drive_abci.methods.engine.check_tx == 1 {
+                assert_eq!(
+                    version
+                        .drive_abci
+                        .validation_and_processing
+                        .process_state_transition,
+                    1,
+                    "protocol version {}",
+                    version.protocol_version
+                );
+            }
+        }
+    }
+
+    /// Generation 0 of the block loop and of `check_tx` knows no batch of several items: it would
+    /// run one as an ordinary transition, without the undo journal that makes it atomic.
+    #[test]
+    fn should_select_generation_one_of_the_block_loop_and_check_tx_where_batches_execute() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            let methods = &version.drive_abci.methods;
+            let processing = &methods.state_transition_processing;
+            assert!(
+                processing.process_batch.is_none()
+                    || (processing.process_raw_state_transitions == 1
+                        && methods.engine.check_tx == 1),
+                "protocol version {}",
+                version.protocol_version
+            );
+        }
+    }
+
+    /// The processor guard below also requires the asset lock transforms and
+    /// advanced structure generations that consume split authorization.
+    #[test]
+    fn should_require_separate_authorization_for_every_split_version() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            if version
+                .dpp
+                .state_transition_serialization_versions
+                .split_form
+                .is_some()
+            {
+                assert!(
+                    version
+                        .drive_abci
+                        .validation_and_processing
+                        .process_state_transition
+                        >= 1,
+                    "protocol version {}: split processing",
+                    version.protocol_version
+                );
+            }
+        }
+    }
+
+    /// Generation 1 of `process_state_transition` hands execution a transition without its
+    /// identity signature, its asset lock signature, the witnesses of its address inputs, the
+    /// proofs of possession of the keys it adds and the witness of the shielded bundles it
+    /// carries, and only the generations that ask the authorization step for them
+    /// verify them: generation 3 of the identity-signed check, generation 1 of the transforms of
+    /// an identity create, an identity top up and an address funding from asset lock, generation
+    /// 2 of the address witness check, generation 3 of the advanced structure of an identity
+    /// create and 2 of an identity update and an identity create from addresses, generation 3 of
+    /// the shielded proof check, and generation 3 of the transform of a shield from asset lock
+    /// and 1 of a shield from identity. A version that selected the processing without them would refuse
+    /// every such transition, or fail on it, so every version, the test versions included, that
+    /// selects the processing selects them too.
+    #[test]
+    fn should_select_the_generations_that_verify_what_the_processing_takes_out() {
+        let versions = PLATFORM_VERSIONS.iter();
+        #[cfg(feature = "mock-versions")]
+        let versions = versions.chain(DEFAULT_PLATFORM_TEST_VERSIONS.iter());
+        for version in versions {
+            let validation = &version.drive_abci.validation_and_processing;
+            if validation.process_state_transition < 1 {
+                continue;
+            }
+            let state_transitions = &validation.state_transitions;
+            let batch = &state_transitions.batch_state_transition;
+            let ops = &version
+                .drive
+                .methods
+                .state_transitions
+                .convert_to_high_level_operations;
+            for generation in [
+                version
+                    .dpp
+                    .state_transitions
+                    .documents
+                    .documents_batch_transition
+                    .validation
+                    .validate_base_structure,
+                ops.token_mint_to_pool_transition,
+                ops.token_burn_from_pool_transition,
+                batch.basic_structure,
+                batch.state,
+                batch.token_shield_transition_state_validation,
+                batch.token_unshield_transition_state_validation,
+                batch.token_shielded_transfer_transition_state_validation,
+                batch.token_mint_to_pool_transition_state_validation,
+                batch.token_burn_from_pool_transition_state_validation,
+                batch.token_claim_to_pool_transition_state_validation,
+                batch.token_direct_purchase_to_pool_transition_state_validation,
+            ] {
+                assert!(
+                    generation >= 1,
+                    "protocol version {}: batch bundle authorization",
+                    version.protocol_version
+                );
+            }
+            assert!(
+                state_transitions
+                    .common_validation_methods
+                    .validate_state_transition_identity_signed
+                    >= 3,
+                "protocol version {}: the identity-signed check",
+                version.protocol_version
+            );
+            for (name, transform_into_action) in [
+                (
+                    "identity create",
+                    state_transitions
+                        .identity_create_state_transition
+                        .transform_into_action,
+                ),
+                (
+                    "identity top up",
+                    state_transitions
+                        .identity_top_up_state_transition
+                        .transform_into_action,
+                ),
+                (
+                    "address funding from asset lock",
+                    state_transitions
+                        .address_funds_from_asset_lock
+                        .transform_into_action,
+                ),
+            ] {
+                assert!(
+                    transform_into_action >= 1,
+                    "protocol version {}: the {name} transform",
+                    version.protocol_version
+                );
+            }
+            assert!(
+                validation.validate_address_witnesses >= 2,
+                "protocol version {}: the address witness check",
+                version.protocol_version
+            );
+            for (name, advanced_structure, generation) in [
+                (
+                    "identity create",
+                    state_transitions
+                        .identity_create_state_transition
+                        .advanced_structure,
+                    3,
+                ),
+                (
+                    "identity update",
+                    state_transitions
+                        .identity_update_state_transition
+                        .advanced_structure,
+                    2,
+                ),
+                (
+                    "identity create from addresses",
+                    state_transitions
+                        .identity_create_from_addresses_state_transition
+                        .advanced_structure,
+                    2,
+                ),
+            ] {
+                assert!(
+                    advanced_structure >= Some(generation),
+                    "protocol version {}: the {name} advanced structure",
+                    version.protocol_version
+                );
+            }
+            assert!(
+                validation.validate_shielded_proof >= 3,
+                "protocol version {}: the shielded proof check",
+                version.protocol_version
+            );
+            for (name, transform_into_action, generation) in [
+                (
+                    "shield from asset lock",
+                    state_transitions
+                        .shield_from_asset_lock_state_transition
+                        .transform_into_action,
+                    3,
+                ),
+                (
+                    "shield from identity",
+                    state_transitions
+                        .shield_from_identity_state_transition
+                        .transform_into_action,
+                    1,
+                ),
+            ] {
+                assert!(
+                    transform_into_action >= generation,
+                    "protocol version {}: the {name} transform",
+                    version.protocol_version
+                );
+            }
+        }
     }
 }
 
@@ -323,5 +537,136 @@ mod token_math_gating_tests {
             1,
             "v14 must use the deterministic libm-crate evaluator"
         );
+    }
+}
+
+#[cfg(test)]
+mod yes_no_vote_poll_gating_tests {
+    use super::*;
+    use crate::version::feature_initial_protocol_versions::YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION;
+
+    // Every method of the yes/no poll kind is `None` (not active) before protocol version 15
+    // and `Some(0)` from it, so a caller on an older version is refused at the method instead
+    // of running the protocol 15 implementation.
+    #[test]
+    fn should_activate_every_yes_no_vote_poll_method_at_protocol_version_15() {
+        for platform_version in PLATFORM_VERSIONS {
+            let expected = (platform_version.protocol_version
+                >= YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION)
+                .then_some(0);
+            let voting = &platform_version.dpp.voting_versions;
+            let abci_voting = &platform_version.drive_abci.methods.voting;
+            let drive_methods = &platform_version.drive.methods;
+            let yes_no = &drive_methods.vote.yes_no;
+            let slots = [
+                (
+                    "yes_no_vote_poll_stored_info_version",
+                    voting.yes_no_vote_poll_stored_info_version,
+                ),
+                ("yes_no_vote_poll_id", voting.yes_no_vote_poll_id),
+                (
+                    "yes_no_vote_poll_parameters",
+                    voting.yes_no_vote_poll_parameters,
+                ),
+                (
+                    "yes_no_vote_poll_decision",
+                    voting.yes_no_vote_poll_decision,
+                ),
+                (
+                    "tally_votes_for_yes_no_vote_poll",
+                    abci_voting.tally_votes_for_yes_no_vote_poll,
+                ),
+                (
+                    "keep_record_of_finished_yes_no_vote_poll",
+                    abci_voting.keep_record_of_finished_yes_no_vote_poll,
+                ),
+                (
+                    "clean_up_after_yes_no_vote_polls_end",
+                    abci_voting.clean_up_after_yes_no_vote_polls_end,
+                ),
+                (
+                    "on_yes_no_vote_poll_finished",
+                    abci_voting.on_yes_no_vote_poll_finished,
+                ),
+                (
+                    "verify_yes_no_vote_poll_state_proof",
+                    drive_methods
+                        .verify
+                        .voting
+                        .verify_yes_no_vote_poll_state_proof,
+                ),
+                (
+                    "verify_masternode_yes_no_vote",
+                    drive_methods.verify.voting.verify_masternode_yes_no_vote,
+                ),
+                (
+                    "verify_identity_yes_no_vote",
+                    drive_methods.verify.voting.verify_identity_yes_no_vote,
+                ),
+                (
+                    "remove_vote_poll_end_date_query_operations",
+                    drive_methods
+                        .vote
+                        .cleanup
+                        .remove_vote_poll_end_date_query_operations,
+                ),
+                ("open_yes_no_vote_poll", yes_no.open_yes_no_vote_poll),
+                (
+                    "register_yes_no_identity_vote",
+                    yes_no.register_yes_no_identity_vote,
+                ),
+                (
+                    "insert_stored_info_for_yes_no_vote_poll",
+                    yes_no.insert_stored_info_for_yes_no_vote_poll,
+                ),
+                (
+                    "fetch_yes_no_vote_poll_stored_info",
+                    yes_no.fetch_yes_no_vote_poll_stored_info,
+                ),
+                (
+                    "fetch_identity_yes_no_vote",
+                    yes_no.fetch_identity_yes_no_vote,
+                ),
+                (
+                    "fetch_identities_voting_in_yes_no_vote_poll",
+                    yes_no.fetch_identities_voting_in_yes_no_vote_poll,
+                ),
+                (
+                    "fetch_yes_no_vote_poll_state",
+                    yes_no.fetch_yes_no_vote_poll_state,
+                ),
+                (
+                    "prove_identity_yes_no_vote",
+                    yes_no.prove_identity_yes_no_vote,
+                ),
+                (
+                    "remove_yes_no_vote_poll_votes_operations",
+                    yes_no.remove_yes_no_vote_poll_votes_operations,
+                ),
+                (
+                    "remove_yes_no_vote_references_given_by_identity",
+                    yes_no.remove_yes_no_vote_references_given_by_identity,
+                ),
+            ];
+            for (method, version) in slots {
+                assert_eq!(
+                    version, expected,
+                    "{method} at protocol version {}",
+                    platform_version.protocol_version
+                );
+            }
+        }
+    }
+
+    // Protocol version 15 tallies yes/no votes and share minimums with these weights, so they
+    // cannot change in its table without changing how its blocks replay.
+    #[test]
+    fn should_weigh_yes_no_votes_one_for_a_masternode_and_four_for_an_evonode_at_protocol_version_15(
+    ) {
+        let limits = &PlatformVersion::get(YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION)
+            .expect("expected protocol version 15")
+            .system_limits;
+        assert_eq!(limits.yes_no_vote_poll_masternode_vote_strength, 1);
+        assert_eq!(limits.yes_no_vote_poll_evonode_vote_strength, 4);
     }
 }

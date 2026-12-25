@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::sync::Arc;
 use tracing::{debug, trace};
 
-use crate::clients::tenderdash_websocket::{BlockEvent, TransactionEvent};
+use crate::clients::tenderdash_websocket::{BlockEvent, TransactionBytes, TransactionEvent};
 use dash_event_bus::event_bus::{
     EventBus, Filter as EventBusFilter, SubscriptionHandle as EventBusSubscriptionHandle,
 };
@@ -141,11 +141,14 @@ impl StreamingEvent {
                 .map_or(0, Vec::len)
                 .saturating_add(lock_bytes.len()),
             StreamingEvent::CoreNewBlockHash { hash } => hash.len(),
-            StreamingEvent::PlatformTx { event } => event
-                .tx
-                .as_ref()
-                .map_or(0, Vec::len)
-                .saturating_add(event.hash.len()),
+            StreamingEvent::PlatformTx { event } => {
+                let bytes = match &event.tx {
+                    TransactionBytes::Present(bytes) => bytes.len(),
+                    TransactionBytes::InvalidBase64(error) => error.len(),
+                    TransactionBytes::Missing => 0,
+                };
+                bytes.saturating_add(event.hash.len())
+            }
             StreamingEvent::PlatformBlock { .. } => 0,
         }
     }
@@ -223,9 +226,9 @@ pub type SubscriptionHandle = EventBusSubscriptionHandle<StreamingEvent, FilterT
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clients::TransactionResult;
     use dashcore_rpc::dashcore::bloom::BloomFlags;
     use dashcore_rpc::dashcore::consensus::encode::serialize;
-    use dashcore_rpc::dashcore::hashes::Hash;
     use dashcore_rpc::dashcore::{OutPoint, PubkeyHash, ScriptBuf, TxIn, TxOut};
     use tokio::time::{Duration, timeout};
 
@@ -239,6 +242,25 @@ mod tests {
 
         manager.remove_subscription(handle.id()).await;
         assert_eq!(manager.subscription_count().await, 0);
+    }
+
+    #[test]
+    fn should_count_retained_transaction_bytes_or_decode_error() {
+        for (tx, expected) in [
+            (TransactionBytes::Present(vec![0; 17]), 21),
+            (TransactionBytes::InvalidBase64("bad".into()), 7),
+            (TransactionBytes::Missing, 4),
+        ] {
+            let event = StreamingEvent::PlatformTx {
+                event: TransactionEvent {
+                    hash: "DEAD".into(),
+                    height: 42,
+                    result: TransactionResult::Success,
+                    tx,
+                },
+            };
+            assert_eq!(event.retained_bytes(), expected);
+        }
     }
 
     #[test]

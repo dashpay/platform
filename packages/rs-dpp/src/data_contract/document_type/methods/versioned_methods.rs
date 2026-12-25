@@ -1,19 +1,28 @@
 use crate::consensus::basic::document::DocumentPropertyConstraintViolatedError;
+use crate::consensus::state::document::document_delete_constraint_violated_error::DocumentDeleteConstraintViolatedError;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
-use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use crate::data_contract::document_type::methods::{
+    state_generated_paths_left_out, DocumentTypeBasicMethods,
+};
+use crate::data_contract::document_type::permissions::{DocumentTypePermissionsGetters, ACTOR_ID};
 use crate::data_contract::document_type::property_constraints::{
-    DocumentSystemValues, PropertyConstraint, SystemChange,
+    data_with_referenced_documents, data_with_stored_properties, DocumentSystemValues,
+    PropertyConstraint, SystemChange,
 };
 use crate::data_contract::document_type::v0::DocumentTypeV0;
 use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::{
-    DocumentPropertyType, DocumentType, DocumentTypeRef, Index, CONTRACT_VERSION_STAMP_MAX_SIZE,
-    DEFAULT_HASH_SIZE, MAX_INDEX_SIZE,
+    typed_array_property, DocumentPropertyType, DocumentType, DocumentTypeRef, Index,
+    CONTRACT_VERSION_STAMP_MAX_SIZE, DEFAULT_HASH_SIZE, EDITOR_ID_SIZE,
+    MAX_BASE58_INDEX_KEY_LENGTH, MAX_INDEX_SIZE,
 };
 use crate::data_contract::errors::DataContractError;
+use crate::decision_proposal::{
+    decision_proposal_required_fund, is_decision_proposal, DECISION_PROPOSAL_FUND_NAME,
+};
 use crate::document::property_names::{
     CREATED_AT, CREATED_AT_BLOCK_HEIGHT, CREATED_AT_CORE_BLOCK_HEIGHT, CREATOR_ID, TRANSFERRED_AT,
     TRANSFERRED_AT_BLOCK_HEIGHT, TRANSFERRED_AT_CORE_BLOCK_HEIGHT, UPDATED_AT,
@@ -27,18 +36,21 @@ use crate::validation::SimpleConsensusValidationResult;
 use crate::voting::vote_polls::contested_document_resource_vote_poll::{
     required_vote_resolution_fund, ContestedDocumentResourceVotePoll,
 };
-use crate::voting::vote_polls::VotePoll;
 use crate::ProtocolError;
 use chrono::Utc;
 use itertools::Itertools;
 use platform_value::btreemap_extensions::{
     BTreeValueMapHelper, BTreeValueMapPathHelper, BTreeValueMapReplacementPathHelper,
 };
+use platform_value::system_bytes::MAX_BASE58_IDENTIFIER_LENGTH;
 use platform_value::{Identifier, ReplacementType, Value};
 use platform_version::version::PlatformVersion;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBasicMethods {
+pub trait DocumentTypeV0MethodsVersioned:
+    DocumentTypeV0Getters + DocumentTypeBasicMethods + DocumentTypePermissionsGetters
+{
     fn create_document_from_data_v0(
         &self,
         data: Value,
@@ -195,6 +207,7 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
                     creator_id,
                     moderated_at: None,
                     moderated_by: None,
+                    editor_id: None,
                 };
 
                 document
@@ -358,6 +371,7 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
                 creator_id,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {
@@ -370,19 +384,24 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
     }
 
     /// Figures out the prefunded voting balance (v0) for a document in a document type
+    // In place, type only: this v0 (every protocol version) returned the same poll wrapped in
+    // `VotePoll::ContestedDocumentResourceVotePoll`, the only variant it ever built. The poll
+    // and every check made on it are unchanged.
     fn contested_vote_poll_for_document_v0(
         &self,
         document: &Document,
         platform_version: &PlatformVersion,
-    ) -> Result<Option<VotePoll>, ProtocolError> {
+    ) -> Result<Option<ContestedDocumentResourceVotePoll>, ProtocolError> {
         self.contested_vote_poll_for_document_properties_v0(document.properties(), platform_version)
     }
 
+    // In place, type only, as for `contested_vote_poll_for_document_v0`: the poll built below is
+    // the one this v0 always built, no longer wrapped in `VotePoll`.
     fn contested_vote_poll_for_document_properties_v0(
         &self,
         document_properties: &BTreeMap<String, Value>,
         platform_version: &PlatformVersion,
-    ) -> Result<Option<VotePoll>, ProtocolError> {
+    ) -> Result<Option<ContestedDocumentResourceVotePoll>, ProtocolError> {
         self.indexes()
             .values()
             .find(|index| {
@@ -406,22 +425,21 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
                 }
             })
             .map(|index| {
-                // Identifier values are written one way from protocol version 14, so every
-                // contender of a contest names it with the same poll; before 14 they are taken
-                // as given, as they always were
+                // Every contender of a contest names it with the same poll: from protocol
+                // version 15 every index value is written the one way its property's type keys
+                // it, at protocol version 14 identifier values alone are written one way, and
+                // before 14 the values are taken as given
                 let index_values = index.extract_contested_values(
                     document_properties,
                     self.flattened_properties(),
                     platform_version,
                 )?;
-                Ok(VotePoll::ContestedDocumentResourceVotePoll(
-                    ContestedDocumentResourceVotePoll {
-                        contract_id: self.data_contract_id(),
-                        document_type_name: self.name().clone(),
-                        index_name: index.name.clone(),
-                        index_values,
-                    },
-                ))
+                Ok(ContestedDocumentResourceVotePoll {
+                    contract_id: self.data_contract_id(),
+                    document_type_name: self.name().clone(),
+                    index_name: index.name.clone(),
+                    index_values,
+                })
             })
             .transpose()
     }
@@ -653,6 +671,9 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
     /// `u16::MAX`, which generation 0 fails on with an overflow and this
     /// generation holds at `u16::MAX`. Every other type is sized as
     /// generation 0 sizes it, and the total saturates as generation 0's does.
+    ///
+    /// A type with permissions also counts the `$editorId` of a revision an
+    /// identity other than the owner wrote ([`Self::editor_id_size`]).
     fn estimated_size_v1(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
         let mut total_size = 0u16;
 
@@ -665,7 +686,23 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
             }
         }
 
-        Ok(total_size.saturating_add(CONTRACT_VERSION_STAMP_MAX_SIZE))
+        Ok(total_size
+            .saturating_add(CONTRACT_VERSION_STAMP_MAX_SIZE)
+            .saturating_add(self.editor_id_size()))
+    }
+
+    /// The bytes `$editorId` may add to a document of this type, which only a type with
+    /// permissions records ([`EDITOR_ID_SIZE`]), zero for every other.
+    ///
+    /// Inert at protocol versions 14 and 15, which also select the generations 1 that add it:
+    /// the parsers they select give no document type permissions, so it is zero for every type
+    /// there.
+    fn editor_id_size(&self) -> u16 {
+        if self.permissions().is_some() {
+            EDITOR_ID_SIZE
+        } else {
+            0
+        }
     }
 
     fn max_size_v0(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
@@ -689,12 +726,44 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
         Ok(total_size)
     }
 
+    /// Generation 0 with each property sized by
+    /// [`DocumentPropertyType::saturating_max_byte_size`]: a string of 16384
+    /// or more characters without `maxBytes` has a byte bound past `u16::MAX`,
+    /// which generation 0 fails on with an overflow and this generation holds
+    /// at `u16::MAX`. Every other type is sized as generation 0 sizes it, and
+    /// the total saturates as generation 0's does.
+    ///
+    /// A type with permissions also counts the `$editorId` of a revision an
+    /// identity other than the owner wrote ([`Self::editor_id_size`]).
+    fn max_size_v1(&self, platform_version: &PlatformVersion) -> Result<u16, ProtocolError> {
+        let mut total_size = 0u16;
+
+        for document_property in self.flattened_properties().values() {
+            if let Some(size) = document_property
+                .property_type
+                .saturating_max_byte_size(platform_version)?
+            {
+                total_size = total_size.saturating_add(size);
+            }
+        }
+
+        Ok(total_size.saturating_add(self.editor_id_size()))
+    }
+
     /// Figures out the prefunded voting balance (v0) for a document in a document type
     fn prefunded_voting_balance_for_document_v0(
         &self,
         document: &Document,
         platform_version: &PlatformVersion,
     ) -> Option<(String, Credits)> {
+        // A decision proposal (protocol version 15) states the decision proposal fund under its
+        // own type's name; it opens a yes/no poll, not a contest
+        if is_decision_proposal(&self.data_contract_id(), self.name()) {
+            return Some((
+                DECISION_PROPOSAL_FUND_NAME.to_string(),
+                decision_proposal_required_fund(platform_version),
+            ));
+        }
         self.indexes()
             .values()
             .find(|index| {
@@ -735,18 +804,17 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
     ) -> Result<Vec<u8>, ProtocolError> {
         match key {
             "$ownerId" | "$id" | "$creatorId" | "$moderatedBy" => {
+                // A text longer than any identifier's base 58 form is refused as decoding it
+                // refuses it, without decoding it. In place: the same result for every value
                 let bytes = value
-                    .to_identifier_bytes()
-                    .map_err(ProtocolError::ValueError)?;
-                if bytes.len() != DEFAULT_HASH_SIZE {
-                    Err(ProtocolError::DataContractError(
-                        DataContractError::FieldRequirementUnmet(
-                            "expected system value to be 32 bytes long".to_string(),
-                        ),
+                    .to_identifier_bytes_unless_text_longer_than(MAX_BASE58_IDENTIFIER_LENGTH)
+                    .map_err(ProtocolError::ValueError)?
+                    .filter(|bytes| bytes.len() == DEFAULT_HASH_SIZE);
+                bytes.ok_or_else(|| {
+                    ProtocolError::DataContractError(DataContractError::FieldRequirementUnmet(
+                        "expected system value to be 32 bytes long".to_string(),
                     ))
-                } else {
-                    Ok(bytes)
-                }
+                })
             }
             "$createdAt" | "$updatedAt" | "$transferredAt" | "$moderatedAt" => {
                 Ok(DocumentPropertyType::encode_date_timestamp(
@@ -772,17 +840,87 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
                         DataContractError::DocumentTypeFieldNotFound(format!("expected contract to have field: {key}, contract fields are {} on document type {}", self.flattened_properties().keys().join(" | "), self.name()))
                     })?,
                 };
-                let bytes = property_type.encode_value_for_tree_keys(value)?;
-                if bytes.len() > MAX_INDEX_SIZE {
-                    Err(ProtocolError::DataContractError(
-                        DataContractError::FieldRequirementUnmet(
-                            "value must be less than 256 bytes long".to_string(),
-                        ),
-                    ))
-                } else {
-                    Ok(bytes)
-                }
+                index_key(property_type, value)
             }
+        }
+    }
+
+    /// The type of the property an index key names, when it is one whose key
+    /// generation 1 changes: a property, or a derived index property, keyed
+    /// as an unsigned integer, or a typed array whose elements are (an index
+    /// naming a typed array keys the document by each element, as a property
+    /// of the element's type). `None` for the `$` system fields, which keep
+    /// their encoding, for a property that ends a `rangeSummable` index
+    /// ([`Index::ends_range_summable_with`]), which keeps generation 0's keys
+    /// in every index naming it, and for every other name.
+    ///
+    /// The answer can't change for a stored document type after the upgrade
+    /// reads it: an update can't change its indexes, and from protocol
+    /// version 14 can't change any integer property's width or signedness
+    /// (`validate_integer_encoding_stability`). No index names a typed array
+    /// before protocol version 14, so the upgrade's rewrite meets none.
+    fn unsigned_integer_tree_key_property_type(&self, key: &str) -> Option<&DocumentPropertyType> {
+        if key.starts_with('$') {
+            return None;
+        }
+        self.flattened_properties()
+            .get(key)
+            .map(|property| match &property.property_type {
+                DocumentPropertyType::TypedArray(typed_array) => typed_array.item_type.as_ref(),
+                property_type => property_type,
+            })
+            .or_else(|| self.derived_index_property_type(key))
+            .filter(|property_type| property_type.has_unsigned_integer_tree_key())
+            .filter(|_| {
+                !self
+                    .indexes()
+                    .values()
+                    .any(|index| index.ends_range_summable_with(key))
+            })
+    }
+
+    /// Generation 1 keys a property or derived index property of an unsigned
+    /// integer type by its plain big-endian bytes
+    /// ([`DocumentPropertyType::encode_value_for_tree_keys_v1`]), so its keys
+    /// sort as its values do, except one that keeps generation 0's keys
+    /// because it ends a `rangeSummable` index
+    /// ([`Self::unsigned_integer_tree_key_property_type`]). The key of a typed
+    /// array property is one of its elements, keyed exactly as a property of
+    /// the element's type is: an index naming the array keys the document by
+    /// each element, and a `contains` query keys the element it looks for
+    /// (generation 0 refuses an array key, which no index or query before
+    /// protocol version 14 can name). Every other key is generation 0's, the
+    /// `$` system fields included: the timestamps and heights they hold never
+    /// reach the top bit that generation 0 flips, so their keys already sort
+    /// as their values do (a query bound past that bit still sorts out of
+    /// place, as before).
+    fn serialize_value_for_key_v1(
+        &self,
+        key: &str,
+        value: &Value,
+    ) -> Result<Vec<u8>, ProtocolError> {
+        if let Some(property_type) = self.unsigned_integer_tree_key_property_type(key) {
+            return property_type.encode_value_for_tree_keys_v1(value);
+        }
+        let Some(typed_array) = typed_array_property(self.flattened_properties(), key) else {
+            return self.serialize_value_for_key_v0(key, value);
+        };
+        index_key(&typed_array.item_type, value)
+    }
+
+    /// Reads a key [`Self::serialize_value_for_key_v1`] wrote, a typed array
+    /// key decoding to one element.
+    fn deserialize_value_for_key_v1(
+        &self,
+        key: &str,
+        value: &[u8],
+    ) -> Result<Value, ProtocolError> {
+        if let Some(property_type) = self.unsigned_integer_tree_key_property_type(key) {
+            return property_type.decode_value_for_tree_keys_v1(value);
+        }
+        match typed_array_property(self.flattened_properties(), key) {
+            Some(typed_array) => typed_array.item_type.decode_value_for_tree_keys(value),
+            None => self.deserialize_value_for_key_v0(key, value),
         }
     }
 
@@ -877,8 +1015,13 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
 
     /// `validate_property_constraints` version 0: every rule of the document type's
     /// `propertyConstraints` is evaluated against `data` in name order, and the first one
-    /// broken is reported. A type without rules costs nothing. A rule reading a total
-    /// consensus did not read ([`PropertyConstraint::unread_aggregate`]) is an error.
+    /// broken is reported ([`Self::first_broken_property_constraint`]); for a write changing
+    /// only some fields of a stored document (`system.changed_fields`), only the rules
+    /// reading what it changes; for a client (`system.consensus` false), not the rules
+    /// reading a property generated from state that `data` leaves out
+    /// ([`state_generated_paths_left_out`]). A rule reading the stored version's properties is judged
+    /// with them under `$old` ([`DocumentSystemValues::judged_data`]). A type without rules
+    /// costs nothing.
     fn validate_property_constraints_v0(
         &self,
         data: &Value,
@@ -887,11 +1030,98 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
     where
         Self: DocumentTypeV2Getters,
     {
-        for (name, constraint) in self.property_constraints() {
-            self.expect_every_aggregate_read(name, constraint, system)?;
+        // A client does not know a property generated from state that the data leaves out,
+        // as the transition builders leave every one out: a rule reading one is not judged.
+        // Consensus generates them before it judges the write.
+        let unknown = if system.consensus {
+            Vec::new()
+        } else {
+            state_generated_paths_left_out(self.generated_from_fields(), data)
+        };
+        // A rule reading a referenced document waits for the values, and no
+        // total of it is read before
+        let rules = self
+            .property_constraints()
+            .iter()
+            .filter(|(_, constraint)| {
+                constraint.is_judged_with(system)
+                    && system
+                        .changed_fields
+                        .as_ref()
+                        .is_none_or(|fields| constraint.reads_changed_fields(fields))
+                    && !unknown
+                        .iter()
+                        .any(|(path, _)| constraint.reads_property_at(path))
+            });
+        self.first_broken_property_constraint(
+            rules,
+            data,
+            system
+                .stored_properties_given()
+                .then_some(&|| system.judged_data(data)),
+            system,
+        )
+    }
+
+    /// `validate_referencing_property_constraints` version 0: every rule of the document
+    /// type's `propertyConstraints` reading a document one of its references points at is
+    /// evaluated, in name order, against `data` with `referenced` under `$referenced`
+    /// ([`data_with_referenced_documents`]), and the stored version's properties under `$old`
+    /// for a rule reading them ([`DocumentSystemValues::judged_data`]), and the first one
+    /// broken is reported ([`Self::first_broken_property_constraint`]). The data is copied
+    /// only when such a rule exists. The type's other rules are not judged again.
+    fn validate_referencing_property_constraints_v0(
+        &self,
+        data: &BTreeMap<String, Value>,
+        referenced: BTreeMap<String, Value>,
+        system: DocumentSystemValues,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        let mut rules = self
+            .property_constraints()
+            .iter()
+            .filter(|(_, constraint)| constraint.reads_referenced())
+            .peekable();
+        if rules.peek().is_none() {
+            return Ok(SimpleConsensusValidationResult::default());
+        }
+        let data = data_with_referenced_documents(data, referenced)?;
+        // The values the rules read are now in the data
+        let system = DocumentSystemValues {
+            referenced_documents: true,
+            ..system
+        };
+        self.first_broken_property_constraint(
+            rules,
+            &data,
+            system
+                .stored_properties_given()
+                .then_some(&|| system.judged_data(&data)),
+            &system,
+        )
+    }
+
+    /// `validate_delete_constraints` version 0: every rule of the document type's
+    /// `deleteConstraints` is evaluated against the stored document's `data` with `system`,
+    /// in name order, and the first one broken is reported. A rule reading a total consensus
+    /// did not read ([`PropertyConstraint::unread_aggregate`]) is an error.
+    fn validate_delete_constraints_v0(
+        &self,
+        document_id: Identifier,
+        data: &Value,
+        system: &DocumentSystemValues,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError>
+    where
+        Self: DocumentTypeV2Getters,
+    {
+        for (name, constraint) in self.delete_constraints() {
+            self.expect_every_read(name, constraint, system)?;
             if let Some(violation) = constraint.violation(data, system) {
                 return Ok(SimpleConsensusValidationResult::new_with_error(
-                    DocumentPropertyConstraintViolatedError::new(
+                    DocumentDeleteConstraintViolatedError::new(
+                        document_id,
                         self.name().clone(),
                         name.clone(),
                         violation,
@@ -903,30 +1133,50 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
         Ok(SimpleConsensusValidationResult::default())
     }
 
-    /// An error when `system` holds consensus's totals and lacks one the rule `name`
-    /// reads, which would otherwise leave the rule unjudged.
-    fn expect_every_aggregate_read(
+    /// An error when consensus judges the write and `system` lacks a total the rule `name`
+    /// reads, what it reads of the stored version, or the actor it reads, which would
+    /// otherwise leave the rule unjudged.
+    fn expect_every_read(
         &self,
         name: &str,
         constraint: &PropertyConstraint,
         system: &DocumentSystemValues,
     ) -> Result<(), ProtocolError> {
-        match constraint.unread_aggregate(system) {
-            None => Ok(()),
-            Some(read) => Err(ProtocolError::CorruptedCodeExecution(format!(
+        if let Some(read) = constraint.unread_aggregate(system) {
+            return Err(ProtocolError::CorruptedCodeExecution(format!(
                 "rule {name} of document type {} reads a {} of {} that consensus did not read: \
                  {read:?}",
                 self.name(),
                 read.wire_name(),
                 read.document_type
-            ))),
+            )));
         }
+        if constraint.unread_stored_version(system) {
+            return Err(ProtocolError::CorruptedCodeExecution(format!(
+                "rule {name} of document type {} reads the stored version through $old., which \
+                 consensus did not give",
+                self.name()
+            )));
+        }
+        // Only `parse_property_constraints` 2 reads the actor, so no rule a type registered
+        // under an earlier generation holds reads it, and this refuses nothing there
+        if constraint.unread_actor(system) {
+            return Err(ProtocolError::CorruptedCodeExecution(format!(
+                "rule {name} of document type {} reads {ACTOR_ID}, which consensus did not give",
+                self.name()
+            )));
+        }
+        Ok(())
     }
 
     /// `validate_property_constraints_for_system_change` version 0: every rule of the
     /// document type's `propertyConstraints` that `change` can break is evaluated against
-    /// `data` with `system`, in name order, and the first one broken is reported. The data
-    /// is copied into a map value only when such a rule exists.
+    /// `data` with `system`, in name order, and the first one broken is reported
+    /// ([`Self::first_broken_property_constraint`]). The change writes no property, so the
+    /// stored version's properties, which a rule reads through `$old.`, are `data` itself:
+    /// those `system.stored` holds are not read. The data is copied into a map value only
+    /// when such a rule exists, and again under `$old` only when such a rule reads a stored
+    /// property.
     fn validate_property_constraints_for_system_change_v0(
         &self,
         data: &BTreeMap<String, Value>,
@@ -939,15 +1189,54 @@ pub trait DocumentTypeV0MethodsVersioned: DocumentTypeV0Getters + DocumentTypeBa
         let mut changed_rules = self
             .property_constraints()
             .iter()
-            .filter(|(_, constraint)| constraint.reads_change(change))
+            .filter(|(_, constraint)| {
+                constraint.reads_change(change) && constraint.is_judged_with(system)
+            })
             .peekable();
         if changed_rules.peek().is_none() {
             return Ok(SimpleConsensusValidationResult::default());
         }
         let data = Value::from(data.clone());
-        for (name, constraint) in changed_rules {
-            self.expect_every_aggregate_read(name, constraint, system)?;
-            if let Some(violation) = constraint.violation(&data, system) {
+        self.first_broken_property_constraint(
+            changed_rules,
+            &data,
+            Some(&|| Cow::Owned(data_with_stored_properties(data.clone(), data.clone()))),
+            system,
+        )
+    }
+
+    /// The first of `rules` broken, in the order given, judged against `data` with
+    /// `system`, and a rule reading a property of the stored version against
+    /// `with_stored_properties`, the data with them under `$old`, built once, for the
+    /// first such rule. A rule reading a total or a stored version consensus did not
+    /// give is an error ([`Self::expect_every_read`]), and so is one reading a stored
+    /// property without `with_stored_properties`, which a client's check skips.
+    fn first_broken_property_constraint<'r, 'd>(
+        &self,
+        rules: impl IntoIterator<Item = (&'r String, &'r PropertyConstraint)>,
+        data: &'d Value,
+        with_stored_properties: Option<&dyn Fn() -> Cow<'d, Value>>,
+        system: &DocumentSystemValues,
+    ) -> Result<SimpleConsensusValidationResult, ProtocolError> {
+        let mut with_stored: Option<Cow<'d, Value>> = None;
+        for (name, constraint) in rules {
+            self.expect_every_read(name, constraint, system)?;
+            let judged = if constraint.reads_stored_properties() {
+                let Some(with_stored_properties) = with_stored_properties else {
+                    if system.consensus {
+                        return Err(ProtocolError::CorruptedCodeExecution(format!(
+                            "rule {name} of document type {} reads a property of the stored \
+                             version through $old., which consensus did not give",
+                            self.name()
+                        )));
+                    }
+                    continue;
+                };
+                &**with_stored.get_or_insert_with(with_stored_properties)
+            } else {
+                data
+            };
+            if let Some(violation) = constraint.violation(judged, system) {
                 return Ok(SimpleConsensusValidationResult::new_with_error(
                     DocumentPropertyConstraintViolatedError::new(
                         self.name().clone(),
@@ -969,3 +1258,29 @@ impl DocumentTypeV0MethodsVersioned for DocumentTypeV2 {}
 impl DocumentTypeV0MethodsVersioned for DocumentType {}
 
 impl DocumentTypeV0MethodsVersioned for DocumentTypeRef<'_> {}
+
+/// The key a property of `property_type` gives `value` in an index, refused when longer than an
+/// index key may be ([`MAX_INDEX_SIZE`]). An identifier written as a base 58 text longer than
+/// [`MAX_BASE58_INDEX_KEY_LENGTH`] decodes to more bytes than that, so it is refused as decoding
+/// it refuses it, without decoding it, which takes time quadratic in the text's length. The
+/// result is the same as decoding it for every value, at every protocol version.
+fn index_key(
+    property_type: &DocumentPropertyType,
+    value: &Value,
+) -> Result<Vec<u8>, ProtocolError> {
+    let key = match (property_type, value) {
+        (
+            DocumentPropertyType::Identifier | DocumentPropertyType::IdentifierWithReference(_),
+            Value::Text(_),
+        ) => value
+            .to_identifier_bytes_unless_text_longer_than(MAX_BASE58_INDEX_KEY_LENGTH)
+            .map_err(ProtocolError::ValueError)?,
+        _ => Some(property_type.encode_value_for_tree_keys(value)?),
+    };
+    key.filter(|key| key.len() <= MAX_INDEX_SIZE)
+        .ok_or_else(|| {
+            ProtocolError::DataContractError(DataContractError::FieldRequirementUnmet(
+                "value must be less than 256 bytes long".to_string(),
+            ))
+        })
+}

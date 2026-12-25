@@ -92,7 +92,7 @@ impl<C> Platform<C> {
 
         let Some(contract_fetch_info) = self.drive.get_contract_with_fetch_info(
             contract_id.to_buffer(),
-            false,
+            true,
             None,
             platform_version,
         )?
@@ -123,10 +123,19 @@ impl<C> Platform<C> {
 
             GetContractDocumentRemovalsResponseV0 {
                 result: Some(get_contract_document_removals_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let entries = check_validation_result_with_data!(self
@@ -141,7 +150,11 @@ impl<C> Platform<C> {
                         ContractDocumentRemovals { removals },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 
@@ -250,7 +263,6 @@ mod tests {
                 &BlockInfo::default(),
                 None,
                 PlatformVersion::latest(),
-                None,
             )
             .expect("expected to record a removal");
     }

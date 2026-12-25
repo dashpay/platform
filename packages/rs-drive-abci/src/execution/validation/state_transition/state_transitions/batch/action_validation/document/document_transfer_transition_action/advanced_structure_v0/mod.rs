@@ -1,9 +1,10 @@
-use dpp::data_contract::document_type::property_constraints::{DocumentSystemValues, SystemChange};
+use dpp::data_contract::document_type::property_constraints::{DocumentSystemValues, StoredVersion, SystemChange};
 use dpp::consensus::basic::document::{InvalidDocumentTransitionActionError, InvalidDocumentTypeError};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dpp::document::DocumentV0Getters;
+use dpp::identifier::Identifier;
 use dpp::validation::SimpleConsensusValidationResult;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_transfer_transition_action::{DocumentTransferTransitionAction, DocumentTransferTransitionActionAccessorsV0};
@@ -13,12 +14,14 @@ use crate::error::Error;
 pub(in crate::execution::validation::state_transition::state_transitions::batch::action_validation) trait DocumentTransferTransitionActionStructureValidationV0 {
     fn validate_structure_v0(
         &self,
+        owner_id: Identifier,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error>;
 }
 impl DocumentTransferTransitionActionStructureValidationV0 for DocumentTransferTransitionAction {
     fn validate_structure_v0(
         &self,
+        owner_id: Identifier,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let contract_fetch_info = self.base().data_contract_fetch_info();
@@ -70,12 +73,25 @@ impl DocumentTransferTransitionActionStructureValidationV0 for DocumentTransferT
         // `propertyConstraints` that read them: the stored properties met every rule when
         // they were written, and these are all this action changes that a rule reads. A
         // `countOf` or `sumOf` that depends on the owner reads the total the action read
-        // from state, as it will be once the document changes hands.
+        // from state, as it will be once the document changes hands. A path through `$old.`
+        // reads the document before the transfer: the same properties, its previous owner,
+        // transfer and revision, which the transformer attached when a rule the change can
+        // break reads them. The properties are the written ones, which the judging reads
+        // there, so none is copied
         document_type
             .validate_property_constraints_for_system_change(
                 self.document().properties(),
                 &DocumentSystemValues {
                     aggregates: Some(self.property_constraint_aggregates().clone()),
+                    consensus: true,
+                    stored: self
+                        .stored_system_values()
+                        .cloned()
+                        .map(StoredVersion::without_properties),
+                    // The identity signing the batch, which a rule reads as `$actorId` from
+                    // `parse_property_constraints` 2 (protocol version 16) only: inert for
+                    // every earlier version this generation serves, no rule of which reads it
+                    actor_id: Some(owner_id),
                     ..DocumentSystemValues::of_document(self.document())
                 },
                 SystemChange::Transfer,

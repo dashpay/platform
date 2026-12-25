@@ -1,9 +1,10 @@
 //! Listing of gRPC requests used in DAPI.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
-use super::TransportError;
+use super::{grpc_web_base_url, AttemptDeadlineExceeded, TransportError};
 use crate::{request_settings::AppliedRequestSettings, Uri};
 use dapi_grpc::core::v0::core_client::CoreClient;
 
@@ -20,6 +21,17 @@ use wasm_bindgen_futures::spawn_local;
 pub type PlatformGrpcClient = PlatformClient<WasmClient>;
 /// Core Client using gRPC transport.
 pub type CoreGrpcClient = CoreClient<WasmClient>;
+
+/// Create a Platform client over `channel`. Browsers negotiate HTTP compression
+/// themselves, and `grpc-accept-encoding` would fail the gateway's CORS preflight.
+pub fn new_platform_client(channel: WasmClient) -> PlatformGrpcClient {
+    PlatformClient::new(channel)
+}
+
+/// Create a Core client over `channel`. See [new_platform_client].
+pub fn new_core_client(channel: WasmClient) -> CoreGrpcClient {
+    CoreClient::new(channel)
+}
 
 /// Create a channel that will be used to communicate with the DAPI.
 pub fn create_channel(
@@ -38,7 +50,7 @@ pub struct WasmClient {
 impl WasmClient {
     /// Create a new instance of the client, connecting to provided uri.
     pub fn new(uri: &str) -> Result<Self, TransportError> {
-        let client = tonic_web_wasm_client::Client::new(uri.to_string());
+        let client = tonic_web_wasm_client::Client::new(grpc_web_base_url(uri).to_string());
         Ok(Self { client })
     }
 }
@@ -78,11 +90,27 @@ impl tonic::client::GrpcService<tonic::body::Body> for WasmClient {
 
 /// Map [`tonic_web_wasm_client::Error`] to [`tonic::Status`].
 ///
+/// A status a node sent is read from its response and does not come through here. When the
+/// browser could not complete the request, or the request timed out, no node answered: the
+/// status gets a source, which marks it as unanswered
+/// ([CanRetry::is_unanswered](crate::CanRetry::is_unanswered)). A response that arrived and
+/// cannot be read as gRPC-Web is an answer, and gets none.
+///
 /// TODO: Add more error handling.
 fn wasm_client_error_to_status(e: tonic_web_wasm_client::Error) -> Status {
     match e {
-        tonic_web_wasm_client::Error::TonicStatusError(status) => status,
-        _ => Status::internal(format!("Failed to call gRPC service: {}", e)),
+        // The only status the client raises itself is its request timeout.
+        tonic_web_wasm_client::Error::TonicStatusError(mut status) => {
+            status.set_source(Arc::new(AttemptDeadlineExceeded));
+            status
+        }
+        // The browser's fetch failed or was aborted, or the body stopped arriving.
+        error @ tonic_web_wasm_client::Error::JsError(_) => {
+            let mut status = Status::internal(format!("Failed to call gRPC service: {}", error));
+            status.set_source(Arc::new(error));
+            status
+        }
+        error => Status::internal(format!("Failed to call gRPC service: {}", error)),
     }
 }
 

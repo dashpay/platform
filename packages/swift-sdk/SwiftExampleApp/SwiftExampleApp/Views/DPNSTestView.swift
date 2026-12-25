@@ -1,3 +1,4 @@
+import SwiftDashSDK
 import SwiftUI
 
 struct DPNSTestView: View {
@@ -24,6 +25,7 @@ struct DPNSTestView: View {
                         HStack {
                             TextField("Search prefix", text: $searchPrefix)
                                 .textFieldStyle(RoundedBorderTextFieldStyle())
+                                .machineTextEntry()
 
                             Button("Search") {
                                 Task {
@@ -44,6 +46,7 @@ struct DPNSTestView: View {
                         HStack {
                             TextField("Name to check", text: $checkName)
                                 .textFieldStyle(RoundedBorderTextFieldStyle())
+                                .machineTextEntry()
 
                             Button("Check") {
                                 Task {
@@ -62,8 +65,9 @@ struct DPNSTestView: View {
                             .font(.headline)
 
                         HStack {
-                            TextField("Identity ID (hex)", text: $identityId)
+                            TextField("Identity ID (base58 or hex)", text: $identityId)
                                 .textFieldStyle(RoundedBorderTextFieldStyle())
+                                .machineTextEntry()
 
                             Button("Get") {
                                 Task {
@@ -158,6 +162,11 @@ struct DPNSTestView: View {
     }
 
     private func testGetUsernames() async {
+        // The query takes base58 only.
+        guard let identityId = AddressTransformer.identityId(fromInput: identityId)?.toBase58String() else {
+            testResults = "This is not an identity ID: enter 64 hex characters or base58.\n"
+            return
+        }
         isLoading = true
         testResults = "Getting usernames for identity '\(identityId)'...\n"
 

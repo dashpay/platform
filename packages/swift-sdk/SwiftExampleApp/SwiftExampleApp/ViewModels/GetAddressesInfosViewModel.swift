@@ -8,6 +8,11 @@ final class GetAddressesInfosViewModel: BaseViewModel {
 
   @Published var addressesText = ""
   @Published var result: PlatformAddressInfosResult?
+  /// The network whose HRP labels `result`: the network of the SDK that ran
+  /// the query, read when it started. Rust reads either HRP to the same
+  /// storage bytes and the SDK queries its own network, so the text typed
+  /// says nothing about which network answered.
+  @Published var resultNetwork: Network = .testnet
 
   static let testBech32mAddresses = """
     tdash1kzdl4c3apkekqevkqrzctgagv2v2ng5hysegt5x4
@@ -41,6 +46,7 @@ final class GetAddressesInfosViewModel: BaseViewModel {
     result = nil
     showResult = false
 
+    let network = sdk.network
     let addresses =
       addressesText
       .components(separatedBy: .newlines)
@@ -55,7 +61,8 @@ final class GetAddressesInfosViewModel: BaseViewModel {
     }
 
     do {
-      let infosResult = try sdk.addresses.getInfos(addresses: addresses)
+      let infosResult = try await sdk.addresses.getInfos(addresses: addresses)
+      resultNetwork = network
       result = infosResult
       showResult = true
     } catch {

@@ -1,5 +1,7 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::payout_hash;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -7,7 +9,6 @@ use crate::rpc::core::CoreRPCLike;
 
 use dpp::dashcore::ProTxHash;
 
-use dpp::dashcore::hashes::Hash;
 use dpp::identifier::{Identifier, MasternodeIdentifiers};
 use dpp::identity::accessors::IdentityGettersV0;
 
@@ -24,7 +25,7 @@ use drive::grovedb::Transaction;
 use drive::util::batch::DriveOperation;
 use drive::util::batch::DriveOperation::IdentityOperation;
 use drive::util::batch::IdentityOperationType::{
-    AddNewIdentity, AddNewKeysToIdentity, DisableIdentityKeys, ReEnableIdentityKeys,
+    AddNewIdentity, AddNewKeysToMasternodeIdentity, DisableIdentityKeys, ReEnableIdentityKeys,
 };
 
 impl<C> Platform<C>
@@ -67,6 +68,12 @@ where
             old_masternode,
             platform_version,
         )?;
+
+        // Inert for every protocol version selecting this generation: the 20 bytes of the
+        // payout address are what the stored masternode held here before Core's RPC client
+        // gave the address.
+        let old_operator_payout_address =
+            payout_hash(old_masternode.state.operator_payout_address.as_ref());
 
         let (operator_identifier, changed_identity) =
             if let Some(pub_key_operator_change) = pub_key_operator_change {
@@ -112,9 +119,7 @@ where
                     // We can disable previous withdrawal keys as we are adding a new one
                     if needs_change_operator_payout_address {
                         if Some(key.data().as_slice())
-                            == old_masternode
-                                .state
-                                .operator_payout_address
+                            == old_operator_payout_address
                                 .as_ref()
                                 .map(|bytes| bytes.as_slice())
                         {
@@ -212,9 +217,8 @@ where
             }
 
             if !non_unique_keys_to_add.is_empty() {
-                drive_operations.push(IdentityOperation(AddNewKeysToIdentity {
+                drive_operations.push(IdentityOperation(AddNewKeysToMasternodeIdentity {
                     identity_id: operator_identifier.to_buffer(),
-                    unique_keys_to_add: vec![],
                     non_unique_keys_to_add,
                 }));
             }
@@ -278,7 +282,7 @@ where
                 } else {
                     // finally we just use the old masternode payout address
                     // we need to use the old pub_key_operator
-                    old_masternode.state.operator_payout_address
+                    old_operator_payout_address
                 };
 
             let new_platform_node_id = if let Some(platform_node_id) = platform_node_id_change {
@@ -296,7 +300,9 @@ where
                     pub_key_operator_change
                         .expect("expected a pub key operator")
                         .clone(),
-                    new_payout_address,
+                    // Inert for every protocol version selecting this generation: generation 0 of
+                    // the key builder takes the 20 bytes back out.
+                    new_payout_address.map(MasternodePayout::P2pkh),
                     new_platform_node_id,
                     platform_version,
                 )?);
@@ -374,9 +380,8 @@ where
 
                 if !non_unique_keys_to_add.is_empty() {
                     // We should add keys that didn't exist before
-                    drive_operations.push(IdentityOperation(AddNewKeysToIdentity {
+                    drive_operations.push(IdentityOperation(AddNewKeysToMasternodeIdentity {
                         identity_id: operator_identifier.to_buffer(),
-                        unique_keys_to_add: vec![],
                         non_unique_keys_to_add,
                     }));
                 }
@@ -388,10 +393,11 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform_state::PlatformStateV0Methods;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
-    use dpp::bls_signatures::{Bls12381G2Impl, SecretKey as BlsPrivateKey};
+    use dpp::bls::SecretKey as BlsPrivateKey;
     use dpp::dashcore::hashes::Hash;
     use dpp::dashcore::ProTxHash;
     use dpp::dashcore::Txid;
@@ -417,7 +423,7 @@ mod tests {
         platform: &TempPlatform<C>,
         rng: &mut StdRng,
     ) -> (ProTxHash, Identity, [u8; 20], Vec<u8>, [u8; 20]) {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
 
         // Create a dummy ProTxHash
         let pro_tx_hash_bytes: [u8; 32] = rng.gen();
@@ -429,15 +435,8 @@ mod tests {
         let node_id_bytes: [u8; 20] = rng.gen();
 
         // Create a public key operator and payout address
-        let private_key_operator_bytes = bls_signatures::PrivateKey::generate_dash(rng)
-            .expect("expected to generate a private key")
-            .to_bytes()
-            .to_vec();
-        let private_key_operator = BlsPrivateKey::<Bls12381G2Impl>::from_be_bytes(
-            &private_key_operator_bytes.try_into().expect("expected the secret key to be 32 bytes"),
-        )
-            .expect("expected the conversion between bls signatures library and blsful to happen without failing");
-        let pub_key_operator = private_key_operator.public_key().0.to_compressed().to_vec();
+        let private_key_operator = BlsPrivateKey::random(&mut *rng);
+        let pub_key_operator = private_key_operator.public_key().to_bytes().to_vec();
 
         let operator_key: IdentityPublicKey = IdentityPublicKeyV0 {
             id: 0,
@@ -508,8 +507,9 @@ mod tests {
 
     #[test]
     fn test_update_operator_payout_address() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
             .build_with_mock_rpc()
             .set_genesis_state();
 
@@ -528,7 +528,7 @@ mod tests {
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.0.1.1:1234").unwrap(),
@@ -536,14 +536,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: rng.gen::<[u8; 20]>(),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(stored_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -578,15 +582,15 @@ mod tests {
                 &block_info,
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply drive operations");
     }
 
     #[test]
     fn test_update_operator_change_back_to_previous_operator_address() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
             .build_with_mock_rpc()
             .set_genesis_state();
 
@@ -605,7 +609,7 @@ mod tests {
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.0.1.1:1234").unwrap(),
@@ -613,14 +617,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: rng.gen::<[u8; 20]>(),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(stored_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id),
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -655,7 +663,6 @@ mod tests {
                 &block_info,
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply drive operations");
 
@@ -665,7 +672,7 @@ mod tests {
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.0.1.1:1234").unwrap(),
@@ -673,14 +680,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: rng.gen::<[u8; 20]>(),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(new_operator_payout_address),
+                operator_payout_address: Some(stored_payout_address(new_operator_payout_address)),
                 platform_node_id: Some(node_id),
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -711,15 +722,15 @@ mod tests {
                 &block_info,
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply drive operations");
     }
 
     #[test]
     fn test_update_operator_platform_node_id() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
             .build_with_mock_rpc()
             .set_genesis_state();
 
@@ -738,7 +749,7 @@ mod tests {
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.0.1.1:1234").unwrap(),
@@ -746,14 +757,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: rng.gen::<[u8; 20]>(),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(stored_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -788,15 +803,15 @@ mod tests {
                 &block_info,
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply drive operations");
     }
 
     #[test]
     fn test_update_operator_change_back_to_previous_node_id() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
             .build_with_mock_rpc()
             .set_genesis_state();
 
@@ -815,7 +830,7 @@ mod tests {
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.0.1.1:1234").unwrap(),
@@ -823,14 +838,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: rng.gen::<[u8; 20]>(),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(stored_payout_address(operator_payout_address)),
                 platform_node_id: Some(original_node_id),
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -866,7 +885,6 @@ mod tests {
                 &block_info,
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply drive operations");
 
@@ -876,7 +894,7 @@ mod tests {
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.0.1.1:1234").unwrap(),
@@ -884,14 +902,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: rng.gen::<[u8; 20]>(),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                payouts: None,
                 pub_key_operator: pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(stored_payout_address(operator_payout_address)),
                 platform_node_id: Some(new_platform_node_id),
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -923,15 +945,15 @@ mod tests {
                 &block_info,
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply drive operations");
     }
 
     #[test]
     fn test_update_operator_public_key() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
             .build_with_mock_rpc()
             .set_genesis_state();
 
@@ -948,15 +970,8 @@ mod tests {
         ) = create_operator_identity(&platform, &mut rng);
 
         // Generate a new public key operator
-        let private_key_operator_bytes = bls_signatures::PrivateKey::generate_dash(&mut rng)
-            .expect("expected to generate a private key")
-            .to_bytes()
-            .to_vec();
-        let private_key_operator = BlsPrivateKey::<Bls12381G2Impl>::from_be_bytes(
-            &private_key_operator_bytes.try_into().expect("expected the secret key to be 32 bytes"),
-        )
-            .expect("expected the conversion between bls signatures library and blsful to happen without failing");
-        let new_pub_key_operator = private_key_operator.public_key().0.to_compressed().to_vec();
+        let private_key_operator = BlsPrivateKey::random(&mut rng);
+        let new_pub_key_operator = private_key_operator.public_key().to_bytes().to_vec();
 
         // Create an old masternode state
         let masternode_list_item = MasternodeListItem {
@@ -964,7 +979,7 @@ mod tests {
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.0.1.1:1234").unwrap(),
@@ -972,14 +987,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: rng.gen::<[u8; 20]>(),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                payouts: None,
                 pub_key_operator: original_pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(stored_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -1015,15 +1034,15 @@ mod tests {
                 &block_info,
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply drive operations");
     }
 
     #[test]
     fn test_update_operator_identity_reuses_node_id_without_change() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
             .build_with_mock_rpc()
             .set_genesis_state();
 
@@ -1040,19 +1059,8 @@ mod tests {
         ) = create_operator_identity(&platform, &mut rng);
 
         // Pre-create an operator identity for the new operator key that lacks the platform node key
-        let private_key_operator_bytes = bls_signatures::PrivateKey::generate_dash(&mut rng)
-            .expect("expected to generate a private key")
-            .to_bytes()
-            .to_vec();
-        let private_key_operator = BlsPrivateKey::<Bls12381G2Impl>::from_be_bytes(
-            &private_key_operator_bytes
-                .try_into()
-                .expect("expected the secret key to be 32 bytes"),
-        )
-        .expect(
-            "expected the conversion between bls signatures library and blsful to happen without failing",
-        );
-        let new_pub_key_operator = private_key_operator.public_key().0.to_compressed().to_vec();
+        let private_key_operator = BlsPrivateKey::random(&mut rng);
+        let new_pub_key_operator = private_key_operator.public_key().to_bytes().to_vec();
 
         let new_operator_identifier = Identifier::create_operator_identifier(
             pro_tx_hash.as_byte_array(),
@@ -1094,7 +1102,7 @@ mod tests {
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.0.1.1:1234").unwrap(),
@@ -1102,14 +1110,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: rng.gen::<[u8; 20]>(),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                payouts: None,
                 pub_key_operator: original_pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(stored_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -1140,7 +1152,7 @@ mod tests {
 
         let added_platform_node_key = drive_operations.iter().any(|operation| {
             if let drive::util::batch::DriveOperation::IdentityOperation(
-                drive::util::batch::IdentityOperationType::AddNewKeysToIdentity {
+                drive::util::batch::IdentityOperationType::AddNewKeysToMasternodeIdentity {
                     identity_id,
                     non_unique_keys_to_add,
                     ..
@@ -1161,8 +1173,9 @@ mod tests {
 
     #[test]
     fn test_update_operator_change_back_to_previous_public_key() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(14).expect("expected protocol version 14");
         let platform = TestPlatformBuilder::new()
+            .with_initial_protocol_version(14)
             .build_with_mock_rpc()
             .set_genesis_state();
 
@@ -1179,15 +1192,8 @@ mod tests {
         ) = create_operator_identity(&platform, &mut rng);
 
         // Generate a new public key operator
-        let private_key_operator_bytes = bls_signatures::PrivateKey::generate_dash(&mut rng)
-            .expect("expected to generate a private key")
-            .to_bytes()
-            .to_vec();
-        let private_key_operator = BlsPrivateKey::<Bls12381G2Impl>::from_be_bytes(
-            &private_key_operator_bytes.try_into().expect("expected the secret key to be 32 bytes"),
-        )
-            .expect("expected the conversion between bls signatures library and blsful to happen without failing");
-        let new_pub_key_operator = private_key_operator.public_key().0.to_compressed().to_vec();
+        let private_key_operator = BlsPrivateKey::random(&mut rng);
+        let new_pub_key_operator = private_key_operator.public_key().to_bytes().to_vec();
 
         // Create an old masternode state with original public key operator
         let masternode_list_item = MasternodeListItem {
@@ -1195,7 +1201,7 @@ mod tests {
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.0.1.1:1234").unwrap(),
@@ -1203,14 +1209,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: rng.gen::<[u8; 20]>(),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                payouts: None,
                 pub_key_operator: original_pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(stored_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -1246,7 +1256,6 @@ mod tests {
                 &block_info,
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply drive operations");
 
@@ -1256,7 +1265,7 @@ mod tests {
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str("1.0.1.1:1234").unwrap(),
@@ -1264,14 +1273,18 @@ mod tests {
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: rng.gen::<[u8; 20]>(),
-                payout_address: rng.gen::<[u8; 20]>(),
+                payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
+                payouts: None,
                 pub_key_operator: new_pub_key_operator.clone(),
-                operator_payout_address: Some(operator_payout_address),
+                operator_payout_address: Some(stored_payout_address(operator_payout_address)),
                 platform_node_id: Some(node_id_bytes),
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -1303,7 +1316,6 @@ mod tests {
                 &block_info,
                 Some(&transaction),
                 platform_version,
-                None,
             )
             .expect("expected to apply drive operations");
     }

@@ -1,12 +1,4 @@
 //! The `Merge` trait for composing changeset deltas.
-//!
-//! Changeset merging is an ORDERED, associative operation: a stream of
-//! deltas may be folded together in any grouping, but only in the order
-//! the deltas were produced. It is NOT commutative — `CoreChangeSet` is
-//! the load-bearing example: its sweep batches append in emission order,
-//! so a later batch's spend decision replays over an earlier one's
-//! release. Reordering or parallelizing a fold can therefore persist a
-//! different spend decision, not just a differently-arranged changeset.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,12 +25,6 @@ pub trait Merge: Default {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Blanket / stdlib impls
-// ---------------------------------------------------------------------------
-
-/// `BTreeMap<K, V>` where `V: Merge` — recursive merge of values sharing a
-/// key, plain insert for new keys.
 impl<K: Ord, V: Merge + Clone> Merge for BTreeMap<K, V> {
     fn merge(&mut self, other: Self) {
         for (key, value) in other {
@@ -53,7 +39,6 @@ impl<K: Ord, V: Merge + Clone> Merge for BTreeMap<K, V> {
     }
 }
 
-/// `BTreeSet<T>` — union (add-only).
 impl<T: Ord + Clone> Merge for BTreeSet<T> {
     fn merge(&mut self, other: Self) {
         self.extend(other);
@@ -64,7 +49,6 @@ impl<T: Ord + Clone> Merge for BTreeSet<T> {
     }
 }
 
-/// `Option<T>` where `T: Merge` — merge inner values or take `other`.
 impl<T: Merge> Merge for Option<T> {
     fn merge(&mut self, other: Self) {
         match (self.as_mut(), other) {
@@ -82,7 +66,6 @@ impl<T: Merge> Merge for Option<T> {
     }
 }
 
-/// `Vec<T>` — extend (append-only).
 impl<T: Clone> Merge for Vec<T> {
     fn merge(&mut self, other: Self) {
         self.extend(other);
@@ -153,7 +136,6 @@ mod tests {
 
     #[test]
     fn test_btreemap_merge_recursive() {
-        // Values are Vec<u32> which impl Merge via extend
         let mut a: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
         a.insert("x", vec![1]);
         let mut b: BTreeMap<&str, Vec<u32>> = BTreeMap::new();

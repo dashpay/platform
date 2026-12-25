@@ -1,0 +1,29 @@
+[package]
+name = "dash-sdk-cxx"
+version.workspace = true
+authors = ["Dash Core Group <dev@dash.org>"]
+edition = "2021"
+rust-version.workspace = true
+license = "MIT"
+description = "C++ binding of dash-sdk for embedders that supply their own quorum keys and signing wallet"
+
+[lib]
+name = "dash_sdk_cxx"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+cxx = "1.0"
+dash-sdk = { path = "../rs-sdk", default-features = false, features = [
+  "dpns-contract",
+  "dashpay-contract",
+  "core_key_wallet",
+] }
+platform-encryption = { path = "../rs-platform-encryption" }
+# Core does not expose the ECDH primitives used at this binding boundary (dashpay/base-sdk#137).
+secp256k1 = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+async-trait = "0.1"
+zeroize = "1.8"
+
+[build-dependencies]
+cxx-build = "1.0"

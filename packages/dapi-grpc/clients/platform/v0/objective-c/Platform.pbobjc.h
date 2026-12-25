@@ -52,8 +52,20 @@ CF_EXTERN_C_BEGIN
 @class GetAddressesBranchStateResponse_GetAddressesBranchStateResponseV0;
 @class GetAddressesInfosRequest_GetAddressesInfosRequestV0;
 @class GetAddressesInfosResponse_GetAddressesInfosResponseV0;
+@class GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0;
+@class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0;
+@class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey;
+@class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries;
+@class GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry;
 @class GetAddressesTrunkStateRequest_GetAddressesTrunkStateRequestV0;
 @class GetAddressesTrunkStateResponse_GetAddressesTrunkStateResponseV0;
+@class GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0;
+@class GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo;
+@class GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0;
+@class GetBlocksRequest_GetBlocksRequestV0;
+@class GetBlocksResponse_GetBlocksResponseV0;
+@class GetBlocksResponse_GetBlocksResponseV0_Block;
+@class GetBlocksResponse_GetBlocksResponseV0_Transaction;
 @class GetConsensusParamsRequest_GetConsensusParamsRequestV0;
 @class GetConsensusParamsResponse_ConsensusParamsBlock;
 @class GetConsensusParamsResponse_ConsensusParamsEvidence;
@@ -146,9 +158,15 @@ CF_EXTERN_C_BEGIN
 @class GetDataContractsResponse_DataContracts;
 @class GetDataContractsResponse_GetDataContractsResponseV0;
 @class GetDocumentHistoryRequest_GetDocumentHistoryRequestV0;
+@class GetDocumentHistoryRequest_GetDocumentHistoryRequestV1;
+@class GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor;
 @class GetDocumentHistoryResponse_GetDocumentHistoryResponseV0;
 @class GetDocumentHistoryResponse_GetDocumentHistoryResponseV0_DocumentHistory;
 @class GetDocumentHistoryResponse_GetDocumentHistoryResponseV0_DocumentHistoryEntry;
+@class GetDocumentHistoryResponse_GetDocumentHistoryResponseV1;
+@class GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry;
+@class GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History;
+@class GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle;
 @class GetDocumentsRequest_DocumentFieldValue;
 @class GetDocumentsRequest_DocumentFieldValue_ValueList;
 @class GetDocumentsRequest_GetDocumentsRequestV0;
@@ -185,6 +203,14 @@ CF_EXTERN_C_BEGIN
 @class GetDocumentsResponse_GetDocumentsResponseV1_SumEntries;
 @class GetDocumentsResponse_GetDocumentsResponseV1_SumEntry;
 @class GetDocumentsResponse_GetDocumentsResponseV1_SumResults;
+@class GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0;
+@class GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0;
+@class GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip;
+@class GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips;
+@class GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0;
+@class GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0;
+@class GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus;
+@class GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses;
 @class GetEpochsInfoRequest_GetEpochsInfoRequestV0;
 @class GetEpochsInfoResponse_GetEpochsInfoResponseV0;
 @class GetEpochsInfoResponse_GetEpochsInfoResponseV0_EpochInfo;
@@ -261,11 +287,19 @@ CF_EXTERN_C_BEGIN
 @class GetIdentityBalanceRequest_GetIdentityBalanceRequestV0;
 @class GetIdentityBalanceResponse_GetIdentityBalanceResponseV0;
 @class GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV0;
+@class GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV1;
+@class GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2;
 @class GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0;
 @class GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0_IdentityProvedResponse;
 @class GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0_IdentityResponse;
+@class GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1;
+@class GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_IdentityResponse;
+@class GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2;
+@class GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse;
 @class GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV0;
+@class GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1;
 @class GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV0;
+@class GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1;
 @class GetIdentityContractNonceRequest_GetIdentityContractNonceRequestV0;
 @class GetIdentityContractNonceResponse_GetIdentityContractNonceResponseV0;
 @class GetIdentityKeysRemainingBudgetsRequest_GetIdentityKeysRemainingBudgetsRequestV0;
@@ -273,12 +307,17 @@ CF_EXTERN_C_BEGIN
 @class GetIdentityKeysRemainingBudgetsResponse_GetIdentityKeysRemainingBudgetsResponseV0_KeyRemainingBudgetEntry;
 @class GetIdentityKeysRemainingBudgetsResponse_GetIdentityKeysRemainingBudgetsResponseV0_KeysRemainingBudgets;
 @class GetIdentityKeysRequest_GetIdentityKeysRequestV0;
+@class GetIdentityKeysRequest_GetIdentityKeysRequestV1;
 @class GetIdentityKeysResponse_GetIdentityKeysResponseV0;
 @class GetIdentityKeysResponse_GetIdentityKeysResponseV0_Keys;
+@class GetIdentityKeysResponse_GetIdentityKeysResponseV1;
+@class GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys;
 @class GetIdentityNonceRequest_GetIdentityNonceRequestV0;
 @class GetIdentityNonceResponse_GetIdentityNonceResponseV0;
 @class GetIdentityRequest_GetIdentityRequestV0;
+@class GetIdentityRequest_GetIdentityRequestV1;
 @class GetIdentityResponse_GetIdentityResponseV0;
+@class GetIdentityResponse_GetIdentityResponseV1;
 @class GetIdentityTokenBalancesRequest_GetIdentityTokenBalancesRequestV0;
 @class GetIdentityTokenBalancesResponse_GetIdentityTokenBalancesResponseV0;
 @class GetIdentityTokenBalancesResponse_GetIdentityTokenBalancesResponseV0_TokenBalanceEntry;
@@ -288,13 +327,25 @@ CF_EXTERN_C_BEGIN
 @class GetIdentityTokenInfosResponse_GetIdentityTokenInfosResponseV0_TokenIdentityInfoEntry;
 @class GetIdentityTokenInfosResponse_GetIdentityTokenInfosResponseV0_TokenInfoEntry;
 @class GetIdentityTokenInfosResponse_GetIdentityTokenInfosResponseV0_TokenInfos;
+@class GetMasternodeYesNoVoteRequest_GetMasternodeYesNoVoteRequestV0;
+@class GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0;
+@class GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote;
+@class GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVoteEntry;
 @class GetMostRecentShieldedAnchorRequest_GetMostRecentShieldedAnchorRequestV0;
 @class GetMostRecentShieldedAnchorResponse_GetMostRecentShieldedAnchorResponseV0;
+@class GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0;
+@class GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0;
+@class GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction;
 @class GetPathElementsRequest_GetPathElementsRequestV0;
 @class GetPathElementsResponse_GetPathElementsResponseV0;
 @class GetPathElementsResponse_GetPathElementsResponseV0_Elements;
 @class GetPrefundedSpecializedBalanceRequest_GetPrefundedSpecializedBalanceRequestV0;
 @class GetPrefundedSpecializedBalanceResponse_GetPrefundedSpecializedBalanceResponseV0;
+@class GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0;
+@class GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1;
+@class GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0;
+@class GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries;
+@class GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry;
 @class GetProtocolVersionUpgradeStateRequest_GetProtocolVersionUpgradeStateRequestV0;
 @class GetProtocolVersionUpgradeStateResponse_GetProtocolVersionUpgradeStateResponseV0;
 @class GetProtocolVersionUpgradeStateResponse_GetProtocolVersionUpgradeStateResponseV0_VersionEntry;
@@ -307,6 +358,11 @@ CF_EXTERN_C_BEGIN
 @class GetRecentAddressBalanceChangesResponse_GetRecentAddressBalanceChangesResponseV0;
 @class GetRecentCompactedAddressBalanceChangesRequest_GetRecentCompactedAddressBalanceChangesRequestV0;
 @class GetRecentCompactedAddressBalanceChangesResponse_GetRecentCompactedAddressBalanceChangesResponseV0;
+@class GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0;
+@class GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0;
+@class GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed;
+@class GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending;
+@class GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown;
 @class GetShieldedAnchorsRequest_GetShieldedAnchorsRequestV0;
 @class GetShieldedAnchorsResponse_GetShieldedAnchorsResponseV0;
 @class GetShieldedAnchorsResponse_GetShieldedAnchorsResponseV0_Anchors;
@@ -368,6 +424,20 @@ CF_EXTERN_C_BEGIN
 @class GetVotePollsByEndDateResponse_GetVotePollsByEndDateResponseV0;
 @class GetVotePollsByEndDateResponse_GetVotePollsByEndDateResponseV0_SerializedVotePollsByTimestamp;
 @class GetVotePollsByEndDateResponse_GetVotePollsByEndDateResponseV0_SerializedVotePollsByTimestamps;
+@class GetYesNoVotePollStateRequest_GetYesNoVotePollStateRequestV0;
+@class GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0;
+@class GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll;
+@class GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll;
+@class GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock;
+@class GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState;
+@class GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_DecisionProposal;
+@class GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal;
+@class IdentityKeySelection;
+@class IdentityKeySelection_AllKeys;
+@class IdentityKeySelection_CurrentContractBoundKey;
+@class IdentityKeySelection_LastKeyOfKind;
+@class IdentityKeySelection_SelectedKeys;
+@class IdentityWithSelectedKeys;
 @class KeyRequestType;
 @class Proof;
 @class ResponseMetadata;
@@ -375,9 +445,28 @@ CF_EXTERN_C_BEGIN
 @class SecurityLevelMap;
 @class SpecificKeys;
 @class StateTransitionBroadcastError;
+@class SubscribeToEventsRequest_AddressFilter;
+@class SubscribeToEventsRequest_DocumentFilter;
+@class SubscribeToEventsRequest_DocumentFilter_ActionMatch;
+@class SubscribeToEventsRequest_DocumentFilter_PriceClause;
+@class SubscribeToEventsRequest_IdentityFilter;
+@class SubscribeToEventsRequest_StateTransitionFilter;
+@class SubscribeToEventsRequest_SubscribeToEventsRequestV0;
+@class SubscribeToEventsResponse_SubscribeToEventsResponseV0;
+@class SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint;
+@class SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch;
+@class TenderdashBlockProof;
+@class TenderdashBlockProof_BlockId;
+@class TenderdashBlockProof_Header;
+@class TenderdashTransactionProof;
 @class WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0;
+@class WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1;
+@class WaitForStateTransitionResultResponse_StateBeforeBlock;
 @class WaitForStateTransitionResultResponse_SuccessWithOwnerBalance;
 @class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0;
+@class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1;
+@class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error;
+@class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -460,6 +549,29 @@ GPBEnumDescriptor *SecurityLevelMap_KeyKindRequestType_EnumDescriptor(void);
  **/
 BOOL SecurityLevelMap_KeyKindRequestType_IsValidValue(int32_t value);
 
+#pragma mark - Enum GetAssetLockOutpointInfoResponse_Status
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_Status) {
+  /**
+   * Value used if any message's field encounters a value that is not defined
+   * by this enum. The message will also have C functions to get/set the rawValue
+   * of the field.
+   **/
+  GetAssetLockOutpointInfoResponse_Status_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
+  GetAssetLockOutpointInfoResponse_Status_StatusUnspecified = 0,
+  GetAssetLockOutpointInfoResponse_Status_NotPresent = 1,
+  GetAssetLockOutpointInfoResponse_Status_PartiallyConsumed = 2,
+  GetAssetLockOutpointInfoResponse_Status_FullyConsumed = 3,
+};
+
+GPBEnumDescriptor *GetAssetLockOutpointInfoResponse_Status_EnumDescriptor(void);
+
+/**
+ * Checks to see if the given value is defined by the enum or was not known at
+ * the time this source was generated.
+ **/
+BOOL GetAssetLockOutpointInfoResponse_Status_IsValidValue(int32_t value);
+
 #pragma mark - Enum GetContractTeamActionsRequest_ActionStatus
 
 typedef GPB_ENUM(GetContractTeamActionsRequest_ActionStatus) {
@@ -517,9 +629,9 @@ BOOL GetContractTeamActionSignersRequest_ActionStatus_IsValidValue(int32_t value
  *
  * `BETWEEN*` operators expect the right-hand operand to be a
  * 2-element `DocumentFieldValue.list` carrying `[lower, upper]`;
- * `IN` expects a `list` of candidate values; all other operators
- * expect a scalar `DocumentFieldValue` matching the indexed
- * field's type.
+ * `IN` and `CONTAINS_ANY` expect a `list` of candidate values; all
+ * other operators expect a scalar `DocumentFieldValue` matching the
+ * indexed field's type (for `CONTAINS`, the type of one element).
  **/
 typedef GPB_ENUM(GetDocumentsRequest_WhereOperator) {
   /**
@@ -566,6 +678,28 @@ typedef GPB_ENUM(GetDocumentsRequest_WhereOperator) {
    * `drive::query::resolve_integer_range_bucket_clause`.
    **/
   GetDocumentsRequest_WhereOperator_InIntegerRange = 12,
+
+  /**
+   * An element of a typed array equals the operand (v1 only; protocol
+   * version 14). `field` names a typed array an index keys by its
+   * elements: the index holds a document once per distinct element,
+   * so the clause is an equality on one element's key and may page
+   * with a cursor whose document holds the element. No other
+   * operator may name a typed array. See "Indexes on typed arrays"
+   * in the book's indexes chapter.
+   **/
+  GetDocumentsRequest_WhereOperator_Contains = 13,
+
+  /**
+   * An element of a typed array is one of the operands (v1 only;
+   * protocol version 14): an `IN` over the elements. A document
+   * holding several of them is under each, and a documents page
+   * returns it once, where it first appears; the limit counts every
+   * entry the walk passes. Takes an `ORDER BY` on the array (the
+   * order the elements are walked in) and no cursor. Counts, sums and
+   * averages read several elements only grouped by them.
+   **/
+  GetDocumentsRequest_WhereOperator_ContainsAny = 14,
 };
 
 GPBEnumDescriptor *GetDocumentsRequest_WhereOperator_EnumDescriptor(void);
@@ -715,6 +849,75 @@ GPBEnumDescriptor *GetDocumentsRequest_GetDocumentsRequestV1_SubQuery_Kind_EnumD
  **/
 BOOL GetDocumentsRequest_GetDocumentsRequestV1_SubQuery_Kind_IsValidValue(int32_t value);
 
+#pragma mark - Enum GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State
+
+typedef GPB_ENUM(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State) {
+  /**
+   * Value used if any message's field encounters a value that is not defined
+   * by this enum. The message will also have C functions to get/set the rawValue
+   * of the field.
+   **/
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Active = 0,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Absent = 1,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Deleted = 2,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_Erasing = 3,
+};
+
+GPBEnumDescriptor *GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_EnumDescriptor(void);
+
+/**
+ * Checks to see if the given value is defined by the enum or was not known at
+ * the time this source was generated.
+ **/
+BOOL GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_IsValidValue(int32_t value);
+
+#pragma mark - Enum GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_VotingPowerRounding
+
+/** How a share of the total voting power rounds to a whole voting power */
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_VotingPowerRounding) {
+  /**
+   * Value used if any message's field encounters a value that is not defined
+   * by this enum. The message will also have C functions to get/set the rawValue
+   * of the field.
+   **/
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_VotingPowerRounding_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_VotingPowerRounding_Down = 0,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_VotingPowerRounding_Up = 1,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_VotingPowerRounding_DownPlusOne = 2,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_VotingPowerRounding_UpMinusOne = 3,
+};
+
+GPBEnumDescriptor *GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_VotingPowerRounding_EnumDescriptor(void);
+
+/**
+ * Checks to see if the given value is defined by the enum or was not known at
+ * the time this source was generated.
+ **/
+BOOL GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_VotingPowerRounding_IsValidValue(int32_t value);
+
+#pragma mark - Enum GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice
+
+typedef GPB_ENUM(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice) {
+  /**
+   * Value used if any message's field encounters a value that is not defined
+   * by this enum. The message will also have C functions to get/set the rawValue
+   * of the field.
+   **/
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice_Yes = 0,
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice_No = 1,
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice_Abstain = 2,
+};
+
+GPBEnumDescriptor *GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice_EnumDescriptor(void);
+
+/**
+ * Checks to see if the given value is defined by the enum or was not known at
+ * the time this source was generated.
+ **/
+BOOL GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice_IsValidValue(int32_t value);
+
 #pragma mark - Enum GetContestedResourceVoteStateRequest_GetContestedResourceVoteStateRequestV0_ResultType
 
 typedef GPB_ENUM(GetContestedResourceVoteStateRequest_GetContestedResourceVoteStateRequestV0_ResultType) {
@@ -854,6 +1057,69 @@ GPBEnumDescriptor *GetGroupActionSignersRequest_ActionStatus_EnumDescriptor(void
  **/
 BOOL GetGroupActionSignersRequest_ActionStatus_IsValidValue(int32_t value);
 
+#pragma mark - Enum SubscribeToEventsRequest_Role
+
+/** Which side of a transition a watched address or identity must be on. */
+typedef GPB_ENUM(SubscribeToEventsRequest_Role) {
+  /**
+   * Value used if any message's field encounters a value that is not defined
+   * by this enum. The message will also have C functions to get/set the rawValue
+   * of the field.
+   **/
+  SubscribeToEventsRequest_Role_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
+  /** Either side. */
+  SubscribeToEventsRequest_Role_Any = 0,
+
+  /**
+   * An address input the transition spends from, or the identity that signed
+   * the transition.
+   **/
+  SubscribeToEventsRequest_Role_Sender = 1,
+
+  /**
+   * An address the transition names as an output or change output. It is
+   * credited what execution leaves for it, which can be nothing: a shield
+   * from an asset lock names where its surplus goes and may leave none.
+   * Or the identity a credit transfer or a top-up credits.
+   **/
+  SubscribeToEventsRequest_Role_Recipient = 2,
+};
+
+GPBEnumDescriptor *SubscribeToEventsRequest_Role_EnumDescriptor(void);
+
+/**
+ * Checks to see if the given value is defined by the enum or was not known at
+ * the time this source was generated.
+ **/
+BOOL SubscribeToEventsRequest_Role_IsValidValue(int32_t value);
+
+#pragma mark - Enum SubscribeToEventsRequest_DocumentFilter_Action
+
+typedef GPB_ENUM(SubscribeToEventsRequest_DocumentFilter_Action) {
+  /**
+   * Value used if any message's field encounters a value that is not defined
+   * by this enum. The message will also have C functions to get/set the rawValue
+   * of the field.
+   **/
+  SubscribeToEventsRequest_DocumentFilter_Action_GPBUnrecognizedEnumeratorValue = kGPBUnrecognizedEnumeratorValue,
+  SubscribeToEventsRequest_DocumentFilter_Action_Create = 0,
+  SubscribeToEventsRequest_DocumentFilter_Action_Replace = 1,
+
+  /** Also matches the delete of an indexOnly document. */
+  SubscribeToEventsRequest_DocumentFilter_Action_Delete = 2,
+  SubscribeToEventsRequest_DocumentFilter_Action_Transfer = 3,
+  SubscribeToEventsRequest_DocumentFilter_Action_UpdatePrice = 4,
+  SubscribeToEventsRequest_DocumentFilter_Action_Purchase = 5,
+};
+
+GPBEnumDescriptor *SubscribeToEventsRequest_DocumentFilter_Action_EnumDescriptor(void);
+
+/**
+ * Checks to see if the given value is defined by the enum or was not known at
+ * the time this source was generated.
+ **/
+BOOL SubscribeToEventsRequest_DocumentFilter_Action_IsValidValue(int32_t value);
+
 #pragma mark - PlatformRoot
 
 /**
@@ -964,11 +1230,16 @@ GPB_FINAL @interface StateTransitionBroadcastError : GPBMessage
 
 typedef GPB_ENUM(BroadcastStateTransitionRequest_FieldNumber) {
   BroadcastStateTransitionRequest_FieldNumber_StateTransition = 1,
+  BroadcastStateTransitionRequest_FieldNumber_Witness = 2,
 };
 
 GPB_FINAL @interface BroadcastStateTransitionRequest : GPBMessage
 
+/** state_transition_hash is SHA-256 of this field alone. */
 @property(nonatomic, readwrite, copy, null_resettable) NSData *stateTransition;
+
+/** Omitted for a legacy transaction. */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *witness;
 
 @end
 
@@ -978,15 +1249,198 @@ GPB_FINAL @interface BroadcastStateTransitionResponse : GPBMessage
 
 @end
 
+#pragma mark - IdentityKeySelection
+
+typedef GPB_ENUM(IdentityKeySelection_FieldNumber) {
+  IdentityKeySelection_FieldNumber_AllKeys = 1,
+  IdentityKeySelection_FieldNumber_SelectedKeys = 2,
+};
+
+typedef GPB_ENUM(IdentityKeySelection_Selection_OneOfCase) {
+  IdentityKeySelection_Selection_OneOfCase_GPBUnsetOneOfCase = 0,
+  IdentityKeySelection_Selection_OneOfCase_AllKeys = 1,
+  IdentityKeySelection_Selection_OneOfCase_SelectedKeys = 2,
+};
+
+/**
+ * Which keys of an identity a request for the identity is answered with.
+ *
+ * An identity holds any number of keys, so an answer holding all of them can
+ * be larger than a client accepts. A request says which keys it wants.
+ **/
+GPB_FINAL @interface IdentityKeySelection : GPBMessage
+
+@property(nonatomic, readonly) IdentityKeySelection_Selection_OneOfCase selectionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) IdentityKeySelection_AllKeys *allKeys;
+
+@property(nonatomic, readwrite, strong, null_resettable) IdentityKeySelection_SelectedKeys *selectedKeys;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'selection'.
+ **/
+void IdentityKeySelection_ClearSelectionOneOfCase(IdentityKeySelection *message);
+
+#pragma mark - IdentityKeySelection_AllKeys
+
+/**
+ * The first page of all keys: the first 100 in storage order, which is key
+ * id order for ids below 128 only. A page of 100 keys may not be the last;
+ * getIdentityKeys V1 reads the keys after it.
+ **/
+GPB_FINAL @interface IdentityKeySelection_AllKeys : GPBMessage
+
+@end
+
+#pragma mark - IdentityKeySelection_LastKeyOfKind
+
+typedef GPB_ENUM(IdentityKeySelection_LastKeyOfKind_FieldNumber) {
+  IdentityKeySelection_LastKeyOfKind_FieldNumber_Purpose = 1,
+  IdentityKeySelection_LastKeyOfKind_FieldNumber_SecurityLevel = 2,
+};
+
+/**
+ * The last key of a kind in the identity's key index, a disabled key
+ * included. The index holds AUTHENTICATION keys by security level, and
+ * TRANSFER and VOTING keys by purpose alone.
+ **/
+GPB_FINAL @interface IdentityKeySelection_LastKeyOfKind : GPBMessage
+
+@property(nonatomic, readwrite) KeyPurpose purpose;
+
+/** Set for AUTHENTICATION, and only for it. */
+@property(nonatomic, readwrite) uint32_t securityLevel;
+
+@property(nonatomic, readwrite) BOOL hasSecurityLevel;
+@end
+
+/**
+ * Fetches the raw value of a @c IdentityKeySelection_LastKeyOfKind's @c purpose property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t IdentityKeySelection_LastKeyOfKind_Purpose_RawValue(IdentityKeySelection_LastKeyOfKind *message);
+/**
+ * Sets the raw value of an @c IdentityKeySelection_LastKeyOfKind's @c purpose property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetIdentityKeySelection_LastKeyOfKind_Purpose_RawValue(IdentityKeySelection_LastKeyOfKind *message, int32_t value);
+
+#pragma mark - IdentityKeySelection_CurrentContractBoundKey
+
+typedef GPB_ENUM(IdentityKeySelection_CurrentContractBoundKey_FieldNumber) {
+  IdentityKeySelection_CurrentContractBoundKey_FieldNumber_ContractId = 1,
+  IdentityKeySelection_CurrentContractBoundKey_FieldNumber_DocumentTypeName = 2,
+  IdentityKeySelection_CurrentContractBoundKey_FieldNumber_Purpose = 3,
+};
+
+/**
+ * The current key of a purpose that the identity bound to a contract, or
+ * to one of its document types.
+ **/
+GPB_FINAL @interface IdentityKeySelection_CurrentContractBoundKey : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *contractId;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSString *documentTypeName;
+/** Test to see if @c documentTypeName has been set. */
+@property(nonatomic, readwrite) BOOL hasDocumentTypeName;
+
+@property(nonatomic, readwrite) KeyPurpose purpose;
+
+@end
+
+/**
+ * Fetches the raw value of a @c IdentityKeySelection_CurrentContractBoundKey's @c purpose property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t IdentityKeySelection_CurrentContractBoundKey_Purpose_RawValue(IdentityKeySelection_CurrentContractBoundKey *message);
+/**
+ * Sets the raw value of an @c IdentityKeySelection_CurrentContractBoundKey's @c purpose property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetIdentityKeySelection_CurrentContractBoundKey_Purpose_RawValue(IdentityKeySelection_CurrentContractBoundKey *message, int32_t value);
+
+#pragma mark - IdentityKeySelection_SelectedKeys
+
+typedef GPB_ENUM(IdentityKeySelection_SelectedKeys_FieldNumber) {
+  IdentityKeySelection_SelectedKeys_FieldNumber_KeyIdsArray = 1,
+  IdentityKeySelection_SelectedKeys_FieldNumber_LastOfKindsArray = 2,
+  IdentityKeySelection_SelectedKeys_FieldNumber_CurrentContractBoundArray = 3,
+};
+
+/**
+ * Keys named one by one, at most 100 in all. Each entry is answered with
+ * at most one key; an entry the identity has no key for is left out.
+ **/
+GPB_FINAL @interface IdentityKeySelection_SelectedKeys : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) GPBUInt32Array *keyIdsArray;
+/** The number of items in @c keyIdsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger keyIdsArray_Count;
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<IdentityKeySelection_LastKeyOfKind*> *lastOfKindsArray;
+/** The number of items in @c lastOfKindsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger lastOfKindsArray_Count;
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<IdentityKeySelection_CurrentContractBoundKey*> *currentContractBoundArray;
+/** The number of items in @c currentContractBoundArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger currentContractBoundArray_Count;
+
+@end
+
+#pragma mark - IdentityWithSelectedKeys
+
+typedef GPB_ENUM(IdentityWithSelectedKeys_FieldNumber) {
+  IdentityWithSelectedKeys_FieldNumber_Id_p = 1,
+  IdentityWithSelectedKeys_FieldNumber_Balance = 2,
+  IdentityWithSelectedKeys_FieldNumber_Revision = 3,
+  IdentityWithSelectedKeys_FieldNumber_KeysBytesArray = 4,
+  IdentityWithSelectedKeys_FieldNumber_NextStartAfterKeyId = 5,
+};
+
+/**
+ * An identity with the keys a request selected, as answered without a proof.
+ **/
+GPB_FINAL @interface IdentityWithSelectedKeys : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *id_p;
+
+@property(nonatomic, readwrite) uint64_t balance;
+
+@property(nonatomic, readwrite) uint64_t revision;
+
+/**
+ * The selected keys the identity holds, each a serialized identity public
+ * key.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *keysBytesArray;
+/** The number of items in @c keysBytesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger keysBytesArray_Count;
+
+/**
+ * Set when the keys are a page of all keys that is full: the id of the last
+ * key of the page, to read the next page after with getIdentityKeys V1.
+ **/
+@property(nonatomic, readwrite) uint32_t nextStartAfterKeyId;
+
+@property(nonatomic, readwrite) BOOL hasNextStartAfterKeyId;
+@end
+
 #pragma mark - GetIdentityRequest
 
 typedef GPB_ENUM(GetIdentityRequest_FieldNumber) {
   GetIdentityRequest_FieldNumber_V0 = 1,
+  GetIdentityRequest_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(GetIdentityRequest_Version_OneOfCase) {
   GetIdentityRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetIdentityRequest_Version_OneOfCase_V0 = 1,
+  GetIdentityRequest_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface GetIdentityRequest : GPBMessage
@@ -994,6 +1448,8 @@ GPB_FINAL @interface GetIdentityRequest : GPBMessage
 @property(nonatomic, readonly) GetIdentityRequest_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetIdentityRequest_GetIdentityRequestV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityRequest_GetIdentityRequestV1 *v1;
 
 @end
 
@@ -1016,6 +1472,33 @@ GPB_FINAL @interface GetIdentityRequest_GetIdentityRequestV0 : GPBMessage
 
 /** Flag to request a proof as the response */
 @property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetIdentityRequest_GetIdentityRequestV1
+
+typedef GPB_ENUM(GetIdentityRequest_GetIdentityRequestV1_FieldNumber) {
+  GetIdentityRequest_GetIdentityRequestV1_FieldNumber_Id_p = 1,
+  GetIdentityRequest_GetIdentityRequestV1_FieldNumber_Prove = 2,
+  GetIdentityRequest_GetIdentityRequestV1_FieldNumber_Keys = 3,
+};
+
+/**
+ * The identity's balance and revision with the keys the request selects,
+ * where V0 answers with every key. Accepted from protocol version 16.
+ **/
+GPB_FINAL @interface GetIdentityRequest_GetIdentityRequestV1 : GPBMessage
+
+/** The ID of the identity being requested */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *id_p;
+
+/** Flag to request a proof as the response */
+@property(nonatomic, readwrite) BOOL prove;
+
+/** The keys to answer with. The first page of all keys when not set. */
+@property(nonatomic, readwrite, strong, null_resettable) IdentityKeySelection *keys;
+/** Test to see if @c keys has been set. */
+@property(nonatomic, readwrite) BOOL hasKeys;
 
 @end
 
@@ -1186,11 +1669,13 @@ GPB_FINAL @interface GetIdentityBalanceAndRevisionRequest_GetIdentityBalanceAndR
 
 typedef GPB_ENUM(GetIdentityResponse_FieldNumber) {
   GetIdentityResponse_FieldNumber_V0 = 1,
+  GetIdentityResponse_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(GetIdentityResponse_Version_OneOfCase) {
   GetIdentityResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetIdentityResponse_Version_OneOfCase_V0 = 1,
+  GetIdentityResponse_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface GetIdentityResponse : GPBMessage
@@ -1198,6 +1683,8 @@ GPB_FINAL @interface GetIdentityResponse : GPBMessage
 @property(nonatomic, readonly) GetIdentityResponse_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetIdentityResponse_GetIdentityResponseV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityResponse_GetIdentityResponseV1 *v1;
 
 @end
 
@@ -1241,6 +1728,42 @@ GPB_FINAL @interface GetIdentityResponse_GetIdentityResponseV0 : GPBMessage
  * Clears whatever value was set for the oneof 'result'.
  **/
 void GetIdentityResponse_GetIdentityResponseV0_ClearResultOneOfCase(GetIdentityResponse_GetIdentityResponseV0 *message);
+
+#pragma mark - GetIdentityResponse_GetIdentityResponseV1
+
+typedef GPB_ENUM(GetIdentityResponse_GetIdentityResponseV1_FieldNumber) {
+  GetIdentityResponse_GetIdentityResponseV1_FieldNumber_Identity = 1,
+  GetIdentityResponse_GetIdentityResponseV1_FieldNumber_Proof = 2,
+  GetIdentityResponse_GetIdentityResponseV1_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetIdentityResponse_GetIdentityResponseV1_Result_OneOfCase) {
+  GetIdentityResponse_GetIdentityResponseV1_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetIdentityResponse_GetIdentityResponseV1_Result_OneOfCase_Identity = 1,
+  GetIdentityResponse_GetIdentityResponseV1_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetIdentityResponse_GetIdentityResponseV1 : GPBMessage
+
+@property(nonatomic, readonly) GetIdentityResponse_GetIdentityResponseV1_Result_OneOfCase resultOneOfCase;
+
+/** The identity with its selected keys */
+@property(nonatomic, readwrite, strong, null_resettable) IdentityWithSelectedKeys *identity;
+
+/** One proof of the identity with its selected keys, if requested */
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+/** Metadata about the blockchain state */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetIdentityResponse_GetIdentityResponseV1_ClearResultOneOfCase(GetIdentityResponse_GetIdentityResponseV1 *message);
 
 #pragma mark - GetIdentityNonceResponse
 
@@ -1710,7 +2233,9 @@ typedef GPB_ENUM(SearchKey_FieldNumber) {
 };
 
 /**
- * SearchKey represents a request to search for keys based on specific criteria
+ * SearchKey represents a request to search for keys based on specific criteria.
+ * Answered with keys in request V1 only: V0 finds none, and is refused from
+ * protocol version 16.
  **/
 GPB_FINAL @interface SearchKey : GPBMessage
 
@@ -1744,11 +2269,13 @@ GPB_FINAL @interface SecurityLevelMap : GPBMessage
 
 typedef GPB_ENUM(GetIdentityKeysRequest_FieldNumber) {
   GetIdentityKeysRequest_FieldNumber_V0 = 1,
+  GetIdentityKeysRequest_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(GetIdentityKeysRequest_Version_OneOfCase) {
   GetIdentityKeysRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetIdentityKeysRequest_Version_OneOfCase_V0 = 1,
+  GetIdentityKeysRequest_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface GetIdentityKeysRequest : GPBMessage
@@ -1756,6 +2283,8 @@ GPB_FINAL @interface GetIdentityKeysRequest : GPBMessage
 @property(nonatomic, readonly) GetIdentityKeysRequest_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetIdentityKeysRequest_GetIdentityKeysRequestV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityKeysRequest_GetIdentityKeysRequestV1 *v1;
 
 @end
 
@@ -1799,15 +2328,75 @@ GPB_FINAL @interface GetIdentityKeysRequest_GetIdentityKeysRequestV0 : GPBMessag
 
 @end
 
+#pragma mark - GetIdentityKeysRequest_GetIdentityKeysRequestV1
+
+typedef GPB_ENUM(GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber) {
+  GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_IdentityId = 1,
+  GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_RequestType = 2,
+  GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_Limit = 3,
+  GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_Offset = 4,
+  GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_Prove = 5,
+  GetIdentityKeysRequest_GetIdentityKeysRequestV1_FieldNumber_StartAfterKeyId = 6,
+};
+
+/**
+ * V0 with a cursor: a request for all keys can name the key its page starts
+ * after, with a proof. Accepted from protocol version 16.
+ **/
+GPB_FINAL @interface GetIdentityKeysRequest_GetIdentityKeysRequestV1 : GPBMessage
+
+/** ID of the identity for key retrieval */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *identityId;
+
+/** Type of key request: all, specific, or search */
+@property(nonatomic, readwrite, strong, null_resettable) KeyRequestType *requestType;
+/** Test to see if @c requestType has been set. */
+@property(nonatomic, readwrite) BOOL hasRequestType;
+
+/**
+ * Limit on the number of keys to be returned. A request for all keys is
+ * always answered with a page of at most 100 keys, and sets no limit. For a
+ * search it limits each kind on its own, from 1 to 100, and is 100 when it
+ * is not set.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) GPBUInt32Value *limit;
+/** Test to see if @c limit has been set. */
+@property(nonatomic, readwrite) BOOL hasLimit;
+
+/**
+ * Kept from V0, where it skips keys of a request for all keys answered
+ * without a proof. No V1 request is paged with it: a request for all keys
+ * sets none and names the key to start after, a request for specific keys
+ * ignores it, and a search refuses one above 0.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) GPBUInt32Value *offset;
+/** Test to see if @c offset has been set. */
+@property(nonatomic, readwrite) BOOL hasOffset;
+
+/** Flag to request a proof as the response */
+@property(nonatomic, readwrite) BOOL prove;
+
+/**
+ * For a request for all keys: the id of the last key of the page before.
+ * The page holds the keys after it in storage order, which is key id
+ * order for ids below 128 only.
+ **/
+@property(nonatomic, readwrite) uint32_t startAfterKeyId;
+
+@property(nonatomic, readwrite) BOOL hasStartAfterKeyId;
+@end
+
 #pragma mark - GetIdentityKeysResponse
 
 typedef GPB_ENUM(GetIdentityKeysResponse_FieldNumber) {
   GetIdentityKeysResponse_FieldNumber_V0 = 1,
+  GetIdentityKeysResponse_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(GetIdentityKeysResponse_Version_OneOfCase) {
   GetIdentityKeysResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetIdentityKeysResponse_Version_OneOfCase_V0 = 1,
+  GetIdentityKeysResponse_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface GetIdentityKeysResponse : GPBMessage
@@ -1815,6 +2404,8 @@ GPB_FINAL @interface GetIdentityKeysResponse : GPBMessage
 @property(nonatomic, readonly) GetIdentityKeysResponse_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetIdentityKeysResponse_GetIdentityKeysResponseV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityKeysResponse_GetIdentityKeysResponseV1 *v1;
 
 @end
 
@@ -1871,6 +2462,82 @@ GPB_FINAL @interface GetIdentityKeysResponse_GetIdentityKeysResponseV0_Keys : GP
 /** The number of items in @c keysBytesArray without causing the array to be created. */
 @property(nonatomic, readonly) NSUInteger keysBytesArray_Count;
 
+@end
+
+#pragma mark - GetIdentityKeysResponse_GetIdentityKeysResponseV1
+
+typedef GPB_ENUM(GetIdentityKeysResponse_GetIdentityKeysResponseV1_FieldNumber) {
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1_FieldNumber_Keys = 1,
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1_FieldNumber_Proof = 2,
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetIdentityKeysResponse_GetIdentityKeysResponseV1_Result_OneOfCase) {
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1_Result_OneOfCase_Keys = 1,
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetIdentityKeysResponse_GetIdentityKeysResponseV1 : GPBMessage
+
+@property(nonatomic, readonly) GetIdentityKeysResponse_GetIdentityKeysResponseV1_Result_OneOfCase resultOneOfCase;
+
+/** The actual key data */
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys *keys;
+
+/**
+ * Proof of the keys data, if requested. For a request for all keys it
+ * also proves the revision of the identity.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+/** Metadata about the blockchain state */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetIdentityKeysResponse_GetIdentityKeysResponseV1_ClearResultOneOfCase(GetIdentityKeysResponse_GetIdentityKeysResponseV1 *message);
+
+#pragma mark - GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys
+
+typedef GPB_ENUM(GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys_FieldNumber) {
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys_FieldNumber_KeysBytesArray = 1,
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys_FieldNumber_NextStartAfterKeyId = 2,
+  GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys_FieldNumber_IdentityRevision = 3,
+};
+
+GPB_FINAL @interface GetIdentityKeysResponse_GetIdentityKeysResponseV1_Keys : GPBMessage
+
+/**
+ * The keys. For a request for all keys: in the order they are stored,
+ * which the next page continues. For any other request: as V0 orders
+ * them, a search by purpose, then by security level.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *keysBytesArray;
+/** The number of items in @c keysBytesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger keysBytesArray_Count;
+
+/**
+ * For a request for all keys answered with a full page: the id of the
+ * last key of the page, to read the next page after.
+ **/
+@property(nonatomic, readwrite) uint32_t nextStartAfterKeyId;
+
+@property(nonatomic, readwrite) BOOL hasNextStartAfterKeyId;
+/**
+ * For a request for all keys: the revision of the identity the page was
+ * read at. An identity update raises it; a change of a key's limits does
+ * not, so two pages are known to be of the same keys only when they are
+ * of one block (the height in each answer's metadata).
+ **/
+@property(nonatomic, readwrite) uint64_t identityRevision;
+
+@property(nonatomic, readwrite) BOOL hasIdentityRevision;
 @end
 
 #pragma mark - GetIdentitiesContractKeysRequest
@@ -2541,6 +3208,132 @@ GPB_FINAL @interface GetDataContractsLatestVersionsRequest_GetDataContractsLates
 @property(nonatomic, readwrite) BOOL prove;
 
 @end
+
+#pragma mark - GetAssetLockOutpointInfoRequest
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoRequest_FieldNumber) {
+  GetAssetLockOutpointInfoRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoRequest_Version_OneOfCase) {
+  GetAssetLockOutpointInfoRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAssetLockOutpointInfoRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetAssetLockOutpointInfoRequest : GPBMessage
+
+@property(nonatomic, readonly) GetAssetLockOutpointInfoRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetAssetLockOutpointInfoRequest_ClearVersionOneOfCase(GetAssetLockOutpointInfoRequest *message);
+
+#pragma mark - GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0_FieldNumber) {
+  GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0_FieldNumber_Outpoint = 1,
+  GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0_FieldNumber_Prove = 2,
+};
+
+GPB_FINAL @interface GetAssetLockOutpointInfoRequest_GetAssetLockOutpointInfoRequestV0 : GPBMessage
+
+/** 32 transaction-ID bytes in internal Txid::to_byte_array() order (not display-hex order), followed by a 4-byte little-endian output index */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *outpoint;
+
+/** Flag to request a proof as the response */
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetAssetLockOutpointInfoResponse
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_FieldNumber) {
+  GetAssetLockOutpointInfoResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_Version_OneOfCase) {
+  GetAssetLockOutpointInfoResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAssetLockOutpointInfoResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetAssetLockOutpointInfoResponse : GPBMessage
+
+@property(nonatomic, readonly) GetAssetLockOutpointInfoResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetAssetLockOutpointInfoResponse_ClearVersionOneOfCase(GetAssetLockOutpointInfoResponse *message);
+
+#pragma mark - GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo_FieldNumber) {
+  GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo_FieldNumber_Status = 1,
+  GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo_FieldNumber_RemainingCredits = 2,
+};
+
+GPB_FINAL @interface GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo : GPBMessage
+
+@property(nonatomic, readwrite) GetAssetLockOutpointInfoResponse_Status status;
+
+@property(nonatomic, readwrite) uint64_t remainingCredits;
+
+@property(nonatomic, readwrite) BOOL hasRemainingCredits;
+@end
+
+/**
+ * Fetches the raw value of a @c GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo's @c status property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo_Status_RawValue(GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo *message);
+/**
+ * Sets the raw value of an @c GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo's @c status property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetGetAssetLockOutpointInfoResponse_AssetLockOutpointInfo_Status_RawValue(GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo *message, int32_t value);
+
+#pragma mark - GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_FieldNumber) {
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_FieldNumber_AssetLockOutpointInfo = 1,
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_FieldNumber_Proof = 2,
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_Result_OneOfCase) {
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_Result_OneOfCase_AssetLockOutpointInfo = 1,
+  GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAssetLockOutpointInfoResponse_AssetLockOutpointInfo *assetLockOutpointInfo;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0_ClearResultOneOfCase(GetAssetLockOutpointInfoResponse_GetAssetLockOutpointInfoResponseV0 *message);
 
 #pragma mark - GetDataContractsLatestVersionsResponse
 
@@ -6088,7 +6881,11 @@ GPB_FINAL @interface GetDocumentsRequest_GetDocumentsRequestV1_SubQuery : GPBMes
  * is appended in that direction by the node and the verifier
  * alike, and an ordering that disagrees with the page's direction
  * is refused (turning a limited lookup around would change the
- * rows it returns).
+ * rows it returns). That direction is ascending for a page with
+ * equality clauses only, whatever the page's own ordering is
+ * (unless its type is indexOnly and ordered by the index's
+ * terminal, which it then follows), and the ordering of the `in`
+ * or range clause for a page that has one.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetDocumentsRequest_OrderClause*> *orderByArray;
 /** The number of items in @c orderByArray without causing the array to be created. */
@@ -7039,11 +7836,13 @@ void GetDocumentsResponse_GetDocumentsResponseV1_CompositeDocuments_SubQueryResu
 
 typedef GPB_ENUM(GetDocumentHistoryRequest_FieldNumber) {
   GetDocumentHistoryRequest_FieldNumber_V0 = 1,
+  GetDocumentHistoryRequest_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(GetDocumentHistoryRequest_Version_OneOfCase) {
   GetDocumentHistoryRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetDocumentHistoryRequest_Version_OneOfCase_V0 = 1,
+  GetDocumentHistoryRequest_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface GetDocumentHistoryRequest : GPBMessage
@@ -7051,6 +7850,8 @@ GPB_FINAL @interface GetDocumentHistoryRequest : GPBMessage
 @property(nonatomic, readonly) GetDocumentHistoryRequest_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetDocumentHistoryRequest_GetDocumentHistoryRequestV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetDocumentHistoryRequest_GetDocumentHistoryRequestV1 *v1;
 
 @end
 
@@ -7100,15 +7901,93 @@ GPB_FINAL @interface GetDocumentHistoryRequest_GetDocumentHistoryRequestV0 : GPB
 
 @end
 
+#pragma mark - GetDocumentHistoryRequest_GetDocumentHistoryRequestV1
+
+typedef GPB_ENUM(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber) {
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_DataContractId = 1,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_DocumentTypeName = 2,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_DocumentId = 3,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_Limit = 4,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_Prove = 5,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_StartAtMs = 6,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_StartAfter = 7,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_StartAtRevision = 8,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_FieldNumber_Revision = 9,
+};
+
+typedef GPB_ENUM(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Filter_OneOfCase) {
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Filter_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Filter_OneOfCase_StartAtMs = 6,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Filter_OneOfCase_StartAfter = 7,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Filter_OneOfCase_StartAtRevision = 8,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Filter_OneOfCase_Revision = 9,
+};
+
+/**
+ * Reads the retained revisions of a historical document (a type with
+ * documentsKeepHistory), selected by time, revision, or a composite cursor.
+ **/
+GPB_FINAL @interface GetDocumentHistoryRequest_GetDocumentHistoryRequestV1 : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *dataContractId;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSString *documentTypeName;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *documentId;
+
+@property(nonatomic, readwrite, strong, null_resettable) GPBUInt32Value *limit;
+/** Test to see if @c limit has been set. */
+@property(nonatomic, readwrite) BOOL hasLimit;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@property(nonatomic, readonly) GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Filter_OneOfCase filterOneOfCase;
+
+@property(nonatomic, readwrite) uint64_t startAtMs;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor *startAfter;
+
+@property(nonatomic, readwrite) uint64_t startAtRevision;
+
+@property(nonatomic, readwrite) uint64_t revision;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'filter'.
+ **/
+void GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_ClearFilterOneOfCase(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1 *message);
+
+#pragma mark - GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor
+
+typedef GPB_ENUM(GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor_FieldNumber) {
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor_FieldNumber_TimeMs = 1,
+  GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor_FieldNumber_Revision = 2,
+};
+
+/**
+ * Exclusive cursor returned with a page. Several revisions can share a
+ * block time, so resuming needs the revision as well as the time.
+ **/
+GPB_FINAL @interface GetDocumentHistoryRequest_GetDocumentHistoryRequestV1_Cursor : GPBMessage
+
+@property(nonatomic, readwrite) uint64_t timeMs;
+
+@property(nonatomic, readwrite) uint64_t revision;
+
+@end
+
 #pragma mark - GetDocumentHistoryResponse
 
 typedef GPB_ENUM(GetDocumentHistoryResponse_FieldNumber) {
   GetDocumentHistoryResponse_FieldNumber_V0 = 1,
+  GetDocumentHistoryResponse_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(GetDocumentHistoryResponse_Version_OneOfCase) {
   GetDocumentHistoryResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetDocumentHistoryResponse_Version_OneOfCase_V0 = 1,
+  GetDocumentHistoryResponse_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface GetDocumentHistoryResponse : GPBMessage
@@ -7116,6 +7995,8 @@ GPB_FINAL @interface GetDocumentHistoryResponse : GPBMessage
 @property(nonatomic, readonly) GetDocumentHistoryResponse_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetDocumentHistoryResponse_GetDocumentHistoryResponseV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetDocumentHistoryResponse_GetDocumentHistoryResponseV1 *v1;
 
 @end
 
@@ -7198,15 +8079,155 @@ GPB_FINAL @interface GetDocumentHistoryResponse_GetDocumentHistoryResponseV0_Doc
 
 @end
 
+#pragma mark - GetDocumentHistoryResponse_GetDocumentHistoryResponseV1
+
+typedef GPB_ENUM(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_FieldNumber) {
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_FieldNumber_History = 1,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_FieldNumber_Proof = 2,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Result_OneOfCase) {
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Result_OneOfCase_History = 1,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Result_OneOfCase_Proof = 2,
+};
+
+/**
+ * A page of a historical document's retained revisions, with the
+ * document's lifecycle as of the same block. Only document types with
+ * documentsKeepHistory retain history; every field here describes such a
+ * historical document.
+ **/
+GPB_FINAL @interface GetDocumentHistoryResponse_GetDocumentHistoryResponseV1 : GPBMessage
+
+@property(nonatomic, readonly) GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History *history;
+
+/**
+ * One GroveDB proof authenticates the offset-paginated history page,
+ * current pointer, lifecycle reservation, and retained revision count.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_ClearResultOneOfCase(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1 *message);
+
+#pragma mark - GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry
+
+typedef GPB_ENUM(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry_FieldNumber) {
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry_FieldNumber_TimeMs = 1,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry_FieldNumber_Revision = 2,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry_FieldNumber_Document = 3,
+};
+
+/**
+ * One retained revision of the historical document.
+ **/
+GPB_FINAL @interface GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry : GPBMessage
+
+@property(nonatomic, readwrite) uint64_t timeMs;
+
+@property(nonatomic, readwrite) uint64_t revision;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *document;
+
+@end
+
+#pragma mark - GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle
+
+typedef GPB_ENUM(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber) {
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_State = 1,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_RemainingRevisions = 2,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_DeletedAtMs = 3,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_ErasingStartedAtMs = 4,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_ErasingFromTimeMs = 5,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_FieldNumber_ErasingFromRevision = 6,
+};
+
+/**
+ * Whether the document is current, deleted with retained revisions,
+ * undergoing erasure, or absent with nothing retained.
+ **/
+GPB_FINAL @interface GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle : GPBMessage
+
+@property(nonatomic, readwrite) GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State state;
+
+/** Revisions the history still retains for the document. */
+@property(nonatomic, readwrite) uint64_t remainingRevisions;
+
+/** Zero unless the document has been deleted. */
+@property(nonatomic, readwrite) uint64_t deletedAtMs;
+
+/** Zero unless an authorized erasure has started. */
+@property(nonatomic, readwrite) uint64_t erasingStartedAtMs;
+
+/** Timestamp of the newest revision retained when the erasure started. */
+@property(nonatomic, readwrite) uint64_t erasingFromTimeMs;
+
+/**
+ * History sequence of the newest revision retained when the erasure
+ * started.
+ **/
+@property(nonatomic, readwrite) uint64_t erasingFromRevision;
+
+@end
+
+/**
+ * Fetches the raw value of a @c GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle's @c state property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_RawValue(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle *message);
+/**
+ * Sets the raw value of an @c GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle's @c state property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetGetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle_State_RawValue(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle *message, int32_t value);
+
+#pragma mark - GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History
+
+typedef GPB_ENUM(GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History_FieldNumber) {
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History_FieldNumber_EntriesArray = 1,
+  GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History_FieldNumber_Lifecycle = 2,
+};
+
+/**
+ * A page of retained revisions and the document's lifecycle as of the
+ * same block.
+ **/
+GPB_FINAL @interface GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_History : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Entry*> *entriesArray;
+/** The number of items in @c entriesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger entriesArray_Count;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetDocumentHistoryResponse_GetDocumentHistoryResponseV1_Lifecycle *lifecycle;
+/** Test to see if @c lifecycle has been set. */
+@property(nonatomic, readwrite) BOOL hasLifecycle;
+
+@end
+
 #pragma mark - GetIdentityByPublicKeyHashRequest
 
 typedef GPB_ENUM(GetIdentityByPublicKeyHashRequest_FieldNumber) {
   GetIdentityByPublicKeyHashRequest_FieldNumber_V0 = 1,
+  GetIdentityByPublicKeyHashRequest_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(GetIdentityByPublicKeyHashRequest_Version_OneOfCase) {
   GetIdentityByPublicKeyHashRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetIdentityByPublicKeyHashRequest_Version_OneOfCase_V0 = 1,
+  GetIdentityByPublicKeyHashRequest_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface GetIdentityByPublicKeyHashRequest : GPBMessage
@@ -7214,6 +8235,8 @@ GPB_FINAL @interface GetIdentityByPublicKeyHashRequest : GPBMessage
 @property(nonatomic, readonly) GetIdentityByPublicKeyHashRequest_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1 *v1;
 
 @end
 
@@ -7239,15 +8262,44 @@ GPB_FINAL @interface GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHas
 
 @end
 
+#pragma mark - GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1
+
+typedef GPB_ENUM(GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1_FieldNumber) {
+  GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1_FieldNumber_PublicKeyHash = 1,
+  GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1_FieldNumber_Prove = 2,
+  GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1_FieldNumber_Keys = 3,
+};
+
+/**
+ * The identity's balance and revision with the keys the request selects,
+ * where V0 answers with every key. Accepted from protocol version 16.
+ **/
+GPB_FINAL @interface GetIdentityByPublicKeyHashRequest_GetIdentityByPublicKeyHashRequestV1 : GPBMessage
+
+/** The public key hash of the identity being requested */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *publicKeyHash;
+
+/** Flag to request a proof as the response */
+@property(nonatomic, readwrite) BOOL prove;
+
+/** The keys to answer with. The first page of all keys when not set. */
+@property(nonatomic, readwrite, strong, null_resettable) IdentityKeySelection *keys;
+/** Test to see if @c keys has been set. */
+@property(nonatomic, readwrite) BOOL hasKeys;
+
+@end
+
 #pragma mark - GetIdentityByPublicKeyHashResponse
 
 typedef GPB_ENUM(GetIdentityByPublicKeyHashResponse_FieldNumber) {
   GetIdentityByPublicKeyHashResponse_FieldNumber_V0 = 1,
+  GetIdentityByPublicKeyHashResponse_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(GetIdentityByPublicKeyHashResponse_Version_OneOfCase) {
   GetIdentityByPublicKeyHashResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetIdentityByPublicKeyHashResponse_Version_OneOfCase_V0 = 1,
+  GetIdentityByPublicKeyHashResponse_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface GetIdentityByPublicKeyHashResponse : GPBMessage
@@ -7255,6 +8307,8 @@ GPB_FINAL @interface GetIdentityByPublicKeyHashResponse : GPBMessage
 @property(nonatomic, readonly) GetIdentityByPublicKeyHashResponse_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1 *v1;
 
 @end
 
@@ -7299,15 +8353,58 @@ GPB_FINAL @interface GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHa
  **/
 void GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV0_ClearResultOneOfCase(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV0 *message);
 
+#pragma mark - GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1
+
+typedef GPB_ENUM(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_FieldNumber) {
+  GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_FieldNumber_Identity = 1,
+  GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_FieldNumber_Proof = 2,
+  GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_Result_OneOfCase) {
+  GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_Result_OneOfCase_Identity = 1,
+  GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1 : GPBMessage
+
+@property(nonatomic, readonly) GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_Result_OneOfCase resultOneOfCase;
+
+/** The identity with its selected keys */
+@property(nonatomic, readwrite, strong, null_resettable) IdentityWithSelectedKeys *identity;
+
+/**
+ * One proof of the index entry and of the identity with its selected
+ * keys, if requested
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+/** Metadata about the blockchain state */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1_ClearResultOneOfCase(GetIdentityByPublicKeyHashResponse_GetIdentityByPublicKeyHashResponseV1 *message);
+
 #pragma mark - GetIdentityByNonUniquePublicKeyHashRequest
 
 typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashRequest_FieldNumber) {
   GetIdentityByNonUniquePublicKeyHashRequest_FieldNumber_V0 = 1,
+  GetIdentityByNonUniquePublicKeyHashRequest_FieldNumber_V1 = 2,
+  GetIdentityByNonUniquePublicKeyHashRequest_FieldNumber_V2 = 3,
 };
 
 typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashRequest_Version_OneOfCase) {
   GetIdentityByNonUniquePublicKeyHashRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetIdentityByNonUniquePublicKeyHashRequest_Version_OneOfCase_V0 = 1,
+  GetIdentityByNonUniquePublicKeyHashRequest_Version_OneOfCase_V1 = 2,
+  GetIdentityByNonUniquePublicKeyHashRequest_Version_OneOfCase_V2 = 3,
 };
 
 GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashRequest : GPBMessage
@@ -7315,6 +8412,10 @@ GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashRequest : GPBMessage
 @property(nonatomic, readonly) GetIdentityByNonUniquePublicKeyHashRequest_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV1 *v1;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2 *v2;
 
 @end
 
@@ -7344,15 +8445,75 @@ GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNon
 
 @end
 
+#pragma mark - GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV1
+
+typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV1_FieldNumber) {
+  GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV1_FieldNumber_PublicKeyHash = 1,
+  GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV1_FieldNumber_StartAfter = 2,
+  GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV1_FieldNumber_Prove = 3,
+};
+
+/**
+ * The same lookup as V0, answered with one proof of the index selection
+ * and the identity.
+ **/
+GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV1 : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *publicKeyHash;
+
+/** Give one result after a previous result */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *startAfter;
+/** Test to see if @c startAfter has been set. */
+@property(nonatomic, readwrite) BOOL hasStartAfter;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2
+
+typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2_FieldNumber) {
+  GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2_FieldNumber_PublicKeyHash = 1,
+  GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2_FieldNumber_StartAfter = 2,
+  GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2_FieldNumber_Prove = 3,
+  GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2_FieldNumber_Keys = 4,
+};
+
+/**
+ * The identity's balance and revision with the keys the request selects,
+ * answered with one proof as V1 is. Accepted from protocol version 16.
+ **/
+GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashRequest_GetIdentityByNonUniquePublicKeyHashRequestV2 : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *publicKeyHash;
+
+/** Give one result after a previous result */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *startAfter;
+/** Test to see if @c startAfter has been set. */
+@property(nonatomic, readwrite) BOOL hasStartAfter;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+/** The keys to answer with. The first page of all keys when not set. */
+@property(nonatomic, readwrite, strong, null_resettable) IdentityKeySelection *keys;
+/** Test to see if @c keys has been set. */
+@property(nonatomic, readwrite) BOOL hasKeys;
+
+@end
+
 #pragma mark - GetIdentityByNonUniquePublicKeyHashResponse
 
 typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashResponse_FieldNumber) {
   GetIdentityByNonUniquePublicKeyHashResponse_FieldNumber_V0 = 1,
+  GetIdentityByNonUniquePublicKeyHashResponse_FieldNumber_V1 = 2,
+  GetIdentityByNonUniquePublicKeyHashResponse_FieldNumber_V2 = 3,
 };
 
 typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashResponse_Version_OneOfCase) {
   GetIdentityByNonUniquePublicKeyHashResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetIdentityByNonUniquePublicKeyHashResponse_Version_OneOfCase_V0 = 1,
+  GetIdentityByNonUniquePublicKeyHashResponse_Version_OneOfCase_V1 = 2,
+  GetIdentityByNonUniquePublicKeyHashResponse_Version_OneOfCase_V2 = 3,
 };
 
 GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashResponse : GPBMessage
@@ -7360,6 +8521,10 @@ GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashResponse : GPBMessage
 @property(nonatomic, readonly) GetIdentityByNonUniquePublicKeyHashResponse_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1 *v1;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2 *v2;
 
 @end
 
@@ -7382,6 +8547,9 @@ typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUni
   GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0_Result_OneOfCase_Proof = 2,
 };
 
+/**
+ * A proved answer carries separate index and identity proofs.
+ **/
 GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0 : GPBMessage
 
 @property(nonatomic, readonly) GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV0_Result_OneOfCase resultOneOfCase;
@@ -7429,10 +8597,112 @@ GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNo
 /** Test to see if @c grovedbIdentityPublicKeyHashProof has been set. */
 @property(nonatomic, readwrite) BOOL hasGrovedbIdentityPublicKeyHashProof;
 
-/** A hack, we return 2 proofs */
 @property(nonatomic, readwrite, copy, null_resettable) NSData *identityProofBytes;
 /** Test to see if @c identityProofBytes has been set. */
 @property(nonatomic, readwrite) BOOL hasIdentityProofBytes;
+
+@end
+
+#pragma mark - GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1
+
+typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_FieldNumber) {
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_FieldNumber_Identity = 1,
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_FieldNumber_Proof = 2,
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_Result_OneOfCase) {
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_Result_OneOfCase_Identity = 1,
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_Result_OneOfCase_Proof = 2,
+};
+
+/**
+ * A proved answer is one proof of the index selection and the identity.
+ **/
+GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1 : GPBMessage
+
+@property(nonatomic, readonly) GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_IdentityResponse *identity;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+/** Metadata about the blockchain state */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_ClearResultOneOfCase(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1 *message);
+
+#pragma mark - GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_IdentityResponse
+
+typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_IdentityResponse_FieldNumber) {
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_IdentityResponse_FieldNumber_Identity = 1,
+};
+
+GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV1_IdentityResponse : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *identity;
+/** Test to see if @c identity has been set. */
+@property(nonatomic, readwrite) BOOL hasIdentity;
+
+@end
+
+#pragma mark - GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2
+
+typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_FieldNumber) {
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_FieldNumber_Identity = 1,
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_FieldNumber_Proof = 2,
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_Result_OneOfCase) {
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_Result_OneOfCase_Identity = 1,
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_Result_OneOfCase_Proof = 2,
+};
+
+/**
+ * A proved answer is one proof of the index selection and of the identity
+ * with its selected keys.
+ **/
+GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2 : GPBMessage
+
+@property(nonatomic, readonly) GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse *identity;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+/** Metadata about the blockchain state */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_ClearResultOneOfCase(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2 *message);
+
+#pragma mark - GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse
+
+typedef GPB_ENUM(GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse_FieldNumber) {
+  GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse_FieldNumber_Identity = 1,
+};
+
+GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNonUniquePublicKeyHashResponseV2_IdentityResponse : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) IdentityWithSelectedKeys *identity;
+/** Test to see if @c identity has been set. */
+@property(nonatomic, readwrite) BOOL hasIdentity;
 
 @end
 
@@ -7440,11 +8710,13 @@ GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNo
 
 typedef GPB_ENUM(WaitForStateTransitionResultRequest_FieldNumber) {
   WaitForStateTransitionResultRequest_FieldNumber_V0 = 1,
+  WaitForStateTransitionResultRequest_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(WaitForStateTransitionResultRequest_Version_OneOfCase) {
   WaitForStateTransitionResultRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   WaitForStateTransitionResultRequest_Version_OneOfCase_V0 = 1,
+  WaitForStateTransitionResultRequest_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface WaitForStateTransitionResultRequest : GPBMessage
@@ -7452,6 +8724,8 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest : GPBMessage
 @property(nonatomic, readonly) WaitForStateTransitionResultRequest_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1 *v1;
 
 @end
 
@@ -7466,6 +8740,7 @@ typedef GPB_ENUM(WaitForStateTransitionResultRequest_WaitForStateTransitionResul
   WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0_FieldNumber_StateTransitionHash = 1,
   WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0_FieldNumber_Prove = 2,
   WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0_FieldNumber_RequestUserBalance = 3,
+  WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0_FieldNumber_ProveStateBeforeBlock = 4,
 };
 
 GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0 : GPBMessage
@@ -7486,17 +8761,74 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionR
  **/
 @property(nonatomic, readwrite) BOOL requestUserBalance;
 
+/**
+ * Flag to request, with `prove`, a proof of the transition's keys at the
+ * block before the one that executed it (`state_before_block` in the
+ * response). The node can only make it when it is asked before that block
+ * is finalized, from protocol version 16 on, for every kind of state
+ * transition. A batch of several items has it on a version 1 wait, the
+ * only one that answers such a batch. When the node has it, the
+ * response's `proof` and `metadata` are of the block that executed the
+ * transition, which can be behind the node's latest block; without this
+ * flag they stay of the node's latest block. While the node keeps the pair,
+ * any caller who knows the transition's hash gets it: its presence shows
+ * that this node was asked for it before the block was finalized, though
+ * not by whom.
+ *
+ * With this flag and `prove`, the response also carries
+ * `transaction_receipt`: the proof that the transition is in the block
+ * that executed it, with its result code.
+ **/
+@property(nonatomic, readwrite) BOOL proveStateBeforeBlock;
+
+@end
+
+#pragma mark - WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1
+
+typedef GPB_ENUM(WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1_FieldNumber) {
+  WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1_FieldNumber_StateTransitionHash = 1,
+  WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1_FieldNumber_Prove = 2,
+  WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1_FieldNumber_RequestUserBalance = 3,
+  WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1_FieldNumber_ProveStateBeforeBlock = 4,
+};
+
+/**
+ * Version 1 wait request. Accepts single-item transitions and multi-item
+ * batches; `state_transition_hash` is the transition id (in split form, the
+ * SHA-256 hash of the transaction).
+ **/
+GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1 : GPBMessage
+
+/** The hash of the state transition to wait for */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *stateTransitionHash;
+
+/** Flag to request a proof as the response */
+@property(nonatomic, readwrite) BOOL prove;
+
+/** Same semantics as V0: unproved owner balance when `prove` is false. */
+@property(nonatomic, readwrite) BOOL requestUserBalance;
+
+/**
+ * Same semantics as V0, for a multi-item batch too: its
+ * `state_before_block` is a merged proof of the keys its items name, as
+ * its `proof` is, of the block before. A version 1 response carries
+ * `transaction_receipt` whether or not this flag is set.
+ **/
+@property(nonatomic, readwrite) BOOL proveStateBeforeBlock;
+
 @end
 
 #pragma mark - WaitForStateTransitionResultResponse
 
 typedef GPB_ENUM(WaitForStateTransitionResultResponse_FieldNumber) {
   WaitForStateTransitionResultResponse_FieldNumber_V0 = 1,
+  WaitForStateTransitionResultResponse_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(WaitForStateTransitionResultResponse_Version_OneOfCase) {
   WaitForStateTransitionResultResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   WaitForStateTransitionResultResponse_Version_OneOfCase_V0 = 1,
+  WaitForStateTransitionResultResponse_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface WaitForStateTransitionResultResponse : GPBMessage
@@ -7504,6 +8836,8 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse : GPBMessage
 @property(nonatomic, readonly) WaitForStateTransitionResultResponse_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1 *v1;
 
 @end
 
@@ -7538,6 +8872,8 @@ typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResu
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_Proof = 2,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_Metadata = 3,
   WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_SuccessWithOwnerBalance = 4,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_StateBeforeBlock = 5,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_FieldNumber_TransactionReceipt = 6,
 };
 
 typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_Result_OneOfCase) {
@@ -7568,12 +8904,386 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
 /** Test to see if @c metadata has been set. */
 @property(nonatomic, readwrite) BOOL hasMetadata;
 
+/**
+ * The state of the proof's keys at the block before the one that executed
+ * the state transition. Present only when the request set
+ * `prove_state_before_block`, the node made the proof and it could build
+ * `transaction_receipt`: `proof` and `metadata` are then of the block that
+ * executed the transition, so the two proofs show what that block changed.
+ * Absent otherwise, and `proof` is then of a block the node had reached
+ * when it answered, at or after the one that executed the transition.
+ *
+ * Neither state proof covers the transition's inclusion in that block:
+ * `transaction_receipt` does, and a node does not send this field without
+ * it. A client that receives it without a receipt has only the node's word
+ * for which block executed the transition, and should refuse the answer.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
+/** Test to see if @c stateBeforeBlock has been set. */
+@property(nonatomic, readwrite) BOOL hasStateBeforeBlock;
+
+/**
+ * The proof that the transition is in a block, with its result code: the
+ * block's header and block id, and the Merkle paths of the transaction to
+ * the header's `data_hash` and of its execution result to `results_hash`.
+ * Being in a block does not mean the transition executed, so the result
+ * path matters as much as the transaction path: code 0 is an execution,
+ * any other code a refusal the signer paid for.
+ *
+ * Present only when the request set `prove` and `prove_state_before_block`
+ * and the node could build it, on success and on a paid refusal. It can be
+ * missing for the reasons a version 1 receipt can, and the answer then has
+ * no `state_before_block` either.
+ *
+ * Beside `state_before_block` it ties the two state proofs to the
+ * transition's block. The precommit vote a quorum signs covers the block
+ * id (Tenderdash's CanonicalVote.block_id), and `Proof.block_id_hash` is
+ * that value: the SHA-256 of the length-prefixed protobuf encoding of the
+ * block hash with the part set total and hash (Tenderdash's
+ * CanonicalBlockID). So a client checks that
+ *  - `block_proof.block_id` hashes to `proof.block_id_hash`: the receipt's
+ *    block is the block `proof` is of;
+ *  - `block_proof.header.last_block_id` hashes to
+ *    `state_before_block.proof.block_id_hash`: the block before it is the
+ *    block `state_before_block` is of.
+ * The header, the block id and the two paths are about 1 kB. The block's
+ * other transactions (a block holds up to 2 MiB) stay with getBlocks.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt *transactionReceipt;
+/** Test to see if @c transactionReceipt has been set. */
+@property(nonatomic, readwrite) BOOL hasTransactionReceipt;
+
 @end
 
 /**
  * Clears whatever value was set for the oneof 'result'.
  **/
 void WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_ClearResultOneOfCase(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0 *message);
+
+#pragma mark - WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber) {
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_Error = 1,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_Proof = 2,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_Metadata = 3,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_SuccessWithOwnerBalance = 4,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_StateBeforeBlock = 5,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_TransactionReceipt = 6,
+};
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase) {
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_Error = 1,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_Proof = 2,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_SuccessWithOwnerBalance = 4,
+};
+
+GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1 : GPBMessage
+
+@property(nonatomic, readonly) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase resultOneOfCase;
+
+/** Any error that occurred during the state transition broadcast or wait */
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error *error;
+
+/**
+ * Requested state proof. For a multi-item batch this is a merged proof
+ * of the affected keys' final state at the proof's block. Only
+ * transaction_receipt proves inclusion and execution of this batch.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+/**
+ * Success with the owner's balance, unproved, when the request asked
+ * for it and for no proof
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_SuccessWithOwnerBalance *successWithOwnerBalance;
+
+/** Metadata about the blockchain state */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+/**
+ * Same semantics as V0. For a multi-item batch it is a merged proof of
+ * the same keys as `proof`, each present or absent at the block before the
+ * one that executed the batch: a key several items name is there once, with
+ * the state it held before any of them.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
+/** Test to see if @c stateBeforeBlock has been set. */
+@property(nonatomic, readwrite) BOOL hasStateBeforeBlock;
+
+/**
+ * On committed success or paid refusal, even when prove is false.
+ * Absence leaves inclusion and execution unresolved. A receipt may be
+ * missing on older nodes, without a block, when local state-proof generation
+ * fails, when block data is unavailable or when the receipt budget expires.
+ * Callers needing only execution evidence can wait with prove = false.
+ *
+ * Beside `state_before_block` it ties the two state proofs to the
+ * transition's block, by the two block id checks the V0 field describes,
+ * and an answer without a receipt has no `state_before_block`.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt *transactionReceipt;
+/** Test to see if @c transactionReceipt has been set. */
+@property(nonatomic, readwrite) BOOL hasTransactionReceipt;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_ClearResultOneOfCase(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1 *message);
+
+#pragma mark - WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error_FieldNumber) {
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error_FieldNumber_Code = 1,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error_FieldNumber_Message = 2,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error_FieldNumber_Data_p = 3,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error_FieldNumber_ItemIndex = 4,
+};
+
+/**
+ * State transition refusal reported by a version 1 wait. Keeps the exact
+ * serialized `ConsensusError` bytes in `data` unchanged from V0 and adds
+ * `item_index` for refusals of one item in a multi-item batch.
+ **/
+GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error : GPBMessage
+
+@property(nonatomic, readwrite) uint32_t code;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSString *message;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *data_p;
+
+/**
+ * Zero-based index of the refused item in the batch as signed. Set only
+ * for the refusal of one item of a multi-item batch.
+ **/
+@property(nonatomic, readwrite) uint32_t itemIndex;
+
+@property(nonatomic, readwrite) BOOL hasItemIndex;
+@end
+
+#pragma mark - WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber) {
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber_Code = 1,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber_ResultData = 2,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber_GasUsed = 3,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber_BlockProof = 4,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt_FieldNumber_TransactionProof = 5,
+};
+
+/**
+ * The signed block and the paths proving inclusion and the ABCI result.
+ * The error details and item_index remain unproved hints. A version 0
+ * response carries the same message when it was asked for the state
+ * before the block.
+ **/
+GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_TransactionReceipt : GPBMessage
+
+/** 0 if executed, otherwise the ABCI code of the error the signer paid for */
+@property(nonatomic, readwrite) uint32_t code;
+
+/** The data of the transaction's execution result (covered by results_hash) */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *resultData;
+
+/** The gas of the transaction's execution result (covered by results_hash) */
+@property(nonatomic, readwrite) int64_t gasUsed;
+
+/** The block, signed by the quorum that committed it */
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof *blockProof;
+/** Test to see if @c blockProof has been set. */
+@property(nonatomic, readwrite) BOOL hasBlockProof;
+
+/** Merkle paths of the transaction and its result to `block_proof.header` */
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashTransactionProof *transactionProof;
+/** Test to see if @c transactionProof has been set. */
+@property(nonatomic, readwrite) BOOL hasTransactionProof;
+
+@end
+
+#pragma mark - WaitForStateTransitionResultResponse_StateBeforeBlock
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_StateBeforeBlock_FieldNumber) {
+  WaitForStateTransitionResultResponse_StateBeforeBlock_FieldNumber_Proof = 1,
+  WaitForStateTransitionResultResponse_StateBeforeBlock_FieldNumber_Metadata = 2,
+};
+
+/**
+ * A proof of a state transition's keys at the block before the one that
+ * executed it, with that block's metadata. That the transition is in the
+ * block after this one is what the response's `transaction_receipt` proves.
+ **/
+GPB_FINAL @interface WaitForStateTransitionResultResponse_StateBeforeBlock : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+/** Test to see if @c proof has been set. */
+@property(nonatomic, readwrite) BOOL hasProof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+#pragma mark - GetRecentStateTransitionStatusRequest
+
+typedef GPB_ENUM(GetRecentStateTransitionStatusRequest_FieldNumber) {
+  GetRecentStateTransitionStatusRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetRecentStateTransitionStatusRequest_Version_OneOfCase) {
+  GetRecentStateTransitionStatusRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetRecentStateTransitionStatusRequest_Version_OneOfCase_V0 = 1,
+};
+
+/**
+ * The answering node's own view of a state transition, read from its Tenderdash
+ * at once, with nothing re-broadcast. Nothing in the answer is proved: mempools
+ * differ between nodes, anyone who saw the signed transition can broadcast it
+ * again, and a node can answer anything. Use it to decide whether waiting longer
+ * makes sense, never to decide that a transition cannot execute: a client that
+ * must know that reads the transition's inputs with proofs (the SDK's proven
+ * transition outcome). A shielded or private document client should ask only the
+ * node it broadcast to, since asking several nodes about one transition spreads
+ * the link between the client's address and the transition.
+ **/
+GPB_FINAL @interface GetRecentStateTransitionStatusRequest : GPBMessage
+
+@property(nonatomic, readonly) GetRecentStateTransitionStatusRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetRecentStateTransitionStatusRequest_ClearVersionOneOfCase(GetRecentStateTransitionStatusRequest *message);
+
+#pragma mark - GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0
+
+typedef GPB_ENUM(GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0_FieldNumber) {
+  GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0_FieldNumber_StateTransitionHash = 1,
+};
+
+GPB_FINAL @interface GetRecentStateTransitionStatusRequest_GetRecentStateTransitionStatusRequestV0 : GPBMessage
+
+/** The 32-byte hash of the state transition */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *stateTransitionHash;
+
+@end
+
+#pragma mark - GetRecentStateTransitionStatusResponse
+
+typedef GPB_ENUM(GetRecentStateTransitionStatusResponse_FieldNumber) {
+  GetRecentStateTransitionStatusResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetRecentStateTransitionStatusResponse_Version_OneOfCase) {
+  GetRecentStateTransitionStatusResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetRecentStateTransitionStatusResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetRecentStateTransitionStatusResponse : GPBMessage
+
+@property(nonatomic, readonly) GetRecentStateTransitionStatusResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetRecentStateTransitionStatusResponse_ClearVersionOneOfCase(GetRecentStateTransitionStatusResponse *message);
+
+#pragma mark - GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0
+
+typedef GPB_ENUM(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_FieldNumber) {
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_FieldNumber_Committed = 1,
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_FieldNumber_Pending = 2,
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_FieldNumber_Unknown = 3,
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_FieldNumber_Metadata = 4,
+};
+
+typedef GPB_ENUM(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Status_OneOfCase) {
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Status_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Status_OneOfCase_Committed = 1,
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Status_OneOfCase_Pending = 2,
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Status_OneOfCase_Unknown = 3,
+};
+
+GPB_FINAL @interface GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Status_OneOfCase statusOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed *committed;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending *pending;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown *unknown;
+
+/** The node's latest block when it answered, unproved */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'status'.
+ **/
+void GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_ClearStatusOneOfCase(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0 *message);
+
+#pragma mark - GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed
+
+typedef GPB_ENUM(GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed_FieldNumber) {
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed_FieldNumber_Height = 1,
+  GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed_FieldNumber_Error = 2,
+};
+
+/**
+ * In a block of this node's chain, from its transaction index
+ **/
+GPB_FINAL @interface GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Committed : GPBMessage
+
+/** Height of the block that holds it */
+@property(nonatomic, readwrite) uint64_t height;
+
+/**
+ * Set only when its result code is not 0: the code and the error, as
+ * waitForStateTransitionResult reports a committed transition's error
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) StateTransitionBroadcastError *error;
+/** Test to see if @c error has been set. */
+@property(nonatomic, readwrite) BOOL hasError;
+
+@end
+
+#pragma mark - GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending
+
+/**
+ * In this node's mempool
+ **/
+GPB_FINAL @interface GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Pending : GPBMessage
+
+@end
+
+#pragma mark - GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown
+
+/**
+ * Neither in this node's mempool nor in its chain. It may be in another
+ * node's mempool, may have been dropped, or may never have been broadcast.
+ * Tenderdash reads no RPC from its mempool cache, so a hash it saw and
+ * dropped also answers this.
+ **/
+GPB_FINAL @interface GetRecentStateTransitionStatusResponse_GetRecentStateTransitionStatusResponseV0_Unknown : GPBMessage
+
+@end
 
 #pragma mark - GetConsensusParamsRequest
 
@@ -8293,6 +10003,8 @@ typedef GPB_ENUM(GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0
   GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_TotalCreatedStorageFees = 11,
   GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_CoreBlockRewards = 12,
   GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_BlockProposersArray = 13,
+  GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_TotalDistributedArchiveFees = 14,
+  GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_FinalizedEpochInfo_FieldNumber_TotalCreatedArchiveFees = 15,
 };
 
 /**
@@ -8341,6 +10053,14 @@ GPB_FINAL @interface GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosRespon
 /** The number of items in @c blockProposersArray without causing the array to be created. */
 @property(nonatomic, readonly) NSUInteger blockProposersArray_Count;
 
+/** V0 omits both archive totals. V1 includes both even when zero. */
+@property(nonatomic, readwrite) uint64_t totalDistributedArchiveFees;
+
+@property(nonatomic, readwrite) BOOL hasTotalDistributedArchiveFees;
+/** Archive fees spread or retained at payout */
+@property(nonatomic, readwrite) uint64_t totalCreatedArchiveFees;
+
+@property(nonatomic, readwrite) BOOL hasTotalCreatedArchiveFees;
 @end
 
 #pragma mark - GetFinalizedEpochInfosResponse_GetFinalizedEpochInfosResponseV0_BlockProposer
@@ -8691,6 +10411,793 @@ GPB_FINAL @interface GetVotePollsByEndDateResponse_GetVotePollsByEndDateResponse
 @property(nonatomic, readonly) NSUInteger votePollsByTimestampsArray_Count;
 
 @property(nonatomic, readwrite) BOOL finishedResults;
+
+@end
+
+#pragma mark - GetYesNoVotePollStateRequest
+
+typedef GPB_ENUM(GetYesNoVotePollStateRequest_FieldNumber) {
+  GetYesNoVotePollStateRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetYesNoVotePollStateRequest_Version_OneOfCase) {
+  GetYesNoVotePollStateRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetYesNoVotePollStateRequest_Version_OneOfCase_V0 = 1,
+};
+
+/**
+ * The state of a yes/no vote poll, by its id. A node refuses it before
+ * protocol version 15.
+ **/
+GPB_FINAL @interface GetYesNoVotePollStateRequest : GPBMessage
+
+@property(nonatomic, readonly) GetYesNoVotePollStateRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetYesNoVotePollStateRequest_GetYesNoVotePollStateRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetYesNoVotePollStateRequest_ClearVersionOneOfCase(GetYesNoVotePollStateRequest *message);
+
+#pragma mark - GetYesNoVotePollStateRequest_GetYesNoVotePollStateRequestV0
+
+typedef GPB_ENUM(GetYesNoVotePollStateRequest_GetYesNoVotePollStateRequestV0_FieldNumber) {
+  GetYesNoVotePollStateRequest_GetYesNoVotePollStateRequestV0_FieldNumber_VotePollId = 1,
+  GetYesNoVotePollStateRequest_GetYesNoVotePollStateRequestV0_FieldNumber_Prove = 2,
+};
+
+GPB_FINAL @interface GetYesNoVotePollStateRequest_GetYesNoVotePollStateRequestV0 : GPBMessage
+
+/**
+ * The poll's id (32 bytes), as YesNoVotePoll::unique_id derives it from the
+ * poll
+ **/
+@property(nonatomic, readwrite, copy, null_resettable) NSData *votePollId;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetYesNoVotePollStateResponse
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_FieldNumber) {
+  GetYesNoVotePollStateResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_Version_OneOfCase) {
+  GetYesNoVotePollStateResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetYesNoVotePollStateResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetYesNoVotePollStateResponse : GPBMessage
+
+@property(nonatomic, readonly) GetYesNoVotePollStateResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetYesNoVotePollStateResponse_ClearVersionOneOfCase(GetYesNoVotePollStateResponse *message);
+
+#pragma mark - GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FieldNumber) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FieldNumber_State = 1,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FieldNumber_Proof = 2,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_Result_OneOfCase) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_Result_OneOfCase_State = 1,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState *state;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_ClearResultOneOfCase(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0 *message);
+
+#pragma mark - GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock_FieldNumber) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock_FieldNumber_Height = 1,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock_FieldNumber_CoreHeight = 2,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock_FieldNumber_TimeMs = 3,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock_FieldNumber_Epoch = 4,
+};
+
+/**
+ * A block a poll opened or closed in
+ **/
+GPB_FINAL @interface GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock : GPBMessage
+
+@property(nonatomic, readwrite) uint64_t height;
+
+@property(nonatomic, readwrite) uint32_t coreHeight;
+
+@property(nonatomic, readwrite) uint64_t timeMs;
+
+@property(nonatomic, readwrite) uint32_t epoch;
+
+@end
+
+#pragma mark - GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll_FieldNumber) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll_FieldNumber_Passed = 1,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll_FieldNumber_YesVotingPower = 2,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll_FieldNumber_NoVotingPower = 3,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll_FieldNumber_AbstainVotingPower = 4,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll_FieldNumber_RequiredVotingPower = 5,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll_FieldNumber_StartBlock = 6,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll_FieldNumber_FinalizationBlock = 7,
+};
+
+/**
+ * The result a finished poll records
+ **/
+GPB_FINAL @interface GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll : GPBMessage
+
+@property(nonatomic, readwrite) BOOL passed;
+
+@property(nonatomic, readwrite) uint32_t yesVotingPower;
+
+@property(nonatomic, readwrite) uint32_t noVotingPower;
+
+@property(nonatomic, readwrite) uint32_t abstainVotingPower;
+
+/** The least yes plus no voting power the poll needed */
+@property(nonatomic, readwrite) uint32_t requiredVotingPower;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock *startBlock;
+/** Test to see if @c startBlock has been set. */
+@property(nonatomic, readwrite) BOOL hasStartBlock;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock *finalizationBlock;
+/** Test to see if @c finalizationBlock has been set. */
+@property(nonatomic, readwrite) BOOL hasFinalizationBlock;
+
+@end
+
+#pragma mark - GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FieldNumber) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FieldNumber_DecisionProposal = 1,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FieldNumber_SupermajorityNumerator = 2,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FieldNumber_SupermajorityDenominator = 3,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FieldNumber_Absolute = 4,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FieldNumber_FractionOfTotal = 5,
+};
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_Purpose_OneOfCase) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_Purpose_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_Purpose_OneOfCase_DecisionProposal = 1,
+};
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_MinimumVotingPower_OneOfCase) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_MinimumVotingPower_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_MinimumVotingPower_OneOfCase_Absolute = 4,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_MinimumVotingPower_OneOfCase_FractionOfTotal = 5,
+};
+
+/**
+ * The poll as it was opened: what it decides and the rule that decides it.
+ * A vote names the poll by id only, so this is where the rule is read.
+ **/
+GPB_FINAL @interface GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll : GPBMessage
+
+/** What the poll decides; its id is derived from this alone */
+@property(nonatomic, readonly) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_Purpose_OneOfCase purposeOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_DecisionProposal *decisionProposal;
+
+/** Yes must be strictly more than numerator / denominator of yes plus no */
+@property(nonatomic, readwrite) uint32_t supermajorityNumerator;
+
+@property(nonatomic, readwrite) uint32_t supermajorityDenominator;
+
+/** The least yes plus no voting power for the poll to pass */
+@property(nonatomic, readonly) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_MinimumVotingPower_OneOfCase minimumVotingPowerOneOfCase;
+
+@property(nonatomic, readwrite) uint32_t absolute;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal *fractionOfTotal;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'purpose'.
+ **/
+void GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_ClearPurposeOneOfCase(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll *message);
+/**
+ * Clears whatever value was set for the oneof 'minimumVotingPower'.
+ **/
+void GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_ClearMinimumVotingPowerOneOfCase(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll *message);
+
+#pragma mark - GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_DecisionProposal
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_DecisionProposal_FieldNumber) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_DecisionProposal_FieldNumber_DocumentId = 1,
+};
+
+/**
+ * A question anyone puts to the masternodes, asked by a proposal
+ * document
+ **/
+GPB_FINAL @interface GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_DecisionProposal : GPBMessage
+
+/** The proposal document's id (32 bytes) */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *documentId;
+
+@end
+
+#pragma mark - GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal_FieldNumber) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal_FieldNumber_Numerator = 1,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal_FieldNumber_Denominator = 2,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal_FieldNumber_Rounding = 3,
+};
+
+/**
+ * A share of the total voting power of the masternode list in the
+ * block that closes the poll, PoSe-banned masternodes left out
+ **/
+GPB_FINAL @interface GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal : GPBMessage
+
+@property(nonatomic, readwrite) uint32_t numerator;
+
+@property(nonatomic, readwrite) uint32_t denominator;
+
+@property(nonatomic, readwrite) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_VotingPowerRounding rounding;
+
+@end
+
+/**
+ * Fetches the raw value of a @c GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal's @c rounding property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal_Rounding_RawValue(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal *message);
+/**
+ * Sets the raw value of an @c GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal's @c rounding property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetGetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal_Rounding_RawValue(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll_FractionOfTotal *message, int32_t value);
+
+#pragma mark - GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_FieldNumber) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_FieldNumber_Started = 1,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_FieldNumber_Finished = 2,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_FieldNumber_YesVotingPower = 3,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_FieldNumber_NoVotingPower = 4,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_FieldNumber_AbstainVotingPower = 5,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_FieldNumber_VotePoll = 6,
+};
+
+typedef GPB_ENUM(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_Status_OneOfCase) {
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_Status_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_Status_OneOfCase_Started = 1,
+  GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_Status_OneOfCase_Finished = 2,
+};
+
+GPB_FINAL @interface GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState : GPBMessage
+
+/** Neither is set when no poll was ever opened with this id */
+@property(nonatomic, readonly) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_Status_OneOfCase statusOneOfCase;
+
+/** Open since this block */
+@property(nonatomic, readwrite, strong, null_resettable) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollBlock *started;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_FinishedYesNoVotePoll *finished;
+
+/**
+ * The voting power cast so far; zero once the poll is finished and its
+ * votes are removed
+ **/
+@property(nonatomic, readwrite) uint32_t yesVotingPower;
+
+@property(nonatomic, readwrite) uint32_t noVotingPower;
+
+@property(nonatomic, readwrite) uint32_t abstainVotingPower;
+
+/** The poll, set whenever a status is */
+@property(nonatomic, readwrite, strong, null_resettable) GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePoll *votePoll;
+/** Test to see if @c votePoll has been set. */
+@property(nonatomic, readwrite) BOOL hasVotePoll;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'status'.
+ **/
+void GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState_ClearStatusOneOfCase(GetYesNoVotePollStateResponse_GetYesNoVotePollStateResponseV0_YesNoVotePollState *message);
+
+#pragma mark - GetMasternodeYesNoVoteRequest
+
+typedef GPB_ENUM(GetMasternodeYesNoVoteRequest_FieldNumber) {
+  GetMasternodeYesNoVoteRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetMasternodeYesNoVoteRequest_Version_OneOfCase) {
+  GetMasternodeYesNoVoteRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetMasternodeYesNoVoteRequest_Version_OneOfCase_V0 = 1,
+};
+
+/**
+ * A masternode's answer on a yes/no vote poll, by the poll's id. A node refuses
+ * it before protocol version 15.
+ **/
+GPB_FINAL @interface GetMasternodeYesNoVoteRequest : GPBMessage
+
+@property(nonatomic, readonly) GetMasternodeYesNoVoteRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetMasternodeYesNoVoteRequest_GetMasternodeYesNoVoteRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetMasternodeYesNoVoteRequest_ClearVersionOneOfCase(GetMasternodeYesNoVoteRequest *message);
+
+#pragma mark - GetMasternodeYesNoVoteRequest_GetMasternodeYesNoVoteRequestV0
+
+typedef GPB_ENUM(GetMasternodeYesNoVoteRequest_GetMasternodeYesNoVoteRequestV0_FieldNumber) {
+  GetMasternodeYesNoVoteRequest_GetMasternodeYesNoVoteRequestV0_FieldNumber_ProTxHash = 1,
+  GetMasternodeYesNoVoteRequest_GetMasternodeYesNoVoteRequestV0_FieldNumber_VotePollId = 2,
+  GetMasternodeYesNoVoteRequest_GetMasternodeYesNoVoteRequestV0_FieldNumber_Prove = 3,
+};
+
+GPB_FINAL @interface GetMasternodeYesNoVoteRequest_GetMasternodeYesNoVoteRequestV0 : GPBMessage
+
+/** The masternode's pro tx hash (32 bytes) */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *proTxHash;
+
+/**
+ * The poll's id (32 bytes), as YesNoVotePoll::unique_id derives it from the
+ * poll
+ **/
+@property(nonatomic, readwrite, copy, null_resettable) NSData *votePollId;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetMasternodeYesNoVoteResponse
+
+typedef GPB_ENUM(GetMasternodeYesNoVoteResponse_FieldNumber) {
+  GetMasternodeYesNoVoteResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetMasternodeYesNoVoteResponse_Version_OneOfCase) {
+  GetMasternodeYesNoVoteResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetMasternodeYesNoVoteResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetMasternodeYesNoVoteResponse : GPBMessage
+
+@property(nonatomic, readonly) GetMasternodeYesNoVoteResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetMasternodeYesNoVoteResponse_ClearVersionOneOfCase(GetMasternodeYesNoVoteResponse *message);
+
+#pragma mark - GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0
+
+typedef GPB_ENUM(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_FieldNumber) {
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_FieldNumber_Entry = 1,
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_FieldNumber_Proof = 2,
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_Result_OneOfCase) {
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_Result_OneOfCase_Entry = 1,
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVoteEntry *entry;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_ClearResultOneOfCase(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0 *message);
+
+#pragma mark - GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote
+
+typedef GPB_ENUM(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_FieldNumber) {
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_FieldNumber_Choice = 1,
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_FieldNumber_TimesVoted = 2,
+};
+
+GPB_FINAL @interface GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote : GPBMessage
+
+@property(nonatomic, readwrite) GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice choice;
+
+/**
+ * How many times the masternode has voted on the poll, its first vote
+ * included
+ **/
+@property(nonatomic, readwrite) uint32_t timesVoted;
+
+@end
+
+/**
+ * Fetches the raw value of a @c GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote's @c choice property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice_RawValue(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote *message);
+/**
+ * Sets the raw value of an @c GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote's @c choice property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetGetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote_Choice_RawValue(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote *message, int32_t value);
+
+#pragma mark - GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVoteEntry
+
+typedef GPB_ENUM(GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVoteEntry_FieldNumber) {
+  GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVoteEntry_FieldNumber_Vote = 1,
+};
+
+GPB_FINAL @interface GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVoteEntry : GPBMessage
+
+/**
+ * Not set when the masternode has not voted on the poll, or its votes
+ * were removed when the poll finished
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) GetMasternodeYesNoVoteResponse_GetMasternodeYesNoVoteResponseV0_MasternodeYesNoVote *vote;
+/** Test to see if @c vote has been set. */
+@property(nonatomic, readwrite) BOOL hasVote;
+
+@end
+
+#pragma mark - GetEmergencySwitchesRequest
+
+typedef GPB_ENUM(GetEmergencySwitchesRequest_FieldNumber) {
+  GetEmergencySwitchesRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchesRequest_Version_OneOfCase) {
+  GetEmergencySwitchesRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchesRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesRequest : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchesRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetEmergencySwitchesRequest_ClearVersionOneOfCase(GetEmergencySwitchesRequest *message);
+
+#pragma mark - GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0
+
+typedef GPB_ENUM(GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0_FieldNumber) {
+  GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0_FieldNumber_Prove = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesRequest_GetEmergencySwitchesRequestV0 : GPBMessage
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetEmergencySwitchesResponse
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_FieldNumber) {
+  GetEmergencySwitchesResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_Version_OneOfCase) {
+  GetEmergencySwitchesResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchesResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesResponse : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchesResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetEmergencySwitchesResponse_ClearVersionOneOfCase(GetEmergencySwitchesResponse *message);
+
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber) {
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Statuses = 1,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Proof = 2,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_Result_OneOfCase) {
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_Result_OneOfCase_Statuses = 1,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses *statuses;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_ClearResultOneOfCase(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0 *message);
+
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber) {
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_SwitchId = 1,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_FlippedEvonodes = 2,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_TotalEvonodes = 3,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_PauseTiersFired = 4,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_PausedUntilMs = 5,
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus_FieldNumber_OffSinceMs = 6,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus : GPBMessage
+
+/** The switch's id: its position in the EmergencySwitch enum */
+@property(nonatomic, readwrite) uint32_t switchId;
+
+/**
+ * The evonodes that were not banned and had the switch flipped when a
+ * block last advanced it
+ **/
+@property(nonatomic, readwrite) uint32_t flippedEvonodes;
+
+/** The evonodes that were not banned at that block */
+@property(nonatomic, readwrite) uint32_t totalEvonodes;
+
+/** How many of the pause tiers have fired; a fired tier never fires again */
+@property(nonatomic, readwrite) uint32_t pauseTiersFired;
+
+/**
+ * The block time the current or last pause ends at, in milliseconds. Not
+ * set when no pause ever fired
+ **/
+@property(nonatomic, readwrite) uint64_t pausedUntilMs;
+
+@property(nonatomic, readwrite) BOOL hasPausedUntilMs;
+/**
+ * The time of the block that turned the feature off, in milliseconds.
+ * Not set while the feature is not off
+ **/
+@property(nonatomic, readwrite) uint64_t offSinceMs;
+
+@property(nonatomic, readwrite) BOOL hasOffSinceMs;
+@end
+
+#pragma mark - GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses
+
+typedef GPB_ENUM(GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses_FieldNumber) {
+  GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses_FieldNumber_StatusesArray = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatuses : GPBMessage
+
+/**
+ * The switches that have a stored status. A switch nobody has voted on
+ * has none and is not listed: nobody has it flipped and nothing fired
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetEmergencySwitchesResponse_GetEmergencySwitchesResponseV0_EmergencySwitchStatus*> *statusesArray;
+/** The number of items in @c statusesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger statusesArray_Count;
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsRequest
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsRequest_FieldNumber) {
+  GetEmergencySwitchFlipsRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsRequest_Version_OneOfCase) {
+  GetEmergencySwitchFlipsRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchFlipsRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsRequest : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchFlipsRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetEmergencySwitchFlipsRequest_ClearVersionOneOfCase(GetEmergencySwitchFlipsRequest *message);
+
+#pragma mark - GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber) {
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_SwitchId = 1,
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_StartAtProTxHash = 2,
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_StartAtIncluded = 3,
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_Limit = 4,
+  GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0_FieldNumber_Prove = 5,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsRequest_GetEmergencySwitchFlipsRequestV0 : GPBMessage
+
+/** The switch's id: its position in the EmergencySwitch enum */
+@property(nonatomic, readwrite) uint32_t switchId;
+
+/** The pro tx hash (32 bytes) to start at. Not set starts at the first */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *startAtProTxHash;
+/** Test to see if @c startAtProTxHash has been set. */
+@property(nonatomic, readwrite) BOOL hasStartAtProTxHash;
+
+/** Whether the flip of start_at_pro_tx_hash itself is returned */
+@property(nonatomic, readwrite) BOOL startAtIncluded;
+
+/**
+ * The most flips to return. Not set returns the node's default query
+ * limit; 0, or more than that limit, is refused
+ **/
+@property(nonatomic, readwrite) uint32_t limit;
+
+@property(nonatomic, readwrite) BOOL hasLimit;
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsResponse
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_FieldNumber) {
+  GetEmergencySwitchFlipsResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_Version_OneOfCase) {
+  GetEmergencySwitchFlipsResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchFlipsResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsResponse : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchFlipsResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetEmergencySwitchFlipsResponse_ClearVersionOneOfCase(GetEmergencySwitchFlipsResponse *message);
+
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber) {
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Flips = 1,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Proof = 2,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_Result_OneOfCase) {
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_Result_OneOfCase_Flips = 1,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips *flips;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_ClearResultOneOfCase(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0 *message);
+
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber) {
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_ProTxHash = 1,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_Flipped = 2,
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip_FieldNumber_Changes = 3,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip : GPBMessage
+
+/** The evonode's pro tx hash (32 bytes) */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *proTxHash;
+
+/**
+ * Whether the evonode has the switch flipped. An evonode that withdrew
+ * its flip is still listed, with false
+ **/
+@property(nonatomic, readwrite) BOOL flipped;
+
+/** How many times the evonode changed its flip, its first flip included */
+@property(nonatomic, readwrite) uint32_t changes;
+
+@end
+
+#pragma mark - GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips
+
+typedef GPB_ENUM(GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips_FieldNumber) {
+  GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips_FieldNumber_FlipsArray = 1,
+};
+
+GPB_FINAL @interface GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlips : GPBMessage
+
+/** In pro tx hash order */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetEmergencySwitchFlipsResponse_GetEmergencySwitchFlipsResponseV0_EmergencySwitchFlip*> *flipsArray;
+/** The number of items in @c flipsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger flipsArray_Count;
 
 @end
 
@@ -13016,6 +15523,162 @@ GPB_FINAL @interface GetAddressesInfosResponse_GetAddressesInfosResponseV0 : GPB
  **/
 void GetAddressesInfosResponse_GetAddressesInfosResponseV0_ClearResultOneOfCase(GetAddressesInfosResponse_GetAddressesInfosResponseV0 *message);
 
+#pragma mark - GetAddressesPublicKeysRequest
+
+typedef GPB_ENUM(GetAddressesPublicKeysRequest_FieldNumber) {
+  GetAddressesPublicKeysRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetAddressesPublicKeysRequest_Version_OneOfCase) {
+  GetAddressesPublicKeysRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAddressesPublicKeysRequest_Version_OneOfCase_V0 = 1,
+};
+
+/**
+ * The public key each address has stored. Only a P2PQKH address stores one:
+ * an address of another type, or a P2PQKH address that has not stored its key,
+ * is answered without a key. A request names at most max_returned_elements
+ * addresses (100 in every protocol version so far), and a proof at least one.
+ **/
+GPB_FINAL @interface GetAddressesPublicKeysRequest : GPBMessage
+
+@property(nonatomic, readonly) GetAddressesPublicKeysRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetAddressesPublicKeysRequest_ClearVersionOneOfCase(GetAddressesPublicKeysRequest *message);
+
+#pragma mark - GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0
+
+typedef GPB_ENUM(GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0_FieldNumber) {
+  GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0_FieldNumber_AddressesArray = 1,
+  GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0_FieldNumber_Prove = 2,
+};
+
+GPB_FINAL @interface GetAddressesPublicKeysRequest_GetAddressesPublicKeysRequestV0 : GPBMessage
+
+/** Each address as its storage bytes: the type byte and the hash. */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *addressesArray;
+/** The number of items in @c addressesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger addressesArray_Count;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetAddressesPublicKeysResponse
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_FieldNumber) {
+  GetAddressesPublicKeysResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_Version_OneOfCase) {
+  GetAddressesPublicKeysResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAddressesPublicKeysResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetAddressesPublicKeysResponse : GPBMessage
+
+@property(nonatomic, readonly) GetAddressesPublicKeysResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetAddressesPublicKeysResponse_ClearVersionOneOfCase(GetAddressesPublicKeysResponse *message);
+
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber) {
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber_AddressPublicKeyEntries = 1,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber_Proof = 2,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_Result_OneOfCase) {
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_Result_OneOfCase_AddressPublicKeyEntries = 1,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries *addressPublicKeyEntries;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_ClearResultOneOfCase(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0 *message);
+
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey_FieldNumber) {
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey_FieldNumber_KeyType = 1,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey_FieldNumber_Data_p = 2,
+};
+
+/**
+ * A public key an address stores: its key type (a KeyType number) and the
+ * encoded key, which hashes to the address.
+ **/
+GPB_FINAL @interface GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey : GPBMessage
+
+@property(nonatomic, readwrite) uint32_t keyType;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *data_p;
+
+@end
+
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry_FieldNumber) {
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry_FieldNumber_Address = 1,
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry_FieldNumber_PublicKey = 2,
+};
+
+GPB_FINAL @interface GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *address;
+
+/** Absent when the address stores no public key. */
+@property(nonatomic, readwrite, strong, null_resettable) GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKey *publicKey;
+/** Test to see if @c publicKey has been set. */
+@property(nonatomic, readwrite) BOOL hasPublicKey;
+
+@end
+
+#pragma mark - GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries
+
+typedef GPB_ENUM(GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries_FieldNumber) {
+  GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries_FieldNumber_EntriesArray = 1,
+};
+
+GPB_FINAL @interface GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntries : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetAddressesPublicKeysResponse_GetAddressesPublicKeysResponseV0_AddressPublicKeyEntry*> *entriesArray;
+/** The number of items in @c entriesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger entriesArray_Count;
+
+@end
+
 #pragma mark - GetAddressesTrunkStateRequest
 
 typedef GPB_ENUM(GetAddressesTrunkStateRequest_FieldNumber) {
@@ -14175,6 +16838,1175 @@ GPB_FINAL @interface GetShieldedNullifiersResponse_GetShieldedNullifiersResponse
 @property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetShieldedNullifiersResponse_GetShieldedNullifiersResponseV0_NullifierStatus*> *entriesArray;
 /** The number of items in @c entriesArray without causing the array to be created. */
 @property(nonatomic, readonly) NSUInteger entriesArray_Count;
+
+@end
+
+#pragma mark - GetPrivateDocumentEntriesRequest
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesRequest_FieldNumber) {
+  GetPrivateDocumentEntriesRequest_FieldNumber_V0 = 1,
+  GetPrivateDocumentEntriesRequest_FieldNumber_V1 = 2,
+};
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesRequest_Version_OneOfCase) {
+  GetPrivateDocumentEntriesRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetPrivateDocumentEntriesRequest_Version_OneOfCase_V0 = 1,
+  GetPrivateDocumentEntriesRequest_Version_OneOfCase_V1 = 2,
+};
+
+/**
+ * A page of the entries of a private document type's store (protocol version 15): the type's
+ * fixed-size encrypted entries in append order, each with the height and time of the block that
+ * appended it. Earlier protocol versions answer that the feature is not active.
+ **/
+GPB_FINAL @interface GetPrivateDocumentEntriesRequest : GPBMessage
+
+@property(nonatomic, readonly) GetPrivateDocumentEntriesRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1 *v1;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetPrivateDocumentEntriesRequest_ClearVersionOneOfCase(GetPrivateDocumentEntriesRequest *message);
+
+#pragma mark - GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0_FieldNumber) {
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0_FieldNumber_DataContractId = 1,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0_FieldNumber_DocumentTypeName = 2,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0_FieldNumber_StartPosition = 3,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0_FieldNumber_Prove = 5,
+};
+
+GPB_FINAL @interface GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0 : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *dataContractId;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSString *documentTypeName;
+
+/**
+ * The page's first position; the page reads to the end of the store's chunk holding it
+ * (2^chunk_power entries to a chunk)
+ **/
+@property(nonatomic, readwrite) uint64_t startPosition;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber) {
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber_DataContractId = 1,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber_DocumentTypeName = 2,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber_Bucket = 3,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber_StartPosition = 4,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber_Prove = 5,
+};
+
+/**
+ * Names the bucket of the private document type whose store the page reads (protocol
+ * version 16). V0 reads bucket 0, the one store a type without buckets has.
+ **/
+GPB_FINAL @interface GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1 : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *dataContractId;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSString *documentTypeName;
+
+/** The bucket, from 0 to one below the type's `buckets` */
+@property(nonatomic, readwrite) uint32_t bucket;
+
+/**
+ * The page's first position in the bucket's store; the page reads to the end of the
+ * store's chunk holding it (2^chunk_power entries to a chunk)
+ **/
+@property(nonatomic, readwrite) uint64_t startPosition;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetPrivateDocumentEntriesResponse
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesResponse_FieldNumber) {
+  GetPrivateDocumentEntriesResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesResponse_Version_OneOfCase) {
+  GetPrivateDocumentEntriesResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetPrivateDocumentEntriesResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetPrivateDocumentEntriesResponse : GPBMessage
+
+@property(nonatomic, readonly) GetPrivateDocumentEntriesResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetPrivateDocumentEntriesResponse_ClearVersionOneOfCase(GetPrivateDocumentEntriesResponse *message);
+
+#pragma mark - GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_FieldNumber) {
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_FieldNumber_Entries = 1,
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_FieldNumber_Proof = 2,
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_FieldNumber_Metadata = 3,
+};
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_Result_OneOfCase) {
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_Result_OneOfCase_Entries = 1,
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_Result_OneOfCase_Proof = 2,
+};
+
+GPB_FINAL @interface GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_Result_OneOfCase resultOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries *entries;
+
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_ClearResultOneOfCase(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0 *message);
+
+#pragma mark - GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry_FieldNumber) {
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry_FieldNumber_Position = 1,
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry_FieldNumber_BlockHeight = 2,
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry_FieldNumber_BlockTimeMs = 3,
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry_FieldNumber_Data_p = 4,
+};
+
+GPB_FINAL @interface GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry : GPBMessage
+
+/** position in the store, from 0 in append order */
+@property(nonatomic, readwrite) uint64_t position;
+
+/** height of the block that appended it */
+@property(nonatomic, readwrite) uint64_t blockHeight;
+
+/** time of that block, in milliseconds */
+@property(nonatomic, readwrite) uint64_t blockTimeMs;
+
+/** the entry: entrySize bytes */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *data_p;
+
+@end
+
+#pragma mark - GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries_FieldNumber) {
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries_FieldNumber_EntriesArray = 1,
+  GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries_FieldNumber_TotalCount = 2,
+};
+
+GPB_FINAL @interface GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry*> *entriesArray;
+/** The number of items in @c entriesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger entriesArray_Count;
+
+/** entries the store holds */
+@property(nonatomic, readwrite) uint64_t totalCount;
+
+@end
+
+#pragma mark - TenderdashBlockProof
+
+typedef GPB_ENUM(TenderdashBlockProof_FieldNumber) {
+  TenderdashBlockProof_FieldNumber_Header = 1,
+  TenderdashBlockProof_FieldNumber_BlockId = 2,
+  TenderdashBlockProof_FieldNumber_Round = 3,
+  TenderdashBlockProof_FieldNumber_QuorumHash = 4,
+  TenderdashBlockProof_FieldNumber_QuorumType = 5,
+  TenderdashBlockProof_FieldNumber_Signature = 6,
+};
+
+/**
+ * Ties a Tenderdash block to the signature of the quorum that committed it. To
+ * check it, recompute the block hash and the state id from `header`, compare
+ * them with `block_id.hash` and `block_id.state_id`, and verify `signature`
+ * over the precommit vote for `block_id`. `header.data_hash` and
+ * `header.results_hash` then vouch for the block's transactions and their
+ * results.
+ **/
+GPB_FINAL @interface TenderdashBlockProof : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof_Header *header;
+/** Test to see if @c header has been set. */
+@property(nonatomic, readwrite) BOOL hasHeader;
+
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof_BlockId *blockId;
+/** Test to see if @c blockId has been set. */
+@property(nonatomic, readwrite) BOOL hasBlockId;
+
+/** the consensus round that committed the block */
+@property(nonatomic, readwrite) uint32_t round;
+
+/** the quorum that signed */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *quorumHash;
+
+/** the LLMQ type of that quorum */
+@property(nonatomic, readwrite) uint32_t quorumType;
+
+/** its threshold signature over the block */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *signature;
+
+@end
+
+#pragma mark - TenderdashBlockProof_BlockId
+
+typedef GPB_ENUM(TenderdashBlockProof_BlockId_FieldNumber) {
+  TenderdashBlockProof_BlockId_FieldNumber_Hash_p = 1,
+  TenderdashBlockProof_BlockId_FieldNumber_PartSetTotal = 2,
+  TenderdashBlockProof_BlockId_FieldNumber_PartSetHash = 3,
+  TenderdashBlockProof_BlockId_FieldNumber_StateId = 4,
+};
+
+GPB_FINAL @interface TenderdashBlockProof_BlockId : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *hash_p;
+
+@property(nonatomic, readwrite) uint32_t partSetTotal;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *partSetHash;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *stateId;
+
+@end
+
+#pragma mark - TenderdashBlockProof_Header
+
+typedef GPB_ENUM(TenderdashBlockProof_Header_FieldNumber) {
+  TenderdashBlockProof_Header_FieldNumber_BlockVersion = 1,
+  TenderdashBlockProof_Header_FieldNumber_AppVersion = 2,
+  TenderdashBlockProof_Header_FieldNumber_ChainId = 3,
+  TenderdashBlockProof_Header_FieldNumber_Height = 4,
+  TenderdashBlockProof_Header_FieldNumber_CoreChainLockedHeight = 5,
+  TenderdashBlockProof_Header_FieldNumber_TimeSeconds = 6,
+  TenderdashBlockProof_Header_FieldNumber_TimeNanos = 7,
+  TenderdashBlockProof_Header_FieldNumber_LastBlockId = 8,
+  TenderdashBlockProof_Header_FieldNumber_LastCommitHash = 9,
+  TenderdashBlockProof_Header_FieldNumber_DataHash = 10,
+  TenderdashBlockProof_Header_FieldNumber_ValidatorsHash = 11,
+  TenderdashBlockProof_Header_FieldNumber_NextValidatorsHash = 12,
+  TenderdashBlockProof_Header_FieldNumber_ConsensusHash = 13,
+  TenderdashBlockProof_Header_FieldNumber_NextConsensusHash = 14,
+  TenderdashBlockProof_Header_FieldNumber_AppHash = 15,
+  TenderdashBlockProof_Header_FieldNumber_ResultsHash = 16,
+  TenderdashBlockProof_Header_FieldNumber_EvidenceHash = 17,
+  TenderdashBlockProof_Header_FieldNumber_ProposerProTxHash = 18,
+  TenderdashBlockProof_Header_FieldNumber_ProposedAppVersion = 19,
+};
+
+/**
+ * The signed block header. The block hash covers every field except
+ * `core_chain_locked_height`. The state id covers that one, with
+ * `app_version`, `height`, `app_hash` and the time in milliseconds.
+ **/
+GPB_FINAL @interface TenderdashBlockProof_Header : GPBMessage
+
+@property(nonatomic, readwrite) uint64_t blockVersion;
+
+@property(nonatomic, readwrite) uint64_t appVersion;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSString *chainId;
+
+@property(nonatomic, readwrite) uint64_t height;
+
+@property(nonatomic, readwrite) uint32_t coreChainLockedHeight;
+
+@property(nonatomic, readwrite) int64_t timeSeconds;
+
+@property(nonatomic, readwrite) int32_t timeNanos;
+
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof_BlockId *lastBlockId;
+/** Test to see if @c lastBlockId has been set. */
+@property(nonatomic, readwrite) BOOL hasLastBlockId;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *lastCommitHash;
+
+/** Merkle root of the block's transactions */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *dataHash;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *validatorsHash;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *nextValidatorsHash;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *consensusHash;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *nextConsensusHash;
+
+/** the state after this block's transactions */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *appHash;
+
+/** Merkle root of the block's execution results */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *resultsHash;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *evidenceHash;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *proposerProTxHash;
+
+@property(nonatomic, readwrite) uint64_t proposedAppVersion;
+
+@end
+
+#pragma mark - TenderdashTransactionProof
+
+typedef GPB_ENUM(TenderdashTransactionProof_FieldNumber) {
+  TenderdashTransactionProof_FieldNumber_Index = 1,
+  TenderdashTransactionProof_FieldNumber_Total = 2,
+  TenderdashTransactionProof_FieldNumber_TransactionPathArray = 3,
+  TenderdashTransactionProof_FieldNumber_ResultPathArray = 4,
+};
+
+/**
+ * Merkle paths of one transaction in its block. Each path runs from the leaf's
+ * sibling up to a child of the root.
+ **/
+GPB_FINAL @interface TenderdashTransactionProof : GPBMessage
+
+/** the transaction's position in the block */
+@property(nonatomic, readwrite) uint32_t index;
+
+/** how many transactions the block holds */
+@property(nonatomic, readwrite) uint32_t total;
+
+/** Path from the SHA-256 of the transaction to `data_hash` */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *transactionPathArray;
+/** The number of items in @c transactionPathArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger transactionPathArray_Count;
+
+/**
+ * Path to `results_hash`, from the protobuf encoding of the transaction's
+ * `code`, `result_data` and `gas_used` as Tenderdash's ExecTxResult
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *resultPathArray;
+/** The number of items in @c resultPathArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger resultPathArray_Count;
+
+@end
+
+#pragma mark - GetOwnerTransactionsInBlockRequest
+
+typedef GPB_ENUM(GetOwnerTransactionsInBlockRequest_FieldNumber) {
+  GetOwnerTransactionsInBlockRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetOwnerTransactionsInBlockRequest_Version_OneOfCase) {
+  GetOwnerTransactionsInBlockRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetOwnerTransactionsInBlockRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetOwnerTransactionsInBlockRequest : GPBMessage
+
+@property(nonatomic, readonly) GetOwnerTransactionsInBlockRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetOwnerTransactionsInBlockRequest_ClearVersionOneOfCase(GetOwnerTransactionsInBlockRequest *message);
+
+#pragma mark - GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0
+
+typedef GPB_ENUM(GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0_FieldNumber) {
+  GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0_FieldNumber_Height = 1,
+  GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0_FieldNumber_OwnerId = 2,
+  GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0_FieldNumber_Prove = 3,
+};
+
+GPB_FINAL @interface GetOwnerTransactionsInBlockRequest_GetOwnerTransactionsInBlockRequestV0 : GPBMessage
+
+/** the Tenderdash block height, from 1 */
+@property(nonatomic, readwrite) uint64_t height;
+
+/**
+ * The 32-byte id of the owner: the identity that a state transition reports
+ * as its owner. A recipient is not an owner, and transitions funded from
+ * addresses or the shielded pool have no owner, so they never match.
+ **/
+@property(nonatomic, readwrite, copy, null_resettable) NSData *ownerId;
+
+/**
+ * Also return what proves the answer's transactions. When a block holds so
+ * many of the owner's transactions that the proved answer would pass about
+ * 4 MB, the request fails with FAILED_PRECONDITION: read the block with
+ * getBlocks instead.
+ **/
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetOwnerTransactionsInBlockResponse
+
+typedef GPB_ENUM(GetOwnerTransactionsInBlockResponse_FieldNumber) {
+  GetOwnerTransactionsInBlockResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetOwnerTransactionsInBlockResponse_Version_OneOfCase) {
+  GetOwnerTransactionsInBlockResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetOwnerTransactionsInBlockResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetOwnerTransactionsInBlockResponse : GPBMessage
+
+@property(nonatomic, readonly) GetOwnerTransactionsInBlockResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetOwnerTransactionsInBlockResponse_ClearVersionOneOfCase(GetOwnerTransactionsInBlockResponse *message);
+
+#pragma mark - GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0
+
+typedef GPB_ENUM(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_FieldNumber) {
+  GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_FieldNumber_TransactionsArray = 1,
+  GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_FieldNumber_Proof = 2,
+};
+
+GPB_FINAL @interface GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0 : GPBMessage
+
+/** in block order */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction*> *transactionsArray;
+/** The number of items in @c transactionsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger transactionsArray_Count;
+
+/**
+ * Only when asked to prove. This proves each returned transaction is in the
+ * block. It does not prove the list is complete: to be sure of that, read the
+ * whole block with getBlocks.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof *proof;
+/** Test to see if @c proof has been set. */
+@property(nonatomic, readwrite) BOOL hasProof;
+
+@end
+
+#pragma mark - GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction
+
+typedef GPB_ENUM(GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber) {
+  GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_StateTransition = 1,
+  GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_Hash_p = 2,
+  GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_Code = 3,
+  GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_ResultData = 4,
+  GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_GasUsed = 5,
+  GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction_FieldNumber_Proof = 6,
+};
+
+GPB_FINAL @interface GetOwnerTransactionsInBlockResponse_GetOwnerTransactionsInBlockResponseV0_OwnerTransaction : GPBMessage
+
+/** the serialized state transition */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *stateTransition;
+
+/** its SHA-256, the hash Tenderdash knows it by */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *hash_p;
+
+/** 0 if it executed, otherwise the code of the error it paid for */
+@property(nonatomic, readwrite) uint32_t code;
+
+/** the data of its execution result */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *resultData;
+
+/** the gas of its execution result */
+@property(nonatomic, readwrite) int64_t gasUsed;
+
+/** only when asked to prove */
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashTransactionProof *proof;
+/** Test to see if @c proof has been set. */
+@property(nonatomic, readwrite) BOOL hasProof;
+
+@end
+
+#pragma mark - GetBlocksRequest
+
+typedef GPB_ENUM(GetBlocksRequest_FieldNumber) {
+  GetBlocksRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetBlocksRequest_Version_OneOfCase) {
+  GetBlocksRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetBlocksRequest_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetBlocksRequest : GPBMessage
+
+@property(nonatomic, readonly) GetBlocksRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetBlocksRequest_GetBlocksRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetBlocksRequest_ClearVersionOneOfCase(GetBlocksRequest *message);
+
+#pragma mark - GetBlocksRequest_GetBlocksRequestV0
+
+typedef GPB_ENUM(GetBlocksRequest_GetBlocksRequestV0_FieldNumber) {
+  GetBlocksRequest_GetBlocksRequestV0_FieldNumber_StartHeight = 1,
+  GetBlocksRequest_GetBlocksRequestV0_FieldNumber_Count = 2,
+  GetBlocksRequest_GetBlocksRequestV0_FieldNumber_Prove = 3,
+};
+
+GPB_FINAL @interface GetBlocksRequest_GetBlocksRequestV0 : GPBMessage
+
+/** the first Tenderdash height, from 1 */
+@property(nonatomic, readwrite) uint64_t startHeight;
+
+/** how many blocks, from 1 to 10 */
+@property(nonatomic, readwrite) uint32_t count;
+
+/** also return what proves each block */
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetBlocksResponse
+
+typedef GPB_ENUM(GetBlocksResponse_FieldNumber) {
+  GetBlocksResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(GetBlocksResponse_Version_OneOfCase) {
+  GetBlocksResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  GetBlocksResponse_Version_OneOfCase_V0 = 1,
+};
+
+GPB_FINAL @interface GetBlocksResponse : GPBMessage
+
+@property(nonatomic, readonly) GetBlocksResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetBlocksResponse_GetBlocksResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void GetBlocksResponse_ClearVersionOneOfCase(GetBlocksResponse *message);
+
+#pragma mark - GetBlocksResponse_GetBlocksResponseV0
+
+typedef GPB_ENUM(GetBlocksResponse_GetBlocksResponseV0_FieldNumber) {
+  GetBlocksResponse_GetBlocksResponseV0_FieldNumber_BlocksArray = 1,
+};
+
+GPB_FINAL @interface GetBlocksResponse_GetBlocksResponseV0 : GPBMessage
+
+/**
+ * Consecutive blocks from the start height. There can be fewer than the count
+ * when the node's chain ends or the response reaches its size limit; ask from
+ * the height after the last one to continue.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetBlocksResponse_GetBlocksResponseV0_Block*> *blocksArray;
+/** The number of items in @c blocksArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger blocksArray_Count;
+
+@end
+
+#pragma mark - GetBlocksResponse_GetBlocksResponseV0_Transaction
+
+typedef GPB_ENUM(GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber) {
+  GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber_StateTransition = 1,
+  GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber_Hash_p = 2,
+  GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber_Code = 3,
+  GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber_ResultData = 4,
+  GetBlocksResponse_GetBlocksResponseV0_Transaction_FieldNumber_GasUsed = 5,
+};
+
+GPB_FINAL @interface GetBlocksResponse_GetBlocksResponseV0_Transaction : GPBMessage
+
+/** the serialized state transition */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *stateTransition;
+
+/** its SHA-256, the hash Tenderdash knows it by */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *hash_p;
+
+/** 0 if it executed, otherwise the code of the error it paid for */
+@property(nonatomic, readwrite) uint32_t code;
+
+/** the data of its execution result */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *resultData;
+
+/** the gas of its execution result */
+@property(nonatomic, readwrite) int64_t gasUsed;
+
+@end
+
+#pragma mark - GetBlocksResponse_GetBlocksResponseV0_Block
+
+typedef GPB_ENUM(GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber) {
+  GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_Height = 1,
+  GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_Hash_p = 2,
+  GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_TimeMs = 3,
+  GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_CoreChainLockedHeight = 4,
+  GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_AppHash = 5,
+  GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_ProposerProTxHash = 6,
+  GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_TransactionsArray = 7,
+  GetBlocksResponse_GetBlocksResponseV0_Block_FieldNumber_Proof = 8,
+};
+
+GPB_FINAL @interface GetBlocksResponse_GetBlocksResponseV0_Block : GPBMessage
+
+@property(nonatomic, readwrite) uint64_t height;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *hash_p;
+
+/** the block time, in milliseconds since the Unix epoch */
+@property(nonatomic, readwrite) uint64_t timeMs;
+
+@property(nonatomic, readwrite) uint32_t coreChainLockedHeight;
+
+/** the state after this block's transactions */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *appHash;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *proposerProTxHash;
+
+/** in block order */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetBlocksResponse_GetBlocksResponseV0_Transaction*> *transactionsArray;
+/** The number of items in @c transactionsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger transactionsArray_Count;
+
+/**
+ * Only when asked to prove. A block holds all its transactions, so recompute
+ * `data_hash` and `results_hash` from them; no Merkle paths are needed.
+ * Compare the fields above with `proof.header` too: only the header is signed.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof *proof;
+/** Test to see if @c proof has been set. */
+@property(nonatomic, readwrite) BOOL hasProof;
+
+@end
+
+#pragma mark - SubscribeToEventsRequest
+
+typedef GPB_ENUM(SubscribeToEventsRequest_FieldNumber) {
+  SubscribeToEventsRequest_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(SubscribeToEventsRequest_Version_OneOfCase) {
+  SubscribeToEventsRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  SubscribeToEventsRequest_Version_OneOfCase_V0 = 1,
+};
+
+/**
+ * Subscription to committed state transitions.
+ *
+ * A transition is delivered when it executed successfully and ANY of the
+ * filters matches it; within one filter every given constraint must hold.
+ * Matching reads only the transition itself: what it names, not state it
+ * changed. Nothing is known about a document before the transition changed it
+ * beyond its `$id`. A transition that failed is never delivered, even one that
+ * was charged for and still changed the balance of an address it names.
+ **/
+GPB_FINAL @interface SubscribeToEventsRequest : GPBMessage
+
+@property(nonatomic, readonly) SubscribeToEventsRequest_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsRequest_SubscribeToEventsRequestV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void SubscribeToEventsRequest_ClearVersionOneOfCase(SubscribeToEventsRequest *message);
+
+#pragma mark - SubscribeToEventsRequest_DocumentFilter
+
+typedef GPB_ENUM(SubscribeToEventsRequest_DocumentFilter_FieldNumber) {
+  SubscribeToEventsRequest_DocumentFilter_FieldNumber_DataContractId = 1,
+  SubscribeToEventsRequest_DocumentFilter_FieldNumber_DocumentTypeName = 2,
+  SubscribeToEventsRequest_DocumentFilter_FieldNumber_ActionsArray = 3,
+  SubscribeToEventsRequest_DocumentFilter_FieldNumber_BatchOwnerId = 4,
+};
+
+/**
+ * Document transitions, in batch transitions, on one data contract.
+ **/
+GPB_FINAL @interface SubscribeToEventsRequest_DocumentFilter : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *dataContractId;
+
+/**
+ * Unset: every document type of the contract; `actions` must then carry
+ * no clauses.
+ **/
+@property(nonatomic, readwrite, copy, null_resettable) NSString *documentTypeName;
+/** Test to see if @c documentTypeName has been set. */
+@property(nonatomic, readwrite) BOOL hasDocumentTypeName;
+
+/**
+ * Empty: every document transition, including an erase (the purge of a
+ * deleted document's retained revisions). No action names an erase, so a
+ * filter that lists actions never delivers one.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<SubscribeToEventsRequest_DocumentFilter_ActionMatch*> *actionsArray;
+/** The number of items in @c actionsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger actionsArray_Count;
+
+/**
+ * The identity that owns (signs) the batch: the document owner for every
+ * action but PURCHASE, where it is the buyer.
+ **/
+@property(nonatomic, readwrite, copy, null_resettable) NSData *batchOwnerId;
+/** Test to see if @c batchOwnerId has been set. */
+@property(nonatomic, readwrite) BOOL hasBatchOwnerId;
+
+@end
+
+#pragma mark - SubscribeToEventsRequest_DocumentFilter_PriceClause
+
+typedef GPB_ENUM(SubscribeToEventsRequest_DocumentFilter_PriceClause_FieldNumber) {
+  SubscribeToEventsRequest_DocumentFilter_PriceClause_FieldNumber_Operator_p = 1,
+  SubscribeToEventsRequest_DocumentFilter_PriceClause_FieldNumber_Value = 2,
+};
+
+/**
+ * Constraint on the new price of an UPDATE_PRICE.
+ **/
+GPB_FINAL @interface SubscribeToEventsRequest_DocumentFilter_PriceClause : GPBMessage
+
+@property(nonatomic, readwrite) GetDocumentsRequest_WhereOperator operator_p;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetDocumentsRequest_DocumentFieldValue *value;
+/** Test to see if @c value has been set. */
+@property(nonatomic, readwrite) BOOL hasValue;
+
+@end
+
+/**
+ * Fetches the raw value of a @c SubscribeToEventsRequest_DocumentFilter_PriceClause's @c operator_p property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t SubscribeToEventsRequest_DocumentFilter_PriceClause_Operator_p_RawValue(SubscribeToEventsRequest_DocumentFilter_PriceClause *message);
+/**
+ * Sets the raw value of an @c SubscribeToEventsRequest_DocumentFilter_PriceClause's @c operator_p property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetSubscribeToEventsRequest_DocumentFilter_PriceClause_Operator_p_RawValue(SubscribeToEventsRequest_DocumentFilter_PriceClause *message, int32_t value);
+
+#pragma mark - SubscribeToEventsRequest_DocumentFilter_ActionMatch
+
+typedef GPB_ENUM(SubscribeToEventsRequest_DocumentFilter_ActionMatch_FieldNumber) {
+  SubscribeToEventsRequest_DocumentFilter_ActionMatch_FieldNumber_Action = 1,
+  SubscribeToEventsRequest_DocumentFilter_ActionMatch_FieldNumber_NewDocumentWhereArray = 2,
+  SubscribeToEventsRequest_DocumentFilter_ActionMatch_FieldNumber_OriginalDocumentWhereArray = 3,
+  SubscribeToEventsRequest_DocumentFilter_ActionMatch_FieldNumber_OwnerIdsArray = 4,
+  SubscribeToEventsRequest_DocumentFilter_ActionMatch_FieldNumber_Price = 5,
+};
+
+/**
+ * One action, optionally narrowed by clauses (ANDed together). The clause
+ * values follow the getDocuments typing rules; the document type's schema
+ * decides each field's type.
+ **/
+GPB_FINAL @interface SubscribeToEventsRequest_DocumentFilter_ActionMatch : GPBMessage
+
+/**
+ * Required; `optional` so a missing action is rejected rather than read
+ * as CREATE.
+ **/
+@property(nonatomic, readwrite) SubscribeToEventsRequest_DocumentFilter_Action action;
+
+@property(nonatomic, readwrite) BOOL hasAction;
+/**
+ * CREATE and REPLACE: clauses on the document data the transition
+ * carries.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetDocumentsRequest_WhereClause*> *newDocumentWhereArray NS_RETURNS_NOT_RETAINED;
+/** The number of items in @c newDocumentWhereArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger newDocumentWhereArray_Count;
+
+/**
+ * Clauses on the document as it was before the transition: only `$id`,
+ * except for DELETE on an indexOnly document type, whose delete carries
+ * the document's values.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetDocumentsRequest_WhereClause*> *originalDocumentWhereArray;
+/** The number of items in @c originalDocumentWhereArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger originalDocumentWhereArray_Count;
+
+/**
+ * TRANSFER: the recipient, PURCHASE: the buyer, must be one of these
+ * identities.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *ownerIdsArray;
+/** The number of items in @c ownerIdsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger ownerIdsArray_Count;
+
+/** UPDATE_PRICE only. */
+@property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsRequest_DocumentFilter_PriceClause *price;
+/** Test to see if @c price has been set. */
+@property(nonatomic, readwrite) BOOL hasPrice;
+
+@end
+
+/**
+ * Fetches the raw value of a @c SubscribeToEventsRequest_DocumentFilter_ActionMatch's @c action property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t SubscribeToEventsRequest_DocumentFilter_ActionMatch_Action_RawValue(SubscribeToEventsRequest_DocumentFilter_ActionMatch *message);
+/**
+ * Sets the raw value of an @c SubscribeToEventsRequest_DocumentFilter_ActionMatch's @c action property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetSubscribeToEventsRequest_DocumentFilter_ActionMatch_Action_RawValue(SubscribeToEventsRequest_DocumentFilter_ActionMatch *message, int32_t value);
+
+#pragma mark - SubscribeToEventsRequest_AddressFilter
+
+typedef GPB_ENUM(SubscribeToEventsRequest_AddressFilter_FieldNumber) {
+  SubscribeToEventsRequest_AddressFilter_FieldNumber_AddressesArray = 1,
+  SubscribeToEventsRequest_AddressFilter_FieldNumber_Role = 2,
+};
+
+/**
+ * Transitions that name one of these platform addresses.
+ **/
+GPB_FINAL @interface SubscribeToEventsRequest_AddressFilter : GPBMessage
+
+/**
+ * Platform addresses in their 21-byte form: a type byte (0 for P2PKH, 1 for
+ * P2SH) followed by the 20-byte hash.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *addressesArray;
+/** The number of items in @c addressesArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger addressesArray_Count;
+
+@property(nonatomic, readwrite) SubscribeToEventsRequest_Role role;
+
+@end
+
+/**
+ * Fetches the raw value of a @c SubscribeToEventsRequest_AddressFilter's @c role property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t SubscribeToEventsRequest_AddressFilter_Role_RawValue(SubscribeToEventsRequest_AddressFilter *message);
+/**
+ * Sets the raw value of an @c SubscribeToEventsRequest_AddressFilter's @c role property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetSubscribeToEventsRequest_AddressFilter_Role_RawValue(SubscribeToEventsRequest_AddressFilter *message, int32_t value);
+
+#pragma mark - SubscribeToEventsRequest_IdentityFilter
+
+typedef GPB_ENUM(SubscribeToEventsRequest_IdentityFilter_FieldNumber) {
+  SubscribeToEventsRequest_IdentityFilter_FieldNumber_IdentityIdsArray = 1,
+  SubscribeToEventsRequest_IdentityFilter_FieldNumber_Role = 2,
+};
+
+/**
+ * Transitions one of these identities is on the `role` side of: exactly the
+ * two closed lists on `role` below.
+ **/
+GPB_FINAL @interface SubscribeToEventsRequest_IdentityFilter : GPBMessage
+
+/** 32-byte identity ids. */
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<NSData*> *identityIdsArray;
+/** The number of items in @c identityIdsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger identityIdsArray_Count;
+
+/**
+ * SENDER matches the identity that signed the transition: Batch,
+ * DataContractCreate, DataContractUpdate, ContractUserModeration,
+ * ContractFeeClaim, IdentityCreditWithdrawal, IdentityUpdate,
+ * IdentityKeyLimitsUpdate, IdentityCreditTransfer,
+ * IdentityCreditTransferToAddresses, ShieldFromIdentity, MasternodeVote
+ * (the voter identity).
+ * RECIPIENT matches the identity the transition credits:
+ * IdentityCreditTransfer (its recipient_id), IdentityTopUp,
+ * IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool (their
+ * identity_id).
+ * Nothing else is reported: not the creation of an identity nor its
+ * starting balance, not who paid for a top-up, not a change of a balance
+ * the transition does not name as a credit (for example moderator-pot
+ * payouts, storage refunds, sale proceeds paid to a seller or contract
+ * owner, what a gas sponsor pays), and not an identity a transition signed
+ * by another names without crediting it (for example the recipient of a
+ * document or of tokens). A transition that failed is never delivered,
+ * though it can cost its signer a fee.
+ **/
+@property(nonatomic, readwrite) SubscribeToEventsRequest_Role role;
+
+@end
+
+/**
+ * Fetches the raw value of a @c SubscribeToEventsRequest_IdentityFilter's @c role property, even
+ * if the value was not defined by the enum at the time the code was generated.
+ **/
+int32_t SubscribeToEventsRequest_IdentityFilter_Role_RawValue(SubscribeToEventsRequest_IdentityFilter *message);
+/**
+ * Sets the raw value of an @c SubscribeToEventsRequest_IdentityFilter's @c role property, allowing
+ * it to be set to a value that was not defined by the enum at the time the code
+ * was generated.
+ **/
+void SetSubscribeToEventsRequest_IdentityFilter_Role_RawValue(SubscribeToEventsRequest_IdentityFilter *message, int32_t value);
+
+#pragma mark - SubscribeToEventsRequest_StateTransitionFilter
+
+typedef GPB_ENUM(SubscribeToEventsRequest_StateTransitionFilter_FieldNumber) {
+  SubscribeToEventsRequest_StateTransitionFilter_FieldNumber_Documents = 1,
+  SubscribeToEventsRequest_StateTransitionFilter_FieldNumber_Addresses = 2,
+  SubscribeToEventsRequest_StateTransitionFilter_FieldNumber_Identities = 3,
+};
+
+typedef GPB_ENUM(SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase) {
+  SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase_GPBUnsetOneOfCase = 0,
+  SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase_Documents = 1,
+  SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase_Addresses = 2,
+  SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase_Identities = 3,
+};
+
+GPB_FINAL @interface SubscribeToEventsRequest_StateTransitionFilter : GPBMessage
+
+@property(nonatomic, readonly) SubscribeToEventsRequest_StateTransitionFilter_Filter_OneOfCase filterOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsRequest_DocumentFilter *documents;
+
+@property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsRequest_AddressFilter *addresses;
+
+@property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsRequest_IdentityFilter *identities;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'filter'.
+ **/
+void SubscribeToEventsRequest_StateTransitionFilter_ClearFilterOneOfCase(SubscribeToEventsRequest_StateTransitionFilter *message);
+
+#pragma mark - SubscribeToEventsRequest_SubscribeToEventsRequestV0
+
+typedef GPB_ENUM(SubscribeToEventsRequest_SubscribeToEventsRequestV0_FieldNumber) {
+  SubscribeToEventsRequest_SubscribeToEventsRequestV0_FieldNumber_FiltersArray = 1,
+  SubscribeToEventsRequest_SubscribeToEventsRequestV0_FieldNumber_FromBlockHeight = 2,
+};
+
+GPB_FINAL @interface SubscribeToEventsRequest_SubscribeToEventsRequestV0 : GPBMessage
+
+@property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<SubscribeToEventsRequest_StateTransitionFilter*> *filtersArray;
+/** The number of items in @c filtersArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger filtersArray_Count;
+
+/**
+ * First block height to scan. Unset: start after the current tip. A node
+ * asked for a height above the block after its tip scans from that block:
+ * it says of no height it has not reached that it was scanned. Its first
+ * checkpoint is then lower than this height minus one, and matches below
+ * this height can be delivered again.
+ **/
+@property(nonatomic, readwrite) uint64_t fromBlockHeight;
+
+@property(nonatomic, readwrite) BOOL hasFromBlockHeight;
+@end
+
+#pragma mark - SubscribeToEventsResponse
+
+typedef GPB_ENUM(SubscribeToEventsResponse_FieldNumber) {
+  SubscribeToEventsResponse_FieldNumber_V0 = 1,
+};
+
+typedef GPB_ENUM(SubscribeToEventsResponse_Version_OneOfCase) {
+  SubscribeToEventsResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
+  SubscribeToEventsResponse_Version_OneOfCase_V0 = 1,
+};
+
+/**
+ * One message of a state transition subscription stream.
+ *
+ * The first message is a checkpoint at the height before the first scanned
+ * block. Blocks are then scanned in height order: each matching transition is
+ * sent in block order, and every block with a match ends with a checkpoint at
+ * its height. While no block matches, a checkpoint at the last scanned height
+ * is repeated every few seconds. A checkpoint at height `h` asserts that every
+ * match from the first scanned block through `h` has been sent: resume from
+ * `h + 1`. Any end of the stream, including one with status OK (for example
+ * at the gateway's 600-second limit), means the same: resume from the highest
+ * checkpoint received. A stream opened on a node that starts at its tip sends
+ * checkpoints below the height it was asked to start at; the height to resume
+ * from is the greater of the one held and the checkpoint plus one, and never
+ * moves down.
+ *
+ * Every block the stream names comes with the quorum's signature of it
+ * (`TenderdashBlockProof`, as getBlocks returns it when asked to prove). A
+ * match proves that its transition is in a block the quorum committed and
+ * that it executed: its Merkle paths lead to the header's `data_hash` and,
+ * with result code 0, to its `results_hash`. A checkpoint proves that the
+ * chain reached its height, so a client never moves the height it resumes
+ * from past blocks that do not exist. A checkpoint at height 0, before every
+ * block, comes without a proof, and so can the first checkpoint of a stream
+ * when the node holds no block at its height (below its store's base). A
+ * client takes an unproved one only at height 0, or as the start of a stream
+ * it asked to open at a height, where it can never move the height to resume
+ * from.
+ *
+ * What is not proved: which filters a transition matched and which positions
+ * of a batch (the node's word; a client that relies on a filter evaluates the
+ * proved transition itself), and that nothing was left out: a node can still
+ * skip a match below a checkpoint. A client checks the latter by streaming
+ * from more than one node, or by reading what it acts on with a proved query.
+ **/
+GPB_FINAL @interface SubscribeToEventsResponse : GPBMessage
+
+@property(nonatomic, readonly) SubscribeToEventsResponse_Version_OneOfCase versionOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsResponse_SubscribeToEventsResponseV0 *v0;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'version'.
+ **/
+void SubscribeToEventsResponse_ClearVersionOneOfCase(SubscribeToEventsResponse *message);
+
+#pragma mark - SubscribeToEventsResponse_SubscribeToEventsResponseV0
+
+typedef GPB_ENUM(SubscribeToEventsResponse_SubscribeToEventsResponseV0_FieldNumber) {
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_FieldNumber_StateTransition = 1,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_FieldNumber_Checkpoint = 2,
+};
+
+typedef GPB_ENUM(SubscribeToEventsResponse_SubscribeToEventsResponseV0_Responses_OneOfCase) {
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_Responses_OneOfCase_GPBUnsetOneOfCase = 0,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_Responses_OneOfCase_StateTransition = 1,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_Responses_OneOfCase_Checkpoint = 2,
+};
+
+GPB_FINAL @interface SubscribeToEventsResponse_SubscribeToEventsResponseV0 : GPBMessage
+
+@property(nonatomic, readonly) SubscribeToEventsResponse_SubscribeToEventsResponseV0_Responses_OneOfCase responsesOneOfCase;
+
+@property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch *stateTransition;
+
+@property(nonatomic, readwrite, strong, null_resettable) SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint *checkpoint;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'responses'.
+ **/
+void SubscribeToEventsResponse_SubscribeToEventsResponseV0_ClearResponsesOneOfCase(SubscribeToEventsResponse_SubscribeToEventsResponseV0 *message);
+
+#pragma mark - SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch
+
+typedef GPB_ENUM(SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber) {
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_BlockHeight = 1,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_BlockTimeMs = 2,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_ProtocolVersion = 3,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_StateTransitionHash = 4,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_StateTransition = 5,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_MatchedFiltersArray = 6,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_MatchedBatchPositionsArray = 7,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_ResultData = 8,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_GasUsed = 9,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_BlockProof = 10,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch_FieldNumber_TransactionProof = 11,
+};
+
+GPB_FINAL @interface SubscribeToEventsResponse_SubscribeToEventsResponseV0_StateTransitionMatch : GPBMessage
+
+/**
+ * The height, time and protocol version repeat `block_proof.header`'s
+ * `height`, time and `app_version`.
+ **/
+@property(nonatomic, readwrite) uint64_t blockHeight;
+
+/** Block time, in milliseconds since the Unix epoch. */
+@property(nonatomic, readwrite) uint64_t blockTimeMs;
+
+/** The protocol version the block executed under. */
+@property(nonatomic, readwrite) uint32_t protocolVersion;
+
+/** SHA-256 of `state_transition`, which is also its Tenderdash hash. */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *stateTransitionHash;
+
+/** The serialized state transition, as included in the block. */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *stateTransition;
+
+/** Indexes, in the request's `filters`, of the filters that matched. */
+@property(nonatomic, readwrite, strong, null_resettable) GPBUInt32Array *matchedFiltersArray;
+/** The number of items in @c matchedFiltersArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger matchedFiltersArray_Count;
+
+/**
+ * For a batch transition: positions, in its transitions, of the
+ * document transitions that matched.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) GPBUInt32Array *matchedBatchPositionsArray;
+/** The number of items in @c matchedBatchPositionsArray without causing the array to be created. */
+@property(nonatomic, readonly) NSUInteger matchedBatchPositionsArray_Count;
+
+/**
+ * The data and gas of the transition's execution result. With code 0
+ * they are its leaf in the block's results tree.
+ **/
+@property(nonatomic, readwrite, copy, null_resettable) NSData *resultData;
+
+@property(nonatomic, readwrite) int64_t gasUsed;
+
+/** The block, signed by the quorum that committed it. */
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof *blockProof;
+/** Test to see if @c blockProof has been set. */
+@property(nonatomic, readwrite) BOOL hasBlockProof;
+
+/** The paths of the transition and of its result to `block_proof.header`. */
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashTransactionProof *transactionProof;
+/** Test to see if @c transactionProof has been set. */
+@property(nonatomic, readwrite) BOOL hasTransactionProof;
+
+@end
+
+#pragma mark - SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint
+
+typedef GPB_ENUM(SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint_FieldNumber) {
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint_FieldNumber_BlockHeight = 1,
+  SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint_FieldNumber_BlockProof = 2,
+};
+
+GPB_FINAL @interface SubscribeToEventsResponse_SubscribeToEventsResponseV0_Checkpoint : GPBMessage
+
+@property(nonatomic, readwrite) uint64_t blockHeight;
+
+/**
+ * The block at `block_height`, signed by the quorum that committed it.
+ * Unset at height 0, and on the first checkpoint of a stream when the node
+ * holds no block at its height.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) TenderdashBlockProof *blockProof;
+/** Test to see if @c blockProof has been set. */
+@property(nonatomic, readwrite) BOOL hasBlockProof;
 
 @end
 

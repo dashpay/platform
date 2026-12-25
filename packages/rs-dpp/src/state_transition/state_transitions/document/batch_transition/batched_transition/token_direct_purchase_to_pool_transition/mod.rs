@@ -4,9 +4,11 @@ pub mod validate_structure;
 
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::{Display, From};
+use platform_serialization_derive::PlatformSplitContent;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 pub use v0::TokenDirectPurchaseToPoolTransitionV0;
+use v0::TokenDirectPurchaseToPoolTransitionV0SplitContent;
 
 /// Buys `token_count` tokens for `total_agreed_price` credits and receives them shielded.
 ///
@@ -18,6 +20,8 @@ pub use v0::TokenDirectPurchaseToPoolTransitionV0;
     derive(Serialize, Deserialize),
     serde(tag = "$formatVersion")
 )]
+#[derive(PlatformSplitContent)]
+#[platform_split(embedded)]
 pub enum TokenDirectPurchaseToPoolTransition {
     #[display("V0({})", "_0")]
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]

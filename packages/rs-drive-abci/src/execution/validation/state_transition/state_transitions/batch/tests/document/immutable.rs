@@ -43,7 +43,7 @@ mod immutable_tests {
                     "position": 3,
                     "properties": {
                         "tag": {"type": "string", "position": 0, "maxLength": 30_u32},
-                        "rank": {"type": "integer", "position": 1, "minimum": 0, "maximum": 1000}
+                        "rank": {"type": "u16", "position": 1, "minimum": 0, "maximum": 1000}
                     },
                     "additionalProperties": false
                 }

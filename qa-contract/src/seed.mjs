@@ -1,5 +1,5 @@
-// Seed the contract from an app's test plan (the iOS SwiftExampleApp/TEST_PLAN.md
-// §4 catalog). Seeds the app/tier/category lookup documents first, then one
+// Seed the contract from an app's test plan (the §4 catalog of that app's
+// TEST_PLAN.md; --plan overrides the file). Seeds the app/tier/category lookup documents first, then one
 // testCase per plan row with integer foreign keys (app/tier/category codes).
 //
 // Idempotent: lookups are keyed by `code`, testCases by the unique (testId, app).
@@ -8,52 +8,20 @@
 // Usage:
 //   QA_IDENTITY_ID=... QA_PRIVATE_KEY=... node src/seed.mjs
 //   ... node src/seed.mjs --app SwiftExampleApp --ids CORE-01,ID-04 --update
+//   ... node src/seed.mjs --app KotlinExampleApp   # reads the Kotlin app's own TEST_PLAN.md
+//   ... node src/seed.mjs --app ReactNativeExampleApp-iOS   # the iOS status column of the React Native plan
 //   ... node src/seed.mjs --tier Essential --category Identity --limit 10
 
 import { parseArgs } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import { loadDotEnv, connect, loadOwnerAuth, readConfig } from './sdk.mjs';
-import { parseTestPlan, resolvePlanCommit, DEFAULT_TEST_PLAN } from './parse-test-plan.mjs';
+import { parseTestPlan, resolvePlanCommit, testPlanFor } from './parse-test-plan.mjs';
 import {
-  APPS, TIERS, CATEGORIES, DEFAULT_APP, appCode, tierCode, categoryCode, checkTags,
+  APPS, TIERS, CATEGORIES, DEFAULT_APP, appCode,
 } from './codes.mjs';
-
-const CONTENT_FIELDS = [
-  'testId', 'app', 'tier', 'category', 'title', 'layer', 'implStatus',
-  'description', 'entryPoint', 'prerequisites', 'planCommit', 'tags',
-];
+import { testCaseProps, replacementProps, contentEquals } from './case-document.mjs';
 
 function entropy() { return Uint8Array.from(randomBytes(32)); }
-
-function testCaseProps(row, app) {
-  const props = {
-    testId: row.testId,
-    app,
-    tier: tierCode(row.tier),
-    category: categoryCode(row.category),
-    title: row.title,
-    layer: row.layer,
-    implStatus: row.implStatus,
-  };
-  for (const f of ['description', 'entryPoint', 'prerequisites', 'planCommit']) {
-    if (row[f]) props[f] = row[f];
-  }
-  // DPP document schemas don't support typed arrays, so tags are stored as a
-  // comma-separated string (the dashboard splits on ',').
-  const tags = checkTags(row.tags, row.testId);
-  if (tags.length) props.tags = tags.join(',');
-  return props;
-}
-
-function pickContent(json) {
-  const out = {};
-  for (const f of CONTENT_FIELDS) if (json?.[f] !== undefined) out[f] = json[f];
-  return out;
-}
-
-function contentEquals(a, b) {
-  return CONTENT_FIELDS.every((f) => (a?.[f] ?? undefined) === (b?.[f] ?? undefined));
-}
 
 function csv(v) { return v ? v.split(',').map((s) => s.trim()).filter(Boolean) : undefined; }
 
@@ -70,7 +38,19 @@ async function seedLookups(sdk, Document, contractId, ownerId, signer, identityK
   let created = 0; let skipped = 0;
   for (const [type, rows] of [['app', APPS], ['tier', TIERS], ['category', CATEGORIES]]) {
     for (const row of rows) {
-      if (await findOne(sdk, contractId, type, [['code', '==', row.code]])) { skipped += 1; continue; }
+      const stored = await findOne(sdk, contractId, type, [['code', '==', row.code]]);
+      if (stored) {
+        // A lookup can never change, so a code stored under another name means
+        // codes.mjs disagrees with this contract: stop before a row is filed
+        // under the wrong name.
+        const storedName = stored.toJSON().name;
+        if (storedName !== row.name) {
+          throw new Error(`${type} code ${row.code} is stored as '${storedName}' on ${contractId}, `
+            + `but codes.mjs names it '${row.name}'. Fix codes.mjs to match the contract.`);
+        }
+        skipped += 1;
+        continue;
+      }
       const props = { code: row.code, name: row.name };
       if (row.platform) props.platform = row.platform;
       if (row.description) props.description = row.description;
@@ -101,7 +81,8 @@ async function main() {
 
   const appName = values.app || DEFAULT_APP;
   const app = appCode(appName);
-  const planPath = values.plan || DEFAULT_TEST_PLAN;
+  const appPlan = testPlanFor(APPS.find((a) => a.code === app).name);
+  const planPath = values.plan || appPlan.path;
 
   const { sdk, mod, network } = await connect();
   const cfg = readConfig(network);
@@ -115,7 +96,7 @@ async function main() {
   await seedLookups(sdk, Document, contractId, ownerId, signer, identityKey);
 
   const planCommit = resolvePlanCommit(planPath);
-  let rows = parseTestPlan(planPath, planCommit);
+  let rows = parseTestPlan(planPath, planCommit, { platform: appPlan.platform });
 
   // Apply selection filters first so retired-cleanup and seeding act on the same scope.
   const idFilter = csv(values.ids);
@@ -171,9 +152,7 @@ async function main() {
       const existing = await findOne(sdk, contractId, 'testCase', [['testId', '==', row.testId], ['app', '==', app]]);
       if (existing) {
         const existingJson = existing.toJSON();
-        // Carry forward fields the new row doesn't set (e.g. planCommit when git
-        // history is unavailable) so --update never silently drops provenance.
-        const merged = { ...pickContent(existingJson), ...props };
+        const merged = replacementProps(existingJson, props);
         if (!values.update || contentEquals(existingJson, merged)) { skipped += 1; continue; }
         const doc = new Document({
           id: String(existingJson.$id),

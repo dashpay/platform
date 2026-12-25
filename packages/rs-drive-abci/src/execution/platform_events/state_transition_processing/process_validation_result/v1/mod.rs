@@ -5,7 +5,6 @@ use crate::platform_types::platform::Platform;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::CoreRPCLike;
 use dpp::block::block_info::BlockInfo;
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::fee::fee_result::FeeResult;
 use dpp::fee::Credits;
 use dpp::util::hash::hash_single;
@@ -34,7 +33,6 @@ where
         transaction: &Transaction,
         block_credit_mints: &mut Credits,
         platform_version: &PlatformVersion,
-        previous_fee_versions: &CachedEpochIndexFeeVersions,
     ) -> Result<StateTransitionExecutionResult, StateTransitionAwareError<'a>> {
         // State Transition is invalid
         if !validation_result.is_valid() {
@@ -96,7 +94,6 @@ where
                     Some(&mut address_balances),
                     block_credit_mints,
                     platform_version,
-                    previous_fee_versions,
                 )
                 .map_err(|error| StateTransitionAwareError {
                     error,
@@ -124,6 +121,7 @@ where
                     }
 
                     StateTransitionExecutionResult::PaidConsensusError {
+                        item_index: None,
                         error: first_consensus_error,
                         actual_fees,
                         // v1 carries the tracked map: applied paid-invalid credits reach the recent
@@ -152,10 +150,10 @@ where
                         // the first error must be present for an invalid result
                         .remove(0);
 
-                    if tracing::enabled!(tracing::Level::ERROR) {
+                    if tracing::enabled!(tracing::Level::WARN) {
                         let st_hash = hex::encode(hash_single(raw_state_transition));
 
-                        tracing::error!(
+                        tracing::warn!(
                             main_error = ?first_consensus_error,
                             payment_error = ?payment_consensus_error,
                             st_hash,
@@ -194,7 +192,6 @@ where
                 Some(&mut address_balances),
                 block_credit_mints,
                 platform_version,
-                previous_fee_versions,
             )
             .map_err(|error| StateTransitionAwareError {
                 error,
@@ -251,6 +248,7 @@ where
                 // success arm's `SuccessfulExecution` recording is the pre-existing behavior gated by
                 // `store_address_balances_to_recent_block_storage`, so it is left untouched.
                 StateTransitionExecutionResult::PaidConsensusError {
+                    item_index: None,
                     error: payment_consensus_error,
                     actual_fees,
                     address_balance_changes: address_balances,

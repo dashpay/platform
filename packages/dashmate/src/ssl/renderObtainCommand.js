@@ -1,5 +1,6 @@
 import chalk from 'chalk';
 import { SAFE_ACTION, ISSUANCE_STATUS } from './renewalGuidance.js';
+import { RENEWAL_FAILURE_CODES } from './renewal-failure.js';
 import renderConfigFlag from '../util/renderConfigFlag.js';
 
 /**
@@ -68,6 +69,14 @@ so asking again spends another. Send a report instead:
     return chalk`Do not obtain one yet - an earlier attempt may already have been issued a
 certificate without dashmate seeing it. Send a report instead:
 {bold.cyanBright dashmate doctor report ${cfg}}`;
+  }
+
+  // The cause is known and needs nothing sent anywhere: the helper refused
+  // before asking for anything, and the certificate still works.
+  if (guidance.code === RENEWAL_FAILURE_CODES.HELPER_OUTDATED) {
+    return chalk`The dashmate helper on this node refused before it asked for a certificate, so
+none was requested. It renews by itself once the node runs the newer dashmate.
+Check: {bold.cyanBright dashmate doctor ${cfg}}`;
   }
 
   return chalk`Send a report to Dash support:

@@ -16,12 +16,14 @@ const COUNTER_LAST_BLOCK_TIME: &str = "abci_last_block_time_seconds";
 const COUNTER_LAST_HEIGHT: &str = "abci_last_finalized_height";
 const COUNTER_LAST_CHECKPOINT_HEIGHT: &str = "abci_last_checkpoint_height";
 const COUNTER_CHECKPOINT_FAILURES: &str = "abci_checkpoint_failures";
+const COUNTER_CHECK_TX_PROOF_ADMISSION_REFUSALS: &str = "check_tx_proof_admission_refusals_total";
 const HISTOGRAM_FINALIZED_ROUND: &str = "abci_finalized_round";
 const HISTOGRAM_ABCI_REQUEST_DURATION: &str = "abci_request_duration_seconds";
 /// State transition processing duration metric
 const HISTOGRAM_STATE_TRANSITION_PROCESSING_DURATION: &str =
     "state_transition_processing_duration_seconds";
 const LABEL_ENDPOINT: &str = "endpoint";
+const LABEL_REASON: &str = "reason";
 /// Metrics label to specify ABCI response code
 pub const LABEL_ABCI_RESPONSE_CODE: &str = "response_code";
 const HISTOGRAM_QUERY_DURATION: &str = "abci_query_duration";
@@ -35,6 +37,9 @@ pub const LABEL_CHECK_TX_MODE: &str = "check_tx_mode";
 pub const GAUGE_CREDIT_WITHDRAWAL_LIMIT_AVAILABLE: &str = "credit_withdrawal_limit_available";
 /// Total withdrawal daily limit in credits
 pub const GAUGE_CREDIT_WITHDRAWAL_LIMIT_TOTAL: &str = "credit_withdrawal_limit_total";
+/// Credits still available to withdrawals on the Core-anchored side of the withdrawal limit
+pub const GAUGE_CREDIT_WITHDRAWAL_LIMIT_CORE_AVAILABLE: &str =
+    "credit_withdrawal_limit_core_available";
 
 /// Error returned by metrics subsystem
 #[derive(thiserror::Error, Debug)]
@@ -211,6 +216,11 @@ impl Prometheus {
                 "Number of GroveDB checkpoint attempts that failed after their block was committed"
             );
 
+            describe_counter!(
+                COUNTER_CHECK_TX_PROOF_ADMISSION_REFUSALS,
+                "Total CheckTx state transitions refused by node-local proof admission control"
+            );
+
             describe_histogram!(
                 HISTOGRAM_FINALIZED_ROUND,
                 "Rounds at which blocks are finalized"
@@ -236,6 +246,11 @@ impl Prometheus {
             describe_gauge!(
                 GAUGE_CREDIT_WITHDRAWAL_LIMIT_TOTAL,
                 "Total withdrawal limit for last 24 hours in credits"
+            );
+
+            describe_gauge!(
+                GAUGE_CREDIT_WITHDRAWAL_LIMIT_CORE_AVAILABLE,
+                "Credits withdrawals may still take from Core's credit pool, by the stricter copy of Core's unlock limit"
             );
         });
     }
@@ -273,6 +288,15 @@ pub fn abci_last_checkpoint_height(height: u64) {
 /// Count a GroveDB checkpoint attempt that failed after its block was committed.
 pub fn abci_checkpoint_failed() {
     counter!(COUNTER_CHECKPOINT_FAILURES).increment(1);
+}
+
+/// Count a CheckTx state transition refused by node-local proof admission control.
+pub fn check_tx_proof_admission_refused(reason: &'static str) {
+    counter!(
+        COUNTER_CHECK_TX_PROOF_ADMISSION_REFUSALS,
+        LABEL_REASON => reason
+    )
+    .increment(1);
 }
 
 /// Returns a `[HistogramTiming]` instance for measuring ABCI request duration.

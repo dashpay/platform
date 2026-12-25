@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.tokens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,7 +12,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -20,13 +20,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,9 +34,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.JsonUnquotedLiteral
 import kotlinx.serialization.json.buildJsonObject
@@ -47,8 +45,13 @@ import kotlinx.serialization.json.putJsonObject
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
+import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.contracts.ContractRegistrationHold
+import org.dashfoundation.example.ui.contracts.ContractRegistrationOutcomeDialog
+import org.dashfoundation.example.ui.contracts.ContractRegistrationViewModel
 import org.dashfoundation.example.util.prettyPrintJson
 import org.dashfoundation.example.util.toHex
 
@@ -66,19 +69,23 @@ import org.dashfoundation.example.util.toHex
  * the iOS `TransitionDetailView` submit path. The contract is registered
  * under the first wallet-owned identity (the app's current owner), with an
  * empty `documentSchemas` (`{}`) since this is a token-only contract.
+ * [ContractRegistrationViewModel] sends the registration and holds Register
+ * off after one whose outcome is unknown.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun QuickBasicTokenScreen(navController: NavHostController) {
+fun QuickBasicTokenScreen(
+    navController: NavHostController,
+    registration: ContractRegistrationViewModel = viewModel(),
+) {
     val container = LocalAppContainer.current
     val appState = LocalAppState.current
-    val scope = rememberCoroutineScope()
     val network by appState.currentNetwork.collectAsStateWithLifecycle()
 
     val ownedIdentitiesFlow = remember(network) {
         container.database.identityDao().observeWalletOwnedByNetwork(network.ffiValue)
     }
-    val ownedIdentities by ownedIdentitiesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val ownedIdentities by ownedIdentitiesFlow.collectEachAsStateWithLifecycle(initialValue = emptyList())
     val owner = ownedIdentities.firstOrNull()
 
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
@@ -98,8 +105,6 @@ fun QuickBasicTokenScreen(navController: NavHostController) {
 
     var validationError by remember { mutableStateOf<String?>(null) }
     var synthesizedJson by remember { mutableStateOf<String?>(null) }
-    var isSubmitting by remember { mutableStateOf(false) }
-    var createdContractIdHex by remember { mutableStateOf<String?>(null) }
     var submitError by remember { mutableStateOf<String?>(null) }
 
     // Pre-flight validation — port of `isValid` / `validate()`.
@@ -128,12 +133,17 @@ fun QuickBasicTokenScreen(navController: NavHostController) {
 
     val isValid = validate() == null
 
+    BackHandler(enabled = registration.isSubmitting) { }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Quick Basic Token") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }) {
+                    IconButton(
+                        onClick = { navController.popBackStack() },
+                        enabled = !registration.isSubmitting,
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -247,8 +257,8 @@ fun QuickBasicTokenScreen(navController: NavHostController) {
 
             SubmitButton(
                 text = "Register",
-                isLoading = isSubmitting,
-                enabled = isValid && ownerWallet != null && !isSubmitting,
+                isLoading = registration.isSubmitting,
+                enabled = isValid && ownerWallet != null && registration.canSubmit,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("quickToken.continueButton"),
@@ -282,25 +292,18 @@ fun QuickBasicTokenScreen(navController: NavHostController) {
                 ) { "\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" }
                 val desc = description.trim().ifEmpty { null }
 
-                isSubmitting = true
-                scope.launch {
-                    try {
-                        val contractId = w.dataContracts.create(
-                            ownerIdentityId = ownerId,
-                            documentsSchemaJson = "{}",
-                            tokensSchemaJson = tokenSchemas,
-                            keywordsJson = keywordsJson,
-                            description = desc,
-                            signerHandle = activeManager.signerHandle,
-                        )
-                        createdContractIdHex = contractId.toHex()
-                    } catch (t: Throwable) {
-                        submitError = t.message ?: "Failed to register the token contract."
-                    } finally {
-                        isSubmitting = false
-                    }
+                registration.submit {
+                    w.dataContracts.create(
+                        ownerIdentityId = ownerId,
+                        documentsSchemaJson = "{}",
+                        tokensSchemaJson = tokenSchemas,
+                        keywordsJson = keywordsJson,
+                        description = desc,
+                        signerHandle = activeManager.signerHandle,
+                    )
                 }
             }
+            if (registration.isHeld) ContractRegistrationHold("quickToken.unconfirmedHold")
 
             validationError?.let {
                 Text(
@@ -324,38 +327,16 @@ fun QuickBasicTokenScreen(navController: NavHostController) {
         }
     }
 
-    createdContractIdHex?.let { idHex ->
-        AlertDialog(
-            onDismissRequest = {
-                createdContractIdHex = null
-                navController.popBackStack()
-            },
-            title = { Text("Token Contract Registered") },
-            text = {
-                Text(
-                    "Contract id:\n$idHex",
-                    modifier = Modifier.testTag("quickToken.successId"),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    createdContractIdHex = null
-                    navController.popBackStack()
-                }) { Text("Done") }
-            },
-        )
+    ContractRegistrationOutcomeDialog(
+        outcome = registration.outcome,
+        registeredTitle = "Token Contract Registered",
+        tagPrefix = "quickToken",
+    ) { registered ->
+        registration.dismissOutcome()
+        if (registered) navController.popBackStack()
     }
 
-    submitError?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { submitError = null },
-            title = { Text("Registration Failed") },
-            text = { Text(msg) },
-            confirmButton = {
-                TextButton(onClick = { submitError = null }) { Text("OK") }
-            },
-        )
-    }
+    ErrorAlertDialog(message = submitError, onDismiss = { submitError = null })
 }
 
 /**

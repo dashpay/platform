@@ -38,6 +38,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V8: DriveAbciMethodVersions = DriveAbciMeth
     core_based_updates: DriveAbciCoreBasedUpdatesMethodVersions {
         update_core_info: 0,
         update_masternode_list: 0,
+        update_state_masternode_list: 0,
         update_quorum_info: 0,
         masternode_updates: DriveAbciMasternodeIdentitiesUpdatesMethodVersions {
             get_voter_identity_key: 0,
@@ -52,6 +53,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V8: DriveAbciMethodVersions = DriveAbciMeth
             disable_identity_keys: 0,
             update_masternode_identities: 0,
             update_operator_identity: 0,
+            reconcile_payout_keys: None,
             update_owner_withdrawal_address: 1,
             update_voter_identity: 0,
         },
@@ -76,12 +78,14 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V8: DriveAbciMethodVersions = DriveAbciMeth
         verify_chain_lock_through_core: 0,
         make_sure_core_is_synced_to_chain_lock: 0,
         recent_block_count_amount: 2,
+        dkg_mining_schedules: None,
     },
     core_instant_send_lock: DriveAbciCoreInstantSendLockMethodVersions {
         verify_recent_signature_locally: 0,
     },
     fee_pool_inwards_distribution: DriveAbciFeePoolInwardsDistributionMethodVersions {
         add_distribute_block_fees_into_pools_operations: 0,
+        add_distribute_archive_fee_to_epochs_operations: None,
         add_distribute_storage_fee_to_epochs_operations: 0,
     },
     fee_pool_outwards_distribution: DriveAbciFeePoolOutwardsDistributionMethodVersions {
@@ -102,6 +106,8 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V8: DriveAbciMethodVersions = DriveAbciMeth
         cleanup_expired_locks_of_withdrawal_amounts: 0,
         record_credit_inflows_for_withdrawals: None,
         record_total_credits_history_for_withdrawals: None,
+        scan_core_blocks_for_withdrawals: None,
+        calculate_core_anchored_withdrawal_limit: None,
     },
     voting: DriveAbciVotingMethodVersions {
         keep_record_of_finished_contested_resource_vote_poll: 0,
@@ -113,8 +119,14 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V8: DriveAbciMethodVersions = DriveAbciMeth
         delay_vote_poll: 0,
         run_dao_platform_events: 0,
         remove_votes_for_removed_masternodes: 0,
+        tally_votes_for_yes_no_vote_poll: None,
+        keep_record_of_finished_yes_no_vote_poll: None,
+        clean_up_after_yes_no_vote_polls_end: None,
+        on_yes_no_vote_poll_finished: None,
+        evaluate_emergency_switches: None,
     },
     state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+        process_batch: None,
         execute_event: 0,
         process_raw_state_transitions: 0,
         process_validation_result: 0,

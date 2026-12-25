@@ -3,12 +3,17 @@
 //!
 //! Three rules, one definition each:
 //!
-//! - **Writes never target expired buckets.** The insert path cannot
-//!   produce one by construction (`$createdAt` &co. are consensus-assigned
-//!   and validation requires `ttl >= range`), and the update path filters
-//!   its new entry keys through [`live_time_range_entry_keys`] — an update
-//!   of a document whose windows have all expired simply leaves it with no
-//!   entries under the TTL'd index, and never resurrects a dropped bucket.
+//! - **Writes never target expired buckets.** A created document cannot
+//!   name one (`$createdAt` &co. are consensus-assigned and validation
+//!   requires `ttl >= range`), but an insert is not always a create: the
+//!   winner of a contest is inserted when the contest ends, with the
+//!   timestamps it was submitted with. From protocol version 15 the insert
+//!   path filters its entry keys through [`live_time_range_index_keys`]
+//!   (before it, such an insert writes into the expired bucket), and the
+//!   update path filters its new entry keys through
+//!   [`live_time_range_entry_keys`]. A write of a document whose windows
+//!   have all expired simply leaves it with no entries under the TTL'd
+//!   index, and never resurrects a dropped bucket.
 //! - **Removals touch an expired bucket only while it still stands.** The
 //!   TTL drop is bucket-granular and lazy, so between a bucket's expiry
 //!   and its drop a delete (or key-changing update) of one of its
@@ -45,6 +50,7 @@ use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation;
 use crate::util::grove_operations::push_drive_operation_result;
 use crate::util::grove_operations::DirectQueryType;
+use crate::util::object_size_info::DriveKeyInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -85,14 +91,40 @@ pub(crate) fn live_time_range_entry_keys(
         .collect()
 }
 
+/// [`live_time_range_entry_keys`] for the insert walker's keys. The walker
+/// calls it only when the insert is applied: an estimate keeps every bucket
+/// and stays the upper bound. A key that is only a size always passes.
+pub(crate) fn live_time_range_index_keys<'a>(
+    transform: &TimeRangeTransform,
+    index_keys: Vec<DriveKeyInfo<'a>>,
+    block_time_ms: u64,
+) -> Vec<DriveKeyInfo<'a>> {
+    let Some(horizon) = transform.expiry_horizon_ms(block_time_ms) else {
+        return index_keys;
+    };
+    index_keys
+        .into_iter()
+        .filter(|index_key| {
+            let entry_key = match index_key {
+                DriveKeyInfo::Key(key) => key.as_slice(),
+                DriveKeyInfo::KeyRef(key) => key,
+                DriveKeyInfo::KeySize(_) => return true,
+            };
+            entry_key_bucket_start(entry_key).is_none_or(|start| start >= horizon)
+        })
+        .collect()
+}
+
 /// Bound the trees a single write can create under one grid. Count one
 /// value tree, its possible terminal tree, and each property-name branch
 /// plus that branch's value/terminal trees. The merged structure includes
 /// every index sharing the grid, including deeper and divergent suffixes.
-/// Multiply by overlap because a document is copied into every containing
-/// bucket. Twice that bound lets sustained writes retire old trees faster
-/// than they create new ones, with capacity to catch up after a burst.
-/// The versioned floor also lets sparse writers make useful progress.
+/// A branch of an indexed typed array holds one value tree per element, so
+/// it counts `maxItems` of them. Multiply by overlap because a document is
+/// copied into every containing bucket. Twice that bound lets sustained
+/// writes retire old trees faster than they create new ones, with capacity
+/// to catch up after a burst. The versioned floor also lets sparse writers
+/// make useful progress.
 pub(crate) fn time_range_ttl_drop_budget(
     bucket_level: &IndexLevel,
     transform: &TimeRangeTransform,
@@ -101,7 +133,12 @@ pub(crate) fn time_range_ttl_drop_budget(
     fn trees_per_bucket(level: &IndexLevel) -> Option<u64> {
         level.sub_levels().values().try_fold(
             1 + u64::from(level.has_index_with_type().is_some()),
-            |total, child| total.checked_add(1)?.checked_add(trees_per_bucket(child)?),
+            |total, child| {
+                let values = u64::from(child.indexed_array_max_items().unwrap_or(1).max(1));
+                total
+                    .checked_add(1)?
+                    .checked_add(trees_per_bucket(child)?.checked_mul(values)?)
+            },
         )
     }
     trees_per_bucket(bucket_level)
@@ -550,6 +587,31 @@ impl Drive {
                 push_drive_operation_result(
                     self.grove
                         .delete_from_provable_count_provable_sum_indexed_tree(
+                            SubtreePath::from(parent_path_refs.as_slice()),
+                            node_key,
+                            transaction,
+                            &platform_version.drive.grove_version,
+                        ),
+                    drive_operations,
+                )?;
+            }
+            // The indexed trees of a type that keeps its sums in 128 bits. Such a tree exists
+            // only from protocol version 15, so earlier versions never reach these arms.
+            TreeType::ProvableBigSumIndexedTree => {
+                push_drive_operation_result(
+                    self.grove.delete_from_provable_big_sum_indexed_tree(
+                        SubtreePath::from(parent_path_refs.as_slice()),
+                        node_key,
+                        transaction,
+                        &platform_version.drive.grove_version,
+                    ),
+                    drive_operations,
+                )?;
+            }
+            TreeType::ProvableCountProvableBigSumIndexedTree => {
+                push_drive_operation_result(
+                    self.grove
+                        .delete_from_provable_count_provable_big_sum_indexed_tree(
                             SubtreePath::from(parent_path_refs.as_slice()),
                             node_key,
                             transaction,

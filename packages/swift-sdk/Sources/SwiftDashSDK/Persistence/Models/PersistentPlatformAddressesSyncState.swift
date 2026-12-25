@@ -3,16 +3,14 @@ import SwiftData
 
 /// SwiftData model for persisting BLAST address sync state.
 ///
-/// Stores the network-scoped incremental-sync watermark so the engine
+/// Stores a wallet's incremental-sync watermark so the engine
 /// can resume from where it left off on app restart instead of doing
 /// a full trunk/branch/compact rescan.
 @Model
 public final class PersistentPlatformAddressesSyncState {
-    /// Stable 32-byte scope key for this sync-state row.
-    ///
-    /// Kept as `walletId` for schema compatibility, but the persisted
-    /// value is now a network-scoped key (one row per network) rather
-    /// than a concrete wallet id.
+    /// The wallet this checkpoint belongs to. A row an earlier version
+    /// wrote holds a key naming the network instead, and is dropped the
+    /// next time a wallet of that network stores its own.
     @Attribute(.unique) public var walletId: Data
     /// Network this sync checkpoint belongs to.
     ///

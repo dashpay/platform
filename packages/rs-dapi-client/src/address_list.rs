@@ -9,10 +9,17 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::mem;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 const DEFAULT_BASE_BAN_PERIOD: Duration = Duration::from_secs(60);
+
+/// How long an address is set aside when an attempt on it got no answer and no node has
+/// answered since the attempt without an answer before it. The client may have lost its own
+/// network, so the address is tried again this soon, however many times in a row that
+/// happens.
+const UNANSWERED_RETRY_PERIOD: Duration = Duration::from_secs(5);
 
 /// Longest ban window either ban path can produce. Bounds `e^ban_count`,
 /// which otherwise overflows `DateTime + Duration` arithmetic (a panic that
@@ -248,6 +255,11 @@ pub struct AddressList {
     addresses: Arc<RwLock<HashMap<Address, AddressStatus>>>,
     rotation: Arc<RwLock<Rotation>>,
     base_ban_period: Duration,
+    /// Whether a node has answered since the last attempt that ended without an answer.
+    /// Shared by every clone. It holds no time: an answer counts until an attempt without
+    /// one follows it, however long that takes. While it is false the client has no sign
+    /// that its own network works; see [AddressList::ban_unanswered].
+    heard_from_a_node: Arc<AtomicBool>,
 }
 
 impl Default for AddressList {
@@ -274,6 +286,7 @@ impl AddressList {
             addresses: Arc::new(RwLock::new(HashMap::new())),
             rotation: Arc::new(RwLock::new(Rotation::default())),
             base_ban_period,
+            heard_from_a_node: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -328,6 +341,62 @@ impl AddressList {
         };
 
         status.ban_for(period, reason);
+
+        true
+    }
+
+    /// Note that a node answered an attempt, with a response or with a failure of its own:
+    /// the client's network reached it. [DapiClient](crate::DapiClient) notes it once for
+    /// each attempt, when the attempt returns.
+    pub(crate) fn note_answer(&self) {
+        self.heard_from_a_node.store(true, Ordering::Release);
+    }
+
+    /// Ban `address` after an attempt on it ended without an answer from the node: no
+    /// connection, a lost connection, or no complete response in time. The node may be down,
+    /// or the client may have lost its own network, and one attempt cannot tell which.
+    ///
+    /// The node is banned on the exponential ladder, as [AddressList::ban_with_reason] does,
+    /// when both hold:
+    /// * a node has answered since the last attempt without an answer, on any address, so
+    ///   the client's network worked after that attempt;
+    /// * another address is live, so the ban moves requests to a node that may answer.
+    ///
+    /// Otherwise nothing shows that this node is the one at fault, or no other node is left to
+    /// ask: the address is only set aside for [UNANSWERED_RETRY_PERIOD] (the base ban period
+    /// if that is shorter), as [AddressList::ban_for] does. That window is flat: it does not
+    /// grow, however many attempts in a row get no answer. A client that loses its network
+    /// therefore bans one node on the ladder at most, and reaches the others again within
+    /// that period of the network's return.
+    ///
+    /// Every attempt without an answer uses up the answer before it, whatever happens to
+    /// its address. An address whose ban is still running is left as it is: the attempt was
+    /// sent before the ban, and reports the failure the address is already banned for.
+    ///
+    /// Returns false if the address is not in the list.
+    pub(crate) fn ban_unanswered(&self, address: &Address, reason: Option<String>) -> bool {
+        let mut guard = self.addresses.write().unwrap();
+
+        // The next attempt without an answer says no more about its node than this one,
+        // also when this one changes no ban.
+        let heard_from_a_node = self.heard_from_a_node.swap(false, Ordering::AcqRel);
+
+        let now = chrono::Utc::now();
+        let another_is_live = guard
+            .iter()
+            .any(|(other, status)| other != address && status.is_live(now));
+        let Some(status) = guard.get_mut(address) else {
+            return false;
+        };
+        if !status.is_live(now) {
+            return true;
+        }
+
+        if heard_from_a_node && another_is_live {
+            status.ban_with_reason(&self.base_ban_period, reason);
+        } else {
+            status.ban_for(self.base_ban_period.min(UNANSWERED_RETRY_PERIOD), reason);
+        }
 
         true
     }
@@ -417,8 +486,8 @@ impl AddressList {
         // poison it and permanently disable address selection.
         let mut rng = SmallRng::from_entropy();
 
-        // Lock ordering: `addresses` before `rotation`; this is the only place
-        // both locks are held at once.
+        // Lock ordering: `addresses` before `rotation`; the standby pick in
+        // `get_live_standby_address_excluding` takes both in the same order.
         let mut rotation = self.rotation.write().unwrap();
         let mut retired = mem::take(&mut rotation.evicted);
 
@@ -499,12 +568,55 @@ impl AddressList {
         Some(address)
     }
 
+    /// Get a live address outside the active set, picked at random, for a request that the
+    /// nodes taking the client's other requests at the time should not answer
+    /// ([RequestSettings::outside_active_set](crate::RequestSettings)).
+    ///
+    /// Outside means neither in the active set, whatever its slots' expiry, nor evicted from it
+    /// since the last [Self::get_live_address]: both have been taking the client's other
+    /// requests. Advances no rotation, promotes nothing and reserves nothing: the address may
+    /// join the active set at a later refill, and an address that leaves the set may be picked
+    /// here later, so the separation holds when the address is picked, not for the requests
+    /// before or after it. Returns `None` when every live address is in or was just evicted
+    /// from the active set.
+    pub fn get_live_standby_address(&self) -> Option<Address> {
+        self.get_live_standby_address_excluding(&HashSet::new())
+    }
+
+    /// [Self::get_live_standby_address], picking none of `excluded`: the standby addresses a
+    /// request's earlier attempts went to.
+    pub(crate) fn get_live_standby_address_excluding(
+        &self,
+        excluded: &HashSet<Address>,
+    ) -> Option<Address> {
+        // Seeded outside the critical section, as in `get_live_address`.
+        let mut rng = SmallRng::from_entropy();
+        let guard = self.addresses.read().unwrap();
+        let rotation = self.rotation.read().unwrap();
+        let now = chrono::Utc::now();
+        guard
+            .iter()
+            .filter(|(address, status)| {
+                status.is_live(now)
+                    && !excluded.contains(*address)
+                    && !rotation.evicted.contains(*address)
+                    && !rotation
+                        .active
+                        .iter()
+                        .any(|member| member.address == **address)
+            })
+            .choose(&mut rng)
+            .map(|(address, _)| address.clone())
+    }
+
     /// Drop `address` from the sticky active set, leaving its ban state
     /// untouched; the next selection prefers a random live standby in its
     /// place, falling back to evicted members if there are too few standbys.
     ///
     /// This is the failover path for callers that disable banning
-    /// ([RequestSettings::ban_failed_address](crate::RequestSettings)): a
+    /// ([RequestSettings::ban_failed_address](crate::RequestSettings)), and for a
+    /// busy node a request asks not to ban
+    /// ([RequestSettings::ban_busy_address](crate::RequestSettings)): a
     /// failing node yields its slot's traffic to an available standby even
     /// when it is never banned.
     pub fn evict_from_rotation(&self, address: &Address) {
@@ -1055,6 +1167,70 @@ mod tests {
         );
     }
 
+    /// The addresses of the active set, as the rotation holds them now.
+    fn active_set(list: &AddressList) -> std::collections::HashSet<Address> {
+        list.rotation
+            .read()
+            .unwrap()
+            .active
+            .iter()
+            .map(|member| member.address.clone())
+            .collect()
+    }
+
+    #[test]
+    fn should_pick_a_standby_address_outside_the_active_set() {
+        let list = list_with_addresses(6).with_active_set_size(2);
+        let first = list.get_live_address().unwrap();
+        let second = list.get_live_address().unwrap();
+        let active = active_set(&list);
+        assert_eq!(active.len(), 2);
+
+        let standbys: std::collections::HashSet<Address> = (0..200)
+            .map(|_| list.get_live_standby_address().unwrap())
+            .collect();
+        assert!(standbys.is_disjoint(&active));
+        assert_eq!(standbys.len(), 4, "every standby must be picked at random");
+
+        // Picking a standby neither promotes it nor advances the rotation.
+        assert_eq!(active_set(&list), active);
+        assert_eq!(list.get_live_address().unwrap(), first);
+        assert_eq!(list.get_live_address().unwrap(), second);
+    }
+
+    #[test]
+    fn should_pick_no_standby_address_that_is_banned_or_was_just_evicted() {
+        let list = list_with_addresses(4).with_active_set_size(1);
+        let served = list.get_live_address().unwrap();
+        let standbys: Vec<Address> = list
+            .get_live_addresses()
+            .into_iter()
+            .filter(|address| *address != served)
+            .collect();
+        list.ban(&standbys[0]);
+        list.evict_from_rotation(&served);
+
+        for _ in 0..100 {
+            let picked = list.get_live_standby_address().unwrap();
+            assert_ne!(
+                picked, served,
+                "a just-evicted member took the other requests"
+            );
+            assert_ne!(picked, standbys[0], "a banned address is not live");
+        }
+    }
+
+    #[test]
+    fn should_have_no_standby_address_when_the_active_set_holds_every_live_address() {
+        let list = list_with_addresses(3).with_active_set_size(5);
+        assert!(list.get_live_address().is_some());
+        assert!(list.get_live_standby_address().is_none());
+
+        let one = list_with_addresses(1);
+        assert!(one.get_live_address().is_some());
+        assert!(one.get_live_standby_address().is_none());
+    }
+
     #[test]
     fn test_evict_from_rotation_removes_member_without_ban() {
         let list = list_with_addresses(3).with_active_set_size(2);
@@ -1147,6 +1323,7 @@ mod tests {
         let failed = list.get_live_address().unwrap();
 
         let result: ExecutionResult<i32, TransportError> = Err(ExecutionError {
+            possibly_accepted: false,
             inner: TransportError::Grpc(Status::unavailable("node down")),
             retries: 0,
             address: Some(failed.clone()),
@@ -1544,6 +1721,157 @@ mod tests {
         assert!(
             list.is_banned(&addr),
             "is_banned() must still be true after window expiry (ban_count not reset)"
+        );
+    }
+
+    /// How long from now `address` is banned for.
+    fn banned_for(list: &AddressList, address: &Address) -> chrono::TimeDelta {
+        list.addresses.read().unwrap()[address]
+            .banned_until
+            .expect("banned_until set")
+            - chrono::Utc::now()
+    }
+
+    /// Make the ban of `address` look expired, as if its window had passed.
+    fn expire_ban(list: &AddressList, address: &Address) {
+        list.addresses
+            .write()
+            .unwrap()
+            .get_mut(address)
+            .expect("address in list")
+            .banned_until = Some(chrono::Utc::now() - Duration::from_secs(1));
+    }
+
+    #[test]
+    fn should_only_set_a_node_aside_when_no_node_answered_before_it() {
+        let list = list_with_addresses(3);
+        let addresses = list.get_live_addresses();
+        let retry_period = chrono::TimeDelta::from_std(UNANSWERED_RETRY_PERIOD).unwrap();
+
+        // No node has answered yet: the client may have started without a network.
+        assert!(list.ban_unanswered(&addresses[0], Some("no answer".into())));
+        assert!(banned_for(&list, &addresses[0]) <= retry_period);
+
+        // A node answers, and the next attempt gets no answer: the ladder.
+        list.note_answer();
+        assert!(list.ban_unanswered(&addresses[1], Some("no answer".into())));
+        assert!(banned_for(&list, &addresses[1]) > chrono::TimeDelta::seconds(55));
+
+        // That attempt used up the answer: the one after it is set aside again.
+        assert!(list.ban_unanswered(&addresses[2], Some("no answer".into())));
+        assert!(banned_for(&list, &addresses[2]) <= retry_period);
+        assert_eq!(
+            list.ban_info()
+                .iter()
+                .map(|info| info.ban_count)
+                .collect::<Vec<_>>(),
+            vec![1, 1, 1],
+            "setting a node aside does not move it up the ladder"
+        );
+        assert!(list.get_live_address().is_none());
+    }
+
+    /// The last live node is never banned on the ladder for giving no answer: no other node
+    /// is left to ask, so the ban would only lock the client out.
+    #[test]
+    fn should_only_set_the_last_live_node_aside() {
+        let retry_period = chrono::TimeDelta::from_std(UNANSWERED_RETRY_PERIOD).unwrap();
+
+        let single = list_with_addresses(1);
+        let only = single.get_live_addresses()[0].clone();
+        single.note_answer();
+        assert!(single.ban_unanswered(&only, None));
+        assert!(banned_for(&single, &only) <= retry_period);
+
+        let list = list_with_addresses(2);
+        let addresses = list.get_live_addresses();
+        list.ban(&addresses[0]);
+        list.note_answer();
+        assert!(list.ban_unanswered(&addresses[1], None));
+        assert!(banned_for(&list, &addresses[1]) <= retry_period);
+        assert!(
+            banned_for(&list, &addresses[0]) > chrono::TimeDelta::seconds(55),
+            "a ban for another failure is not touched"
+        );
+    }
+
+    /// A base ban period under the retry period is not lengthened.
+    #[test]
+    fn should_set_a_node_aside_for_no_longer_than_the_base_ban_period() {
+        let mut list = AddressList::with_settings(Duration::from_millis(100));
+        let address: Address = "http://127.0.0.1:3000".parse().unwrap();
+        list.add(address.clone());
+
+        assert!(list.ban_unanswered(&address, None));
+
+        assert!(banned_for(&list, &address) <= chrono::TimeDelta::milliseconds(100));
+    }
+
+    /// A node that is down while the others answer climbs the ladder as before.
+    #[test]
+    fn should_climb_the_ladder_for_a_node_that_stays_unanswered_between_answers() {
+        let list = list_with_addresses(2);
+        let down = list.get_live_addresses()[0].clone();
+
+        for rung in 0..3 {
+            list.note_answer();
+            assert!(list.ban_unanswered(&down, None));
+            let expected = 60.0 * (rung as f64).exp();
+            let window = banned_for(&list, &down).num_milliseconds() as f64 / 1000.0;
+            assert!(
+                (window - expected).abs() < 1.0,
+                "ban #{} is {window}s, expected {expected}s",
+                rung + 1
+            );
+            expire_ban(&list, &down);
+        }
+    }
+
+    #[test]
+    fn should_leave_a_running_ban_as_it_is_for_an_unanswered_attempt() {
+        let list = list_with_addresses(3);
+        let addresses = list.get_live_addresses();
+
+        // A ban the node advertised must not be cut short by a request sent before it.
+        list.ban_for(
+            &addresses[0],
+            Duration::from_secs(300),
+            Some("rate limited".into()),
+        );
+        list.note_answer();
+        assert!(list.ban_unanswered(&addresses[0], Some("no answer".into())));
+
+        let info = list
+            .ban_info()
+            .into_iter()
+            .find(|info| info.uri == addresses[0].to_string())
+            .expect("address in list");
+        assert_eq!(info.reason.as_deref(), Some("rate limited"));
+        assert_eq!(info.ban_count, 1);
+        assert!(banned_for(&list, &addresses[0]) > chrono::TimeDelta::seconds(295));
+
+        // The attempt got no answer all the same, so it used up the answer before it: the
+        // next node that gives none is not held to account for an answer that old.
+        assert!(list.ban_unanswered(&addresses[1], None));
+        assert!(
+            banned_for(&list, &addresses[1])
+                <= chrono::TimeDelta::from_std(UNANSWERED_RETRY_PERIOD).unwrap()
+        );
+    }
+
+    #[test]
+    fn should_not_ban_an_unanswered_address_that_left_the_list() {
+        let list = list_with_addresses(2);
+        let gone: Address = "http://127.0.0.1:9999".parse().unwrap();
+        list.note_answer();
+        assert!(!list.ban_unanswered(&gone, None));
+
+        // Its attempt got no answer either, and used up the answer before it.
+        let listed = list.get_live_addresses()[0].clone();
+        assert!(list.ban_unanswered(&listed, None));
+        assert!(
+            banned_for(&list, &listed)
+                <= chrono::TimeDelta::from_std(UNANSWERED_RETRY_PERIOD).unwrap()
         );
     }
 

@@ -1,3 +1,4 @@
+import DashSDKFFI
 import Foundation
 import SwiftData
 
@@ -7,20 +8,33 @@ public struct DataContractParser {
     public static func parseDataContract(contractData: [String: Any], contractId: Data, modelContext: ModelContext) throws {
         print("🔵 Parsing data contract with ID: \(contractId.toBase58String())")
 
+        // Read the contract through its long-form view: Rust writes every
+        // property type shorthand (protocol version 14: `"type": "identifier"`,
+        // or `"type": "bytes"` with a `size`) as the byte array it stands for,
+        // so every schema and row persisted below holds one form. What the
+        // caller stores (`PersistentDataContract.serializedContract` and
+        // `binarySerialization`) stays the contract as sent.
+        let contractData = expandingPropertyTypeShorthands(in: contractData)
+
         // Parse tokens if present
         if let tokens = contractData["tokens"] as? [String: Any] {
             print("📦 Found \(tokens.count) tokens in contract")
             try parseTokens(tokens: tokens, contractId: contractId, modelContext: modelContext)
         }
 
-        // Parse document types
+        // Parse document types. A property may be a `$ref` to one of the
+        // contract's definitions, which the serialization format names
+        // `schemaDefs` and the contract itself `$defs`.
+        let definitions = contractData["schemaDefs"] as? [String: Any]
+            ?? contractData["$defs"] as? [String: Any]
+            ?? [:]
         if let documents = contractData["documents"] as? [String: Any] {
             print("📄 Found \(documents.count) document types in contract")
-            try parseDocumentTypes(documentTypes: documents, contractId: contractId, modelContext: modelContext)
+            try parseDocumentTypes(documentTypes: documents, definitions: definitions, contractId: contractId, modelContext: modelContext)
         } else if let documentSchemas = contractData["documentSchemas"] as? [String: Any] {
             // Some contracts use "documentSchemas" instead
             print("📄 Found \(documentSchemas.count) document schemas in contract")
-            try parseDocumentTypes(documentTypes: documentSchemas, contractId: contractId, modelContext: modelContext)
+            try parseDocumentTypes(documentTypes: documentSchemas, definitions: definitions, contractId: contractId, modelContext: modelContext)
         }
 
         // Update contract metadata
@@ -37,14 +51,15 @@ public struct DataContractParser {
                 existingContract.ownerId = ownerIdData
             }
 
-            // Contract configuration
-            if let canBeDeleted = contractData["canBeDeleted"] as? Bool {
+            // Contract configuration, which rs-dpp writes under `config`
+            let config = contractData["config"] as? [String: Any] ?? contractData
+            if let canBeDeleted = config["canBeDeleted"] as? Bool {
                 existingContract.canBeDeleted = canBeDeleted
             }
-            if let readonly = contractData["readonly"] as? Bool {
+            if let readonly = config["readonly"] as? Bool {
                 existingContract.readonly = readonly
             }
-            if let keepsHistory = contractData["keepsHistory"] as? Bool {
+            if let keepsHistory = config["keepsHistory"] as? Bool {
                 existingContract.keepsHistory = keepsHistory
             }
             if let schemaDefs = contractData["schemaDefs"] as? Int {
@@ -52,13 +67,13 @@ public struct DataContractParser {
             }
 
             // Document defaults
-            if let documentsKeepHistoryContractDefault = contractData["documentsKeepHistoryContractDefault"] as? Bool {
+            if let documentsKeepHistoryContractDefault = config["documentsKeepHistoryContractDefault"] as? Bool {
                 existingContract.documentsKeepHistoryContractDefault = documentsKeepHistoryContractDefault
             }
-            if let documentsMutableContractDefault = contractData["documentsMutableContractDefault"] as? Bool {
+            if let documentsMutableContractDefault = config["documentsMutableContractDefault"] as? Bool {
                 existingContract.documentsMutableContractDefault = documentsMutableContractDefault
             }
-            if let documentsCanBeDeletedContractDefault = contractData["documentsCanBeDeletedContractDefault"] as? Bool {
+            if let documentsCanBeDeletedContractDefault = config["documentsCanBeDeletedContractDefault"] as? Bool {
                 existingContract.documentsCanBeDeletedContractDefault = documentsCanBeDeletedContractDefault
             }
 
@@ -76,6 +91,40 @@ public struct DataContractParser {
                     options: []
                 )
             }
+        }
+    }
+
+    // MARK: - Property Type Shorthands
+
+    /// `contractData` with its property type shorthands written in full, as
+    /// `dash_sdk_data_contract_json_expand_property_type_shorthands` returns
+    /// it: every document type schema and definition reads `"type": "array"`,
+    /// `byteArray` and the sizes where the contract wrote `"identifier"` or
+    /// `"bytes"`. Rust owns what a shorthand means; this only marshals. Logs
+    /// and returns `contractData` unchanged when it cannot be read that way.
+    static func expandingPropertyTypeShorthands(in contractData: [String: Any]) -> [String: Any] {
+        // `JSONSerialization.data(withJSONObject:)` raises, rather than
+        // throws, on a value JSON cannot hold
+        guard JSONSerialization.isValidJSONObject(contractData),
+              let json = try? JSONSerialization.data(withJSONObject: contractData, options: []),
+              let text = String(data: json, encoding: .utf8)
+        else {
+            print("⚠️ Contract is not JSON; reading its property types as sent")
+            return contractData
+        }
+        do {
+            let result = text.withCString { contractJSON in
+                dash_sdk_data_contract_json_expand_property_type_shorthands(contractJSON)
+            }
+            let expanded = try PropertyConstraintJSON.text(of: result)
+            guard let object = try PropertyConstraintJSON.object(from: expanded) as? [String: Any] else {
+                print("⚠️ Expanded contract is not a JSON object; reading its property types as sent")
+                return contractData
+            }
+            return object
+        } catch {
+            print("⚠️ Could not expand the property type shorthands (\(error)); reading them as sent")
+            return contractData
         }
     }
 
@@ -97,7 +146,6 @@ public struct DataContractParser {
                 continue
             }
 
-            // Extract token name (might be in different places)
             let tokenName = extractTokenName(from: tokenDict, position: position)
 
             // Extract base supply
@@ -115,6 +163,20 @@ public struct DataContractParser {
             // Parse and set all token properties
             parseTokenConfiguration(token: token, from: tokenDict)
 
+            // A contract parsed again (after an update) already has this
+            // token's row, with balances and history hanging off it. Give
+            // that row the parsed definition instead of inserting a second
+            // row with the same unique id.
+            let tokenId = token.id
+            if let existing = try modelContext.fetch(
+                FetchDescriptor<PersistentToken>(predicate: #Predicate { $0.id == tokenId })
+            ).first {
+                replaceDefinition(of: existing, with: token)
+                existing.dataContract = contract
+                print("✅ Refreshed token: \(tokenName) at position \(position)")
+                continue
+            }
+
             // Link to contract
             token.dataContract = contract
 
@@ -123,8 +185,114 @@ public struct DataContractParser {
         }
     }
 
+    // MARK: - Refreshing Existing Rows
+
+    // A contract parsed a second time (after a contract update) meets the
+    // rows of its first parse. Each definition row is rebuilt as on the
+    // first parse, into a row that is never inserted, and its values are
+    // copied onto the stored row with the same unique id. The stored row
+    // keeps its identity and relationships: a token's balances and history,
+    // a document type's documents. Every definition attribute the parser
+    // writes must be copied here, or a refresh keeps the old value. An
+    // attribute the parser only seeds and live state owns afterwards is not
+    // copied.
+
+    private static func replaceDefinition(of token: PersistentToken, with parsed: PersistentToken) {
+        token.name = parsed.name
+        token.baseSupply = parsed.baseSupply
+        token.maxSupply = parsed.maxSupply
+        token.decimals = parsed.decimals
+        token.localizations = parsed.localizations
+        // `isPaused` is not copied. The parser seeds it from the contract's
+        // `startAsPaused`, but the stored value is the token's live paused
+        // status (written by the pause and resume actions and the token
+        // status sync), which the contract definition does not carry.
+        token.allowTransferToFrozenBalance = parsed.allowTransferToFrozenBalance
+        token.keepsTransferHistory = parsed.keepsTransferHistory
+        token.keepsFreezingHistory = parsed.keepsFreezingHistory
+        token.keepsMintingHistory = parsed.keepsMintingHistory
+        token.keepsBurningHistory = parsed.keepsBurningHistory
+        token.keepsDirectPricingHistory = parsed.keepsDirectPricingHistory
+        token.keepsDirectPurchaseHistory = parsed.keepsDirectPurchaseHistory
+        token.conventionsChangeRules = parsed.conventionsChangeRules
+        token.maxSupplyChangeRules = parsed.maxSupplyChangeRules
+        token.manualMintingRules = parsed.manualMintingRules
+        token.manualBurningRules = parsed.manualBurningRules
+        token.freezeRules = parsed.freezeRules
+        token.unfreezeRules = parsed.unfreezeRules
+        token.destroyFrozenFundsRules = parsed.destroyFrozenFundsRules
+        token.emergencyActionRules = parsed.emergencyActionRules
+        token.perpetualDistribution = parsed.perpetualDistribution
+        token.preProgrammedDistribution = parsed.preProgrammedDistribution
+        token.newTokensDestinationIdentity = parsed.newTokensDestinationIdentity
+        token.mintingAllowChoosingDestination = parsed.mintingAllowChoosingDestination
+        token.distributionChangeRules = parsed.distributionChangeRules
+        token.tradeMode = parsed.tradeMode
+        token.tradeModeChangeRules = parsed.tradeModeChangeRules
+        token.mainControlGroupPosition = parsed.mainControlGroupPosition
+        token.mainControlGroupCanBeModified = parsed.mainControlGroupCanBeModified
+        token.tokenDescription = parsed.tokenDescription
+        token.lastUpdatedAt = Date()
+    }
+
+    private static func replaceDefinition(
+        of documentType: PersistentDocumentType,
+        with parsed: PersistentDocumentType
+    ) {
+        documentType.schemaJSON = parsed.schemaJSON
+        documentType.propertiesJSON = parsed.propertiesJSON
+        documentType.documentsKeepHistory = parsed.documentsKeepHistory
+        documentType.documentsMutable = parsed.documentsMutable
+        documentType.documentsCanBeDeleted = parsed.documentsCanBeDeleted
+        documentType.documentsTransferable = parsed.documentsTransferable
+        documentType.indexOnly = parsed.indexOnly
+        documentType.requiredFieldsJSON = parsed.requiredFieldsJSON
+        documentType.securityLevel = parsed.securityLevel
+        documentType.tradeMode = parsed.tradeMode
+        documentType.creationRestrictionMode = parsed.creationRestrictionMode
+        documentType.requiresIdentityEncryptionBoundedKey = parsed.requiresIdentityEncryptionBoundedKey
+        documentType.requiresIdentityDecryptionBoundedKey = parsed.requiresIdentityDecryptionBoundedKey
+    }
+
+    private static func replaceDefinition(of index: PersistentIndex, with parsed: PersistentIndex) {
+        index.unique = parsed.unique
+        index.nullSearchable = parsed.nullSearchable
+        index.contested = parsed.contested
+        index.countable = parsed.countable
+        index.rangeCountable = parsed.rangeCountable
+        index.summable = parsed.summable
+        index.rangeSummable = parsed.rangeSummable
+        index.averageable = parsed.averageable
+        index.rangeAverageable = parsed.rangeAverageable
+        index.rankedCountable = parsed.rankedCountable
+        index.rankedSummable = parsed.rankedSummable
+        index.rankedAverageable = parsed.rankedAverageable
+        index.terminal = parsed.terminal
+        index.preallocated = parsed.preallocated
+        index.timeRangeJSON = parsed.timeRangeJSON
+        index.propertiesJSON = parsed.propertiesJSON
+        index.contestedDetailsJSON = parsed.contestedDetailsJSON
+    }
+
+    private static func replaceDefinition(of property: PersistentProperty, with parsed: PersistentProperty) {
+        property.type = parsed.type
+        property.format = parsed.format
+        property.contentMediaType = parsed.contentMediaType
+        property.byteArray = parsed.byteArray
+        property.minItems = parsed.minItems
+        property.maxItems = parsed.maxItems
+        property.pattern = parsed.pattern
+        property.minLength = parsed.minLength
+        property.maxLength = parsed.maxLength
+        property.minValue = parsed.minValue
+        property.maxValue = parsed.maxValue
+        property.fieldDescription = parsed.fieldDescription
+        property.transient = parsed.transient
+        property.isRequired = parsed.isRequired
+    }
+
     // MARK: - Parse Document Types
-    private static func parseDocumentTypes(documentTypes: [String: Any], contractId: Data, modelContext: ModelContext) throws {
+    private static func parseDocumentTypes(documentTypes: [String: Any], definitions: [String: Any], contractId: Data, modelContext: ModelContext) throws {
         // First, get the contract
         let descriptor = FetchDescriptor<PersistentDataContract>(
             predicate: #Predicate { $0.id == contractId }
@@ -141,7 +309,8 @@ public struct DataContractParser {
             }
 
             // Extract schema - make sure we store the whole typeDict as schema
-            // and only properties as the properties field
+            // and only properties as the properties field. Both come from the
+            // long-form view, property type shorthands written in full.
             let schemaJSON = try JSONSerialization.data(withJSONObject: typeDict, options: [])
 
             // Extract actual properties for the form
@@ -178,6 +347,11 @@ public struct DataContractParser {
             // The actual field name is just "canBeDeleted" not "documentsCanBeDeleted"
             if let canDelete = typeDict["canBeDeleted"] as? Bool {
                 docType.documentsCanBeDeleted = canDelete
+            } else if (typeDict["canBeDeleted"] as? String) == "onlyWhenConsumed" {
+                // Protocol version 14: only a create that consumes the document
+                // (a `refersTo` with `consume`) deletes it. Its owner cannot, so
+                // for the app this is `false`; offering a delete would be refused.
+                docType.documentsCanBeDeleted = false
             }
 
             // The actual field name is "transferable" and it can be an integer (0 = false, non-zero = true)
@@ -229,26 +403,52 @@ public struct DataContractParser {
                 docType.securityLevel = 2
             }
 
-            // Link to contract
-            docType.dataContract = contract
+            // A contract parsed again (after an update) already has this
+            // type's row, with the contract's documents hanging off it. Give
+            // that row the parsed definition instead of inserting a second
+            // row with the same unique id.
+            let docTypeId = docType.id
+            let storedType: PersistentDocumentType
+            if let existing = try modelContext.fetch(
+                FetchDescriptor<PersistentDocumentType>(predicate: #Predicate { $0.id == docTypeId })
+            ).first {
+                replaceDefinition(of: existing, with: docType)
+                existing.dataContract = contract
+                storedType = existing
+                print("✅ Refreshed document type: \(typeName)")
+            } else {
+                // Link to contract
+                docType.dataContract = contract
 
-            modelContext.insert(docType)
-            print("✅ Created document type: \(typeName)")
-
-            // Parse indices
-            if let indices = typeDict["indices"] as? [[String: Any]] {
-                try parseIndices(indices: indices, contractId: contractId, documentTypeName: typeName, documentType: docType, modelContext: modelContext)
+                modelContext.insert(docType)
+                storedType = docType
+                print("✅ Created document type: \(typeName)")
             }
 
-            // Parse properties into separate entities
-            if let properties = typeDict["properties"] as? [String: Any] {
-                try parseProperties(properties: properties, contractId: contractId, documentTypeName: typeName, documentType: docType, requiredFields: typeDict["required"] as? [String] ?? [], modelContext: modelContext)
+            // Parse indices
+            let indices = typeDict["indices"] as? [[String: Any]] ?? []
+            let indexIds = try parseIndices(indices: indices, contractId: contractId, documentTypeName: typeName, documentType: storedType, modelContext: modelContext)
+
+            // Parse properties into separate entities (`properties` is the
+            // type's `properties` read above, empty when it has none)
+            let propertyIds = try parseProperties(properties: properties, definitions: definitions, contractId: contractId, documentTypeName: typeName, documentType: storedType, requiredFields: typeDict["required"] as? [String] ?? [], modelContext: modelContext)
+
+            // On a refresh, an index or property the type no longer
+            // declares is removed. Nothing hangs off these rows.
+            for index in storedType.indices ?? [] where !indexIds.contains(index.id) {
+                modelContext.delete(index)
+            }
+            for property in storedType.propertiesList ?? [] where !propertyIds.contains(property.id) {
+                modelContext.delete(property)
             }
         }
     }
 
     // MARK: - Parse Indices
-    private static func parseIndices(indices: [[String: Any]], contractId: Data, documentTypeName: String, documentType: PersistentDocumentType, modelContext: ModelContext) throws {
+    /// Returns the ids of the index rows `indices` stands for.
+    @discardableResult
+    private static func parseIndices(indices: [[String: Any]], contractId: Data, documentTypeName: String, documentType: PersistentDocumentType, modelContext: ModelContext) throws -> Set<Data> {
+        var parsedIds: Set<Data> = []
         for indexData in indices {
             guard let name = indexData["name"] as? String else {
                 print("⚠️ Skipping index without name")
@@ -313,15 +513,15 @@ public struct DataContractParser {
             if let rangeAverageable = indexData["rangeAverageable"] as? Bool {
                 index.rangeAverageable = rangeAverageable
             }
-            if let rankedCountable = indexData["rankedCountable"] as? Bool {
-                index.rankedCountable = rankedCountable
-            }
-            if let rankedSummable = indexData["rankedSummable"] as? Bool {
-                index.rankedSummable = rankedSummable
-            }
-            if let rankedAverageable = indexData["rankedAverageable"] as? Bool {
-                index.rankedAverageable = rankedAverageable
-            }
+            // A ranking is authored as `true` or as `{ "at": <property or
+            // properties> }`; the column records that it is declared. The
+            // `at` levels and `summableOffCountIndex` have no column: they
+            // are read back off the document type's persisted schema through
+            // `PersistentIndex.rankedCountableAt` (and its siblings) and
+            // `PersistentIndex.summableOffCountIndex`.
+            index.rankedCountable = declaresRanking(indexData["rankedCountable"])
+            index.rankedSummable = declaresRanking(indexData["rankedSummable"])
+            index.rankedAverageable = declaresRanking(indexData["rankedAverageable"])
             // A composite terminal is an ordered list of component names;
             // the persisted string keeps them joined, in order, so display
             // layers show the whole member key.
@@ -352,21 +552,59 @@ public struct DataContractParser {
                 }
             }
 
+            let indexId = index.id
+            if let existing = try modelContext.fetch(
+                FetchDescriptor<PersistentIndex>(predicate: #Predicate { $0.id == indexId })
+            ).first {
+                // See `definitionRowIdCollides`.
+                if definitionRowIdCollides(
+                    storedTypeName: existing.documentTypeName,
+                    storedName: existing.name,
+                    parsedTypeName: documentTypeName,
+                    parsedName: name
+                ) {
+                    print("⚠️ Skipping index \(documentTypeName).\(name): its row id is taken by index \(existing.documentTypeName).\(existing.name)")
+                    continue
+                }
+                parsedIds.insert(indexId)
+                replaceDefinition(of: existing, with: index)
+                existing.documentType = documentType
+                continue
+            }
+
             // Link to document type
+            parsedIds.insert(indexId)
             index.documentType = documentType
 
             modelContext.insert(index)
             print("✅ Created index: \(name) for document type: \(documentTypeName)")
         }
+        return parsedIds
+    }
+
+    /// Whether a ranking keyword's value declares the ranking: `true`, or the
+    /// `{ "at": ... }` object form (protocol version 14).
+    private static func declaresRanking(_ value: Any?) -> Bool {
+        if let flag = value as? Bool {
+            return flag
+        }
+        return value is [String: Any]
     }
 
     // MARK: - Parse Properties
-    private static func parseProperties(properties: [String: Any], contractId: Data, documentTypeName: String, documentType: PersistentDocumentType, requiredFields: [String], modelContext: ModelContext) throws {
+    /// Returns the ids of the property rows `properties` stands for.
+    @discardableResult
+    private static func parseProperties(properties: [String: Any], definitions: [String: Any], contractId: Data, documentTypeName: String, documentType: PersistentDocumentType, requiredFields: [String], modelContext: ModelContext) throws -> Set<Data> {
+        var parsedIds: Set<Data> = []
         for (propertyName, propertyData) in properties {
-            guard let propertyDict = propertyData as? [String: Any] else {
+            guard let declared = propertyData as? [String: Any] else {
                 print("⚠️ Skipping invalid property: \(propertyName)")
                 continue
             }
+            // A property written `{ "$ref": "#/$defs/<name>", ... }` is read
+            // from the definition it names, which DPP reads in place of the
+            // whole property schema
+            let propertyDict = referencedDefinition(of: declared, in: definitions) ?? declared
 
             // Extract type
             let type = propertyDict["type"] as? String ?? "unknown"
@@ -446,22 +684,80 @@ public struct DataContractParser {
             // Check if required
             property.isRequired = requiredFields.contains(propertyName)
 
+            let propertyId = property.id
+            if let existing = try modelContext.fetch(
+                FetchDescriptor<PersistentProperty>(predicate: #Predicate { $0.id == propertyId })
+            ).first {
+                // See `definitionRowIdCollides`.
+                if definitionRowIdCollides(
+                    storedTypeName: existing.documentTypeName,
+                    storedName: existing.name,
+                    parsedTypeName: documentTypeName,
+                    parsedName: propertyName
+                ) {
+                    print("⚠️ Skipping property \(documentTypeName).\(propertyName): its row id is taken by property \(existing.documentTypeName).\(existing.name)")
+                    continue
+                }
+                parsedIds.insert(propertyId)
+                replaceDefinition(of: existing, with: property)
+                existing.documentType = documentType
+                continue
+            }
+
             // Link to document type
+            parsedIds.insert(propertyId)
             property.documentType = documentType
 
             modelContext.insert(property)
             print("✅ Created property: \(propertyName) for document type: \(documentTypeName)")
         }
+        return parsedIds
     }
 
     // MARK: - Helper Methods
+
+    /// Whether the stored row found under a parsed index or property's id
+    /// belongs to another definition. The id is the contract id, the type
+    /// name and the index or property name concatenated without a
+    /// separator, so `note`.`title` and `notet`.`itle` share one. Such a row
+    /// is neither refreshed nor moved to the parsed type, and the parsed
+    /// definition is skipped, since inserting it would collide on the unique
+    /// id. The id scheme stays: the stored ids predate this check.
+    private static func definitionRowIdCollides(
+        storedTypeName: String,
+        storedName: String,
+        parsedTypeName: String,
+        parsedName: String
+    ) -> Bool {
+        storedTypeName != parsedTypeName || storedName != parsedName
+    }
+
+    /// The definition a property schema's `$ref` names, when the reference is
+    /// `#/$defs/<name>` and `definitions` holds a dictionary under `<name>`;
+    /// `nil` otherwise, and the property is read as written.
+    private static func referencedDefinition(
+        of propertySchema: [String: Any],
+        in definitions: [String: Any]
+    ) -> [String: Any]? {
+        let prefix = "#/$defs/"
+        guard let reference = propertySchema["$ref"] as? String,
+              reference.hasPrefix(prefix)
+        else {
+            return nil
+        }
+        return definitions[String(reference.dropFirst(prefix.count))] as? [String: Any]
+    }
+
+    /// A token configuration has no name of its own: the token is called by
+    /// its English singular form, else its description, else its position.
     private static func extractTokenName(from tokenDict: [String: Any], position: Int) -> String {
-        // Try different possible locations for the name
-        if let name = tokenDict["name"] as? String { return name }
-        if let conventions = tokenDict["conventions"] as? [String: Any],
-           let name = conventions["name"] as? String { return name }
-        if let description = tokenDict["description"] as? String { return description }
-        return "Token \(position)"
+        let conventions = tokenDict["conventions"] as? [String: Any]
+        let localizations = conventions?["localizations"] as? [String: Any]
+        let english = localizations?["en"] as? [String: Any]
+        return english?["singularForm"] as? String
+            ?? english?["singular"] as? String
+            ?? tokenDict["description"] as? String
+            ?? "Token \(position)"
     }
 
     private static func extractTokenSupply(from tokenDict: [String: Any], key: String) -> String {
@@ -585,11 +881,29 @@ public struct DataContractParser {
         return TokenOncePerIdentityDistribution(amount: amount)
     }
 
+    /// Whether a token configuration lets holders move the token to another
+    /// identity (protocol version 14).
+    ///
+    /// rs-dpp writes `transferable` as a JSON bool on a format-1 token
+    /// configuration and reads a missing key as true; a format-0
+    /// configuration has no such key and is always transferable. The value
+    /// is fixed when the contract is created: no token config update
+    /// changes it.
+    ///
+    /// This is the single place that key is read:
+    /// `PersistentToken.isTransferable` derives its value by calling
+    /// straight back into here.
+    static func parseTokenTransferable(_ tokenDict: [String: Any]) -> Bool {
+        tokenDict["transferable"] as? Bool ?? true
+    }
+
     private static func parseTokenConfiguration(token: PersistentToken, from tokenDict: [String: Any]) {
         // Basic properties
-        let maxSupplyStr = extractTokenSupply(from: tokenDict, key: "maxSupply")
-        if maxSupplyStr != "0" {
-            token.maxSupply = maxSupplyStr
+        // `maxSupply` is optional: absent or null means no cap, and an
+        // explicit 0 is a cap of zero. `extractTokenSupply` answers "0" for
+        // both, so the cap is read only when the field holds a value.
+        if let maxSupply = tokenDict["maxSupply"], !(maxSupply is NSNull) {
+            token.maxSupply = extractTokenSupply(from: tokenDict, key: "maxSupply")
         }
 
         if let decimals = tokenDict["decimals"] as? Int {
@@ -825,9 +1139,7 @@ public struct DataContractParser {
             token.mainControlGroupPosition = mainControlGroup
         }
 
-        if let canModify = tokenDict["mainControlGroupCanBeModified"] as? String {
-            token.mainControlGroupCanBeModified = canModify
-        }
+        token.mainControlGroupCanBeModified = parseAuthorizedActionTakers(tokenDict["mainControlGroupCanBeModified"])
     }
 
     private static func parseChangeControlRule(_ ruleData: Any?) -> ChangeControlRules? {

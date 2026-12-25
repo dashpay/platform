@@ -28,7 +28,9 @@ use crate::data_contract::config::moderation::SettledDeletionRule;
 use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV1Getters, DocumentTypeV2Getters,
 };
-use crate::data_contract::document_type::{DocumentPropertyType, DocumentTypeRef};
+use crate::data_contract::document_type::{
+    typed_array_property, DocumentPropertyType, DocumentTypeRef,
+};
 use crate::validation::SimpleConsensusValidationResult;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
@@ -84,6 +86,14 @@ impl DocumentTypeRef<'_> {
             return Ok(result);
         }
 
+        // Validate that the type keeps whether only a consume deletes its documents (the
+        // value arrives with protocol version 14, the only version selecting this generation)
+        let result = self.validate_deleted_only_when_consumed_unchanged(new_document_type);
+
+        if !result.is_valid() {
+            return Ok(result);
+        }
+
         // Validate that a property the update adds is generated only when one of its
         // params is new too (the keyword arrives with protocol version 14, the only
         // version selecting this generation)
@@ -116,6 +126,15 @@ impl DocumentTypeRef<'_> {
 
         // Validate that no typed array changes how its elements are encoded
         let result = self.validate_typed_array_element_encoding_stability(new_document_type);
+
+        if !result.is_valid() {
+            return Ok(result);
+        }
+
+        // Validate that a type whose documents prepaid their cleanup keeps the bound of each
+        // indexed typed array (indexed arrays arrive with protocol version 14, the only
+        // version selecting this generation)
+        let result = self.validate_indexed_array_bounds_on_expiring_type(new_document_type);
 
         if !result.is_valid() {
             return Ok(result);
@@ -173,7 +192,7 @@ impl DocumentTypeRef<'_> {
     /// nothing bounds a u64 that becomes an i64, and one comparison is the
     /// whole rule. A change to a non-integer type is the schema compatibility
     /// check's to refuse.
-    fn validate_integer_encoding_stability(
+    pub(super) fn validate_integer_encoding_stability(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -222,7 +241,7 @@ impl DocumentTypeRef<'_> {
     /// `validate_byte_array_encoding_stability` holds a byte array
     /// property's. Every other element change, a longer `maxLength` included,
     /// leaves the encoding as it is.
-    fn validate_typed_array_element_encoding_stability(
+    pub(super) fn validate_typed_array_element_encoding_stability(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -261,13 +280,59 @@ impl DocumentTypeRef<'_> {
         SimpleConsensusValidationResult::new()
     }
 
+    /// A document of a type with a time to live prepays its cleanup when it is created, priced
+    /// by the index levels its deletion removes, which count an indexed typed array's
+    /// `maxItems` times (`document_type_weighted_index_levels` in Drive). A replace pays only
+    /// for its body's growth, and one long element can make way for many short ones of the
+    /// same size, so a raised `maxItems` would let a stored document grow a cleanup it never
+    /// paid for. On such a type an indexed array's bound is held; on a type without a time to
+    /// live it may be raised within the index limits. Index definitions are held before this
+    /// runs, so the old type's indexes are the new type's.
+    pub(super) fn validate_indexed_array_bounds_on_expiring_type(
+        &self,
+        new_document_type: DocumentTypeRef,
+    ) -> SimpleConsensusValidationResult {
+        if self.documents_ttl_seconds().is_none() {
+            return SimpleConsensusValidationResult::new();
+        }
+        let new_properties = new_document_type.flattened_properties();
+        let indexed_arrays = self
+            .indexes()
+            .values()
+            .filter_map(|index| index.indexed_array.as_deref());
+        for array in indexed_arrays {
+            let (Some(old_array), Some(new_array)) = (
+                typed_array_property(self.flattened_properties(), array),
+                typed_array_property(new_properties, array),
+            ) else {
+                continue;
+            };
+            if new_array.max_items > old_array.max_items {
+                return SimpleConsensusValidationResult::new_with_error(
+                    DocumentTypeUpdateError::new(
+                        self.data_contract_id(),
+                        self.name(),
+                        format!(
+                            "document type can not raise the maxItems of indexed typed array \
+                             '{}' from {} to {}: its documents have a time to live and \
+                             prepaid their cleanup by the old bound",
+                            array, old_array.max_items, new_array.max_items,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+        }
+        SimpleConsensusValidationResult::new()
+    }
+
     /// The action fees of a document type are fixed when it is published: an
     /// update may not add, change or remove them, nor switch their pricing.
     /// A document type added by the update is not judged here and may declare
     /// its own. A transition names the fee it agrees to pay (its action fee
     /// agreement), so lifting this later cannot make a signed transition pay
     /// a fee its signer never saw.
-    fn validate_action_fees_unchanged(
+    pub(super) fn validate_action_fees_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -300,7 +365,7 @@ impl DocumentTypeRef<'_> {
     /// update is not judged here and may declare its own. No earlier protocol
     /// version let an update change them either: the schema compatibility
     /// differ failed on any `tokenCost` diff.
-    fn validate_token_costs_unchanged(
+    pub(super) fn validate_token_costs_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -369,7 +434,7 @@ impl DocumentTypeRef<'_> {
     /// hold a value its owner set, and which fields stay public in the record of
     /// a moderator's deletion is what an author was told when writing. A
     /// document type added by an update declares the abilities freely.
-    fn validate_moderator_abilities_unchanged(
+    pub(super) fn validate_moderator_abilities_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -543,7 +608,7 @@ impl DocumentTypeRef<'_> {
     /// param, those documents lack it, and the generated property is rightly absent. A
     /// property that already existed keeps its declaration unchanged: the schema
     /// compatibility differ freezes the keyword.
-    fn validate_generated_from_additions(
+    pub(super) fn validate_generated_from_additions(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -572,6 +637,46 @@ impl DocumentTypeRef<'_> {
         SimpleConsensusValidationResult::new()
     }
 
+    /// Whether only a consume deletes the documents of a type (`canBeDeleted:
+    /// "onlyWhenConsumed"`) is fixed when the type is created. Turning it on would let
+    /// documents of a type that promised never to lose them leave state, under the
+    /// `permanentDocument` references made to it; turning it off would strand the
+    /// references that consume them. A change from `true` is already refused as a change of
+    /// whether the owner may delete; this catches the change from `false`, which the owner's
+    /// flag does not see. It runs before the schema compatibility differ, which only freezes
+    /// the key's text, so a real change gets this error.
+    pub(super) fn validate_deleted_only_when_consumed_unchanged(
+        &self,
+        new_document_type: DocumentTypeRef,
+    ) -> SimpleConsensusValidationResult {
+        let (old, new) = (
+            self.documents_deleted_only_when_consumed(),
+            new_document_type.documents_deleted_only_when_consumed(),
+        );
+        if old == new {
+            return SimpleConsensusValidationResult::new();
+        }
+        let describe = |only_when_consumed: bool, can_be_deleted: bool| {
+            if only_when_consumed {
+                "\"onlyWhenConsumed\"".to_string()
+            } else {
+                can_be_deleted.to_string()
+            }
+        };
+        SimpleConsensusValidationResult::new_with_error(
+            DocumentTypeUpdateError::new(
+                self.data_contract_id(),
+                self.name(),
+                format!(
+                    "document type can not change whether only a consume deletes its documents: changing canBeDeleted from {} to {}",
+                    describe(old, self.documents_can_be_deleted()),
+                    describe(new, new_document_type.documents_can_be_deleted())
+                ),
+            )
+            .into(),
+        )
+    }
+
     /// A document type's time to live is fixed when the type is created. Every document
     /// already stored has its expiry indexed from the time to live it was written with, and
     /// paid for that lifetime: adding a `ttl` would leave the stored documents without an
@@ -580,7 +685,7 @@ impl DocumentTypeRef<'_> {
     /// It runs before the schema compatibility differ, which only freezes the key's text,
     /// so a real change gets this error. A document type added by an update declares `ttl`
     /// freely.
-    fn validate_documents_ttl_unchanged(
+    pub(super) fn validate_documents_ttl_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -618,7 +723,7 @@ impl DocumentTypeRef<'_> {
     /// told in general, so any change is refused. It runs before the schema compatibility
     /// differ, which only freezes the key's text, so a real change gets this error. A
     /// document type added by an update declares `retractedWhen` freely.
-    fn validate_retracted_when_unchanged(
+    pub(super) fn validate_retracted_when_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -655,7 +760,7 @@ impl DocumentTypeRef<'_> {
     /// existing properties stay frozen by the schema compatibility differ;
     /// this check judges the top-level `required` key, which is stripped
     /// from the diff exactly like `indices`.
-    fn validate_required_fields_update(
+    pub(super) fn validate_required_fields_update(
         &self,
         new_document_type: DocumentTypeRef,
         new_contract_version: u32,
@@ -741,7 +846,7 @@ impl DocumentTypeRef<'_> {
     ///
     /// Judged here because the top-level key is stripped from the schema
     /// compatibility diff, exactly like `indices` and `required`.
-    fn validate_immutable_fields_update(
+    pub(super) fn validate_immutable_fields_update(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -793,7 +898,7 @@ impl DocumentTypeRef<'_> {
     /// on-disk subtrees. Compare the definitions by index name — the
     /// comparison must not depend on where a changed index's name sorts
     /// relative to the document type's other indexes.
-    fn validate_index_definitions_unchanged(
+    pub(super) fn validate_index_definitions_unchanged(
         &self,
         new_document_type: DocumentTypeRef,
     ) -> SimpleConsensusValidationResult {
@@ -1510,6 +1615,93 @@ mod tests {
             .as_ref()
             .validate_update(
                 make_document_type(Some(86400)).as_ref(),
+                2,
+                platform_version,
+            )
+            .expect("validate_update should not error");
+        assert!(result.is_valid(), "{:?}", result.errors);
+    }
+
+    #[test]
+    fn should_return_invalid_result_when_only_a_consume_deleting_documents_is_changed() {
+        let platform_version = PlatformVersion::latest();
+        let data_contract_id = Identifier::random();
+        let config = DataContractConfig::default_for_version(platform_version)
+            .expect("should create a default config");
+        let make_document_type = |can_be_deleted: Value| {
+            let mut schema = platform_value!({
+                "type": "object",
+                "documentsMutable": false,
+                "properties": {
+                    "text": { "type": "string", "maxLength": 50, "position": 0 },
+                },
+                "additionalProperties": false,
+            });
+            schema
+                .insert("canBeDeleted".to_string(), can_be_deleted)
+                .expect("expected to set canBeDeleted");
+            DocumentType::try_from_schema(
+                data_contract_id,
+                1,
+                config.version(),
+                "commitment",
+                schema,
+                None,
+                &BTreeMap::new(),
+                &config,
+                false,
+                &mut Vec::new(),
+                platform_version,
+            )
+            .expect("document type should parse")
+        };
+        let only_when_consumed = || Value::Text("onlyWhenConsumed".to_string());
+
+        // Setting it would let documents leave state under the permanent references made to
+        // a type that promised they never would, and removing it would strand the references
+        // that consume them: both refused, with the error naming the change. From or to
+        // `true` the owner's flag changes too, which the check of the owner's delete reports
+        // first.
+        for (old, new, expected) in [
+            (
+                Value::Bool(false),
+                only_when_consumed(),
+                "document type can not change whether only a consume deletes its documents: changing canBeDeleted from false to \"onlyWhenConsumed\"",
+            ),
+            (
+                only_when_consumed(),
+                Value::Bool(false),
+                "document type can not change whether only a consume deletes its documents: changing canBeDeleted from \"onlyWhenConsumed\" to false",
+            ),
+            (
+                Value::Bool(true),
+                only_when_consumed(),
+                "document type can not change whether its documents can be deleted: changing from true to false",
+            ),
+            (
+                only_when_consumed(),
+                Value::Bool(true),
+                "document type can not change whether its documents can be deleted: changing from false to true",
+            ),
+        ] {
+            let result = make_document_type(old)
+                .as_ref()
+                .validate_update(make_document_type(new).as_ref(), 2, platform_version)
+                .expect("validate_update should not error");
+            assert_matches!(
+                result.errors.as_slice(),
+                [ConsensusError::StateError(StateError::DocumentTypeUpdateError(e))]
+                    if e.additional_message() == expected,
+                "expected {expected:?}, got {:?}",
+                result.errors
+            );
+        }
+
+        // Unchanged, it passes.
+        let result = make_document_type(only_when_consumed())
+            .as_ref()
+            .validate_update(
+                make_document_type(only_when_consumed()).as_ref(),
                 2,
                 platform_version,
             )

@@ -35,6 +35,15 @@ impl<C> Platform<C> {
                 )),
             )));
         }
+        // GroveDB cannot prove an empty query; without a proof the answer is just empty.
+        if prove && identity_ids.is_empty() {
+            return Ok(QueryValidationResult::new_with_error(
+                QueryError::InvalidArgument(
+                    "identity_ids must contain at least one identifier when requesting a proof"
+                        .to_string(),
+                ),
+            ));
+        }
         let token_id: Identifier =
             check_validation_result_with_data!(token_id.try_into().map_err(|_| {
                 QueryError::InvalidArgument(
@@ -64,10 +73,19 @@ impl<C> Platform<C> {
 
             GetIdentitiesTokenInfosResponseV0 {
                 result: Some(get_identities_token_infos_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
             let identity_token_infos = self
@@ -98,7 +116,11 @@ impl<C> Platform<C> {
                         },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 
@@ -109,8 +131,8 @@ impl<C> Platform<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::query::tests::setup_platform;
     use crate::query::tests::setup_platform_with_token_state;
+    use crate::query::tests::{assert_invalid_argument_status, setup_platform};
     use dapi_grpc::platform::v0::get_identities_token_infos_response::get_identities_token_infos_response_v0;
     use dpp::dashcore::Network;
 
@@ -399,6 +421,29 @@ mod tests {
             }
             _ => panic!("expected IdentityTokenInfos result"),
         }
+    }
+
+    /// GroveDB cannot prove an empty query, so asking a proof of an empty list is refused as
+    /// the request's fault. Without a proof the answer is just empty.
+    #[test]
+    fn should_refuse_a_proof_of_an_empty_identity_id_list_as_invalid_argument() {
+        let (platform, state, version) = setup_platform(None, Network::Testnet, None);
+        let request = |prove| GetIdentitiesTokenInfosRequestV0 {
+            token_id: vec![0; 32],
+            identity_ids: vec![],
+            prove,
+        };
+
+        let unproved = platform
+            .query_identities_token_infos_v0(request(false), &state, version)
+            .expect("expected query to succeed");
+        assert!(unproved.is_valid(), "{:?}", unproved.errors);
+
+        assert_invalid_argument_status(platform.query_identities_token_infos_v0(
+            request(true),
+            &state,
+            version,
+        ));
     }
 
     #[test]

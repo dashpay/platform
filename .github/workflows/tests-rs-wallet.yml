@@ -6,8 +6,9 @@
 # Rust workspace). Fork PRs and push/schedule runs always take the full
 # `tests-rs-workspace.yml` path. In the wallet case this workflow runs in
 # place of the full one, compiling and testing only the wallet crates plus
-# their in-workspace dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`) instead of the
-# whole workspace.
+# their in-workspace dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`, and
+# `platform-wallet-admission-tests`, which holds the wallet's fee reserve to Drive's check
+# and so builds Drive) instead of the whole workspace.
 #
 # Safety: nothing in the workspace depends on the wallet crates except
 # those dependents — an invariant enforced by the "Verify wallet
@@ -31,6 +32,12 @@ on:
         description: Whether doc comments with code examples have changed
         type: boolean
         default: false
+      runner-image-changed:
+        # Same as in tests-rs-workspace.yml: true keeps select-runner on a
+        # GitHub-hosted runner, where it may wait for a candidate image.
+        description: Whether the pull request changes the AMD64 runner requirements
+        type: boolean
+        default: true
 
 jobs:
   select-runner:
@@ -39,7 +46,9 @@ jobs:
       github.event_name != 'pull_request'
       || github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
-    runs-on: ubuntu-24.04
+    # Light pool unless this job may wait for a candidate image; see
+    # tests-rs-workspace.yml.
+    runs-on: ${{ !inputs.runner-image-changed && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 135
     permissions:
       contents: read
@@ -136,6 +145,11 @@ jobs:
       - name: Verify wallet reverse-dependency closure
         run: python3 .github/scripts/check-wallet-closure.py
 
+      # A wallet-only PR takes this path alone, so the dependency rule of the
+      # full workspace path runs here too.
+      - name: Verify post-quantum primitives come from dashcore-crypto
+        run: python3 .github/scripts/check-crypto-wrappers.py
+
       - name: Check formatting
         run: cargo fmt --check --all
 
@@ -210,7 +224,8 @@ jobs:
           echo "No immutable/append_only structure violations found"
 
       # Scoped clippy over the wallet crates plus their in-workspace
-      # dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`) — this preserves
+      # dependents (`rs-unified-sdk-ffi`, `rs-unified-sdk-jni`,
+      # `platform-wallet-admission-tests`) — this preserves
       # the downstream compile check the full `clippy --workspace` would
       # otherwise provide.
       - name: Clippy lints (wallet crates + dependents)
@@ -221,6 +236,7 @@ jobs:
             --package platform-wallet-ffi \
             --package rs-unified-sdk-ffi \
             --package rs-unified-sdk-jni \
+            --package platform-wallet-admission-tests \
             --all-targets \
             --all-features \
             --locked \
@@ -242,6 +258,8 @@ jobs:
             --package platform-wallet \
             --package platform-wallet-storage \
             --package platform-wallet-ffi \
+            --package platform-wallet-admission-tests \
+            --package rs-unified-sdk-jni \
             --all-features \
             --locked \
             --no-tests fail \

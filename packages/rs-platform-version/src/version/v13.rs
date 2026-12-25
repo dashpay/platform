@@ -91,7 +91,12 @@ pub const PLATFORM_V13: PlatformVersion = PlatformVersion {
     fee_version: FEE_VERSION2,
     system_limits: SYSTEM_LIMITS_V3,
     consensus: ConsensusVersions {
+        segregated_witness_active: false,
+        max_witness_bytes: 0,
+        witness_retention: 0,
         tenderdash_consensus_version: 1,
+        block: None,
+        evidence: None,
     },
 };
 

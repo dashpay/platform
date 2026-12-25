@@ -1,4 +1,6 @@
+use crate::block_proof::BlockProofError;
 use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+use dpp::prelude::Identifier;
 use dpp::ProtocolError;
 use drive::error::proof::ProofError;
 use drive::grovedb::Error as GroveError;
@@ -45,18 +47,17 @@ pub enum Error {
     #[error("no proof in result")]
     NoProofInResult,
 
-    /// GroveDB proof envelope older than the floor the protocol version sets in
-    /// `SystemLimits::minimum_grovedb_proof_envelope_version`; the payload is
-    /// refused before Drive verifies it.
+    /// GroveDB proof envelope older than Drive's
+    /// `MINIMUM_GROVEDB_PROOF_ENVELOPE_VERSION`; the payload is refused before
+    /// Drive verifies it.
     #[error(
-        "unsupported GroveDB proof envelope version {version} in the {proof}: protocol version {protocol_version} requires at least version {minimum}"
+        "unsupported GroveDB proof envelope version {version} in the {proof}: at least version {minimum} is required"
     )]
     UnsupportedGroveDBProofVersion {
         /// Which proof was being read: "proof", "predecessor proof", "forward proof"
         proof: &'static str,
         version: u32,
         minimum: u32,
-        protocol_version: u32,
     },
 
     /// Requested object not found
@@ -74,6 +75,31 @@ pub enum Error {
     /// Error when preparing result
     #[error("result encoding: {error}")]
     ResultEncodingError { error: String },
+
+    /// The proof and its signature verified, but the verified result cannot be returned as
+    /// the requested type: for example several documents for a single-document fetch, or a
+    /// total that does not fit its integer type.
+    ///
+    /// Every honest node proves the same result, so asking another node cannot help; the
+    /// request has to change. Raise it only after the proof and signature verified, never
+    /// for a result computed from parts of the response that are not verified yet.
+    #[error("unusable verified result: {reason}")]
+    UnusableVerifiedResult { reason: String },
+
+    /// The proof and its signature verified, but a document it proves holds properties that the
+    /// contract it is verified with does not know: the client's contract is out of date.
+    ///
+    /// Every honest node proves the same document, so asking another node cannot help; the
+    /// contract has to be fetched again. Raise it only after the proof and signature
+    /// verified: a document from a root no quorum signed may be made up.
+    #[error(
+        "data contract {contract_id} is out of date: a verified document holds properties that \
+         the version of the contract it is verified with does not know"
+    )]
+    StaleDataContract {
+        /// The contract to fetch again.
+        contract_id: Identifier,
+    },
 
     /// Cannot generate signature digest for data
     #[error("cannot generate signature digest for data: {error}")]
@@ -99,6 +125,19 @@ pub enum Error {
     #[error("unexpected callback error: {error}, reason: {reason}")]
     UnexpectedCallbackError { error: String, reason: String },
 
+    /// A document query answer names a protocol version other than the one
+    /// it is verified with. Document queries are rebuilt with the verifier's
+    /// protocol version, so the answer is not verified.
+    #[error(
+        "response metadata names protocol version {signed}, but this query is verified with protocol version {verifier}"
+    )]
+    ProofProtocolVersionMismatch {
+        /// Protocol version in the response metadata
+        signed: u32,
+        /// Protocol version of the verifier's rules
+        verifier: u32,
+    },
+
     /// Invalid version of object in response
     #[error("invalid version of message")]
     InvalidVersion(#[from] dpp::version::PlatformVersionError),
@@ -110,6 +149,48 @@ pub enum Error {
     /// Context provider error
     #[error("context provider error: {0}")]
     ContextProviderError(#[from] dash_context_provider::ContextProviderError),
+
+    /// The context provider could not supply the public key of the quorum
+    /// that signed the proof. The quorum fields come from the response, which
+    /// is not verified yet; they say which key to look for, not that the
+    /// quorum exists.
+    #[error(
+        "quorum key unavailable for quorum {quorum_type}:{}: {error}",
+        hex::encode(.quorum_hash)
+    )]
+    QuorumKeyUnavailable {
+        /// Quorum type named by the proof
+        quorum_type: u32,
+        /// Quorum hash named by the proof
+        quorum_hash: [u8; 32],
+        /// Core chain locked height from the response metadata
+        core_chain_locked_height: u32,
+        /// Why the provider could not supply the key
+        #[source]
+        error: dash_context_provider::ContextProviderError,
+    },
+
+    /// A Tenderdash block proof does not hold, or the answer it came with says something
+    /// about the block that the proof does not bear out.
+    #[error("invalid block proof: {0}")]
+    InvalidBlockProof(#[from] BlockProofError),
+}
+
+/// How the error of a GroveDB proof envelope that could not be decoded starts.
+pub(crate) const UNDECODABLE_GROVEDB_PROOF_ENVELOPE: &str = "invalid GroveDB proof envelope";
+
+impl Error {
+    /// Whether the GroveDB proof of an answer came in an envelope this build could not
+    /// decode, as the envelope of a GroveDB version newer than the build knows does. Every
+    /// other [`Error::ResponseDecodeError`] concerns the response around the proof, such as
+    /// a field it lacks or a quorum hash of the wrong length.
+    pub fn is_undecodable_grovedb_proof_envelope(&self) -> bool {
+        matches!(
+            self,
+            Error::ResponseDecodeError { error }
+                if error.starts_with(UNDECODABLE_GROVEDB_PROOF_ENVELOPE)
+        )
+    }
 }
 
 impl From<drive::error::Error> for Error {
@@ -119,12 +200,10 @@ impl From<drive::error::Error> for Error {
                 proof,
                 version,
                 minimum,
-                protocol_version,
             }) => Self::UnsupportedGroveDBProofVersion {
                 proof,
                 version,
                 minimum,
-                protocol_version,
             },
             error => Self::DriveError {
                 error: error.to_string(),
@@ -174,6 +253,25 @@ impl<O> MapGroveDbError<O> for Result<O, drive::error::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::verify::require_supported_grovedb_proof_bytes;
+
+    /// An envelope this build cannot decode is told apart from the other response decode
+    /// errors, which concern the response around the proof.
+    #[test]
+    fn should_tell_an_undecodable_grovedb_proof_envelope_from_other_decode_errors() {
+        let envelope = require_supported_grovedb_proof_bytes(&[0xff; 16])
+            .expect_err("these bytes are no GroveDB proof envelope");
+        assert!(
+            envelope.is_undecodable_grovedb_proof_envelope(),
+            "{envelope:?}"
+        );
+
+        let around_the_proof = Error::ResponseDecodeError {
+            error: "invalid quorum hash length".to_string(),
+        };
+        assert!(!around_the_proof.is_undecodable_grovedb_proof_envelope());
+        assert!(!Error::NoProofInResult.is_undecodable_grovedb_proof_envelope());
+    }
     use drive::grovedb::{Error as GroveError, Query, SizedQuery};
 
     /// Helper: build a minimal `Proof` with the given grovedb_proof bytes.

@@ -5,11 +5,12 @@ use crate::query::QueryValidationResult;
 use dapi_grpc::platform::v0::get_data_contract_history_request::GetDataContractHistoryRequestV0;
 use dapi_grpc::platform::v0::get_data_contract_history_response::{get_data_contract_history_response_v0, GetDataContractHistoryResponseV0};
 use dpp::identifier::Identifier;
-use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::validation::ValidationResult;
 use dpp::version::PlatformVersion;
-use dpp::{check_validation_result_with_data, ProtocolError};
+use dpp::check_validation_result_with_data;
 use dapi_grpc::platform::v0::get_data_contract_history_response::get_data_contract_history_response_v0::DataContractHistoryEntry;
+use drive::drive::contract::MAX_CONTRACT_HISTORY_FETCH_LIMIT;
+use drive::error::query::QuerySyntaxError;
 use drive::util::grove_operations::GroveDBToUse;
 use crate::query::response_metadata::CheckpointUsed;
 use crate::platform_types::platform_state::PlatformState;
@@ -36,8 +37,19 @@ impl<C> Platform<C> {
 
         let limit = check_validation_result_with_data!(limit
             .map(|limit| {
-                u16::try_from(limit)
-                    .map_err(|_| QueryError::InvalidArgument("limit out of bounds".to_string()))
+                let limit = u16::try_from(limit)
+                    .map_err(|_| QueryError::InvalidArgument("limit out of bounds".to_string()))?;
+
+                // Drive refuses the same range with an internal error, which clients retry on
+                // every other node.
+                if !(1..=MAX_CONTRACT_HISTORY_FETCH_LIMIT).contains(&limit) {
+                    return Err(QueryError::InvalidArgument(format!(
+                        "limit {} out of bounds of [1, {}]",
+                        limit, MAX_CONTRACT_HISTORY_FETCH_LIMIT,
+                    )));
+                }
+
+                Ok(limit)
             })
             .transpose());
 
@@ -47,6 +59,14 @@ impl<C> Platform<C> {
                     .map_err(|_| QueryError::InvalidArgument("offset out of bounds".to_string()))
             })
             .transpose());
+
+        if prove && offset.is_some_and(|offset| offset > 0) {
+            return Ok(QueryValidationResult::new_with_error(QueryError::Query(
+                QuerySyntaxError::RequestingProofWithOffset(
+                    "proof requests do not support offsets".to_string(),
+                ),
+            )));
+        }
 
         let response = if prove {
             let proof = self.drive.prove_contract_history(
@@ -60,13 +80,24 @@ impl<C> Platform<C> {
 
             GetDataContractHistoryResponseV0 {
                 result: Some(get_data_contract_history_response_v0::Result::Proof(
-                    self.response_proof_v0(platform_state, proof, GroveDBToUse::Current)
-                        .map(|(_, proof)| proof)?,
+                    self.response_proof(
+                        platform_state,
+                        proof,
+                        GroveDBToUse::Current,
+                        platform_version,
+                    )
+                    .map(|(_, proof)| proof)?,
                 )),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         } else {
-            let contracts = self.drive.fetch_contract_with_history(
+            // Each revision serialized without parsing it: one stored in schema form would
+            // build every document type, its patterns compiled, on every request
+            let contracts = self.drive.fetch_serialized_contract_history(
                 contract_id.to_buffer(),
                 None,
                 start_at_ms,
@@ -83,14 +114,8 @@ impl<C> Platform<C> {
 
             let contract_historical_entries: Vec<DataContractHistoryEntry> = contracts
                 .into_iter()
-                .map(|(date_in_seconds, data_contract)| {
-                    Ok::<DataContractHistoryEntry, ProtocolError>(DataContractHistoryEntry {
-                        date: date_in_seconds,
-                        value: data_contract
-                            .serialize_to_bytes_with_platform_version(platform_version)?,
-                    })
-                })
-                .collect::<Result<Vec<DataContractHistoryEntry>, ProtocolError>>()?;
+                .map(|(date, value)| DataContractHistoryEntry { date, value })
+                .collect();
 
             GetDataContractHistoryResponseV0 {
                 result: Some(
@@ -100,7 +125,11 @@ impl<C> Platform<C> {
                         },
                     ),
                 ),
-                metadata: Some(self.response_metadata_v0(platform_state, CheckpointUsed::Current)),
+                metadata: Some(self.response_metadata(
+                    platform_state,
+                    CheckpointUsed::Current,
+                    platform_version,
+                )?),
             }
         };
 
@@ -112,7 +141,9 @@ impl<C> Platform<C> {
 mod tests {
     use super::*;
     use crate::platform_types::platform_state::PlatformStateV0Methods;
-    use crate::query::tests::{assert_invalid_identifier, setup_platform};
+    use crate::query::tests::{
+        assert_invalid_argument_status, assert_invalid_identifier, setup_platform,
+    };
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use dpp::block::block_info::BlockInfo;
@@ -500,5 +531,28 @@ mod tests {
                 metadata: Some(_),
             })
         ));
+    }
+
+    /// Drive fetches between 1 and 10 history entries and refuses any other limit with an
+    /// internal error, so the handler refuses it first as the request's fault.
+    #[test]
+    fn should_refuse_a_limit_outside_the_fetch_range_as_invalid_argument() {
+        let (platform, state, version) = setup_platform(None, Network::Testnet, None);
+
+        for limit in [0, MAX_CONTRACT_HISTORY_FETCH_LIMIT as u32 + 1] {
+            for prove in [false, true] {
+                let request = GetDataContractHistoryRequestV0 {
+                    id: vec![1; 32],
+                    limit: Some(limit),
+                    offset: None,
+                    start_at_ms: 0,
+                    prove,
+                };
+
+                assert_invalid_argument_status(
+                    platform.query_data_contract_history_v0(request, &state, version),
+                );
+            }
+        }
     }
 }

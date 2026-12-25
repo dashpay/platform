@@ -72,7 +72,7 @@ ARG DEPS_IMAGE=deps-${DEPS_IMAGE:-base}
 #
 # DEPS: INSTALL AND CACHE DEPENDENCIES
 #
-FROM node:20-alpine${ALPINE_VERSION} AS deps-base
+FROM node:22-alpine${ALPINE_VERSION} AS deps-base
 
 #
 # Install some dependencies
@@ -164,6 +164,9 @@ RUN if [[ "$TARGETARCH" == "arm64" ]] ; then export PROTOC_ARCH=aarch_64; else e
 # Note that CC / CXX can be updated later on (eg. when configuring sccache)
 RUN rm /usr/bin/cc && \
     ln -s /usr/bin/clang /usr/bin/cc
+# rs-x11-hash archives its wasm32 build with `llvm-ar`, which Alpine keeps off PATH
+RUN ln -s "$(ls -d /usr/lib/llvm*/bin | sort -V | tail -n 1)/llvm-ar" /usr/local/bin/llvm-ar && \
+    llvm-ar --version
 RUN <<EOS
 echo "export CXX='clang++'" >> /root/env
 echo "export CC='clang'" >> /root/env
@@ -351,8 +354,10 @@ RUN --mount=type=secret,id=AWS \
     DOWNLOAD_URL="https://github.com/cargo-bins/cargo-binstall/releases/download/v${BINSTALL_VERSION}/cargo-binstall-${CARGO_BINSTALL_ARCH}.tgz"; \
     # Download and extract the cargo-binstall binary
     curl -A "Mozilla/5.0 (X11; Linux x86_64; rv:60.0) Gecko/20100101 Firefox/81.0" -L --proto '=https' --tlsv1.2 -sSf "$DOWNLOAD_URL" | tar -xvzf -;  \
-    ./cargo-binstall -y --force cargo-binstall@${BINSTALL_VERSION}; \
-    rm ./cargo-binstall; \
+    # The archive already holds this cargo-binstall version, so install it directly. Letting it
+    # reinstall itself queries the GitHub API and, when that is rate limited, falls back to a
+    # source build that no longer compiles with the current Rust toolchain
+    mv ./cargo-binstall "${CARGO_HOME:-$HOME/.cargo}/bin/cargo-binstall"; \
     cargo binstall -V
 
 RUN --mount=type=secret,id=AWS \
@@ -403,6 +408,9 @@ COPY --parents \
     packages/keyword-search-contract \
     packages/app-connect-contract \
     packages/moderation-charters-contract \
+    packages/decision-proposals-contract \
+    packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/data-contracts \
     packages/strategy-tests \
     packages/simple-signer \
@@ -410,6 +418,7 @@ COPY --parents \
     # TODO: We don't need those. Maybe dynamically remove them from workspace or move outside of monorepo?
     packages/rs-drive-proof-verifier \
     packages/rs-context-provider \
+    packages/rs-core-proof \
     packages/rs-sdk-trusted-context-provider \
     packages/rs-platform-wallet \
     packages/rs-platform-wallet-storage \
@@ -420,9 +429,13 @@ COPY --parents \
     packages/dash-platform-queries \
     packages/rs-sdk \
     packages/rs-sdk-ffi \
+    packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
+    packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
@@ -527,6 +540,9 @@ COPY --parents \
     packages/keyword-search-contract \
     packages/app-connect-contract \
     packages/moderation-charters-contract \
+    packages/decision-proposals-contract \
+    packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/withdrawals-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
@@ -539,6 +555,7 @@ COPY --parents \
     # TODO: We don't need those. Maybe dynamically remove them from workspace or move outside of monorepo?
     packages/rs-drive-proof-verifier \
     packages/rs-context-provider \
+    packages/rs-core-proof \
     packages/rs-sdk-trusted-context-provider \
     packages/rs-platform-wallet \
     packages/rs-platform-wallet-storage \
@@ -549,9 +566,13 @@ COPY --parents \
     packages/dash-platform-queries \
     packages/rs-sdk \
     packages/rs-sdk-ffi \
+    packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
+    packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \
@@ -692,6 +713,7 @@ COPY --parents \
     packages/rs-json-schema-compatibility-validator \
     # rs-sdk stack (needed to build wasm-sdk / evo-sdk for the test suite)
     packages/rs-context-provider \
+    packages/rs-core-proof \
     packages/rs-dapi-client \
     packages/rs-dash-platform-macros \
     packages/rs-drive \
@@ -700,6 +722,7 @@ COPY --parents \
     packages/rs-sdk \
     packages/rs-sdk-trusted-context-provider \
     # Common
+    packages/simple-signer \
     packages/wasm-dpp \
     packages/wasm-dpp2 \
     packages/wasm-sdk \
@@ -711,6 +734,9 @@ COPY --parents \
     packages/keyword-search-contract \
     packages/app-connect-contract \
     packages/moderation-charters-contract \
+    packages/decision-proposals-contract \
+    packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
     packages/data-contracts \
@@ -743,6 +769,24 @@ RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOM
     export SKIP_GRPC_PROTO_BUILD=1 && \
     # Build JS Dash SDK and dependencies
     yarn run ultra -r --filter '+dash' --build && \
+    if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
+    # Remove target directory to save space
+    rm -rf target
+
+#
+# STAGE: BUILD EVO SDK
+#
+# Apart from build-js: the release build of wasm-sdk takes longer than all the
+# rest, and the dashmate helper does not use it.
+FROM build-js AS build-evo-sdk
+
+RUN --mount=type=cache,sharing=shared,id=cargo_registry_index,target=${CARGO_HOME}/registry/index \
+    --mount=type=cache,sharing=shared,id=cargo_registry_cache,target=${CARGO_HOME}/registry/cache \
+    --mount=type=cache,sharing=locked,id=cargo_git,target=${CARGO_HOME}/git/db \
+    --mount=type=secret,id=AWS \
+    source /root/env && \
+    unset CFLAGS CXXFLAGS && \
+    export SKIP_GRPC_PROTO_BUILD=1 && \
     # Build Evo SDK (and wasm-sdk) — the platform test suite's proof verifier
     yarn run ultra -r --filter '+@dashevo/evo-sdk' --build && \
     if [[ -x /usr/bin/sccache ]]; then sccache --show-stats; fi && \
@@ -820,6 +864,7 @@ FROM build-js AS build-dashmate-helper
 
 # Copy dashmate package
 COPY packages/dashmate packages/dashmate
+RUN node -e 'const fs = require("node:fs"); const file = "packages/dashmate/image-lock.json"; const lock = JSON.parse(fs.readFileSync(file)); lock.flavor = "helper"; fs.writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");'
 
 # Install Test Suite specific dependencies using previous
 # node_modules directory to reuse built binaries
@@ -828,7 +873,10 @@ RUN yarn workspaces focus --production dashmate
 #
 #  STAGE: FINAL DASHMATE HELPER IMAGE
 #
-FROM node:20-alpine${ALPINE_VERSION} AS dashmate-helper
+# Node 24 is the newest usable LTS line: on Node 26 `cbor` (through
+# nofilter 3.1.0) fails every decode with "Insufficient data", which breaks
+# js-dapi-client, and the image ships neither Yarn nor Corepack.
+FROM node:24-alpine${ALPINE_VERSION} AS dashmate-helper
 
 RUN apk add --no-cache docker-cli docker-cli-compose curl
 
@@ -855,6 +903,9 @@ COPY --from=build-dashmate-helper /platform/packages/document-history-contract p
 COPY --from=build-dashmate-helper /platform/packages/keyword-search-contract packages/keyword-search-contract
 COPY --from=build-dashmate-helper /platform/packages/app-connect-contract packages/app-connect-contract
 COPY --from=build-dashmate-helper /platform/packages/moderation-charters-contract packages/moderation-charters-contract
+COPY --from=build-dashmate-helper /platform/packages/decision-proposals-contract packages/decision-proposals-contract
+COPY --from=build-dashmate-helper /platform/packages/token-market-contract packages/token-market-contract
+COPY --from=build-dashmate-helper /platform/packages/key-exchange-contract packages/key-exchange-contract
 COPY --from=build-dashmate-helper /platform/packages/withdrawals-contract packages/withdrawals-contract
 COPY --from=build-dashmate-helper /platform/packages/masternode-reward-shares-contract packages/masternode-reward-shares-contract
 COPY --from=build-dashmate-helper /platform/packages/dpns-contract packages/dpns-contract
@@ -869,7 +920,7 @@ ENTRYPOINT ["/platform/packages/dashmate/docker/entrypoint.sh"]
 #
 # STAGE: TEST SUITE BUILD
 #
-FROM build-js AS build-test-suite
+FROM build-evo-sdk AS build-test-suite
 
 COPY packages/platform-test-suite packages/platform-test-suite
 
@@ -880,7 +931,7 @@ RUN yarn workspaces focus --production @dashevo/platform-test-suite
 #
 #  STAGE: FINAL TEST SUITE IMAGE
 #
-FROM node:20-alpine${ALPINE_VERSION} AS test-suite
+FROM node:22-alpine${ALPINE_VERSION} AS test-suite
 
 RUN apk add --no-cache bash
 
@@ -960,6 +1011,9 @@ COPY --parents \
     packages/keyword-search-contract \
     packages/app-connect-contract \
     packages/moderation-charters-contract \
+    packages/decision-proposals-contract \
+    packages/token-market-contract \
+    packages/key-exchange-contract \
     packages/withdrawals-contract \
     packages/masternode-reward-shares-contract \
     packages/dpns-contract \
@@ -970,6 +1024,7 @@ COPY --parents \
     packages/rs-json-schema-compatibility-validator \
     packages/rs-drive-proof-verifier \
     packages/rs-context-provider \
+    packages/rs-core-proof \
     packages/rs-sdk-trusted-context-provider \
     packages/wasm-dpp \
     packages/wasm-dpp2 \
@@ -978,11 +1033,15 @@ COPY --parents \
     packages/dash-platform-queries \
     packages/rs-sdk \
     packages/rs-sdk-ffi \
+    packages/rs-sdk-cxx \
     packages/rs-unified-sdk-ffi \
     packages/rs-unified-sdk-jni \
     packages/rs-platform-wallet \
     packages/rs-platform-wallet-storage \
     packages/check-features \
+    packages/rs-dpp-default-features-tests \
+    packages/rs-sdk-address-scan-tests \
+    packages/rs-platform-wallet-admission-tests \
     packages/dash-platform-balance-checker \
     packages/wasm-sdk \
     packages/rs-scripts \

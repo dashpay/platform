@@ -17,13 +17,22 @@ use dpp::data_contract::document_type::{
     DocumentPropertyType, DocumentReferenceDeclaration, DocumentReferenceKind,
     DocumentReferenceLookup, DocumentTypeRef,
     IdentityKeyReferenceRequirements, KeyReferenceIdentityProperty, ListElementReference,
-    PropertyReference,
+    ChooseFirstOrder, LookupChooseFirst, PropertyReference,
     ReferenceCombinator, ReferenceHolder, ReferringWrite,
 };
 use dpp::data_contract::config::moderation::{kept_value_at, ContractDocumentRemoval};
+use dpp::data_contract::document_type::property_constraints::{
+    referenced_document_value, referenced_document_values, referenced_fields, DocumentSystemValues,
+};
+use dpp::data_contract::document_type::{
+    typed_array_property, where_lists_elements_read, where_lists_equal, WhereBoundRead,
+    WhereCondition, WhereLiteralKind,
+};
 use dpp::data_contract::DataContract;
-use dpp::document::property_names::{CREATOR_ID, ID, OWNER_ID};
+use dpp::document::property_names::{ID, OWNER_ID};
+use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::{Document, DocumentV0Getters};
+use dpp::errors::consensus::state::document::referenced_document_preceded_error::ReferencedDocumentPrecededError;
 use dpp::errors::consensus::state::document::referenced_document_property_mismatch_error::ReferencedDocumentPropertyMismatchError;
 use dpp::errors::consensus::state::document::referenced_document_removed_error::ReferencedDocumentRemovedError;
 use dpp::errors::consensus::state::document::referenced_document_type_not_found_error::ReferencedDocumentTypeNotFoundError;
@@ -38,19 +47,24 @@ use dpp::identifier::Identifier;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::KeyID;
 use dpp::platform_value::btreemap_extensions::BTreeValueMapPathHelper;
+use dpp::platform_value::Error as ValueError;
 use dpp::platform_value::Value;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::sync::Arc;
 use drive::drive::contract::DataContractFetchInfo;
 use drive::drive::identity::key::fetch::{
     IdentityKeysRequest, OptionalSingleIdentityPublicKeyOutcome,
 };
-use drive::query::TransactionArg;
+use drive::query::{TransactionArg, WhereClause, WhereOperator};
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionAction;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_base_transition_action::DocumentBaseTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::document_create_transition_action::ConsumedDocument;
+use dpp::fee::fee_result::FeeResult;
+use dpp::fee::Credits;
+use std::slice;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -62,8 +76,10 @@ use crate::execution::types::state_transition_execution_context::{
 };
 use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::ConsumedLookupDocument;
 use crate::execution::validation::state_transition::batch::state::v0::fetch_documents::{
-    fetch_document_through_lookup, fetch_document_with_id, hash_lookup_key, BilledLookupKey,
+    fetch_document_through_lookup, fetch_document_with_id, fetch_documents_holding_in_order,
+    hash_lookup_key, holds_key_part, BilledLookupKey,
 };
+use crate::execution::validation::state_transition::common::validate_document_not_expired::document_is_expired;
 use crate::platform_types::platform::PlatformStateRef;
 
 /// Versioned, stateful validation of document references using the v0 rules.
@@ -92,12 +108,14 @@ pub(crate) trait DocumentReferenceValidationV0 {
         document_data: &BTreeMap<String, Value>,
         owner_id: Identifier,
         creator_id: Option<Identifier>,
+        referring_system: &DocumentSystemValues,
         changed_fields: Option<&BTreeSet<String>>,
         stored_values: Option<&BTreeMap<String, Value>>,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
         derived_index_values: Option<&mut BTreeMap<String, Value>>,
+        referenced_documents: &mut BTreeMap<String, Value>,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -187,12 +205,14 @@ impl DocumentReferenceValidationV0 for DocumentBaseTransitionAction {
         document_data: &BTreeMap<String, Value>,
         owner_id: Identifier,
         creator_id: Option<Identifier>,
+        referring_system: &DocumentSystemValues,
         changed_fields: Option<&BTreeSet<String>>,
         stored_values: Option<&BTreeMap<String, Value>>,
         platform: &PlatformStateRef,
         block_info: &BlockInfo,
         consumed_documents: &mut Vec<ConsumedLookupDocument>,
         derived_index_values: Option<&mut BTreeMap<String, Value>>,
+        referenced_documents: &mut BTreeMap<String, Value>,
         transaction: TransactionArg,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
@@ -214,12 +234,14 @@ impl DocumentReferenceValidationV0 for DocumentBaseTransitionAction {
             document_data,
             owner_id,
             creator_id,
+            referring_system,
             changed_fields,
             stored_values,
             platform,
             block_info,
             consumed_documents,
             derived_index_values,
+            referenced_documents,
             transaction,
             execution_context,
             platform_version,
@@ -234,18 +256,35 @@ fn validate_document_type_references_v0(
     document_data: &BTreeMap<String, Value>,
     owner_id: Identifier,
     creator_id: Option<Identifier>,
+    referring_system: &DocumentSystemValues,
     changed_fields: Option<&BTreeSet<String>>,
     stored_values: Option<&BTreeMap<String, Value>>,
     platform: &PlatformStateRef,
     block_info: &BlockInfo,
     consumed_documents: &mut Vec<ConsumedLookupDocument>,
     derived_index_values: Option<&mut BTreeMap<String, Value>>,
+    referenced_documents: &mut BTreeMap<String, Value>,
     transaction: TransactionArg,
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
     // The documents this write's references fetch by id, shared among them
     let mut fetched_documents = FetchedDocuments::default();
+
+    // The foreign contracts this write's references resolved, so each is
+    // fetched, and billed, once whatever number of declarations, elements of a
+    // typed array and leaves of an expression name it. Reached from protocol
+    // version 14 only (document create state validation 2 and replace state
+    // validation 1), where a reference a rule reads through is checked on
+    // every replace
+    let mut referenced_contracts = BTreeMap::new();
+
+    // What the type's `propertyConstraints` rules read of the documents its references
+    // point at, by reference property (protocol version 14). Every replace judges every
+    // rule, so each such reference is checked on every replace, and once it holds the
+    // values the rules read of the document its check read are recorded in
+    // `referenced_documents`, for the rules to be judged on: no other read is made
+    let rule_reads = referenced_fields(document_type.property_constraints());
 
     // A create is the one write with no changed fields, and the only one a lookup with a
     // computed key, which reveals a commitment, is judged at
@@ -322,21 +361,36 @@ fn validate_document_type_references_v0(
             }
             PropertyReference::Value(target) => (target, false),
             PropertyReference::Elements { target, .. } => (target, true),
-            // A string or byte array revealed into a computed `findBy` key, a
-            // commitment judged when the document is created only; an unset
-            // one is not validated. The key's hash stands for the value in the
-            // errors, the value being no id. In place in generation 0: only the
-            // protocol version 14 parser produces one
+            // A string or byte array property whose value its `findBy` reads in
+            // place of an id: as `"."`, filling an index property holding the same
+            // kind of value, or revealed into a computed key, a commitment judged
+            // when the document is created only. An unset one is not validated. In
+            // place in generation 0: only the protocol version 14 parser produces
+            // one
             PropertyReference::Revealed(target) => {
                 let ReferenceHolder::Property(property_path) = holder else {
                     continue;
                 };
-                if !is_create {
-                    continue;
+                let hash_key = target
+                    .as_any_document_reference()
+                    .and_then(|declaration| declaration.lookup)
+                    .and_then(|lookup| lookup.hash_key());
+                // A replace re-validates a value read as is when it would an
+                // identifier's reference (see `binds_a_changed_property`), and a
+                // computed key never
+                if let Some(changed) = changed_fields {
+                    if hash_key.is_some()
+                        || (!is_changed_field(changed, path)
+                            && !rule_reads.contains_key(path)
+                            && !binds_a_changed_property(target, changed, writer_can_change))
+                    {
+                        continue;
+                    }
                 }
                 // Read as the stored document keeps it: a map on the way holding the
                 // property's key more than once is refused (the create's structure
-                // validation already refused it), never taken for an unset property
+                // validation already refused it for a computed key), never taken for
+                // an unset property
                 let preimage_invalid = || {
                     Ok(SimpleConsensusValidationResult::new_with_error(
                         DocumentReferencePreimageInvalidError::new(
@@ -348,46 +402,57 @@ fn validate_document_type_references_v0(
                         .into(),
                     ))
                 };
-                match read_data_at_path(document_data, property_path) {
-                    Ok(Some(_)) => {}
+                let value = match read_data_at_path(document_data, property_path) {
+                    Ok(Some(value)) => value,
                     Ok(None) => continue,
                     Err(RepeatedKey) => return preimage_invalid(),
-                }
-                let Some((_, key)) = target
-                    .as_any_document_reference()
-                    .and_then(|declaration| declaration.lookup)
-                    .and_then(|lookup| lookup.hash_key())
-                else {
-                    return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                        "a revealed reference carries a lookup with a computed key, which the \
-                         parser enforces",
-                    )));
                 };
-                // Hashed and billed once here, the property named by its path in
-                // the key's params, and handed to the lookup as its key. The create's
-                // structure validation refused a value it could not reveal, before
-                // any read
-                let Some(billed_key) =
-                    hash_lookup_key(key, document_type, None, document_data, execution_context)
-                else {
-                    return preimage_invalid();
+                // The value is no id. A computed key is hashed and billed once here,
+                // the property named by its path in the key's params, and its hash
+                // stands for the value in the errors; the create's structure
+                // validation refused a value it could not reveal, before any read. A
+                // value read as is has no hash to stand for it, so the errors carry
+                // an all-zero id beside its path. The writer is passed in place in
+                // generation 0, inert before protocol version 14: only meta-schema v3
+                // admits a computed key at all, and the `"$ownerId"` param that reads
+                // the writer
+                let (referenced_id, billed_key) = match hash_key {
+                    Some((_, key)) => {
+                        let Some(billed_key) = hash_lookup_key(
+                            key,
+                            document_type,
+                            None,
+                            owner_id,
+                            // No actor: no protocol version selecting this generation parses a key reading it
+                            None,
+                            document_data,
+                            execution_context,
+                        )?
+                        else {
+                            return preimage_invalid();
+                        };
+                        (billed_key.digest(), Some(billed_key))
+                    }
+                    None => ([0; 32], None),
                 };
                 let result = validate_reference_v0(
                     contract,
                     document_type,
                     document_data,
                     owner_id,
+                    referring_system,
                     target,
-                    billed_key.digest(),
-                    Some(billed_key),
+                    referenced_id,
+                    Some(RevealedValue { value, billed_key }),
                     path,
                     None,
-                    &mut BTreeMap::new(),
+                    &mut referenced_contracts,
                     &mut fetched_documents,
                     platform,
                     block_info,
                     is_create,
                     consumed_documents,
+                    RuleReads::of(&rule_reads, path, referenced_documents),
                     transaction,
                     execution_context,
                     platform_version,
@@ -414,17 +479,16 @@ fn validate_document_type_references_v0(
             // them all.
             let bound_property_changed =
                 binds_a_changed_property(reference_target, changed, writer_can_change);
-            if !is_changed_field(changed, path) && !bound_property_changed {
+            if !is_changed_field(changed, path)
+                && !bound_property_changed
+                && !rule_reads.contains_key(path)
+            {
                 continue;
             }
             bound_property_changed
         } else {
             false
         };
-
-        // The referenced contracts this declaration resolved, so the
-        // elements of a typed array fetch a foreign contract once
-        let mut referenced_contracts = BTreeMap::new();
 
         if !holds_elements {
             let referenced_id = match holder {
@@ -487,6 +551,7 @@ fn validate_document_type_references_v0(
                 document_type,
                 document_data,
                 owner_id,
+                referring_system,
                 reference_target,
                 referenced_id,
                 None,
@@ -498,6 +563,7 @@ fn validate_document_type_references_v0(
                 block_info,
                 is_create,
                 consumed_documents,
+                RuleReads::of(&rule_reads, path, referenced_documents),
                 transaction,
                 execution_context,
                 platform_version,
@@ -568,11 +634,14 @@ fn validate_document_type_references_v0(
                 }
                 let kept_value_changed_fields =
                     kept_value_changed_fields(changed_fields, stored_values, path, &referenced_id);
+                // No rule reads through the elements of a typed array, which point at
+                // several documents (registration refuses it)
                 let result = validate_reference_v0(
                     contract,
                     document_type,
                     document_data,
                     owner_id,
+                    referring_system,
                     reference_target,
                     referenced_id,
                     None,
@@ -584,6 +653,7 @@ fn validate_document_type_references_v0(
                     block_info,
                     is_create,
                     consumed_documents,
+                    None,
                     transaction,
                     execution_context,
                     platform_version,
@@ -734,37 +804,40 @@ fn binds_a_changed_property(
     writer_can_change: bool,
 ) -> bool {
     // A lookup with a computed key is judged on a create only: nothing it reads can change,
-    // and the commitment it found may be gone. In place in generation 0, reached from
-    // protocol version 14 only, the only version whose parser produces one
+    // and the commitment it found may be gone. Only a replace asks, which a document type
+    // whose documents are never replaced does not reach. In place in generation 0, reached
+    // from protocol version 14 only, the only version whose parser produces one
     if reference_target
         .as_any_document_reference()
         .and_then(|declaration| declaration.lookup)
-        .is_some_and(|lookup| lookup.is_checked_on_create_only())
+        .is_some_and(|lookup| lookup.is_checked_on_create_only(true))
     {
         return false;
     }
+    // The `where` of a document reference asks a replace about it when a
+    // referring property it reads changed, and on every replace when it reads
+    // a value that changes without a write: the writer (a writer gate, or a
+    // `notEqual` bounded by it), or the time or heights of the last update or
+    // transfer bounding an ordering (protocol version 14)
+    let where_binds = |declaration: DocumentReferenceDeclaration| {
+        declaration.where_is_rechecked_on_every_replace()
+            || declaration
+                .where_referring_properties()
+                .any(|referring_property| is_changed_field(changed_fields, referring_property))
+    };
     match reference_target {
         // A moderated reference is kept as a permanent one is: its document
         // leaves state only on a moderator's record, which the reference then
-        // resolves to, so nothing but its own pairs asks a replace about it
-        DocumentPropertyReferenceTarget::PermanentDocument {
-            property_agreement, ..
-        }
-        | DocumentPropertyReferenceTarget::ModeratedDocument {
-            property_agreement, ..
-        } => property_agreement.keys().any(|referring_property| {
-            is_referring_system_agreement_property(referring_property)
-                || is_changed_field(changed_fields, referring_property)
-        }),
-        DocumentPropertyReferenceTarget::PermanentDocumentLookup {
-            property_agreement,
-            lookup,
-            ..
-        } => {
-            property_agreement.keys().any(|referring_property| {
-                is_referring_system_agreement_property(referring_property)
-                    || is_changed_field(changed_fields, referring_property)
-            }) || lookup_key_may_have_changed(lookup, changed_fields)
+        // resolves to, so nothing but its own `where` asks a replace about it
+        DocumentPropertyReferenceTarget::PermanentDocument { .. }
+        | DocumentPropertyReferenceTarget::ModeratedDocument { .. } => reference_target
+            .as_any_document_reference()
+            .is_some_and(where_binds),
+        DocumentPropertyReferenceTarget::PermanentDocumentLookup { lookup, .. } => {
+            reference_target
+                .as_any_document_reference()
+                .is_some_and(where_binds)
+                || lookup_key_may_have_changed(lookup, changed_fields)
         }
         // A deletableDocument reference is re-validated on EVERY replace,
         // touched or not: its target may have been deleted since the last
@@ -788,13 +861,9 @@ fn binds_a_changed_property(
         // A list element binds the properties its agreement reads, the
         // `$id` pair's among them: a changed one may name another document,
         // whose list is then checked against every value
-        DocumentPropertyReferenceTarget::ListElement(reference) => reference
-            .property_agreement
-            .keys()
-            .any(|referring_property| {
-                is_referring_system_agreement_property(referring_property)
-                    || is_changed_field(changed_fields, referring_property)
-            }),
+        DocumentPropertyReferenceTarget::ListElement(_) => reference_target
+            .as_any_document_reference()
+            .is_some_and(where_binds),
         // A contract reference's `owner` requirement is judged against the
         // writer, transition metadata: a transfer or a purchase hands the
         // document to an owner the requirement never checked, without any
@@ -831,13 +900,66 @@ fn binds_a_changed_property(
             .operands()
             .iter()
             .any(|operand| binds_a_changed_property(operand, changed_fields, writer_can_change)),
+        // Only protocol version 15 parses a reference naming its target through the
+        // referring document, and it selects generation 1: none reaches this generation.
+        // One that did would be checked, and refused there as one this generation cannot
+        // resolve
+        DocumentPropertyReferenceTarget::DynamicDocument(_) => true,
     }
+}
+
+/// What the document type's `propertyConstraints` rules read of the document
+/// one reference finds (`{ "referenced": [reference, field] }`), and where the
+/// values go once the reference holds: under the reference property, in the map
+/// the rules are judged on. Only a single reference to one document, found by
+/// id or by a `findBy` without a function, carries one; registration refuses a
+/// rule reading through any other.
+struct RuleReads<'a> {
+    reference: &'a str,
+    fields: &'a BTreeSet<&'a str>,
+    values: &'a mut BTreeMap<String, Value>,
+}
+
+impl<'a> RuleReads<'a> {
+    /// What the rules read through the reference at `path`, `None` when they
+    /// read nothing through it.
+    fn of(
+        rule_reads: &'a BTreeMap<&'a str, BTreeSet<&'a str>>,
+        path: &'a str,
+        values: &'a mut BTreeMap<String, Value>,
+    ) -> Option<Self> {
+        rule_reads.get(path).map(|fields| RuleReads {
+            reference: path,
+            fields,
+            values,
+        })
+    }
+
+    /// Records what the rules read of `document`, the document the reference
+    /// found.
+    fn record_document(self, document: &Document) -> Result<(), Error> {
+        let values = referenced_document_values(document, self.fields.iter().copied())
+            .map_err(|error| Error::Protocol(error.into()))?;
+        self.values.insert(self.reference.to_string(), values);
+        Ok(())
+    }
+}
+
+/// What a string or byte array property carrying a reference hands its lookup
+/// in place of an id: its `value`, which `"."` reads, and, when a `findBy`
+/// function computes the key, the hash already computed and billed.
+#[derive(Clone, Copy)]
+struct RevealedValue<'a> {
+    value: &'a Value,
+    billed_key: Option<BilledLookupKey>,
 }
 
 /// Checks one referenced value against its declaration `reference_target`:
 /// the value `referenced_id` is an identifier property's value or one
-/// element of a typed array of them, and `path` is how the errors name it
-/// (the property path, or the element's list path). A single target (a leaf)
+/// element of a typed array of them, or stands for the value of a string or
+/// byte array property, `revealed`, which its lookup reads instead, and
+/// `path` is how the errors name it (the property path, or the element's list
+/// path). A single target (a leaf)
 /// is checked by [`validate_reference_target_v0`]. A reference expression is
 /// evaluated operand by operand in declared order, each operand a leaf or a
 /// nested expression evaluated the same way: an `anyOf` stops at the first
@@ -849,19 +971,20 @@ fn binds_a_changed_property(
 /// The recursion is as deep as the expression, which registration keeps
 /// within `SystemLimits::max_reference_expression_depth`.
 ///
-/// In place in generation 0, which every table selects: its callers, the
-/// document create and replace state validations, reach it from protocol
-/// version 14 only, and only that version's parser produces an expression, so
-/// every earlier write goes straight to the leaf check it always ran.
+/// In place in generation 0: its callers, the document create and replace
+/// state validations, reach it from protocol version 14 only, and only that
+/// version's parser produces an expression, so every earlier write goes
+/// straight to the leaf check it always ran.
 #[allow(clippy::too_many_arguments)]
 fn validate_reference_v0(
     contract: &DataContract,
     document_type: DocumentTypeRef<'_>,
     document_data: &BTreeMap<String, Value>,
     owner_id: Identifier,
+    referring_system: &DocumentSystemValues,
     reference_target: &DocumentPropertyReferenceTarget,
     referenced_id: [u8; 32],
-    billed_key: Option<BilledLookupKey>,
+    revealed: Option<RevealedValue<'_>>,
     path: &str,
     kept_value_changed_fields: Option<&BTreeSet<String>>,
     referenced_contracts: &mut BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
@@ -870,6 +993,7 @@ fn validate_reference_v0(
     block_info: &BlockInfo,
     is_create: bool,
     consumed_documents: &mut Vec<ConsumedLookupDocument>,
+    rule_reads: Option<RuleReads<'_>>,
     transaction: TransactionArg,
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
@@ -880,9 +1004,10 @@ fn validate_reference_v0(
             document_type,
             document_data,
             owner_id,
+            referring_system,
             reference_target,
             referenced_id,
-            billed_key,
+            revealed,
             path,
             kept_value_changed_fields,
             referenced_contracts,
@@ -891,6 +1016,7 @@ fn validate_reference_v0(
             block_info,
             is_create,
             consumed_documents,
+            rule_reads,
             transaction,
             execution_context,
             platform_version,
@@ -910,14 +1036,17 @@ fn validate_reference_v0(
     let mut result = SimpleConsensusValidationResult::new();
     for operand in operands.operands() {
         let consumed_before_operand = consumed_documents.len();
+        // No rule reads through an expression, which may hold through one
+        // document or another (registration refuses it)
         result = validate_reference_v0(
             contract,
             document_type,
             document_data,
             owner_id,
+            referring_system,
             operand,
             referenced_id,
-            billed_key,
+            revealed,
             path,
             kept_value_changed_fields,
             referenced_contracts,
@@ -926,6 +1055,7 @@ fn validate_reference_v0(
             block_info,
             is_create,
             consumed_documents,
+            None,
             transaction,
             execution_context,
             platform_version,
@@ -953,9 +1083,10 @@ fn validate_reference_v0(
 
 /// Checks one reference against platform state for a single target: the
 /// referenced id `referenced_id`, declared by `reference_target`, is an
-/// identifier property's value or one element of a typed array of them, and
-/// `path` is how the errors name it (the property path, or the element's list
-/// path). The target must exist and meet the declaration's contract
+/// identifier property's value or one element of a typed array of them, or
+/// stands for the value of a string or byte array property, `revealed`, which
+/// the lookup reads instead (see [`RevealedValue`]), and `path` is how the
+/// errors name it (the property path, or the element's list path). The target must exist and meet the declaration's contract
 /// requirements, a referenced document's type must be deletable or not as
 /// declared, and each `where` entry must hold between
 /// `document_data` (or the writer `owner_id`) and the referenced document.
@@ -984,9 +1115,10 @@ fn validate_reference_target_v0(
     document_type: DocumentTypeRef<'_>,
     document_data: &BTreeMap<String, Value>,
     owner_id: Identifier,
+    referring_system: &DocumentSystemValues,
     reference_target: &DocumentPropertyReferenceTarget,
     referenced_id: [u8; 32],
-    billed_key: Option<BilledLookupKey>,
+    revealed: Option<RevealedValue<'_>>,
     path: &str,
     kept_value_changed_fields: Option<&BTreeSet<String>>,
     referenced_contracts: &mut BTreeMap<Identifier, Option<Arc<DataContractFetchInfo>>>,
@@ -995,6 +1127,7 @@ fn validate_reference_target_v0(
     block_info: &BlockInfo,
     is_create: bool,
     consumed_documents: &mut Vec<ConsumedLookupDocument>,
+    rule_reads: Option<RuleReads<'_>>,
     transaction: TransactionArg,
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
@@ -1084,6 +1217,7 @@ fn validate_reference_target_v0(
                 contract_id: referenced_contract_id,
                 document_type_name,
                 property_agreement,
+                where_conditions,
                 kind,
                 lookup,
                 in_list: _,
@@ -1095,8 +1229,12 @@ fn validate_reference_target_v0(
             };
             // A commitment is revealed once, by the create; nothing the lookup reads can
             // change on a replace. In place in generation 0: only the protocol version 14
-            // parser produces a computed key
-            if !is_create && lookup.is_some_and(|lookup| lookup.is_checked_on_create_only()) {
+            // parser produces a lookup judged on the create alone
+            if !is_create
+                && lookup.is_some_and(|lookup| {
+                    lookup.is_checked_on_create_only(document_type.documents_mutable())
+                })
+            {
                 return Ok(SimpleConsensusValidationResult::new());
             }
             let list_reference = reference_target.as_list_element_reference();
@@ -1109,10 +1247,8 @@ fn validate_reference_target_v0(
             let referenced_contract = if effective_contract_id == contract.id() {
                 contract
             } else {
-                // The elements of one typed array share their declaration,
-                // so they resolve its contract once: the first element's
-                // fetch is billed and the rest reuse it. A single
-                // reference comes with a map of its own, one fetch
+                // Every reference of the write resolves a contract once: the
+                // first fetch is billed and the rest reuse it
                 let fetch_info = match referenced_contracts.get(&effective_contract_id) {
                     Some(resolved) => resolved.clone(),
                     None => {
@@ -1237,18 +1373,29 @@ fn validate_reference_target_v0(
             let referenced_document: Option<&Document> = match (lookup, document_id) {
                 (_, None) => None,
                 (Some(lookup), Some(document_id)) => {
-                    // `"."` reads the id; a revealed value's key was hashed and billed
-                    // already, and its id is that hash
+                    // `"."` reads the id, or the value of the string or byte array
+                    // property carrying the reference, whose computed key was hashed
+                    // and billed already
+                    let id_value;
+                    let reference_value = match revealed {
+                        Some(revealed) => revealed.value,
+                        None => {
+                            id_value = Value::Identifier(document_id);
+                            &id_value
+                        }
+                    };
                     looked_up_document = fetch_document_through_lookup(
                         platform.drive,
                         referenced_contract,
                         referenced_document_type,
                         document_type,
                         lookup,
-                        Identifier::from(document_id),
+                        reference_value,
                         document_data,
                         owner_id,
-                        billed_key,
+                        // No actor: no protocol version selecting this generation parses a key reading it
+                        None,
+                        revealed.and_then(|revealed| revealed.billed_key),
                         &block_info.epoch,
                         execution_context,
                         transaction,
@@ -1301,13 +1448,18 @@ fn validate_reference_target_v0(
                 if let Some(removal) = removal.filter(|removal| !removal.is_restored()) {
                     return validate_pairs_against_removal(
                         property_agreement,
+                        where_conditions,
                         &removal,
                         referenced_document_type,
                         Identifier::from(referenced_id),
                         changed_fields,
                         document_data,
                         owner_id,
+                        referring_system,
                         path,
+                        rule_reads,
+                        execution_context,
+                        platform_version,
                     );
                 }
             }
@@ -1382,26 +1534,38 @@ fn validate_reference_target_v0(
                     // registration validated that each faces an identifier
                     // property on the referring side, so the two compare as
                     // identifiers below.
-                    let referenced_value: Option<Cow<Value>> = match referenced_property.as_str() {
-                        OWNER_ID => Some(Cow::Owned(Value::Identifier(
-                            referenced_document.owner_id().to_buffer(),
-                        ))),
-                        ID => Some(Cow::Owned(Value::Identifier(
-                            referenced_document.id().to_buffer(),
-                        ))),
-                        CREATOR_ID => referenced_document.creator_id().map(|creator_id| {
-                            Cow::Owned(Value::Identifier(creator_id.to_buffer()))
-                        }),
-                        _ => {
-                            let Ok(referenced_value) = referenced_document
-                                .properties()
-                                .get_optional_at_path(referenced_property)
-                            else {
-                                return Ok(mismatch());
-                            };
-                            referenced_value.map(Cow::Borrowed)
-                        }
+                    let Ok(referenced_value) =
+                        referenced_document_value(referenced_document, referenced_property)
+                    else {
+                        return Ok(mismatch());
                     };
+                    // Two typed arrays, which registration pairs with nothing
+                    // else, are equal as lists: the same elements in the same
+                    // order, each compared by value, a list either document
+                    // leaves out the empty one. In place in generation 0: a
+                    // pair of lists registers from protocol version 14 only
+                    let lists = typed_array_property(
+                        referenced_document_type.flattened_properties(),
+                        referenced_property,
+                    )
+                    .is_some();
+                    if lists {
+                        bill_where_list_elements(
+                            where_lists_elements_read(
+                                referring_value.as_deref(),
+                                referenced_value.as_deref(),
+                            ),
+                            execution_context,
+                            platform_version,
+                        )?;
+                        if !where_lists_equal(
+                            referring_value.as_deref(),
+                            referenced_value.as_deref(),
+                        ) {
+                            return Ok(mismatch());
+                        }
+                        continue;
+                    }
                     let (referring_value, referenced_value) =
                         match (referring_value, referenced_value) {
                             (Some(referring_value), Some(referenced_value)) => {
@@ -1413,22 +1577,52 @@ fn validate_reference_target_v0(
                             // differing value would be.
                             (Some(_), None) | (None, Some(_)) => return Ok(mismatch()),
                         };
-                    // In place in generation 0, which every table selects: a
-                    // `where` only parses from protocol version
-                    // 14 (`apply_property_reference` 0), so before it no
-                    // document type carries a pair to reach this comparison
+                    // In place in generation 0: a `where` only parses from
+                    // protocol version 14 (`apply_property_reference` 0), so
+                    // before it no document type carries a pair to reach this
+                    // comparison
                     if !referring_value.same_scalar_data(&referenced_value) {
                         return Ok(mismatch());
                     }
                 }
+                // The other `where` entries (protocol version 14): a literal the
+                // referenced side must equal or be one of, or a bound it must differ
+                // from or compare with, read from the document already in hand. A
+                // literal reads as the referenced property's kind says, of the type
+                // just resolved, since it may be another contract's
+                for (referenced_property, condition) in where_conditions {
+                    let Ok(referenced_value) =
+                        referenced_document_value(referenced_document, referenced_property)
+                    else {
+                        return Ok(condition_mismatch(path, condition, referenced_property));
+                    };
+                    let kind = WhereLiteralKind::of_referenced(
+                        referenced_document_type,
+                        referenced_property,
+                    );
+                    let Ok(bound) =
+                        where_bound_value(condition, document_data, owner_id, referring_system)?
+                    else {
+                        return Ok(condition_mismatch(path, condition, referenced_property));
+                    };
+                    bill_where_list_elements(
+                        condition.list_elements_read(referenced_value.as_deref(), bound.as_deref()),
+                        execution_context,
+                        platform_version,
+                    )?;
+                    if !condition.holds(referenced_value.as_deref(), kind, bound.as_deref()) {
+                        return Ok(condition_mismatch(path, condition, referenced_property));
+                    }
+                }
             }
 
-            // The commitment a computed key found: it must be old enough, and the create
-            // deletes it when the reference consumes it. Its age is judged in blocks, from its
-            // `$createdAtBlockHeight` (registration demands the type record one) to the
-            // block of the create, so 1 means an earlier block; a document recording none
-            // never meets it. Only a lookup the protocol version 14 parser produced has
-            // either
+            // The commitment a computed key found: it must be old enough, the first valid one
+            // among those to the same values when the reference declares `chooseFirst`, and
+            // the create deletes it when the reference consumes it. Its age is judged in
+            // blocks, from its `$createdAtBlockHeight` (registration demands the type record
+            // one) to the block of the create, so 1 means an earlier block; a document
+            // recording none never meets it. Only a lookup the protocol version 14 parser
+            // produced has any of them
             if let (Some(lookup), Some(found)) = (lookup, referenced_document) {
                 if let Some(blocks) = lookup.minimum_age_blocks {
                     let old_enough = found
@@ -1447,17 +1641,53 @@ fn validate_reference_target_v0(
                         ));
                     }
                 }
+                // Judged on the create alone, so here a create: registration admits
+                // `chooseFirst` only beside a `findBy` function
+                if let Some(choose_first) = &lookup.choose_first {
+                    let result = validate_choose_first_v0(
+                        choose_first,
+                        found,
+                        referenced_contract,
+                        referenced_document_type,
+                        document_type,
+                        document_data,
+                        owner_id,
+                        referenced_id,
+                        reference_target,
+                        path,
+                        platform,
+                        block_info,
+                        transaction,
+                        execution_context,
+                        platform_version,
+                    )?;
+                    if !result.is_valid() {
+                        return Ok(result);
+                    }
+                }
                 if lookup.consume {
                     consumed_documents.push(ConsumedLookupDocument {
                         document: ConsumedDocument {
                             document_id: found.id(),
                             document_type_name: document_type_name.to_string(),
+                            // Inert: the create conversion 0 that deletes it reads it by id;
+                            // only generation 1 (protocol version 15) keeps the lookup's read
+                            read: None,
                         },
                         referenced_id: Identifier::from(referenced_id),
                         reference_target: reference_target.clone(),
                         path: path.to_string(),
                     });
                 }
+            }
+
+            // What the type's rules read of the document, from the document in
+            // hand: the reference holds, every check above having passed. A list
+            // element reference never carries rule reads (registration refuses it)
+            if let (Some(rule_reads), Some(found), None) =
+                (rule_reads, referenced_document, list_reference)
+            {
+                rule_reads.record_document(found)?;
             }
 
             // A list element exists when the document does and its list
@@ -1531,6 +1761,13 @@ fn validate_reference_target_v0(
                 "a reference expression reached the leaf check, which only its evaluator calls",
             )))
         }
+        // Only protocol version 15 parses one, and it selects generation 1
+        DocumentPropertyReferenceTarget::DynamicDocument(_) => {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "a reference naming its target through the referring document reached \
+                 generation 0 of the reference check, which no version parsing one selects",
+            )))
+        }
     };
 
     if !exists {
@@ -1549,6 +1786,467 @@ fn validate_reference_target_v0(
     }
 
     Ok(SimpleConsensusValidationResult::new())
+}
+
+/// The scan's budget: the credits per competitor of the fee schedule
+/// (`FeeDocumentReferenceVersion::choose_first_credits_per_candidate`) times the competitors a
+/// create's `chooseFirst` may read (`SystemLimits::max_choose_first_candidates`), the most this
+/// generation's scan bills, and the most generation 1's competitors query bills. Check tx
+/// reserves it for every such create whose state it does not validate
+/// (`choose_first_reservation`), so the scan never costs more in a block than the signer was
+/// admitted with.
+pub(crate) fn choose_first_scan_budget(platform_version: &PlatformVersion) -> Credits {
+    platform_version
+        .fee_version
+        .document_reference
+        .choose_first_credits_per_candidate
+        .saturating_mul(u64::from(
+            platform_version.system_limits.max_choose_first_candidates,
+        ))
+}
+
+/// What a `chooseFirst` competitor scan has billed, against its budget: each operation is
+/// added as it is until the next would pass the budget, which then bills what is left of it,
+/// and the rest of the scan bills nothing.
+struct ChooseFirstScanBill {
+    remaining: Credits,
+}
+
+impl ChooseFirstScanBill {
+    fn new(platform_version: &PlatformVersion) -> Self {
+        Self {
+            remaining: choose_first_scan_budget(platform_version),
+        }
+    }
+
+    fn add(
+        &mut self,
+        operation: ValidationOperation,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), Error> {
+        let mut cost = FeeResult::default();
+        ValidationOperation::add_many_to_fee_result(
+            slice::from_ref(&operation),
+            &mut cost,
+            platform_version,
+        )?;
+        let credits = cost.processing_fee;
+        if credits <= self.remaining {
+            self.remaining -= credits;
+            execution_context.add_operation(operation);
+        } else if self.remaining > 0 {
+            execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+                FeeResult::new_from_processing_fee(self.remaining),
+            ));
+            self.remaining = 0;
+        }
+        Ok(())
+    }
+}
+
+/// The keys `document` is held under by each property of `by`, as its index holds them
+/// (its id for `$id`), so comparing them byte by byte orders documents as the index does.
+/// Registration demands every such property be recorded on every document, so one missing is
+/// an internal error.
+fn choose_first_order_keys(
+    by: &[ChooseFirstOrder],
+    document: &Document,
+    document_type: DocumentTypeRef<'_>,
+    platform_version: &PlatformVersion,
+) -> Result<Vec<Vec<u8>>, Error> {
+    by.iter()
+        .map(|order| {
+            document
+                .get_raw_for_document_type(&order.property, document_type, None, platform_version)?
+                .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "registration requires every property chooseFirst orders by on every \
+                     commitment",
+                )))
+        })
+        .collect()
+}
+
+/// How a commitment held under `keys` compares with one held under `other`, in the order of
+/// `by`: the first property they differ on decides, as it ascends or descends.
+fn compare_choose_first_order(
+    by: &[ChooseFirstOrder],
+    keys: &[Vec<u8>],
+    other: &[Vec<u8>],
+) -> Ordering {
+    by.iter()
+        .zip(keys.iter().zip(other))
+        .map(|(order, (key, other))| {
+            let ordering = key.cmp(other);
+            if order.ascending {
+                ordering
+            } else {
+                ordering.reverse()
+            }
+        })
+        .find(|ordering| *ordering != Ordering::Equal)
+        .unwrap_or(Ordering::Equal)
+}
+
+/// `found`'s value of `property`, the first one its index orders, as a query bounds it: a
+/// recorded time or height as the unsigned integer it is stored as.
+fn found_order_bound(found: &Document, property: &str) -> Result<Value, Error> {
+    let value = referenced_document_value(found, property)
+        .ok()
+        .flatten()
+        .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "registration requires every property chooseFirst orders by on every commitment",
+        )))?;
+    Ok(match value.into_owned() {
+        Value::I128(system) => Value::U64(u64::try_from(system).map_err(|_| {
+            Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "a recorded time or height is never negative",
+            ))
+        })?),
+        value => value,
+    })
+}
+
+/// Checks a create's `chooseFirst` (see `LookupChooseFirst`): the commitment `found`, which
+/// `lookup` found for the reference declared by `reference_target` at `path`, must be the first
+/// valid commitment to the values the create reveals.
+///
+/// * A commitment past its type's `ttl` at the block time is gone, whether or not the cleanup
+///   has reached it: `found` past it finds no document (`ReferencedEntityNotFoundError`,
+///   40120, naming `referenced_id`), as a competitor past it precedes nobody.
+/// * `found` must be a valid commitment of the writer: it holds, at the property `validWhen`
+///   names, that function computed from the create's values with the writer as `"$ownerId"`
+///   (billed as the double SHA-256 it is; 40120 otherwise), or a copy of a pending commitment
+///   landing first would reveal too.
+/// * The documents of `referenced_document_type` holding `found`'s value at `among`, the hash
+///   `findBy` found it by, are read in one query
+///   in the order `chooseFirst` lists (`by`), through its index, at most
+///   `SystemLimits::max_choose_first_candidates`, bounded by `found`'s value of the first
+///   property that index orders: one after it there precedes it on no ordering. Each one
+///   before `found` in that order, compared by the keys the index holds them under (and by id
+///   for a last `$id`), and not past its `ttl`, is a competitor, valid when it holds, at the
+///   property `validWhen` names, that function computed from the create's values with the
+///   competitor's owner as `"$ownerId"` (billed as the double SHA-256 it is): a copy of
+///   another identity's hash is owned by an identity the hash does not name. The first valid
+///   competitor refuses the create (`ReferencedDocumentPrecededError`, 40149).
+/// * The query and the competitors' hashes are billed as they run, up to the scan's budget
+///   ([`choose_first_scan_budget`]), which check tx reserves (`choose_first_reservation`).
+///
+/// `findBy` finds `found` through the referenced type's unique index over `$ownerId` and
+/// `among`, so each competitor is another identity's: the writer's only document holding the
+/// value is `found`. A document equal to `found` on every ordered property is no
+/// competitor (with a last `$id` there is none); the unique index the create writes decides
+/// between them. When none of the documents read is a valid competitor the create stands, so
+/// documents that are none can make a create cost more but never refuse it. A `found` or a
+/// candidate missing an ordered property, or a `found` missing `among`, are what registration
+/// rules out, so each is an internal error.
+///
+/// In place in generation 0: only the protocol version 14 parser produces a `chooseFirst`.
+#[allow(clippy::too_many_arguments)]
+fn validate_choose_first_v0(
+    choose_first: &LookupChooseFirst,
+    found: &Document,
+    referenced_contract: &DataContract,
+    referenced_document_type: DocumentTypeRef<'_>,
+    declaring_document_type: DocumentTypeRef<'_>,
+    document_data: &BTreeMap<String, Value>,
+    owner_id: Identifier,
+    referenced_id: [u8; 32],
+    reference_target: &DocumentPropertyReferenceTarget,
+    path: &str,
+    platform: &PlatformStateRef,
+    block_info: &BlockInfo,
+    transaction: TransactionArg,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let not_found = || {
+        SimpleConsensusValidationResult::new_with_error(
+            ReferencedEntityNotFoundError::new(
+                Identifier::from(referenced_id),
+                reference_target.clone(),
+                path.to_string(),
+            )
+            .into(),
+        )
+    };
+    if document_is_expired(referenced_document_type, found.created_at(), block_info)? {
+        return Ok(not_found());
+    }
+    let among = choose_first.among.as_str();
+    let valid_when_property = choose_first.valid_when_property.as_str();
+    // The `validWhen` preimage for the writer: another commitment's is the same bytes with its
+    // owner in the `"$ownerId"` slots. The function reads no `"."`, which registration refuses
+    let mut valid_when_preimage = choose_first
+        .valid_when
+        .writer_preimage(
+            declaring_document_type,
+            None,
+            owner_id,
+            // No actor: no protocol version selecting this generation parses a key reading it
+            None,
+            document_data,
+        )
+        .map_err(|_| {
+            Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "structure validation refuses a create whose validWhen preimage it cannot \
+                 assemble",
+            ))
+        })?;
+    // `found` must be a valid commitment itself, the writer's: a copy of a pending one landing
+    // first would otherwise reveal too
+    let (found_digest, found_blocks) = valid_when_preimage.key_value_for(owner_id);
+    execution_context.add_operation(ValidationOperation::DoubleSha256(found_blocks));
+    if !holds_key_part(
+        referenced_document_type,
+        found,
+        valid_when_property,
+        &Value::Bytes32(found_digest),
+    ) {
+        return Ok(not_found());
+    }
+    // The value the commitments to the same values hold, which `findBy` found `found` by
+    let group = referenced_document_value(found, among)
+        .ok()
+        .flatten()
+        .map(|value| value.into_owned())
+        .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "findBy found the commitment by the value it holds at among",
+        )))?;
+    // Where `found` stands in the order, by the keys its index holds it under
+    let found_keys = choose_first_order_keys(
+        &choose_first.by,
+        found,
+        referenced_document_type,
+        platform_version,
+    )?;
+    // The commitments read stop at `found`'s value of the first ordered property the index
+    // holds: a later one precedes it on no ordering, and with no further property to order
+    // by, an equal one does not either
+    let index_order: Vec<(String, bool)> = choose_first
+        .index_order()
+        .iter()
+        .map(|order| (order.property.clone(), order.ascending))
+        .collect();
+    let range = match choose_first.index_order().first() {
+        Some(first) => {
+            let bound = found_order_bound(found, &first.property)?;
+            let only_key = choose_first.by.len() == 1;
+            let operator = match (first.ascending, only_key) {
+                (true, true) => WhereOperator::LessThan,
+                (true, false) => WhereOperator::LessThanOrEquals,
+                (false, true) => WhereOperator::GreaterThan,
+                (false, false) => WhereOperator::GreaterThanOrEquals,
+            };
+            Some(WhereClause {
+                field: first.property.clone(),
+                operator,
+                value: bound,
+            })
+        }
+        None => None,
+    };
+    let (candidates, query_cost) = fetch_documents_holding_in_order(
+        platform.drive,
+        referenced_contract,
+        referenced_document_type,
+        among,
+        group,
+        &index_order,
+        range,
+        platform_version.system_limits.max_choose_first_candidates,
+        &block_info.epoch,
+        transaction,
+        platform_version,
+    )?;
+    // The scan bills as it runs, up to its budget, which check tx reserves for a create whose
+    // state it does not validate: a block never charges the scan more than the signer was
+    // admitted with
+    let mut scan_bill = ChooseFirstScanBill::new(platform_version);
+    scan_bill.add(
+        ValidationOperation::PrecalculatedOperation(query_cost),
+        execution_context,
+        platform_version,
+    )?;
+    for candidate in &candidates {
+        if candidate.id() == found.id() {
+            continue;
+        }
+        let candidate_keys = choose_first_order_keys(
+            &choose_first.by,
+            candidate,
+            referenced_document_type,
+            platform_version,
+        )?;
+        // Only a commitment strictly before `found` in the order competes; one equal on every
+        // ordered property precedes it no more than it precedes that one
+        if compare_choose_first_order(&choose_first.by, &candidate_keys, &found_keys)
+            != Ordering::Less
+        {
+            continue;
+        }
+        if document_is_expired(referenced_document_type, candidate.created_at(), block_info)? {
+            continue;
+        }
+        let (digest, blocks) = valid_when_preimage.key_value_for(candidate.owner_id());
+        scan_bill.add(
+            ValidationOperation::DoubleSha256(blocks),
+            execution_context,
+            platform_version,
+        )?;
+        if holds_key_part(
+            referenced_document_type,
+            candidate,
+            valid_when_property,
+            &Value::Bytes32(digest),
+        ) {
+            return Ok(SimpleConsensusValidationResult::new_with_error(
+                ReferencedDocumentPrecededError::new(
+                    found.id(),
+                    candidate.id(),
+                    among.to_string(),
+                    path.to_string(),
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(SimpleConsensusValidationResult::new())
+}
+
+/// The refusal of a write whose referenced document does not meet the `where`
+/// entry keyed by `referenced_property` that `condition` declares: a
+/// `ReferencedDocumentPropertyMismatchError` (40127), whose referring side is
+/// the condition as written (`{ "greaterThan": "$createdAt" }`).
+fn condition_mismatch(
+    path: &str,
+    condition: &WhereCondition,
+    referenced_property: &str,
+) -> SimpleConsensusValidationResult {
+    SimpleConsensusValidationResult::new_with_error(
+        ReferencedDocumentPropertyMismatchError::new(
+            path.to_string(),
+            condition.to_string(),
+            referenced_property.to_string(),
+        )
+        .into(),
+    )
+}
+
+/// Bills `elements`, the list elements a `where` entry comparing typed arrays
+/// reads (`where_lists_elements_read`, `WhereCondition::list_elements_read`),
+/// before it compares them: `where_list_credits_per_element` each, of the
+/// fee schedule's document reference group. Nothing for an entry comparing
+/// single values, which reads none. Every list holds at most
+/// `max_typed_array_items` elements, so the product never nears overflow; an
+/// overflow is still an error rather than a wrapped bill.
+fn bill_where_list_elements(
+    elements: usize,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<(), Error> {
+    if elements == 0 {
+        return Ok(());
+    }
+    let credits = u64::try_from(elements)
+        .ok()
+        .and_then(|elements| {
+            elements.checked_mul(
+                platform_version
+                    .fee_version
+                    .document_reference
+                    .where_list_credits_per_element,
+            )
+        })
+        .ok_or(Error::Execution(ExecutionError::Overflow(
+            "where list comparison fee overflow",
+        )))?;
+    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+        FeeResult::new_from_processing_fee(credits),
+    ));
+    Ok(())
+}
+
+/// The value of the bound `condition` compares the referenced side with, read
+/// from the referring document: a property of `document_data` (`None` when it
+/// leaves it out), the writer `owner_id`, or a time or height of
+/// `referring_system` as an integer. `None` for a literal or a list of them,
+/// which the condition carries. An error when a path on the way to the property
+/// is no object, which the caller refuses as a mismatch, as an equality's
+/// unreadable side is, never as absence: a `containsAll` would read an absent
+/// list as empty and hold.
+/// An internal error, outside that inner result, where the bound reads the
+/// actor, which this generation is never handed.
+fn where_bound_value<'a>(
+    condition: &WhereCondition,
+    document_data: &'a BTreeMap<String, Value>,
+    owner_id: Identifier,
+    referring_system: &DocumentSystemValues,
+) -> Result<Result<Option<Cow<'a, Value>>, ValueError>, Error> {
+    let Some(bound_read) = condition.bound_read() else {
+        return Ok(Ok(None));
+    };
+    Ok(Ok(match bound_read {
+        WhereBoundRead::Property(path) => match document_data.get_optional_at_path(path) {
+            Ok(value) => value.map(Cow::Borrowed),
+            Err(error) => return Ok(Err(error)),
+        },
+        WhereBoundRead::Writer => Some(Cow::Owned(Value::Identifier(owner_id.to_buffer()))),
+        // Only `apply_property_reference` 2 parses the actor, and this generation is handed
+        // the writer alone: it never reads the actor as the writer
+        WhereBoundRead::Actor => {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "the actor is read only by `apply_property_reference` 2, and this generation is \
+                 handed the writer alone",
+            )))
+        }
+        WhereBoundRead::System(property) => referring_system
+            .value(property)
+            .map(|value| Cow::Owned(Value::I128(value))),
+    }))
+}
+
+/// What a removal record holds of the document a moderator removed, read field
+/// by field: its `$id`, its `$ownerId` at the removal, which no transfer can
+/// move since (a removed document can not be transferred, and a restore brings
+/// it back as it was), and the values of the fields its type keeps under
+/// `deleteKeepsFields` (a kept path, or one inside a kept object), decoded under
+/// `referenced_document_type` on the first read of one.
+struct RemovalRecord<'a> {
+    removal: &'a ContractDocumentRemoval,
+    document_id: Identifier,
+    referenced_document_type: DocumentTypeRef<'a>,
+    kept_values: Option<BTreeMap<String, Value>>,
+}
+
+impl RemovalRecord<'_> {
+    /// The record's value of `field`, `Some(None)` when it keeps the field and
+    /// the document held none there, `None` when it keeps no such field. A
+    /// record whose values do not read under the type is a corrupted state, an
+    /// error rather than a refusal.
+    fn value(&mut self, field: &str) -> Result<Option<Option<Value>>, Error> {
+        Ok(match field {
+            OWNER_ID => Some(Some(Value::Identifier(
+                self.removal.document_owner_id.to_buffer(),
+            ))),
+            ID => Some(Some(Value::Identifier(self.document_id.to_buffer()))),
+            field => {
+                let kept_paths = self
+                    .referenced_document_type
+                    .moderator_deletion_kept_fields();
+                if !is_path_listed(kept_paths, field) {
+                    return Ok(None);
+                }
+                if self.kept_values.is_none() {
+                    self.kept_values =
+                        Some(self.removal.kept_values(self.referenced_document_type)?);
+                }
+                self.kept_values
+                    .as_ref()
+                    .map(|kept_values| kept_value_at(kept_paths, kept_values, field).flatten())
+            }
+        })
+    }
 }
 
 /// A `moderatedDocument` reference a replace keeps, whose document a moderator
@@ -1573,53 +2271,60 @@ fn validate_reference_target_v0(
 /// on a `moderatedDocument` reference against the referenced `$ownerId` or
 /// `$id` alone, since a writer gate is asked about on every replace. A pair the replace does not ask about held when it was last
 /// checked, against a document whose values the removal froze, and is left as
-/// it is. No read: the record was read and billed by the caller.
+/// it is, unless a rule reads the document through the reference: then every
+/// entry is checked, as the replace checks every entry against a document in
+/// state, and registration keeps each to what every record holds. No read: the
+/// record was read and billed by the caller. The list elements an entry
+/// comparing typed arrays reads are billed before it compares them
+/// ([`bill_where_list_elements`]), as against a document in state.
 ///
 /// In place in generation 0: reached from protocol version 14 only, the only
 /// version whose parser produces a `moderatedDocument` reference.
 #[allow(clippy::too_many_arguments)]
 fn validate_pairs_against_removal(
     property_agreement: &BTreeMap<String, String>,
+    where_conditions: &BTreeMap<String, WhereCondition>,
     removal: &ContractDocumentRemoval,
     referenced_document_type: DocumentTypeRef,
     document_id: Identifier,
     changed_fields: &BTreeSet<String>,
     document_data: &BTreeMap<String, Value>,
     owner_id: Identifier,
+    referring_system: &DocumentSystemValues,
     path: &str,
+    rule_reads: Option<RuleReads<'_>>,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
-    let kept_paths = referenced_document_type.moderator_deletion_kept_fields();
-    let mut kept_values = None;
+    let mut record = RemovalRecord {
+        removal,
+        document_id,
+        referenced_document_type,
+        kept_values: None,
+    };
+    let removed = |referenced_property: &str| {
+        SimpleConsensusValidationResult::new_with_error(
+            ReferencedDocumentRemovedError::new(
+                document_id,
+                path.to_string(),
+                referenced_property.to_string(),
+            )
+            .into(),
+        )
+    };
+    // A rule reading the document has the reference checked on every replace,
+    // its `where` whole, as against a document in state; registration keeps
+    // every entry of such a reference to what every record holds
+    let checks_every_entry = rule_reads.is_some();
     for (referring_property, referenced_property) in property_agreement {
-        let rechecked = is_referring_system_agreement_property(referring_property)
+        let rechecked = checks_every_entry
+            || is_referring_system_agreement_property(referring_property)
             || is_changed_field(changed_fields, referring_property);
         if !rechecked {
             continue;
         }
-        let referenced_value = match referenced_property.as_str() {
-            OWNER_ID => Some(Cow::Owned(Value::Identifier(
-                removal.document_owner_id.to_buffer(),
-            ))),
-            ID => Some(Cow::Owned(Value::Identifier(document_id.to_buffer()))),
-            property if !is_path_listed(kept_paths, property) => {
-                return Ok(SimpleConsensusValidationResult::new_with_error(
-                    ReferencedDocumentRemovedError::new(
-                        document_id,
-                        path.to_string(),
-                        referenced_property.clone(),
-                    )
-                    .into(),
-                ))
-            }
-            property => {
-                let kept_values = match &mut kept_values {
-                    Some(kept_values) => kept_values,
-                    None => kept_values.insert(removal.kept_values(referenced_document_type)?),
-                };
-                kept_value_at(kept_paths, kept_values, property)
-                    .flatten()
-                    .map(Cow::Owned)
-            }
+        let Some(referenced_value) = record.value(referenced_property)? else {
+            return Ok(removed(referenced_property));
         };
         // As against a document in state: the writer for `$ownerId`, a
         // property of the document otherwise, one unreadable a mismatch
@@ -1631,12 +2336,28 @@ fn validate_pairs_against_removal(
                 Err(_) => None,
             }
         };
-        let holds = match (referring_value, referenced_value) {
-            (Some(referring_value), Some(referenced_value)) => {
-                referring_value.same_scalar_data(&referenced_value)
+        // Two typed arrays are equal as lists, a list the record holds none of
+        // the empty one, as against a document in state
+        let lists = typed_array_property(
+            referenced_document_type.flattened_properties(),
+            referenced_property,
+        )
+        .is_some();
+        let holds = if lists {
+            bill_where_list_elements(
+                where_lists_elements_read(referring_value.as_deref(), referenced_value.as_ref()),
+                execution_context,
+                platform_version,
+            )?;
+            where_lists_equal(referring_value.as_deref(), referenced_value.as_ref())
+        } else {
+            match (referring_value, referenced_value) {
+                (Some(referring_value), Some(referenced_value)) => {
+                    referring_value.same_scalar_data(&referenced_value)
+                }
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
             }
-            (None, None) => true,
-            (Some(_), None) | (None, Some(_)) => false,
         };
         if !holds {
             return Ok(SimpleConsensusValidationResult::new_with_error(
@@ -1648,6 +2369,59 @@ fn validate_pairs_against_removal(
                 .into(),
             ));
         }
+    }
+    // The other `where` entries the replace asks about again, as the pairs
+    // above: one bounded by a changed property, or by a value that changes
+    // without a write (the writer, the last update or transfer), or every one
+    // when a rule reads the document. Registration keeps an entry asked about
+    // on every replace to what every record holds
+    for (referenced_property, condition) in where_conditions {
+        let rechecked = checks_every_entry
+            || condition.is_rechecked_on_every_replace()
+            || condition
+                .referring_property()
+                .is_some_and(|property| is_changed_field(changed_fields, property));
+        if !rechecked {
+            continue;
+        }
+        let Some(referenced_value) = record.value(referenced_property)? else {
+            return Ok(removed(referenced_property));
+        };
+        let kind = WhereLiteralKind::of_referenced(referenced_document_type, referenced_property);
+        let Ok(bound) = where_bound_value(condition, document_data, owner_id, referring_system)?
+        else {
+            return Ok(condition_mismatch(path, condition, referenced_property));
+        };
+        bill_where_list_elements(
+            condition.list_elements_read(referenced_value.as_ref(), bound.as_deref()),
+            execution_context,
+            platform_version,
+        )?;
+        if !condition.holds(referenced_value.as_ref(), kind, bound.as_deref()) {
+            return Ok(condition_mismatch(path, condition, referenced_property));
+        }
+    }
+    // What the type's rules read of the document, from its record: its id, its
+    // owner at the removal and the fields its type keeps, the only ones
+    // registration lets a rule read through such a reference
+    if let Some(rule_reads) = rule_reads {
+        let mut values = Value::Map(Vec::new());
+        for field in rule_reads.fields.iter().copied() {
+            let Some(value) = record.value(field)? else {
+                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "a rule reads through a moderatedDocument reference only what every \
+                     removal record keeps, which registration enforces",
+                )));
+            };
+            if let Some(value) = value {
+                values
+                    .set_value_at_full_path(field, value)
+                    .map_err(|error| Error::Protocol(error.into()))?;
+            }
+        }
+        rule_reads
+            .values
+            .insert(rule_reads.reference.to_string(), values);
     }
     Ok(SimpleConsensusValidationResult::new())
 }
@@ -1703,10 +2477,10 @@ fn validate_key_id_reference_v0(
         // may add a property carrying this reference to such a type, so a
         // replace setting the key id of an old document names no identity,
         // and is refused as a key id set while its identity property is not.
-        // In place in generation 0, which every table selects: its callers,
-        // the document create and replace state validations, reach it from
-        // protocol version 14 only, the only version whose parser produces a
-        // key reference, so no earlier write gets here
+        // In place in generation 0: its callers, the document create and
+        // replace state validations, reach it from protocol version 14 only,
+        // the only version whose parser produces a key reference, so no
+        // earlier write gets here
         KeyReferenceIdentityProperty::CreatorId => match creator_id {
             Some(creator_id) => creator_id,
             None => {

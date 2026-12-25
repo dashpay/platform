@@ -16,7 +16,11 @@ struct DocumentTypeDetailsView: View {
 
     var body: some View {
         List {
-            newDocumentSection
+            if documentType.isPrivate {
+                privateTypeSection
+            } else {
+                newDocumentSection
+            }
             documentInfoSection
             documentSettingsSection
             propertyConstraintsSection
@@ -31,13 +35,17 @@ struct DocumentTypeDetailsView: View {
             loadPropertyConstraints()
         }
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    showingCreateDocument = true
-                } label: {
-                    Image(systemName: "plus")
+            // A private type takes no ordinary document: its entries are
+            // appended by an anonymous shielded transition.
+            if !documentType.isPrivate {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        showingCreateDocument = true
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .accessibilityIdentifier("documentType.newDocumentButton")
                 }
-                .accessibilityIdentifier("documentType.newDocumentButton")
             }
         }
         .sheet(isPresented: $showingCreateDocument) {
@@ -56,6 +64,88 @@ struct DocumentTypeDetailsView: View {
                 Label("New Document", systemImage: "doc.badge.plus")
             }
             .accessibilityIdentifier("documentType.newDocumentRow")
+        }
+    }
+
+    /// Protocol version 15: a private type's store holds encrypted entries,
+    /// not documents. What that means, the way to read the entries this
+    /// app's wallets can open, and the way to create one.
+    @ViewBuilder
+    private var privateTypeSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Private document type", systemImage: "lock.fill")
+                    .foregroundColor(.indigo)
+                    .font(.headline)
+                if let entrySize = documentType.privateEntrySize {
+                    InfoRow(label: "Entry size:", value: "\(entrySize) bytes")
+                        .accessibilityIdentifier("documentType.privateEntrySize")
+                }
+                Text("Each entry is a fixed-size encrypted blob, appended by an anonymous transition paid from the shielded pool. Nobody owns, replaces or deletes an entry, and nothing on chain says who it is for: a reader finds its own by trying to open each one.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                Text("The type takes no ordinary documents and refuses document queries.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("documentType.privateSection")
+
+            NavigationLink {
+                privateDocumentEntriesDestination
+            } label: {
+                Label("Read Entries", systemImage: "envelope.open")
+            }
+            .accessibilityIdentifier("documentType.privateEntriesLink")
+
+            NavigationLink {
+                privateDocumentEntryCreateDestination
+            } label: {
+                Label("Create Entry", systemImage: "square.and.pencil")
+            }
+            .accessibilityIdentifier("documentType.privateEntryCreateLink")
+        } header: {
+            Text("Private")
+        }
+    }
+
+    /// The entries screen, reading the device's wallets and identities. A
+    /// contract-search preview presents this view against a throwaway
+    /// in-memory store holding only the previewed contract, where `@Query`
+    /// finds no wallet, so the screen gets the device's model context and
+    /// plain values rather than this preview-store model.
+    @ViewBuilder
+    private var privateDocumentEntriesDestination: some View {
+        let entries = PrivateDocumentEntriesView(
+            contractId: documentType.contractId,
+            documentTypeName: documentType.name
+        )
+        .environmentObject(appState)
+        .environmentObject(walletManager)
+        if let deviceContext = appState.deviceModelContext {
+            entries.environment(\.modelContext, deviceContext)
+        } else {
+            entries
+        }
+    }
+
+    /// The create screen, on the device's model context for the same reason
+    /// as `privateDocumentEntriesDestination`. The type goes along for its
+    /// schema only, to build the property form.
+    @ViewBuilder
+    private var privateDocumentEntryCreateDestination: some View {
+        let create = PrivateDocumentEntryCreateView(
+            documentType: documentType,
+            contractId: documentType.contractId,
+            documentTypeName: documentType.name
+        )
+        .environmentObject(appState)
+        .environmentObject(walletManager)
+        if let deviceContext = appState.deviceModelContext {
+            create.environment(\.modelContext, deviceContext)
+        } else {
+            create
         }
     }
 
@@ -122,16 +212,27 @@ struct DocumentTypeDetailsView: View {
                 let immutability = documentType.immutability
                 if !immutability.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
-                        Label(
-                            "Immutable: \(immutability.immutableProperties.joined(separator: ", "))",
-                            systemImage: "lock.fill"
-                        )
-                        .foregroundColor(.orange)
+                        if !immutability.immutableProperties.isEmpty {
+                            Label(
+                                "Immutable: \(immutability.immutableProperties.joined(separator: ", "))",
+                                systemImage: "lock.fill"
+                            )
+                            .foregroundColor(.orange)
+                        }
 
                         if !immutability.immutableAllowSetting.isEmpty {
                             Text("Settable once while absent: \(immutability.immutableAllowSetting.joined(separator: ", "))")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
+                        }
+
+                        ForEach(immutability.conditionallyImmutable, id: \.property) { entry in
+                            Label(
+                                "Immutable under a condition: \(entry.summary)",
+                                systemImage: "lock.trianglebadge.exclamationmark"
+                            )
+                            .foregroundColor(.orange)
+                            .accessibilityIdentifier("documentType.conditional.\(entry.property)")
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -340,11 +441,18 @@ struct ExpandableIndexRowView: View {
                         }
                     }
 
+                    // Read once: each keyword accessor parses the document
+                    // type's whole persisted schema.
+                    let keywords = index.authoredKeywords
+
                     // An omitted terminal on an indexOnly type means
                     // $ownerId per DPP; the SDK persists verbatim, so the
-                    // display default is applied here.
-                    let displayTerminal = index.terminal
-                        ?? (index.documentType?.indexOnly == true ? "$ownerId" : nil)
+                    // display default is applied here. A
+                    // summableOffCountIndex index keeps one counter per
+                    // group instead of entries, so it has no terminal.
+                    let displayTerminal: String? = keywords.summableOffCountIndex != nil
+                        ? nil
+                        : index.terminal ?? (index.documentType?.indexOnly == true ? "$ownerId" : nil)
                     if let terminal = displayTerminal {
                         HStack {
                             Text("Terminal:")
@@ -389,10 +497,18 @@ struct ExpandableIndexRowView: View {
                         if let summable = index.summable ?? index.averageable {
                             labels.append("Summable (\(summable))")
                         }
+                        if let source = keywords.summableOffCountIndex {
+                            labels.append("Counter of \(source)")
+                        }
                         if index.rangeSummable || index.rangeAverageable { labels.append("Range Sum") }
-                        if index.rankedCountable { labels.append("Ranked by Count") }
-                        if index.rankedSummable { labels.append("Ranked by Sum") }
-                        if index.rankedAverageable { labels.append("Ranked by Average") }
+                        let rankings: [(label: String, declared: Bool, at: [String])] = [
+                            ("Ranked by Count", index.rankedCountable, keywords.rankedCountableAt),
+                            ("Ranked by Sum", index.rankedSummable, keywords.rankedSummableAt),
+                            ("Ranked by Average", index.rankedAverageable, keywords.rankedAverageableAt)
+                        ]
+                        labels.append(contentsOf: rankings.compactMap {
+                            Self.rankingLabel($0.label, declared: $0.declared, at: $0.at)
+                        })
                         return labels
                     }()
                     if !axisLabels.isEmpty {
@@ -448,11 +564,23 @@ struct ExpandableIndexRowView: View {
         }
         .padding(.vertical, 4)
     }
+
+    /// `label` for a declared ranking, naming the levels of its
+    /// `{ "at": ... }` form when it has one, like the Kotlin example app's
+    /// rankingDescriptor. Named levels count as declared on their own: a row
+    /// persisted before the parser kept the object form has its column false.
+    private static func rankingLabel(_ label: String, declared: Bool, at levels: [String]) -> String? {
+        if !levels.isEmpty {
+            return "\(label) at \(levels.joined(separator: ", "))"
+        }
+        return declared ? label : nil
+    }
 }
 
 /// One `propertyConstraints` rule: its name, the rule as declared, what it
-/// reads (properties, `$ownerId`, system times and heights, `countOf` and
-/// `sumOf` totals), and whether an owner change is judged against it too.
+/// reads (properties, `$ownerId`, system times, heights and revisions, the
+/// stored version through `$old.`, `countOf` and `sumOf` totals, values of
+/// referenced documents), and whether an owner change is judged against it too.
 struct PropertyConstraintRowView: View {
     let rule: DocumentPropertyConstraint
 
@@ -488,7 +616,7 @@ struct PropertyConstraintRowView: View {
 
             if rule.readsOwner {
                 Label(
-                    "Reads $ownerId, the document's owner: transfers and purchases are judged against this rule too.",
+                    "Reads the owner ($ownerId, $old.$ownerId, the owner before the write, or a total that depends on the owner): transfers and purchases are judged against this rule too.",
                     systemImage: "person.crop.circle.badge.checkmark"
                 )
                 .font(.caption2)
@@ -500,7 +628,17 @@ struct PropertyConstraintRowView: View {
                     .font(.caption2)
                     .foregroundColor(.teal)
                     .accessibilityIdentifier("documentType.propertyConstraint.\(rule.name).readsSystem")
-                Text("A price update is judged against the rules reading $updatedAt or its block heights, and a transfer or purchase against those reading $transferredAt or its block heights.")
+                Text("A price update is judged against the rules reading $updatedAt or its block heights, a transfer or purchase against those reading $transferredAt or its block heights, and each of them against those reading $revision.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+
+            if rule.readsStored {
+                Label("Reads the stored version ($old.), the one a write replaces", systemImage: "clock.arrow.circlepath")
+                    .font(.caption2)
+                    .foregroundColor(.orange)
+                    .accessibilityIdentifier("documentType.propertyConstraint.\(rule.name).readsStored")
+                Text("A create has no stored version: there, and in the check before sending, every $old. read is absent.")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -514,11 +652,21 @@ struct PropertyConstraintRowView: View {
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
+
+            if !referencedReadsText.isEmpty {
+                Label("Reads referenced documents: \(referencedReadsText)", systemImage: "link")
+                    .font(.caption2)
+                    .foregroundColor(.blue)
+                    .accessibilityIdentifier("documentType.propertyConstraint.\(rule.name).readsReferenced")
+                Text("The platform reads the referenced documents when it checks the references; the check before sending does not, so it cannot catch this rule.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
         }
         .padding(.vertical, 4)
-        // Keeps the row's identifier on the row and the readsSystem and
-        // readsTotals lines' on those lines, rather than the row's on every
-        // child
+        // Keeps the row's identifier on the row and the readsSystem,
+        // readsStored, readsTotals and readsReferenced lines' on those lines,
+        // rather than the row's on every child
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("documentType.propertyConstraint.\(rule.name)")
     }
@@ -562,6 +710,18 @@ struct PropertyConstraintRowView: View {
             }
             .filter { seen.insert($0).inserted }
             .joined(separator: "; ")
+    }
+
+    /// The values the rule reads of referenced documents, repeats dropped,
+    /// each as `<reference>.<path> (<kind>)`: `pollId.status (text),
+    /// pollId.$ownerId (identifier)`. The Android example app builds the same
+    /// text, for cross-platform UAT: keep the two identical.
+    private var referencedReadsText: String {
+        var seen = Set<String>()
+        return rule.readsReferenced
+            .map { "\($0.reference).\($0.path) (\($0.kind.name))" }
+            .filter { seen.insert($0).inserted }
+            .joined(separator: ", ")
     }
 }
 
@@ -712,7 +872,7 @@ struct PropertyRowView: View {
         switch propertyType.lowercased() {
         case "string":
             return .blue
-        case "integer", "number":
+        case let type where type == "number" || DocumentIntegerType.isInteger(schemaType: type):
             return .green
         case "boolean":
             return .orange

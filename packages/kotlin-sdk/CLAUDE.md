@@ -10,7 +10,7 @@ file too; the architectural rules are identical.
    response to Rust state (via the persistence callback bridge).
 2. **Load data** — expose Room `Flow` queries for reactive UI updates.
 3. **Bridge** — thin JNI wrappers around functions defined in the Rust
-   libraries (`rs-sdk-ffi`, `platform-wallet-ffi`, `key-wallet-ffi`).
+   libraries (`rs-sdk-ffi`, `platform-wallet-ffi`).
 
 ## Forbidden in Kotlin (belongs in Rust `platform-wallet`)
 
@@ -34,7 +34,10 @@ are data encrypted under Keystore-wrapped AES keys).
   `org.dashfoundation.dashsdk.ffi.DashSDKException(code, message)`, which
   also carries the consensus code and kind when a platform-wallet result or
   an rs-sdk-ffi `DashSDKError` reports a consensus rejection
-  (`DashSdkError.consensusError`; branch on that, never on the message); panics
+  (`DashSdkError.consensusError`; branch on that, never on the message), and a
+  platform-wallet result's payment-delivery class and retry
+  (`DashSdkError.delivery`, `heldAssetLock`, `isRetryable`: all Rust's, read
+  and never decided from lists of error types); panics
   are caught at every export (`support::guard`) — the JNI library must never
   abort the app process (workspace profiles `*-android` keep
   `panic = "unwind"`).
@@ -68,20 +71,12 @@ are data encrypted under Keystore-wrapped AES keys).
 - NDK r28+ required (16 KB page alignment). minSdk 29, target/compile 35.
 - The `shielded` cargo feature is ON by default for iOS parity.
 
-### Repo-on-exFAT gotcha
-
-This repo often lives on an exFAT volume where macOS materializes xattrs as
-`._*` AppleDouble files, which breaks proto-glob build scripts
-(tenderdash-proto). `build_android.sh` auto-creates and mounts an APFS sparse
-image (`dash-build.sparseimage` → `/Volumes/DashBuild`) and points
-`CARGO_TARGET_DIR` at it. Do the same for manual `cargo` commands, and
-relocate Gradle build dirs too (AAPT resource merging breaks on `._*` files
-the same way):
-
-```bash
-export CARGO_TARGET_DIR=/Volumes/DashBuild/cargo-target
-export DASH_GRADLE_BUILD_ROOT=/Volumes/DashBuild/gradle-build
-```
+- Gradle does not notice a rebuilt `.so`. After `build_android.sh`, run
+  `./gradlew :app:mergeDebugNativeLibs :app:assembleDebug`.
+- On macOS, a checkout on a non-APFS volume needs its build directories on an
+  APFS one. `build_android.sh` arranges that for its own Cargo run. Export
+  `CARGO_TARGET_DIR` for manual `cargo` commands and `DASH_GRADLE_BUILD_ROOT`
+  for Gradle.
 
 ## Testing
 
@@ -107,9 +102,13 @@ cross-platform UAT parity.
 
 Parity status lives in `docs/sdk/sdk-parity-manifest.json`. After a
 capability changes, edit the manifest and run
-`python3 scripts/check_sdk_parity_manifest.py --write-summary`; CI rejects a
-stale `PARITY_SUMMARY.md`. Never hand-edit counts in `PARITY.md` or
-`PARITY_SUMMARY.md`. The rules the manifest encodes:
+`python3 scripts/check_sdk_parity_manifest.py`; CI runs the same check and
+rejects an invalid manifest. The rendered summary is not committed, so parallel
+PRs touch only the manifest: read it in the job summary of the "Determine
+changed packages" job of the Tests CI run, or render it locally with `--print-summary` (stdout) or
+`--write-summary` (writes the git-ignored
+`packages/kotlin-sdk/PARITY_SUMMARY.md`). Never hand-edit counts in
+`PARITY.md`. The rules the manifest encodes:
 
 - A capability is `supported` only when it names an automated test or a
   recorded device or manual gate.

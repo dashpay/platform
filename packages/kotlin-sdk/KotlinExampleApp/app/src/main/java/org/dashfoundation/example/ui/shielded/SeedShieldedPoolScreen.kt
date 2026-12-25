@@ -40,7 +40,9 @@ import kotlinx.coroutines.Dispatchers
 import org.dashfoundation.dashsdk.funding.ShieldedProver
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.FormSection
+import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.hexToBytes
 
 /**
@@ -50,8 +52,11 @@ import org.dashfoundation.example.util.hexToBytes
  * Submit is wired to the real pool-seeding FFI
  * (`platform_wallet_manager_shielded_seed_pool_notes` via
  * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.seedShieldedPoolNotes]):
- * it builds real + zero-value filler notes in batches of 6 actions, one ~30s
- * Halo 2 proof per batch, driving a per-batch progress callback. The simple
+ * it builds real + zero-value filler notes in batches, one Halo 2 proof per
+ * batch, driving a per-batch progress callback. How many notes a batch takes
+ * depends on the network's protocol version and is Rust's to say: the screen
+ * names no number of its own, and shows the batch estimate the callback
+ * brings. The simple
  * idle → in-flight → completed/failed phase machine mirrors Swift; the sheet
  * cannot be dismissed while a seed is in flight.
  */
@@ -75,9 +80,12 @@ fun SeedShieldedPoolScreen(walletIdHex: String, navController: NavHostController
         }
 
         val target = targetText.toLongOrNull()
-        val batches = target?.let { (it + 5) / 6 } // ceil(target / MAX_ACTIONS_PER_BATCH)
         val inFlight = phase is SeedPhase.InFlight
-        val canSubmit = manager != null && target != null && target > 0 && !inFlight
+        // A seeding that failed in the SDK runs again only when its failure
+        // releases the slot (PaymentFailure.holdsSlot): one that may have
+        // left or holds a lock could fund a second one.
+        val canSubmit = manager != null && target != null && target > 0 && !inFlight &&
+            (phase as? SeedPhase.Failed)?.holdsSlot != true
 
         Scaffold(
             topBar = {
@@ -105,8 +113,9 @@ fun SeedShieldedPoolScreen(walletIdHex: String, navController: NavHostController
             ) {
                 FormSection(title = "Target Pool Size") {
                     Text(
-                        "Builds real + zero-value filler notes in batches of 6 " +
-                            "actions so future shielded sends have change available.",
+                        "Builds real + zero-value filler notes in batches, so future " +
+                            "shielded sends have change available. The number of batches " +
+                            "is shown once seeding starts.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -119,13 +128,6 @@ fun SeedShieldedPoolScreen(walletIdHex: String, navController: NavHostController
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth().testTag("seedShieldedPool.target"),
                     )
-                    if (batches != null) {
-                        Text(
-                            "≈ $batches batch${if (batches == 1L) "" else "es"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
                 }
 
                 when (val p = phase) {
@@ -164,12 +166,20 @@ fun SeedShieldedPoolScreen(walletIdHex: String, navController: NavHostController
                             modifier = Modifier.testTag("seedShieldedPool.completed"),
                         )
                     }
-                    is SeedPhase.Failed -> FormSection(title = "Failed") {
+                    is SeedPhase.Failed -> FormSection(title = p.title) {
                         Text(
                             p.message,
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.testTag("seedShieldedPool.failed"),
                         )
+                        // A failure that may have left the wallet with no lock
+                        // held keeps Seed Pool off until the user checked it
+                        // in the history; a held lock is never released here.
+                        p.failure?.let { f ->
+                            ReleasePaymentHoldButton(f, testTagPrefix = "seedShieldedPool") {
+                                phase = SeedPhase.Idle
+                            }
+                        }
                     }
                     is SeedPhase.Idle -> Unit
                 }
@@ -202,7 +212,9 @@ fun SeedShieldedPoolScreen(walletIdHex: String, navController: NavHostController
                             }
                             phase = SeedPhase.Completed
                         } catch (e: Exception) {
-                            phase = SeedPhase.Failed(e.message ?: "Seeding failed")
+                            phase = PaymentFailure.ofPayment(e)
+                                ?.let { SeedPhase.Failed(it.message, it) }
+                                ?: SeedPhase.Failed(e.message ?: "Seeding failed")
                         }
                     }
                 }
@@ -216,7 +228,14 @@ private sealed interface SeedPhase {
     data object Idle : SeedPhase
     data object InFlight : SeedPhase
     data object Completed : SeedPhase
-    data class Failed(val message: String) : SeedPhase
+    /** [message] and [title] come from [failure] for an SDK failure. */
+    data class Failed(
+        val message: String,
+        val failure: PaymentFailure? = null,
+    ) : SeedPhase {
+        val title: String get() = failure?.title ?: "Failed"
+        val holdsSlot: Boolean get() = failure?.holdsSlot == true
+    }
 }
 
 /** One progress tick from the seed-pool FFI callback. */

@@ -80,7 +80,6 @@ impl Drive {
         apply: bool,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-        previous_fee_versions: Option<&CachedEpochIndexFeeVersions>,
     ) -> Result<FeeResult, Error> {
         match platform_version
             .drive
@@ -91,11 +90,11 @@ impl Drive {
         {
             0 => self.update_contract_v0(
                 contract, block_info, apply,
-                transaction, platform_version, previous_fee_versions,
+                transaction, platform_version,
             ),
             1 => self.update_contract_v1(
                 contract, block_info, apply,
-                transaction, platform_version, previous_fee_versions,
+                transaction, platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "update_contract".to_string(),
@@ -705,8 +704,11 @@ The Drive helpers that build the initial state structure follow the same rule
 for the same reason: they run once, at chain creation, under the chain's
 initial protocol version, and a chain that already exists gets the same trees
 from its upgrade rung. `add_initial_withdrawal_state_structure_operations`
-adds the withdrawal sum trees behind `>= 4` and the credit history trees behind
-`>= 14`; replaying mainnet's genesis at protocol version 1 takes neither branch.
+adds the withdrawal sum trees behind `>= 4`, which replaying mainnet's genesis at
+protocol version 1 does not take. The withdrawal limit trees of protocol version
+14 are not in that batch: genesis and `transition_to_version_14` both add them
+one insert at a time through `Drive::insert_withdrawal_limit_trees`, so both
+build the withdrawals Merk in the same shape.
 
 ## Rules
 
@@ -741,7 +743,10 @@ adds the withdrawal sum trees behind `>= 4` and the credit history trees behind
   silently ignore unknown versions -- always return an error.
 - Never modify a shipped generation, not even by threading a parameter or a
   version check through it. If v0 takes five parameters and v1 needs six,
-  that is fine -- v0 keeps its original signature and body forever.
+  that is fine -- v0 keeps its original signature and body forever. The one
+  exception is the in-place edit described under "One directory per
+  generation" above: unreachable at, or with identical output for, every
+  protocol version that selects the generation, and documented as such.
 - Never gate new behaviour with a `bool` on a shared context struct. A helper
   reached from several generations gets an `OptionalFeatureVersion` slot and
   takes `&PlatformVersion`.

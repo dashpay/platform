@@ -33,11 +33,11 @@ All fee constants in the codebase are denominated in credits.
 
 ## Cost Components
 
-The platform distinguishes two fundamental kinds of cost:
+A transition can pay for state storage, block storage and processing.
 
 ### Storage Fees
 
-Storage fees pay for bytes that persist in GroveDB indefinitely. The rate is set
+The state storage fee (`storage_fee`) pays for bytes that persist in GroveDB indefinitely. The rate is set
 in `FeeStorageVersion`:
 
 | Parameter | Value | Description |
@@ -57,6 +57,34 @@ carry no storage flags and refund nothing, their bytes are priced for the time t
 their storage fees are paid out to the epochs they live in, through the lifetime storage fee
 pools, instead of over the perpetual distribution. See
 [Document Time To Live](../data-model/document-ttl.md).
+
+### Archive Fee
+
+From protocol version 16, `FEE_VERSION5` charges for the bytes a transition
+occupies in a block. The archive fee is non-refundable. Removing state from
+GroveDB does not remove the transaction from block history.
+
+```text
+archive_fee = 6,750 × transaction_bytes + 844 × declared_witness_bytes
+```
+
+A legacy transaction pays the body rate on every byte, including signatures
+and proofs. In split form, the body includes the envelope. The witness price
+uses the lengths declared by its slots, including a flat 1,671 bytes for each
+P2SH input. Pruning the witness therefore leaves the fee unchanged.
+
+The payer covers the archive fee once, including on a paid refusal. A gas
+sponsor pays it on a sponsored batch. A refused batch falls back to the signer.
+Masternode votes, including emergency switch votes, are exempt. Neither
+`user_fee_increase` nor the epoch fee multiplier changes the archive rate.
+
+Settlement covers state storage first, then the full archive fee, then
+processing. A transition that cannot cover the archive fee is dropped. On a
+paid refusal, an asset lock pays the archive fee before the penalty. The
+penalty is capped at the remaining credits, so the lock incurs no debt.
+Only an identity's processing fee can become debt after execution.
+See [Platform Address Fees](platform-address-fees.md) and
+[Shielded Transaction Fees](shielded-fees.md) for the other payment paths.
 
 ### Processing Fees
 
@@ -92,6 +120,27 @@ Hashing costs scale with the number of blocks processed:
 | SHA-256 | 100 | 5,000 |
 | Blake3 | 100 | 300 |
 | SHA-256 + RIPEMD-160 | 6,000 | 5,000 |
+
+A block is 64 bytes, and only whole blocks are counted.
+
+A signature is checked over a hash of the transition, and that hash is charged
+beside the verification, at the SHA-256 rate:
+
+- A transition funded by an asset lock pays for the blocks of its signable
+  bytes, or of its whole transaction in the split form.
+- From protocol version 16 a transition signed with an identity key pays the
+  same: 100 credits, and 5,000 for each block of its signable bytes, whatever
+  the type of the key. A transition in the split form is charged by the length
+  of its whole transaction instead. That is 15,100 credits for a transition of
+  250 bytes, at most 5,115,100 for the largest transition (65,535 bytes) and at
+  most 8,750,100 for the largest contract create or update (112,000 bytes).
+  Earlier protocol versions charge an identity signature its verification
+  alone.
+
+Like every charge of the signature check, it is paid only by a transition whose
+signature verifies: a refused signature costs the identity nothing. A masternode
+vote on a poll pays a fixed amount from the poll's fund, and a vote on an
+emergency switch is free; this changes neither.
 
 ## Minimum Fees
 
@@ -151,15 +200,30 @@ contest's prefunded balance, each vote takes a fixed cost from it, and what is
 left when the contest ends is released as processing fees. The amounts are
 `VoteResolutionFundFees` in the fee version:
 
-| Component | Protocol versions 1 to 13 | Protocol version 14 |
-|---|---|---|
-| Contested document fund (DPNS and every other contest) | 0.2 Dash | 0.1 Dash |
-| Moderation election fund (an `electedCharter` application) | none exist | 0.5 Dash |
-| One vote | 0.0001 Dash | 0.00002 Dash |
+| Component | Protocol versions 1 to 13 | Protocol version 14 | Protocol version 15 |
+|---|---|---|---|
+| Contested document fund (DPNS and every other contest) | 0.2 Dash | 0.1 Dash | 0.1 Dash |
+| Moderation election fund (an `electedCharter` application) | none exist | 0.5 Dash | 0.5 Dash |
+| Decision proposal fund (a `proposal` on the decision proposals contract) | none exist | none exist | 0.5 Dash |
+| Multiple choice proposal processing fee (a `multipleChoiceProposal` on the decision proposals contract; not a fund, see below) | none exist | none exist | 0.2 Dash |
+| One vote | 0.0001 Dash | 0.00002 Dash | 0.00002 Dash |
 
-`required_vote_resolution_fund` in `rs-dpp` picks between the two funds; the
-schedules before 14 carry the contested document amount in the moderation
-field, so the choice changes nothing there.
+`required_vote_resolution_fund` in `rs-dpp` picks between the two contest
+funds; the schedules before 14 carry the contested document amount in the
+moderation field, so the choice changes nothing there.
+
+A decision proposal (see `docs/protocol/decision-proposals.md`) opens a yes/no
+vote poll rather than a contest, and its fund
+(`decision_proposal_fund_required_amount`, added in `FEE_VERSION4` for
+protocol version 15) prefunds that poll's votes the same way. The schedules
+before 15 carry 0 there, unread.
+
+A multiple choice proposal opens no poll of its own: the first choice entered
+for it opens a contest, and each choice pays the contested document fund. So
+its create prefunds nothing, and pays a flat processing fee instead
+(`multiple_choice_proposal_processing_fee`, also added in `FEE_VERSION4`): the
+amount is added to the processing fee of the batch that creates it and goes
+to the fee pools. The schedules before 15 carry 0 there.
 
 ## User Fee Increase
 
@@ -206,7 +270,7 @@ source.
 ### Gas paid by the contract owner
 
 From protocol version 14 a document action that is paid for with a token can
-have its gas (the storage and processing fee) paid by the contract owner. The
+have its gas (including the archive fee from protocol version 16) paid by the contract owner. The
 document type's token cost offers it (`gasFeesPaidBy`: `DocumentOwner`,
 `ContractOwner` or `PreferContractOwner`) and the transition's
 `$tokenPaymentInfo` asks for it with the same enum; `GasFeesPaidBy::resolve`
@@ -222,16 +286,51 @@ validation v1 judges the fee against the sponsor's balance and the signer only
 has to fund `removed_balance`; when the sponsor's balance falls short a batch
 that insists is refused unpaid (`GasSponsorInsufficientBalanceError`, 40222)
 and a batch that prefers falls back to the signer's balance. Execution v1 then
-charges whoever fee validation admitted. A batch that fails validation is never
+charges whoever fee validation admitted. The [user fee
+increase](#user-fee-increase) is never the sponsor's: the signer chose it, so
+the sponsor is judged on and charged the fee without it, and the signer pays
+the processing fee it adds, which its balance (and a budgeted signing key's
+budget) has to cover, or the batch is refused unpaid
+(`IdentityInsufficientBalanceError`, 40210). A batch that fails validation is never
 sponsored: its signer pays for the work that ran, and a request the document
 type does not offer is a paid rejection (`GasFeesPaidByNotAllowedError`,
-40129). Storage refunds still go to the document's owner, whoever paid the
-storage: a sponsored document refunds its owner when it is deleted or replaced
-by a smaller one, even when the sponsor pays for that transition too. Each
-token the sponsor hands out is therefore worth up to the storage fee of the
-largest document the type allows, so a document type that offers sponsorship
-should bound its documents' size (`maxLength`, `maxItems`) and price the
-action accordingly.
+40129).
+
+Storage refunds go to whoever paid for the storage. From protocol version 15,
+execution names the sponsor it charges as the owner in the storage flags of
+everything the batch's documents write (`record_gas_sponsor_as_storage_owner`;
+the owner's 32 bytes are there either way and the estimate reads no owner, so
+no fee changes), and a contest's end date entries name whoever the document's
+flags name. A sponsored document therefore refunds the sponsor when it is
+deleted or shrinks. A document of a type with a `ttl` is stored without storage
+flags and refunds nobody, sponsored or not. The sponsor still pays the storage
+fee of every document it sponsors, up to the largest the type allows, and gets
+back only the part not yet paid out to past epochs, so a document type that
+offers sponsorship should bound its documents' size (`maxLength`, `maxItems`,
+`maxBytes`) and price the action accordingly.
+
+From protocol version 15 the owner a document update names owns the element
+afterwards, at any size. Other writes, such as a moderator replacing a contract
+suspension, keep the old rules. What happens to the bytes depends on who is
+involved:
+
+- When the old or new owner is the owner of a contract whose document type the
+  batch updates offers sponsorship, the handover is full: the old owner is
+  refunded for the whole element and the payer charged for all of it. Otherwise
+  a document's owner could keep storage the sponsor paid for, by growing the
+  document or by transferring it to a second identity and deleting it there.
+  This does not change the estimate: a document update is already estimated as
+  the insertion of everything it writes.
+- Any other owner change, an ordinary transfer or purchase, keeps the stored
+  bytes and moves them to the new owner, the references of the indexes it
+  leaves unchanged included. Nobody is refunded for them, and the new owner is
+  the one refunded when they are freed later.
+- A moderator's field change, and from protocol version 16 a replace or a price
+  update signed by an identity other than the document's owner, which
+  [permissions](../contract-keywords/permissions.md) may grant, name whoever
+  holds the storage already, so nothing is handed over unless a sponsor pays for
+  the write. The owner's own replace or price update names the owner, with and
+  without permissions.
 
 The signer's minimum balance pre-check runs before the contracts are loaded;
 its v1 asks a batch that requests sponsorship for its principal only
@@ -242,7 +341,23 @@ check tx validates the batch of a signer under the fee minimum against the
 state in full, on the first check and on every recheck, as it does a
 masternode vote: what nobody could be charged for is refused there, or leaves
 the mempool once the tokens it counted on are spent, instead of being executed
-for free by a proposer.
+for free by a proposer. Before that state validation, once the batch is built
+and names who pays, a batch that resolved no sponsor (its document types offer
+none, so a `PreferContractOwner` request falls to the signer, or the signer owns
+the contract) is held to the fee minimum an unsponsored batch meets, and a
+signer under it is refused with the pre-check's own error: the state of a batch
+only its signer can pay for is never validated for free.
+
+For a signer over the fee minimum, check tx decides once the fee of a sponsored
+batch is estimated. It leaves the state to the block only when the signer's
+balance covers that estimate, which is what an unsponsored signer has to hold,
+plus a conservative allowance for state reads. It uses
+`lookup_query_credits_reserved` for the action and again for each reference
+(`refersTo`) the document type lets a created or replaced document carry,
+raised by the signer's fee increase. The type-based allowance can include reads
+the fee estimate already reserves. When the signer holds less than that combined
+amount, check tx validates the batch against state on both checks. This only decides how much
+check tx validates: a valid batch is admitted whatever its signer holds.
 
 ### Optional token costs
 
@@ -435,24 +550,35 @@ pub struct FeeResult {
     pub processing_fee: Credits,
     pub fee_refunds: FeeRefunds,
     pub removed_bytes_from_system: u32,
+    pub lifetime_storage_fees: LifetimeStorageFees,
+    pub archive_fee: Credits,
 }
 ```
 
-- **`storage_fee`** — credits for new bytes written to persistent storage
+- **`storage_fee`** — state storage in GroveDB
+- **`lifetime_storage_fees`** — the portion of `storage_fee` for time-limited
+  state, grouped by lifetime in epochs
+- **`archive_fee`** — block storage, zero before protocol version 16
 - **`processing_fee`** — credits for computation and I/O
 - **`fee_refunds`** — credits returned because previously stored data was deleted
 - **`removed_bytes_from_system`** — bytes removed that were stored by the system
   (not by any identity), so no refund is issued
 
-The total base fee is `storage_fee + processing_fee`. The `FeeResult` is
-produced by `Drive::apply_drive_operations()`, which executes the GroveDB
-operations and measures the actual cost of each insert, delete, and query.
+`total_base_fee()` sums the storage, processing and archive fees. CheckTx
+includes the archive fee in `gas_wanted`. For contract creates and updates,
+CheckTx checks that the payer can cover the registration charge and excludes
+only that fixed charge from `gas_wanted`. Execution reports the actual total
+as `gas_used`. For a shielded pool spend, both gas values include the flat
+fee plus the archive fee. Drive meters GroveDB operations and Drive ABCI adds
+the charge for the transaction's wire bytes during settlement.
 
 ## Refunds
 
 When data is removed from GroveDB (a document is deleted, a key is removed),
-the system calculates a refund of the original storage fee. Refunds are tracked
-per identity per epoch:
+the system calculates a refund of the original storage fee. From protocol version 16
+a storage refund is paid only to a registered identity. Admission reserves one
+balance read per potential refund recipient, and the payer is charged one read
+per distinct refund recipient. Refunds are tracked per identity per epoch:
 
 ```rust
 pub struct FeeRefunds(pub CreditsPerEpochByIdentifier);
@@ -464,6 +590,15 @@ across future epochs (see below). The refund amount depends on how many epochs
 have elapsed since the data was stored — the longer the data has been stored, the
 smaller the refund, because more of the distributed fees have already been paid
 out to proposers.
+
+From protocol version 15 a refund is priced at the storage rate the bytes were
+paid at. The storage flags say which epoch stored them, the first block of every
+epoch records the epoch's protocol version in its epoch tree, and that version's
+fee schedule has the rate, so `Drive::calculate_fee` reads it from there and adds
+the read to the processing fee, once per earlier storing epoch in a calculation.
+Bytes stored in the current epoch use the current block's rate, which is the same
+schedule. Earlier protocol versions price every refund at the current block's
+rate. Every schedule so far has the same storage rate, so the two agree.
 
 There is a **dust limit**: refunds below 32 bytes worth of storage credits are
 discarded to prevent micro-refund spam.
@@ -498,9 +633,10 @@ split evenly across 40 epochs = 1,250 credits per epoch.
 
 ```
 Block execution
-  └→ FeeResult (storage + processing)
+  └→ FeeResult (storage + processing + archive)
        └→ End of block: add_distribute_block_fees_into_pools()
             ├→ Processing fees → current epoch pool
+            ├→ Archive fees → archive pool → spread across future epochs
             └→ Storage fees → global distribution pool → spread across future epochs
 
 Epoch change
@@ -513,6 +649,20 @@ Epoch change
 Processing fees are paid to proposers at the end of the epoch in which they were
 collected. Storage fees are spread across 50 eras of future epochs, providing a
 long-term revenue stream for validators.
+
+### Archive Pool
+
+Blocks accumulate archive credits under key `0x00` of `RootTree::Pools`.
+At each epoch change, the network recovers shares from skipped epochs and
+spreads the pool over the same 50-era decay schedule as perpetual state
+storage, starting with the new epoch. Rounding remainders stay in the pool.
+Each epoch has a separate archive share. Proposers receive it with their
+other rewards when that epoch is paid.
+
+From protocol version 16, `FinalizedEpochInfo::V1` records the amount available
+to spread (`total_created_archive_fees`) and the gross archive share paid
+from the finalized epoch (`total_distributed_archive_fees`). The protocol
+executing the payout selects the format, even for an older epoch.
 
 ## Fee Versioning
 
@@ -534,8 +684,32 @@ pub struct FeeVersion {
     pub data_contract_registration: FeeDataContractRegistrationVersion,
     pub state_transition_min_fees: StateTransitionMinFees,
     pub vote_resolution_fund_fees: VoteResolutionFundFees,
+    pub document_ttl: FeeDocumentTtlVersion,
+    pub document_reference: FeeDocumentReferenceVersion,
+    pub private_document: FeePrivateDocumentVersion,
+    pub archive: FeeArchiveVersion,
 }
 ```
+
+`document_ttl` and `document_reference` are read from protocol version 14:
+the fees of documents whose type declares a [`ttl`](../data-model/document-ttl.md),
+and the budget of a [`chooseFirst`](../contract-keywords/refers-to-lookup.md#choosing-the-first-commitment-choosefirst)
+competitor scan (`choose_first_credits_per_candidate`, 100,000 credits a
+candidate, times `SystemLimits::max_choose_first_candidates`), which check tx
+reserves on top of a reveal's estimated fee, the processing fee of a
+[`where` entry comparing typed arrays](../contract-keywords/refers-to.md#typed-arrays)
+(`where_list_credits_per_element`, 100 credits for each list element it reads,
+billed before it compares them, and from protocol version 16 also for each
+element of the list an `inList` reference or role leaf collects), and the allowance
+check tx reserves for `refersTo` document reads by ID or by lookup on creates
+and for reads a replace rechecks (`lookup_query_credits_reserved`, 12,000,000
+credits per read). This allowance also covers potential removal record reads.
+Check tx estimates foreign contract fetches separately using the maximum
+stored contract size. A block bills its actual reads. Check tx holds a
+signer to its reservations, and leaves out of the gas it reports a transition
+as wanting those that only bound what a block may bill: the query allowance, the
+competitor scan's budget and its competitors' hashes. Platform states store only
+`fee_version_number`, so neither group touches a stored format.
 
 Fee versions are stored in the `FEE_VERSIONS` array and looked up by number. The
 `uses_version_fee_multiplier_permille` field allows a global scaling factor

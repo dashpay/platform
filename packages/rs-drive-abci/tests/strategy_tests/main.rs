@@ -34,8 +34,9 @@
 #![allow(unused_variables)]
 
 extern crate core;
-use dpp::bls_signatures::SecretKey as BlsPrivateKey;
+use dpp::bls::SecretKey as BlsPrivateKey;
 mod addresses_with_balance;
+mod dpns_ops;
 mod execution;
 mod failures;
 mod masternode_list_item_helpers;
@@ -44,3 +45,4 @@ mod query;
 mod strategy;
 mod test_cases;
 mod verify_state_transitions;
+mod witness_blocks;

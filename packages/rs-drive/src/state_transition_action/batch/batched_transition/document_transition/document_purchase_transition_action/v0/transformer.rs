@@ -94,7 +94,8 @@ impl DocumentPurchaseTransitionActionV0 {
                     document: modified_document,
                     original_owner_id,
                     price: *price,
-                    property_constraint_aggregates: Default::default(),
+                    property_constraint_reads: Default::default(),
+                    stored_document: None,
                 }
                 .into(),
             ))

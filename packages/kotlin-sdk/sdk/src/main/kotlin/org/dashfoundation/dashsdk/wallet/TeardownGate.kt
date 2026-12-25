@@ -1,11 +1,10 @@
 package org.dashfoundation.dashsdk.wallet
 
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Suspend-friendly teardown fence for operations that borrow a manager's
@@ -32,11 +31,17 @@ import kotlinx.coroutines.withContext
  * drops. Kotlin hands out raw `Long`s, so the lifetime must be fenced
  * explicitly.
  */
-class TeardownGate {
-    private val lock = Mutex()
-    private var closing = false
-    private var active = 0
-    private var idle: CompletableDeferred<Unit>? = null
+class TeardownGate internal constructor(
+    /** How [closeAndAwait] waits between looks at the count; [delay] outside tests. */
+    private val pause: suspend (Long) -> Unit,
+) {
+    constructor() : this({ delay(it) })
+
+    /**
+     * The in-flight count, with [CLOSING] set once [closeAndAwait] began: one
+     * word, so entering checks "not closing" and counts itself atomically.
+     */
+    private val state = AtomicInteger(0)
 
     /**
      * Run one borrowing operation on [Dispatchers.IO], counted against
@@ -45,41 +50,66 @@ class TeardownGate {
      * `ManagedPlatformWallet.handle`.
      */
     suspend fun <T> withOp(block: suspend () -> T): T {
-        lock.withLock {
-            check(!closing) { "PlatformWalletManager is closed" }
-            active++
+        while (true) {
+            val current = state.get()
+            check(current and CLOSING == 0) { CLOSED_MESSAGE }
+            if (state.compareAndSet(current, current + 1)) break
         }
         try {
             return withContext(Dispatchers.IO) { block() }
         } finally {
-            // The decrement MUST run even when the operation's coroutine is
-            // cancelled: Mutex.lock is a cancellable suspension point when
-            // contended, and a skipped decrement over-counts `active`
-            // forever — closeAndAwait() would then hang teardown.
-            withContext(NonCancellable) {
-                lock.withLock {
-                    active--
-                    if (active == 0) idle?.complete(Unit)
-                }
-            }
+            release()
         }
+    }
+
+    /**
+     * Give back one slot: one atomic decrement. Not suspending, so it runs
+     * even when the operation's coroutine is cancelled (a skipped decrement
+     * would hang [closeAndAwait] forever), and allocation-free: it runs after
+     * a paid native call returned, and an OutOfMemoryError here would replace
+     * the classed result on its way to the caller. It signals no one, so
+     * there is no signal to fail: [closeAndAwait] watches the count.
+     */
+    private fun release() {
+        state.decrementAndGet()
+    }
+
+    internal companion object {
+        /** The [IllegalStateException] message [withOp] refuses with once closing. */
+        const val CLOSED_MESSAGE = "PlatformWalletManager is closed"
+
+        /** [state]'s closing flag; the bits below it count operations. */
+        private const val CLOSING = 1 shl 30
+
+        /** How often [closeAndAwait] looks at the count while operations run. */
+        private const val IDLE_POLL_MS = 20L
     }
 
     /**
      * Reject new operations and suspend until all in-flight ones finish.
      * Idempotent; safe to call from any dispatcher (suspends, never
-     * blocks a thread).
+     * blocks a thread, except as below). Polls the count every
+     * [IDLE_POLL_MS] rather than waiting for a signal, so releasing a slot
+     * never has to wake anyone.
+     *
+     * Teardown has already claimed the native bundle when it waits here, so
+     * the wait must not fail part way: an OutOfMemoryError while scheduling
+     * a timer sleeps the thread for that interval instead, which allocates
+     * nothing, and the wait goes on.
      */
     suspend fun closeAndAwait() {
-        val wait = lock.withLock {
-            closing = true
-            if (active == 0) {
-                null
-            } else {
-                idle ?: CompletableDeferred<Unit>().also { idle = it }
+        while (true) {
+            val current = state.get()
+            if (current and CLOSING != 0) break
+            if (state.compareAndSet(current, current or CLOSING)) break
+        }
+        while (state.get() != CLOSING) {
+            try {
+                pause(IDLE_POLL_MS)
+            } catch (oom: OutOfMemoryError) {
+                Thread.sleep(IDLE_POLL_MS)
             }
         }
-        wait?.await()
     }
 }
 
@@ -121,3 +151,40 @@ internal suspend fun <T> TeardownGate?.opWithCleanupOnCancellation(
         completed?.let { cleanup(it.value) }
     }
 }
+
+/**
+ * Run [block] like [op], but if the block completed and only the handoff back
+ * to a cancelled caller failed, return its result instead of throwing.
+ *
+ * For blocking JNI calls that move funds. Native code cannot observe coroutine
+ * cancellation, so a payment can finish after the caller was cancelled, and
+ * `withContext`'s prompt cancellation would then drop the result: the caller
+ * could not tell the payment happened and might retry it. Returning the result
+ * keeps it visible. Swift behaves the same way: its credit-movement calls run in
+ * `Task.detached`, whose value comes back even when the caller is cancelled.
+ *
+ * Cancellation before [block] completes (gate entry, dispatch, a native error)
+ * still throws. The coroutine stays cancelled, so its next suspension point
+ * throws: the caller must handle the result before suspending again.
+ */
+internal suspend fun <T> TeardownGate?.opReturningCompletedResult(
+    block: suspend () -> T,
+): T {
+    // The result itself, or NotCompleted: holding it needs no allocation
+    // after a paid call returned, so a payment's result is never lost to the
+    // heap between its return and the caller.
+    var completed: Any? = NotCompleted
+    try {
+        return op {
+            block().also { completed = it }
+        }
+    } catch (e: CancellationException) {
+        val result = completed
+        @Suppress("UNCHECKED_CAST")
+        if (result !== NotCompleted) return result as T
+        throw e
+    }
+}
+
+/** [opReturningCompletedResult]'s marker for a block that has not returned. */
+private object NotCompleted

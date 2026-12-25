@@ -237,8 +237,11 @@ And those go deeper. For example, `DPPContractVersions` contains not just
 ```rust
 #[derive(Clone, Debug, Default)]
 pub struct DPPContractVersions {
+    /// Bytes without compiled types, including the time fields the node writes.
     pub max_serialized_size: u32,
     pub contract_serialization_version: FeatureVersionBounds,
+    pub contract_storage_serialization_version: FeatureVersion,
+    pub contract_storage_document_type_version: FeatureVersion,
     pub contract_structure_version: FeatureVersion,
     pub created_data_contract_structure: FeatureVersion,
     pub config: FeatureVersionBounds,
@@ -248,10 +251,23 @@ pub struct DPPContractVersions {
 }
 ```
 
-Notice `max_serialized_size: u32`. Not every field is a `FeatureVersion`. Some
-are configuration values -- limits, thresholds, constants -- that change between
-protocol versions. The version struct is flexible enough to hold both "which
-implementation to use" and "what parameters to use."
+The `max_serialized_size: u32` field is a parameter. It changes from 65,000
+to 100,000 bytes in `CONTRACT_VERSIONS_V8` at protocol version 16. The same
+size check can read different values from different version tables.
+
+Notice also that a contract has three serialization selectors.
+`contract_serialization_version` is the format clients are sent;
+`contract_transition_serialization_version` is the format a contract create or
+update transition built at the protocol version carries (format version 3, the
+typed definitions, from protocol version 16, and the format
+`contract_serialization_version` names before it);
+`contract_storage_serialization_version` is the format Drive writes to state.
+They are separate because a stored format need not be one a transition may
+carry: format version 2 holds the contract's compiled document types, which only
+state holds, and is written only from the protocol version whose table selects
+it. `contract_storage_document_type_version` picks the
+generation each compiled document type is stored in; the stored form carries
+its generation, so a reader never needs the table to decode it.
 
 ## The Drive ABCI Branch
 
@@ -326,13 +342,19 @@ pub struct SystemLimits {
     /// `None` preserves the behavior of protocol versions that predate this limit.
     pub max_document_value_depth: Option<u16>,
     pub max_state_transition_size: u64,
+    pub max_contract_state_transition_size: u64,
     pub max_transitions_in_documents_batch: u16,
     pub withdrawal_transactions_per_block_limit: u16,
+    /// `None` for the protocol versions whose pooling stops at the first withdrawal that does not fit.
+    pub withdrawal_pooling_candidates_per_block_limit: Option<u16>,
     pub retry_signing_expired_withdrawal_documents_per_block_limit: u16,
     pub max_withdrawal_amount: u64,
     /// `None` for the protocol versions that predate the relative rule.
     pub daily_withdrawal_limit_percent: Option<u8>,
-    pub max_daily_withdrawal_amount: Option<u64>,
+    pub core_credit_pool_unlock_limit_percent: Option<u8>,
+    pub core_credit_pool_unlock_limit_floor: Option<u64>,
+    pub core_credit_pool_window_blocks: Option<u32>,
+    pub regtest_core_credit_pool_window_blocks: Option<u32>,
     pub min_withdrawal_amount: u64,
     pub max_contract_group_size: u16,
     pub max_token_redemption_cycles: u32,
@@ -341,11 +363,17 @@ pub struct SystemLimits {
 }
 ```
 
-There are four `SYSTEM_LIMITS_V*` constants, one for each protocol version at
-which a limit changed. The `Option` fields show the idiom for a parameter that
-did not exist before some version: `None` in the tables of the versions that
-predate the rule, `Some(value)` from the version that introduced it. It is the
-parameter-shaped twin of `OptionalFeatureVersion`.
+The `SYSTEM_LIMITS_V*` tables record the limits in force at each protocol
+version. Through protocol version 15 both transition limits are 20,480
+bytes. At version 16, `SYSTEM_LIMITS_V6` sets the general limit to 65,535
+and the contract create and update limit to 112,000 bytes. Generation 2 of
+`decode_raw_state_transitions` selects the limit from the first byte before
+decoding. Clients with tagged bytes use `validate_state_transition_bytes_size`.
+
+Use an `Option` field for a limit that did not exist in earlier versions.
+The earlier tables hold `None` and the tables introducing the rule hold
+`Some(value)`. Where the bound already existed, the earlier tables hold
+the original number, as they do for contract transitions.
 
 The same shape recurs wherever a subsystem owns tunables:
 
@@ -355,6 +383,7 @@ pub struct DriveAbciWithdrawalConstants {
     pub core_expiration_blocks: u32,
     pub cleanup_expired_locks_of_withdrawal_amounts_limit: u16,
     pub total_credits_history_prune_limit: u16,
+    pub core_blocks_scanned_per_block_limit: u16,
 }
 
 // drive_abci_versions/drive_abci_validation_versions/mod.rs
@@ -405,9 +434,9 @@ the situation the tables exist to prevent, and it leaves a dead module behind
 every time the number moves. A new method version is warranted only when the
 *logic* changes. `daily_withdrawal_limit` in `rs-dpp` is the reference case:
 `v0` derives the limit from the current total credits, `v2` reads
-`daily_withdrawal_limit_percent` and `max_daily_withdrawal_amount` from
-`SystemLimits`. Raising the percentage later is a `SYSTEM_LIMITS_V5`, not a
-`v3`.
+`daily_withdrawal_limit_percent` from `SystemLimits`. Raising the percentage
+later is a new `SYSTEM_LIMITS_V*` table, not a new method version; `v3` exists
+because what the limit is floored at changed.
 
 ## How Subsystem Version Constants Compose
 
@@ -487,10 +516,18 @@ diff:
 ```rust
 // packages/rs-platform-version/src/version/drive_abci_versions/drive_abci_query_versions/v2.rs
 
-/// Differs from v1 in two slots.
+/// Differs from v1 in three slots.
 /// `document_query_helpers.compute_aggregate_mode_and_check_limit` is 2
 /// rather than 0: the ranked and boolean-`HAVING` routing gate. ...
 pub const DRIVE_ABCI_QUERY_VERSIONS_V2: DriveAbciQueryVersions = DriveAbciQueryVersions {
+    identity_based_queries: DriveAbciQueryIdentityVersions {
+        identity_by_non_unique_public_key_hash: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 1,
+            default_current_version: 1,
+        },
+        ..DRIVE_ABCI_QUERY_VERSIONS_V1.identity_based_queries
+    },
     document_query_helpers: DriveAbciDocumentQueryHelperVersions {
         compute_aggregate_mode_and_check_limit: 2,
     },

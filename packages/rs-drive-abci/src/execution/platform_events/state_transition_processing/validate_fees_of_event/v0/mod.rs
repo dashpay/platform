@@ -10,7 +10,6 @@ use dpp::consensus::state::address_funds::AddressesNotEnoughFundsError;
 use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
 use dpp::consensus::state::shielded::invalid_shielded_proof_error::InvalidShieldedProofError;
 use dpp::consensus::state::state_error::StateError;
-use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
 use dpp::fee::fee_result::FeeResult;
 
 use dpp::prelude::ConsensusValidationResult;
@@ -45,7 +44,6 @@ where
         block_info: &BlockInfo,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
-        previous_fee_versions: &CachedEpochIndexFeeVersions,
     ) -> Result<ConsensusValidationResult<FeeResult>, Error> {
         match event {
             ExecutionEvent::PaidFromAssetLock {
@@ -54,6 +52,7 @@ where
                 operations,
                 execution_operations,
                 user_fee_increase,
+                ..
             } => {
                 let previous_balance = identity.balance.ok_or(Error::Execution(
                     ExecutionError::CorruptedCodeExecution("partial identity info with no balance in paid from asset lock execution event"),
@@ -67,7 +66,6 @@ where
                         block_info,
                         transaction,
                         platform_version,
-                        Some(previous_fee_versions),
                     )
                     .map_err(Error::Drive)?;
 
@@ -123,7 +121,6 @@ where
                         block_info,
                         transaction,
                         platform_version,
-                        Some(previous_fee_versions),
                     )
                     .map_err(Error::Drive)?;
 
@@ -170,6 +167,7 @@ where
                 execution_operations,
                 additional_fixed_fee_cost,
                 user_fee_increase,
+                ..
             } => {
                 let mut estimated_fee_result = self
                     .drive
@@ -179,7 +177,6 @@ where
                         block_info,
                         transaction,
                         platform_version,
-                        Some(previous_fee_versions),
                     )
                     .map_err(Error::Drive)?;
 
@@ -245,7 +242,6 @@ where
                         block_info,
                         transaction,
                         platform_version,
-                        Some(previous_fee_versions),
                     )
                     .map_err(Error::Drive)?;
 
@@ -265,6 +261,7 @@ where
                     fee_refunds: Default::default(),
                     removed_bytes_from_system: 0,
                     lifetime_storage_fees: Default::default(),
+                    archive_fee: 0,
                 };
                 if *fees_to_add_to_pool >= required_fee {
                     Ok(ConsensusValidationResult::new_with_data(
@@ -289,6 +286,7 @@ where
                 execution_operations,
                 denomination,
                 additional_fixed_fee_cost,
+                ..
             } => {
                 // Affordability gate mirroring `PaidFromAssetLock`: the new identity is created
                 // holding `denomination`, and the metered fee + the flat compute fee must not exceed
@@ -303,7 +301,6 @@ where
                         block_info,
                         transaction,
                         platform_version,
-                        Some(previous_fee_versions),
                     )
                     .map_err(Error::Drive)?;
 
@@ -383,6 +380,7 @@ mod tests {
         let block_info = dpp::block::block_info::BlockInfo::default();
 
         let event = ExecutionEvent::Paid {
+            archive_fee: 0,
             identity: build_partial_identity_with_balance(None),
             removed_balance: None,
             added_to_balance_outputs: None,
@@ -395,16 +393,9 @@ mod tests {
             action_fees: vec![],
         };
 
-        let previous_fee_versions = Default::default();
         let err = platform
             .platform
-            .validate_fees_of_event_v0(
-                &event,
-                &block_info,
-                None,
-                platform_version,
-                &previous_fee_versions,
-            )
+            .validate_fees_of_event_v0(&event, &block_info, None, platform_version)
             .expect_err("missing balance should yield a CorruptedCodeExecution error");
 
         let msg = err.to_string();
@@ -429,6 +420,7 @@ mod tests {
         let block_info = dpp::block::block_info::BlockInfo::default();
 
         let event = ExecutionEvent::PaidFromAssetLock {
+            archive_fee: 0,
             identity: build_partial_identity_with_balance(None),
             added_balance: 0,
             operations: vec![],
@@ -436,16 +428,9 @@ mod tests {
             user_fee_increase: 0,
         };
 
-        let previous_fee_versions = Default::default();
         let err = platform
             .platform
-            .validate_fees_of_event_v0(
-                &event,
-                &block_info,
-                None,
-                platform_version,
-                &previous_fee_versions,
-            )
+            .validate_fees_of_event_v0(&event, &block_info, None, platform_version)
             .expect_err("missing balance should yield a CorruptedCodeExecution error");
 
         let msg = err.to_string();
@@ -469,7 +454,6 @@ mod tests {
             .set_initial_state_structure();
         let platform_version = PlatformVersion::latest();
         let block_info = dpp::block::block_info::BlockInfo::default();
-        let previous_fee_versions = Default::default();
 
         let events = vec![
             ExecutionEvent::PaidFixedCost {
@@ -477,6 +461,7 @@ mod tests {
                 fees_to_add_to_pool: 0,
             },
             ExecutionEvent::PaidFromShieldedPool {
+                archive_fee: 0,
                 operations: vec![],
                 fees_to_add_to_pool: 0,
                 added_to_balance_outputs: None,
@@ -484,6 +469,10 @@ mod tests {
             },
             ExecutionEvent::Free { operations: vec![] },
             ExecutionEvent::PaidFromAssetLockWithoutIdentity {
+                outpoint: Default::default(),
+                initial_credit_value: 0,
+                archive_fee: 0,
+                archive_fee_taken: 0,
                 processing_fees: 0,
                 operations: vec![],
             },
@@ -492,13 +481,7 @@ mod tests {
         for event in events {
             let result = platform
                 .platform
-                .validate_fees_of_event_v0(
-                    &event,
-                    &block_info,
-                    None,
-                    platform_version,
-                    &previous_fee_versions,
-                )
+                .validate_fees_of_event_v0(&event, &block_info, None, platform_version)
                 .expect("no-fee events should always succeed");
 
             assert!(
@@ -531,10 +514,10 @@ mod tests {
 
         let platform_version = PlatformVersion::latest();
         let block_info = dpp::block::block_info::BlockInfo::default();
-        let previous_fee_versions = Default::default();
 
         let fees_to_add_to_pool = 1_000_000u64;
         let event = ExecutionEvent::PaidFromAssetLockToPool {
+            archive_fee: 0,
             fees_to_add_to_pool,
             added_to_balance_outputs: None,
             operations: vec![],
@@ -543,13 +526,7 @@ mod tests {
 
         let result = platform
             .platform
-            .validate_fees_of_event_v0(
-                &event,
-                &block_info,
-                None,
-                platform_version,
-                &previous_fee_versions,
-            )
+            .validate_fees_of_event_v0(&event, &block_info, None, platform_version)
             .expect("sufficient pool fee must be Ok");
 
         assert!(
@@ -587,7 +564,6 @@ mod tests {
 
         let platform_version = PlatformVersion::latest();
         let block_info = dpp::block::block_info::BlockInfo::default();
-        let previous_fee_versions = Default::default();
 
         let fixed_cost = 100_000_000u64;
         let address = PlatformAddress::P2pkh([0x11; 20]);
@@ -596,6 +572,7 @@ mod tests {
         input_current_balances.insert(address, (1u32, fixed_cost + 1_000_000));
 
         let event = ExecutionEvent::PaidFromAddressInputs {
+            archive_fee: 0,
             input_current_balances,
             added_to_balance_outputs: BTreeMap::new(),
             fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
@@ -607,13 +584,7 @@ mod tests {
 
         let result = platform
             .platform
-            .validate_fees_of_event_v0(
-                &event,
-                &block_info,
-                None,
-                platform_version,
-                &previous_fee_versions,
-            )
+            .validate_fees_of_event_v0(&event, &block_info, None, platform_version)
             .expect("validation must be Ok");
 
         assert!(
@@ -648,9 +619,9 @@ mod tests {
 
         let platform_version = PlatformVersion::latest();
         let block_info = dpp::block::block_info::BlockInfo::default();
-        let previous_fee_versions = Default::default();
 
         let event = ExecutionEvent::Paid {
+            archive_fee: 0,
             identity: build_partial_identity_with_balance(Some(0)),
             removed_balance: None,
             added_to_balance_outputs: None,
@@ -665,13 +636,7 @@ mod tests {
 
         let result = platform
             .platform
-            .validate_fees_of_event_v0(
-                &event,
-                &block_info,
-                None,
-                platform_version,
-                &previous_fee_versions,
-            )
+            .validate_fees_of_event_v0(&event, &block_info, None, platform_version)
             .expect("insufficient balance must be a consensus error, not a plain Error");
 
         assert!(
@@ -700,9 +665,9 @@ mod tests {
 
         let platform_version = PlatformVersion::latest();
         let block_info = dpp::block::block_info::BlockInfo::default();
-        let previous_fee_versions = Default::default();
 
         let event = ExecutionEvent::PaidFromAssetLock {
+            archive_fee: 0,
             identity: build_partial_identity_with_balance(Some(10_000)),
             added_balance: 5_000,
             operations: vec![],
@@ -712,13 +677,7 @@ mod tests {
 
         let result = platform
             .platform
-            .validate_fees_of_event_v0(
-                &event,
-                &block_info,
-                None,
-                platform_version,
-                &previous_fee_versions,
-            )
+            .validate_fees_of_event_v0(&event, &block_info, None, platform_version)
             .expect("Ok with sufficient top-up balance");
 
         assert!(
@@ -740,10 +699,10 @@ mod tests {
 
         let platform_version = PlatformVersion::latest();
         let block_info = dpp::block::block_info::BlockInfo::default();
-        let previous_fee_versions = Default::default();
 
         // previous_balance + added_balance would overflow without saturation.
         let event = ExecutionEvent::PaidFromAssetLock {
+            archive_fee: 0,
             identity: build_partial_identity_with_balance(Some(u64::MAX)),
             added_balance: u64::MAX,
             operations: vec![],
@@ -753,13 +712,7 @@ mod tests {
 
         let result = platform
             .platform
-            .validate_fees_of_event_v0(
-                &event,
-                &block_info,
-                None,
-                platform_version,
-                &previous_fee_versions,
-            )
+            .validate_fees_of_event_v0(&event, &block_info, None, platform_version)
             .expect("saturating add must prevent panics on overflow");
 
         // The saturated balance (u64::MAX) trivially covers the zero fee,

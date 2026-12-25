@@ -55,7 +55,7 @@ final class WalletDeletionTests: XCTestCase {
         liveTx.outputs.append(liveTxo)
 
         let syncState = PersistentPlatformAddressesSyncState(
-            walletId: Self.syncStateScopeId(for: .testnet),
+            walletId: walletId,
             network: .testnet,
             syncHeight: 10,
             syncTimestamp: 20,
@@ -202,7 +202,7 @@ final class WalletDeletionTests: XCTestCase {
         )
     }
 
-    func testDeleteWalletDataKeepsNetworkSyncStateWhenSiblingWalletRemains() throws {
+    func testDeleteWalletDataKeepsASiblingWalletsSyncState() throws {
         let container = try DashModelContainer.createInMemory()
         let context = ModelContext(container)
         let walletId = Data(repeating: 0x99, count: 32)
@@ -210,15 +210,17 @@ final class WalletDeletionTests: XCTestCase {
 
         context.insert(PersistentWallet(walletId: walletId, network: .testnet))
         context.insert(PersistentWallet(walletId: siblingId, network: .testnet))
-        context.insert(
-            PersistentPlatformAddressesSyncState(
-                walletId: Self.syncStateScopeId(for: .testnet),
-                network: .testnet,
-                syncHeight: 10,
-                syncTimestamp: 20,
-                lastKnownRecentBlock: 30
+        for key in [walletId, siblingId, Self.legacySyncStateKey(for: .testnet)] {
+            context.insert(
+                PersistentPlatformAddressesSyncState(
+                    walletId: key,
+                    network: .testnet,
+                    syncHeight: 10,
+                    syncTimestamp: 20,
+                    lastKnownRecentBlock: 30
+                )
             )
-        )
+        }
         try context.save()
 
         let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
@@ -226,7 +228,10 @@ final class WalletDeletionTests: XCTestCase {
 
         let wallets = try fetch(PersistentWallet.self, in: container)
         XCTAssertEqual(wallets.map(\.walletId), [siblingId])
-        XCTAssertEqual(try fetch(PersistentPlatformAddressesSyncState.self, in: container).count, 1)
+        XCTAssertEqual(
+            try fetch(PersistentPlatformAddressesSyncState.self, in: container).map(\.walletId),
+            [siblingId]
+        )
     }
 
     @MainActor
@@ -273,7 +278,7 @@ final class WalletDeletionTests: XCTestCase {
         XCTAssertNil(manager.retrieveIdentityPrivateKey(publicKeyHex: publicKey))
     }
 
-    private static func syncStateScopeId(for network: Network) -> Data {
+    private static func legacySyncStateKey(for network: Network) -> Data {
         var data = Data("platform-sync:\(network.networkName)".utf8.prefix(32))
         if data.count < 32 {
             data.append(Data(repeating: 0, count: 32 - data.count))

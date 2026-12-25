@@ -1,11 +1,12 @@
 use crate::masternode_list_item_helpers::UpdateMasternodeListItem;
-use dpp::bls_signatures::{Bls12381G2Impl, SecretKey as BlsPrivateKey};
+use dpp::bls::SecretKey as BlsPrivateKey;
 use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{ProTxHash, QuorumHash, Txid};
 use dpp::dashcore_rpc::dashcore_rpc_json::{DMNState, MasternodeListItem, MasternodeType};
 use dpp::identity::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::IdentityPublicKey;
 use drive_abci::mimic::test_quorum::TestQuorumInfo;
+use drive_abci::platform_types::masternode::payout_address::stored_payout_address;
 use platform_version::version::PlatformVersion;
 use rand::prelude::{IteratorRandom, StdRng};
 use rand::Rng;
@@ -229,22 +230,15 @@ pub fn generate_test_masternodes(
     }
 
     for i in 0..masternode_count {
-        let private_key_operator_bytes = bls_signatures::PrivateKey::generate_dash(rng)
-            .expect("expected to generate a private key")
-            .to_bytes()
-            .to_vec();
-        let private_key_operator = BlsPrivateKey::<Bls12381G2Impl>::from_be_bytes(
-            &private_key_operator_bytes.try_into().expect("expected the secret key to be 32 bytes"),
-        )
-            .expect("expected the conversion between bls signatures library and blsful to happen without failing");
-        let pub_key_operator = private_key_operator.public_key().0.to_compressed().to_vec();
+        let private_key_operator = BlsPrivateKey::random(&mut *rng);
+        let pub_key_operator = private_key_operator.public_key().to_bytes().to_vec();
         let pro_tx_hash = ProTxHash::from_byte_array(rng.gen::<[u8; 32]>());
         let masternode_list_item = MasternodeListItem {
             node_type: MasternodeType::Regular,
             pro_tx_hash,
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str(format!("1.0.{}.{}:1234", i / 256, i % 256).as_str())
@@ -253,14 +247,21 @@ pub fn generate_test_masternodes(
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: generate_voting_address(rng, add_voting_keys_to_signer),
-                payout_address: generate_payout_address(rng, add_payout_keys_to_signer),
+                payout_address: Some(stored_payout_address(generate_payout_address(
+                    rng,
+                    add_payout_keys_to_signer,
+                ))),
+                payouts: None,
                 pub_key_operator,
                 operator_payout_address: None,
                 platform_node_id: None,
-                platform_p2p_port: None,
-                platform_http_port: None,
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: None,
+                #[allow(deprecated)]
+                legacy_platform_http_port: None,
+                addresses: None,
             },
         };
 
@@ -367,21 +368,14 @@ pub fn generate_test_masternodes(
     }
 
     for i in 0..hpmn_count {
-        let private_key_operator_bytes = bls_signatures::PrivateKey::generate_dash(rng)
-            .expect("expected to generate a private key")
-            .to_bytes()
-            .to_vec();
-        let private_key_operator = BlsPrivateKey::<Bls12381G2Impl>::from_be_bytes(
-            &private_key_operator_bytes.try_into().expect("expected the secret key to be 32 bytes"),
-        )
-            .expect("expected the conversion between bls signatures library and blsful to happen without failing");
-        let pub_key_operator = private_key_operator.public_key().0.to_compressed().to_vec();
+        let private_key_operator = BlsPrivateKey::random(&mut *rng);
+        let pub_key_operator = private_key_operator.public_key().to_bytes().to_vec();
         let masternode_list_item = MasternodeListItem {
             node_type: MasternodeType::Evo,
             pro_tx_hash: ProTxHash::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_hash: Txid::from_byte_array(rng.gen::<[u8; 32]>()),
             collateral_index: 0,
-            collateral_address: [0; 20],
+            collateral_address: Some([0; 20]),
             operator_reward: 0.0,
             state: DMNState {
                 service: SocketAddr::from_str(format!("1.1.{}.{}:1234", i / 256, i % 256).as_str())
@@ -390,14 +384,21 @@ pub fn generate_test_masternodes(
                 pose_revived_height: None,
                 pose_ban_height: None,
                 revocation_reason: 0,
-                owner_address: rng.gen::<[u8; 20]>(),
+                owner_address: Some(rng.gen::<[u8; 20]>()),
                 voting_address: generate_voting_address(rng, add_voting_keys_to_signer),
-                payout_address: generate_payout_address(rng, add_payout_keys_to_signer),
+                payout_address: Some(stored_payout_address(generate_payout_address(
+                    rng,
+                    add_payout_keys_to_signer,
+                ))),
+                payouts: None,
                 pub_key_operator,
                 operator_payout_address: None,
                 platform_node_id: Some(rng.gen::<[u8; 20]>()),
-                platform_p2p_port: Some(3010),
-                platform_http_port: Some(8080),
+                #[allow(deprecated)]
+                legacy_platform_p2p_port: Some(3010),
+                #[allow(deprecated)]
+                legacy_platform_http_port: Some(8080),
+                addresses: None,
             },
         };
 
@@ -530,12 +531,14 @@ pub fn generate_test_masternodes(
                         SocketAddr::new(IpAddr::V4(random_ip), old_port);
                 }
                 if update.p2p_port {
-                    if let Some(port) = hpmn_list_item_b.state.platform_p2p_port.as_mut() {
+                    #[allow(deprecated)]
+                    if let Some(port) = hpmn_list_item_b.state.legacy_platform_p2p_port.as_mut() {
                         *port += 1
                     }
                 }
                 if update.http_port {
-                    if let Some(port) = hpmn_list_item_b.state.platform_http_port.as_mut() {
+                    #[allow(deprecated)]
+                    if let Some(port) = hpmn_list_item_b.state.legacy_platform_http_port.as_mut() {
                         *port += 1
                     }
                 }
@@ -594,6 +597,24 @@ where
 pub struct MasternodeListItemWithUpdates {
     pub masternode: MasternodeListItem,
     pub updates: BTreeMap<u32, MasternodeListItem>,
+}
+
+/// Generate regular masternodes with scalar and sole-entry script payouts.
+pub fn script_payout_masternodes(
+    scalar: u16,
+    sole_entry: u16,
+    rng: &mut StdRng,
+) -> Vec<MasternodeListItemWithUpdates> {
+    let (mut nodes, _) =
+        generate_test_masternodes(scalar + sole_entry, 0, None, rng, &mut None, &mut None);
+    for (index, node) in nodes.iter_mut().enumerate() {
+        let owner = rng.gen();
+        node.masternode.set_script_payouts(owner, rng.gen());
+        if index >= usize::from(scalar) {
+            node.masternode.set_owner_payout_list(&[owner]);
+        }
+    }
+    nodes
 }
 
 impl MasternodeListItemWithUpdates {

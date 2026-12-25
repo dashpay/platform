@@ -76,7 +76,8 @@ use super::drive_document_ranked_query::index_picker::{
 };
 #[cfg(any(feature = "server", feature = "verify"))]
 use super::drive_document_ranked_query::{
-    path::indexed_property_name_tree_path_for_index, PrefixPin, RankedAxis,
+    index_axis_for, path::indexed_property_name_tree_path_for_index, read_axis_for, PrefixPin,
+    RankedAxis,
 };
 #[cfg(any(feature = "server", feature = "verify"))]
 use crate::error::drive::DriveError;
@@ -88,6 +89,8 @@ use crate::error::Error;
 use crate::query::ResolvedTimeRange;
 #[cfg(any(feature = "server", feature = "verify"))]
 use grovedb::element::indexed::{encode_avg_sort_key, encode_count_sort_key, encode_sum_sort_key};
+#[cfg(any(feature = "server", feature = "verify"))]
+use grovedb::element::IndexAxis;
 #[cfg(any(feature = "server", feature = "verify"))]
 use grovedb::Query;
 
@@ -122,7 +125,7 @@ pub const MAX_HAVING_LIMIT: u16 = 100;
 /// form of a `HAVING <aggregate> <operator> <value>` clause.
 ///
 /// One variant per axis because the three axes have three value types
-/// (`u64` count, `i64` sum, `i128` fixed-point average) and the bound
+/// (`u64` count, `i128` sum, `i128` fixed-point average) and the bound
 /// arithmetic (operator translation, successor/predecessor at exclusive
 /// bounds) must be exact in the axis's own domain. Both bounds are
 /// **inclusive**; the operator translation in
@@ -139,12 +142,16 @@ pub enum AxisRangeBounds {
         /// Inclusive upper bound.
         hi: u64,
     },
-    /// `SUM(field) ∈ [lo, hi]`.
+    /// `SUM(field) ∈ [lo, hi]`. A bound the clause states is within `i64`, the operands a
+    /// `SUM` bound takes; an open end is `i128::MIN` or `i128::MAX`, which a read of 64-bit
+    /// sums takes at their edge ([`DriveDocumentHavingQuery::index_axis_and_bounds`]), so a
+    /// read of a type that keeps its sums in 128 bits reaches the sums past 64 bits only
+    /// where the clause leaves that end open.
     Sum {
         /// Inclusive lower bound.
-        lo: i64,
+        lo: i128,
         /// Inclusive upper bound.
-        hi: i64,
+        hi: i128,
     },
     /// `AVG(field) ∈ [lo, hi]`, in the fixed-point domain described on
     /// [`super::drive_document_ranked_query::RANKED_AVG_SCALE`].
@@ -154,6 +161,13 @@ pub enum AxisRangeBounds {
         /// Inclusive upper bound (fixed point).
         hi: i128,
     },
+}
+
+/// A sum bound on the 64-bit sums: an open end ([`AxisRangeBounds::Sum`]) at their edge, a
+/// bound the clause states as it is.
+#[cfg(any(feature = "server", feature = "verify"))]
+fn sum_bound_in_64_bits(bound: i128) -> i64 {
+    bound.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
 #[cfg(any(feature = "server", feature = "verify"))]
@@ -169,12 +183,13 @@ impl AxisRangeBounds {
 
     /// The bounds as inclusive `i128` values in the axis's own domain —
     /// the form `AxisTraversal::Bounded` carries in the unified
-    /// `PathQuery`. Count and sum widen losslessly; avg is already
-    /// `i128` fixed point.
+    /// `PathQuery`. Count widens losslessly; sum and avg are already
+    /// `i128`. A sum's open end stands past the 64-bit sums, which
+    /// [`DriveDocumentHavingQuery::index_axis_and_bounds`] takes at their edge.
     pub fn inclusive_bounds_i128(&self) -> (i128, i128) {
         match *self {
             AxisRangeBounds::Count { lo, hi } => (lo as i128, hi as i128),
-            AxisRangeBounds::Sum { lo, hi } => (lo as i128, hi as i128),
+            AxisRangeBounds::Sum { lo, hi } => (lo, hi),
             AxisRangeBounds::Avg { lo, hi } => (lo, hi),
         }
     }
@@ -201,10 +216,13 @@ impl AxisRangeBounds {
                 encode_count_sort_key(lo).to_vec(),
                 (hi != u64::MAX).then(|| encode_count_sort_key(hi + 1).to_vec()),
             ),
-            AxisRangeBounds::Sum { lo, hi } => (
-                encode_sum_sort_key(lo).to_vec(),
-                (hi != i64::MAX).then(|| encode_sum_sort_key(hi + 1).to_vec()),
-            ),
+            AxisRangeBounds::Sum { lo, hi } => {
+                let (lo, hi) = (sum_bound_in_64_bits(lo), sum_bound_in_64_bits(hi));
+                (
+                    encode_sum_sort_key(lo).to_vec(),
+                    (hi != i64::MAX).then(|| encode_sum_sort_key(hi + 1).to_vec()),
+                )
+            }
             AxisRangeBounds::Avg { lo, hi } => (
                 encode_avg_sort_key(lo).to_vec(),
                 (hi != i128::MAX).then(|| encode_avg_sort_key(hi + 1).to_vec()),
@@ -298,8 +316,9 @@ pub struct DriveDocumentHavingQuery<'a> {
     /// and the encoder's invariants hold on every externally obtainable
     /// value.
     pub(crate) prefix_branches: Vec<Vec<Vec<u8>>>,
-    /// Inclusive bounds on the aggregate. Carry the axis; the index must
-    /// declare the matching `ranked_*` flag.
+    /// Inclusive bounds on the aggregate, as requested. Carry the axis the
+    /// entries are presented on; the walked secondary and its bounds are
+    /// [`Self::read_bounds`]'s, covered by `index`'s matching `ranked_*` flag.
     pub bounds: AxisRangeBounds,
     /// `true` walks the secondary from the largest matching aggregate
     /// down. Tie ordering is by group key in the direction of the walk,
@@ -319,6 +338,53 @@ pub struct DriveDocumentHavingQuery<'a> {
 
 #[cfg(any(feature = "server", feature = "verify"))]
 impl DriveDocumentHavingQuery<'_> {
+    /// The bounds this query reads with: [`Self::bounds`], except that a
+    /// document count over a `summableOffCountIndex` index reads the Sum
+    /// secondary, whose sums are its document counts (see
+    /// [`read_axis_for`]), with the same bounds as sums.
+    ///
+    /// An upper bound above `i64::MAX` reads as `i64::MAX`, the largest of
+    /// the counters' 64-bit sums ([`Self::index_axis_and_bounds`]).
+    /// [`resolve_having_query_for_mode`] refuses a lower bound above it,
+    /// which matches no group, so the lower saturation is never reached.
+    pub fn read_bounds(&self) -> AxisRangeBounds {
+        match self.bounds {
+            AxisRangeBounds::Count { lo, hi }
+                if read_axis_for(RankedAxis::Count, self.index) == RankedAxis::Sum =>
+            {
+                AxisRangeBounds::Sum {
+                    lo: i128::from(lo),
+                    hi: i128::from(hi),
+                }
+            }
+            bounds => bounds,
+        }
+    }
+
+    /// The axis tree a read of [`Self::read_bounds`] walks ([`index_axis_for`]) and the
+    /// inclusive bounds on it, which the reader and the verifier both build the axis query
+    /// from.
+    ///
+    /// A sum's open end ([`AxisRangeBounds::Sum`]) is read at the edge of the 64-bit sums on
+    /// their axis, which hold none past it, so every read of them is the read it was before
+    /// sums could be kept in 128 bits. On the big sum axis of a type that keeps them in 128
+    /// bits it stays open: `SUM(x) >= 0` walks the groups past `i64::MAX` too, which a read
+    /// then refuses where it returns one (`sum_in_64_bits`) rather than leaves out, while
+    /// `SUM(x) <= i64::MAX` stops at the bound the clause states.
+    pub fn index_axis_and_bounds(&self) -> (IndexAxis, i128, i128) {
+        let read_bounds = self.read_bounds();
+        let index_axis = index_axis_for(read_bounds.axis(), self.document_type, self.index);
+        let (lo, hi) = read_bounds.inclusive_bounds_i128();
+        match (read_bounds, index_axis) {
+            (AxisRangeBounds::Sum { .. }, IndexAxis::Sum) => (
+                index_axis,
+                i128::from(sum_bound_in_64_bits(lo)),
+                i128::from(sum_bound_in_64_bits(hi)),
+            ),
+            _ => (index_axis, lo, hi),
+        }
+    }
+
     /// The resolved prefix branches, in canonical order — one per `IN`
     /// element (a single branch without an `IN`). Read-only: the field is
     /// crate-private so the resolver's encoder invariants cannot be
@@ -400,9 +466,25 @@ pub fn resolve_having_query_for_mode<'a>(
                 &mode.group_by_property,
                 &mode.prefix_pins,
                 &mode.aggregate_field,
+                document_type,
             ),
         ))
     })?;
+    // A document count over a `summableOffCountIndex` index reads its sums
+    // (`DriveDocumentHavingQuery::read_bounds`), which never exceed
+    // `i64::MAX`: a lower bound above that matches no group, refused like
+    // any other empty range.
+    if let AxisRangeBounds::Count { lo, .. } = mode.bounds {
+        if read_axis_for(RankedAxis::Count, index) == RankedAxis::Sum && i64::try_from(lo).is_err()
+        {
+            return Err(Error::Query(QuerySyntaxError::InvalidParameter(format!(
+                "the `having` lower bound {lo} matches no group: a document count over the \
+                 `summableOffCountIndex` index `{}` reads its sums, which never exceed {}",
+                index.name,
+                i64::MAX
+            ))));
+        }
+    }
     let prefix_branches =
         encode_prefix_branches(document_type, index, &mode.prefix_pins, platform_version)?;
     Ok(DriveDocumentHavingQuery {

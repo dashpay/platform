@@ -63,6 +63,13 @@ struct StorageExplorerView: View {
                 DashpayContactProfileStorageListView(network: network)
             }
             modelRow(
+                "DashPay Payment Addresses",
+                icon: "qrcode",
+                type: PersistentDashpayPaymentAddresses.self
+            ) {
+                DashpayPaymentAddressesStorageListView(network: network)
+            }
+            modelRow(
                 "DashPay Payments",
                 icon: "arrow.left.arrow.right.circle",
                 type: PersistentDashpayPayment.self
@@ -75,6 +82,20 @@ struct StorageExplorerView: View {
                 type: PersistentDashpayIgnoredSender.self
             ) {
                 DashpayIgnoredSenderStorageListView(network: network)
+            }
+            modelRow(
+                "Private Request Positions",
+                icon: "bookmark",
+                type: PersistentPrivateContactRequestsPosition.self
+            ) {
+                PrivateContactRequestsPositionStorageListView(network: network)
+            }
+            modelRow(
+                "Private Shielded Addresses",
+                icon: "lock.rectangle",
+                type: PersistentPrivateShieldedAddress.self
+            ) {
+                PrivateShieldedAddressStorageListView(network: network)
             }
             modelRow(
                 "Sent Invitations",
@@ -120,6 +141,9 @@ struct StorageExplorerView: View {
             ) {
                 PlatformAddressStorageListView(network: network)
             }
+            modelRow("Post-Quantum Platform Addresses", icon: "shield.lefthalf.filled", type: PersistentPlatformP2pqkhAddress.self) {
+                PlatformP2pqkhAddressStorageListView(network: network)
+            }
             modelRow("Platform Addresses Sync State", icon: "arrow.triangle.2.circlepath", type: PersistentPlatformAddressesSyncState.self) {
                 PlatformAddressesSyncStateStorageListView(network: network)
             }
@@ -145,8 +169,22 @@ struct StorageExplorerView: View {
             modelRow("Pending Inputs", icon: "hourglass", type: PersistentPendingInput.self) {
                 PendingInputStorageListView(network: network)
             }
+            modelRow(
+                "Transaction Accounting", icon: "plusminus.circle", type: PersistentTransactionAccounting.self
+            ) {
+                TransactionAccountingStorageListView(network: network)
+            }
             modelRow("Asset Locks", icon: "lock.shield", type: PersistentAssetLock.self) {
                 AssetLockStorageListView(network: network)
+            }
+            modelRow("Locked Outpoints", icon: "lock", type: PersistentLockedOutpoint.self) {
+                LockedOutpointStorageListView(network: network)
+            }
+            modelRow("Pending Operations", icon: "clock.arrow.circlepath", type: PersistentPendingOperation.self) {
+                PendingOperationStorageListView(network: network)
+            }
+            modelRow("Pending Operation Gates", icon: "lock.rectangle", type: PersistentPendingOperationGate.self) {
+                PendingOperationGateStorageListView(network: network)
             }
             modelRow("Masternodes", icon: "server.rack", type: PersistentMasternode.self) {
                 MasternodeStorageListView(network: network)
@@ -289,19 +327,26 @@ struct StorageExplorerView: View {
         directCount(PersistentDashpayProfile.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentDashpayContactRequest.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentDashpayContactProfile.self, predicate: #Predicate { $0.networkRaw == raw })
+        directCount(PersistentDashpayPaymentAddresses.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentDashpayPayment.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentDashpayIgnoredSender.self, predicate: #Predicate { $0.networkRaw == raw })
+        directCount(PersistentPrivateContactRequestsPosition.self, predicate: #Predicate { $0.networkRaw == raw })
+        directCount(PersistentPrivateShieldedAddress.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentDocument.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentDataContract.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentTokenBalance.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentPlatformAddressesSyncState.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentWallet.self, predicate: #Predicate { $0.networkRaw == raw })
         directCount(PersistentWalletManagerMetadata.self, predicate: #Predicate { $0.networkRaw == raw })
+        directCount(PersistentLockedOutpoint.self, predicate: #Predicate { $0.networkRaw == raw })
+        directCount(PersistentPendingOperation.self, predicate: #Predicate { $0.networkRaw == raw })
+        directCount(PersistentPlatformP2pqkhAddress.self, predicate: #Predicate { $0.networkRaw == raw })
 
         // Models that derive their network through a relationship —
         // SwiftData's predicate compiler can't follow optional
         // chains into these without crashing, so we count in memory.
         filteredCount(PersistentToken.self) { $0.dataContract?.networkRaw == raw }
+        filteredCount(PersistentPendingOperationGate.self) { $0.operation?.networkRaw == raw }
         filteredCount(PersistentTokenHistoryEvent.self) {
             $0.token?.dataContract?.networkRaw == raw
         }
@@ -326,6 +371,9 @@ struct StorageExplorerView: View {
         }
         filteredCount(PersistentTxo.self) { walletsOnNetwork.contains($0.walletId) }
         filteredCount(PersistentPendingInput.self) {
+            walletsOnNetwork.contains($0.walletId)
+        }
+        filteredCount(PersistentTransactionAccounting.self) {
             walletsOnNetwork.contains($0.walletId)
         }
         filteredCount(PersistentShieldedNote.self) {

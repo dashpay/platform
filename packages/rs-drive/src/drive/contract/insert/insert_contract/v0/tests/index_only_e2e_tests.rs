@@ -30,6 +30,7 @@
 //! sweep clean.
 
 use crate::drive::Drive;
+use crate::util::estimated_layers::EstimatedLayers;
 use crate::util::grove_operations::DirectQueryType;
 use crate::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use crate::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
@@ -109,6 +110,24 @@ pub(super) fn assert_grovedb_is_consistent(drive: &Drive) {
     );
 }
 
+/// The live grovedb root hash, which a verified proof must reconstruct.
+pub(super) fn live_root_hash(drive: &Drive) -> [u8; 32] {
+    drive
+        .grove
+        .root_hash(None, &platform_version().drive.grove_version)
+        .unwrap()
+        .expect("root hash must be readable")
+}
+
+/// A verified proof's root hash must be the live grovedb root.
+pub(super) fn assert_live_root_hash(drive: &Drive, root_hash: [u8; 32]) {
+    assert_eq!(
+        root_hash,
+        live_root_hash(drive),
+        "the proof must reconstruct the live grovedb root hash"
+    );
+}
+
 /// A like on `post` under `hashtag` by `owner`.
 pub(super) fn build_like(
     contract: &DataContract,
@@ -156,7 +175,6 @@ pub(super) fn insert_like(
         apply,
         None,
         pv,
-        None,
     )
 }
 
@@ -178,7 +196,6 @@ pub(super) fn delete_like(
         apply,
         None,
         pv,
-        None,
     )
 }
 
@@ -517,7 +534,7 @@ fn estimated_fees_upper_bound_actual_fees() {
 fn delete_estimate_prices_one_probe_read_per_index_entry() {
     use crate::fees::op::LowLevelDriveOperation;
     use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
-    use std::collections::HashMap;
+
     let (drive, contract) = setup_likes();
     let like = build_like(&contract, "dash", POST_A, OWNER_1, 1);
     insert_like(&drive, &contract, &like, true).expect("insert");
@@ -538,7 +555,7 @@ fn delete_estimate_prices_one_probe_read_per_index_entry() {
     assert!(probe_paths > 0);
     let tx = drive.grove.start_transaction();
     let priced_reads = |estimate: bool| -> usize {
-        let mut estimated_costs_only_with_layer_info = estimate.then(HashMap::new);
+        let mut estimated_costs_only_with_layer_info = estimate.then(EstimatedLayers::new);
         drive
             .delete_index_only_document_for_contract_operations(
                 like.clone(),
@@ -1890,17 +1907,12 @@ fn should_refuse_cursor_queries() {
 #[test]
 fn deletion_refunds_flow_from_terminal_item_flags() {
     use dpp::block::epoch::Epoch;
-    use dpp::fee::default_costs::CachedEpochIndexFeeVersions;
-    use dpp::version::fee::FeeVersion;
     use std::borrow::Cow;
-    use std::collections::BTreeMap;
 
     let (drive, contract) = setup_likes();
     let document_type = contract
         .document_type_for_name(DOCTYPE)
         .expect("like doctype exists");
-    let previous_fee_versions: CachedEpochIndexFeeVersions =
-        BTreeMap::from([(0, FeeVersion::first())]);
 
     let like = build_like(&contract, "dash", POST_A, OWNER_1, 1);
 
@@ -1925,7 +1937,6 @@ fn deletion_refunds_flow_from_terminal_item_flags() {
             true,
             None,
             pv,
-            None,
         )
         .expect("insert like with owned flags");
 
@@ -1944,7 +1955,6 @@ fn deletion_refunds_flow_from_terminal_item_flags() {
             true,
             None,
             pv,
-            Some(&previous_fee_versions),
         )
         .expect("delete like in a later epoch");
 
@@ -2005,7 +2015,6 @@ fn should_refuse_a_delete_spliced_across_two_rows() {
                 true,
                 None,
                 platform_version(),
-                None,
             )
             .expect("insert mark");
     };
@@ -2027,7 +2036,6 @@ fn should_refuse_a_delete_spliced_across_two_rows() {
             true,
             None,
             platform_version(),
-            None,
         )
         .expect_err("a spliced tuple must be refused");
     assert!(
@@ -2050,7 +2058,6 @@ fn should_refuse_a_delete_spliced_across_two_rows() {
             true,
             None,
             platform_version(),
-            None,
         )
         .expect("the real row must still delete");
     drive
@@ -2062,7 +2069,6 @@ fn should_refuse_a_delete_spliced_across_two_rows() {
             true,
             None,
             platform_version(),
-            None,
         )
         .expect("the other real row must still delete");
 
@@ -2138,7 +2144,6 @@ pub(super) fn insert_tip(
         apply,
         None,
         pv,
-        None,
     )
 }
 
@@ -2160,7 +2165,6 @@ pub(super) fn delete_tip(
         apply,
         None,
         pv,
-        None,
     )
 }
 
@@ -2366,6 +2370,7 @@ fn tips_sum_and_rank_posts() {
         std::slice::from_ref(&post_a_clause),
         "amount",
         &[],
+        PlatformVersion::latest(),
     )
     .expect("byPost covers `postId == POST_A`");
     let sum_query = DriveDocumentSumQuery {
@@ -2664,7 +2669,6 @@ fn insert_beat(
         apply,
         None,
         pv,
-        None,
     )
 }
 
@@ -2686,7 +2690,6 @@ fn delete_beat(
         apply,
         None,
         pv,
-        None,
     )
 }
 
@@ -2849,6 +2852,7 @@ fn beat_bucket_counts_serve_trending() {
         document_type.indexes(),
         &where_clauses,
         &resolved,
+        PlatformVersion::latest(),
     )
     .expect("byHourHashtag covers the resolved bucket count");
     let count_query = DriveDocumentCountQuery {
@@ -2938,6 +2942,60 @@ fn beat_synthesis_over_bucketed_index_is_refused() {
             .contains("IN_TIME_RANGE document queries are not supported on an indexOnly type"),
         "expected the bucketed-synthesis refusal, got: {error}"
     );
+}
+
+/// A beat requires `$createdAt`, which `byHashtag` does not hold, so no beat it
+/// synthesizes can be serialized: a read without a proof through it is
+/// refused before reading, whether or not a beat matches, rather than
+/// answering an empty page and refusing once one exists.
+#[test]
+fn beat_read_without_a_proof_through_an_index_lacking_created_at_is_refused() {
+    use crate::error::query::QuerySyntaxError;
+    use crate::error::Error;
+    use crate::query::{DriveDocumentQuery, InternalClauses, WhereClause, WhereOperator};
+
+    let (drive, contract) = setup_likes();
+    let document_type = contract
+        .document_type_for_name(BEAT_DOCTYPE)
+        .expect("beat doctype exists");
+    let by_hashtag = || DriveDocumentQuery {
+        contract: &contract,
+        document_type,
+        internal_clauses: InternalClauses::extract_from_clauses(
+            vec![WhereClause {
+                field: "hashtag".to_string(),
+                operator: WhereOperator::Equal,
+                value: Value::Text("dash".to_string()),
+            }],
+            platform_version(),
+        )
+        .expect("clauses extract"),
+        offset: None,
+        limit: Some(10),
+        order_by: Default::default(),
+        start_at: None,
+        start_at_included: false,
+        block_time_ms: None,
+        resolved_time_ranges: vec![],
+        sub_queries: vec![],
+    };
+    let assert_refused = |drive: &Drive| {
+        let error = by_hashtag()
+            .execute_raw_results_no_proof(drive, None, None, platform_version())
+            .expect_err("a beat without its $createdAt cannot be serialized");
+        assert!(
+            matches!(
+                &error,
+                Error::Query(QuerySyntaxError::Unsupported(message))
+                    if message.contains("does not cover every required property")
+            ),
+            "expected the required-property refusal, got: {error}"
+        );
+    };
+    assert_refused(&drive);
+    let beat = build_beat(&contract, "dash", OWNER_1, BEAT_T_MS, 1);
+    insert_beat(&drive, &contract, &beat, true).expect("insert beat");
+    assert_refused(&drive);
 }
 
 /// Delete-by-values removes every bucket entry (the carried `$createdAt`
@@ -3143,7 +3201,6 @@ fn insert_mark(
         apply,
         None,
         platform_version(),
-        None,
     )
 }
 
@@ -3161,7 +3218,6 @@ fn delete_mark(
         apply,
         None,
         platform_version(),
-        None,
     )
 }
 
@@ -3460,7 +3516,6 @@ fn insert_pin(
         apply,
         None,
         platform_version(),
-        None,
     )
 }
 
@@ -3478,7 +3533,6 @@ fn delete_pin(
         apply,
         None,
         platform_version(),
-        None,
     )
 }
 
@@ -3662,6 +3716,55 @@ fn empty_byte_array_trigger_takes_the_value_lane_not_the_skip_lane() {
         "the empty-lane entry must be gone"
     );
     delete_pin(&drive, &contract, absent_tag, true).expect("delete absent-tag pin");
+
+    assert_grovedb_is_consistent(&drive);
+}
+
+/// An empty byte array given as an empty list, as a client may send it, is the
+/// same present-but-empty value: the walkers enter it under the empty key, as
+/// the delete probes and the row commitment read it, and a delete in either
+/// form removes the entry an insert in either form wrote.
+#[test]
+fn should_take_an_empty_list_byte_array_trigger_as_the_empty_value() {
+    let (drive, contract) = setup_likes();
+    let pin_path = sibling_doctype_path(&contract, "pin");
+    let empty_lane = |x: &str, y: &str| {
+        let mut lane = pin_path.clone();
+        lane.extend([
+            b"tag".to_vec(),
+            Vec::new(),
+            b"x".to_vec(),
+            x.as_bytes().to_vec(),
+            b"y".to_vec(),
+            y.as_bytes().to_vec(),
+            vec![0],
+        ]);
+        lane
+    };
+    let as_list = |mut pin: Document| {
+        pin.set("tag", Value::Array(vec![]));
+        pin
+    };
+
+    let listed = as_list(build_pin(&contract, Some(&[]), "x1", "y1", OWNER_1, 1));
+    insert_pin(&drive, &contract, &listed, true).expect("insert an empty-list tag pin");
+    assert!(
+        matches!(
+            read_grove_element(&drive, &empty_lane("x1", "y1"), &OWNER_1),
+            Some(Element::Item(..))
+        ),
+        "the empty list is entered under the empty key"
+    );
+    delete_pin(&drive, &contract, listed, true).expect("delete it as an empty list");
+    assert!(read_grove_element(&drive, &empty_lane("x1", "y1"), &OWNER_1).is_none());
+
+    let bytes = build_pin(&contract, Some(&[]), "x2", "y2", OWNER_1, 2);
+    insert_pin(&drive, &contract, &bytes, true).expect("insert an empty-bytes tag pin");
+    delete_pin(&drive, &contract, as_list(bytes), true).expect("delete it as an empty list");
+    assert!(
+        read_grove_element(&drive, &empty_lane("x2", "y2"), &OWNER_1).is_none(),
+        "a delete in the other form leaves no entry behind"
+    );
 
     assert_grovedb_is_consistent(&drive);
 }

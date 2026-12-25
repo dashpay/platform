@@ -55,6 +55,8 @@ pub trait DocumentV0Getters {
     fn moderated_at(&self) -> Option<TimestampMillis>;
     /// The moderator who last wrote the document's moderator fields.
     fn moderated_by(&self) -> Option<Identifier>;
+    /// The identity that wrote this revision when it is not the document's owner.
+    fn editor_id(&self) -> Option<Identifier>;
 }
 
 pub trait DocumentV0Setters: DocumentV0Getters {
@@ -172,4 +174,6 @@ pub trait DocumentV0Setters: DocumentV0Getters {
     fn set_moderated_at(&mut self, moderated_at: Option<TimestampMillis>);
     /// Sets the moderator who last wrote the document's moderator fields.
     fn set_moderated_by(&mut self, moderated_by: Option<Identifier>);
+    /// Sets the identity that wrote this revision when it is not the document's owner.
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>);
 }

@@ -2,34 +2,24 @@ import SwiftUI
 import SwiftDashSDK
 
 struct TransactionDetailView: View {
-    let transaction: PersistentTransaction
-    /// Override amount for asset-lock txs. The wallet's `netAmount`
-    /// shows ~0 for these (credit output is structurally self-owned),
-    /// so the list view passes the linked
-    /// `PersistentAssetLock.amountDuffs`. `nil` for non-asset-lock
-    /// rows OR consumed asset locks whose tracking row was cleaned
-    /// up after successful identity registration.
+    let transaction: WalletTransaction
+    private var netAmount: Int64? { transaction.netAmount }
+    private var direction: UInt32? { transaction.direction }
+    /// Asset-lock payload funding amount, excluding the Core transaction fee.
     var assetLockAmountDuffs: Int64? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var showCopiedAlert = false
 
-    /// Amount label rendered prominently at the top of the sheet.
-    /// Same precedence rule as the row: asset-lock duffs when we
-    /// have them, else an explicit "amount unknown" label for the
-    /// historical-asset-lock case (rather than the misleading
-    /// `+0.00000000 DASH` from `transaction.formattedAmount`).
-    /// `nil` for a payload-only provider special tx — a ProRegTx
-    /// observed via the owner/voting keys moves no wallet balance,
-    /// and `+0.00000000 DASH` reads as a broken zero-value receive.
+    /// Show the lock's funding amount, or the wallet's Core value movement for ordinary transactions.
     private var displayAmount: String? {
-        if transaction.isAssetLock {
+        if transaction.record.isAssetLock {
             if let duffs = assetLockAmountDuffs {
                 let dash = Double(duffs) / 100_000_000.0
                 return String(format: "-%.8f DASH", dash)
             }
-            return "Asset Lock (amount unknown)"
+            return "Asset Lock (amount unavailable)"
         }
-        if transaction.isProviderSpecial && transaction.netAmount == 0 {
+        if transaction.record.isProviderSpecial && netAmount == 0 {
             return nil
         }
         return transaction.formattedAmount
@@ -38,61 +28,50 @@ struct TransactionDetailView: View {
     private var typeDescription: String {
         // Special kinds (asset lock/unlock, provider txs) take their
         // label from the model so it can't drift from the list rows.
-        if transaction.isAssetLock || transaction.isAssetUnlock
-            || transaction.isProviderSpecial {
+        if transaction.record.isAssetLock || transaction.record.isAssetUnlock
+            || transaction.record.isProviderSpecial {
             return transaction.displayDirection
         }
-        switch transaction.netAmount {
-        case let amount where amount > 0:
+        guard let direction else { return transaction.directionName }
+        switch direction {
+        case CoreDirectionCode.incoming:
             return "Received"
-        case let amount where amount < 0:
+        case CoreDirectionCode.outgoing:
             return "Sent"
+        case CoreDirectionCode.coinJoin:
+            return "CoinJoin"
         default:
             return "Self-Transfer"
         }
     }
 
     private var typeIcon: String {
-        if transaction.isAssetLock { return "lock.fill" }
-        if transaction.isAssetUnlock { return "lock.open.fill" }
-        if transaction.isProviderSpecial { return "server.rack" }
-        switch transaction.netAmount {
-        case let amount where amount > 0:
-            return "arrow.down.circle.fill"
-        case let amount where amount < 0:
-            return "arrow.up.circle.fill"
-        default:
-            return "arrow.triangle.2.circlepath"
-        }
+        if transaction.record.isAssetLock { return "lock.fill" }
+        if transaction.record.isAssetUnlock { return "lock.open.fill" }
+        if transaction.record.isProviderSpecial { return "server.rack" }
+        return TransactionDirectionStyle.icon(for: direction)
     }
 
     private var typeColor: Color {
-        if transaction.isAssetLock || transaction.isAssetUnlock {
+        if transaction.record.isAssetLock || transaction.record.isAssetUnlock {
             return .purple
         }
-        if transaction.isProviderSpecial {
+        if transaction.record.isProviderSpecial {
             return .orange
         }
-        switch transaction.netAmount {
-        case let amount where amount > 0:
-            return .green
-        case let amount where amount < 0:
-            return .red
-        default:
-            return .blue
-        }
+        return TransactionDirectionStyle.color(for: direction)
     }
 
     private var isConfirmed: Bool {
-        transaction.context >= 2
+        transaction.record.context >= 2
     }
 
     private var transactionDate: Date {
-        Date(timeIntervalSince1970: TimeInterval(transaction.firstSeen))
+        Date(timeIntervalSince1970: TimeInterval(transaction.record.firstSeen))
     }
 
     private var blockHashHex: String? {
-        guard let bh = transaction.blockHash, !bh.isEmpty else { return nil }
+        guard let bh = transaction.record.blockHash, !bh.isEmpty else { return nil }
         return bh.map { String(format: "%02x", $0) }.joined()
     }
 
@@ -108,27 +87,27 @@ struct TransactionDetailView: View {
     /// renders them. Broken out so `body`'s type-check stays cheap.
     @ViewBuilder
     private var masternodeSection: some View {
-        if transaction.isProviderRegistration || transaction.isProviderUpdateService {
+        if transaction.record.isProviderRegistration || transaction.record.isProviderUpdateService {
             VStack(alignment: .leading, spacing: 16) {
-                Text(transaction.isProviderRegistration
+                Text(transaction.record.isProviderRegistration
                     ? "Masternode Registration"
                     : "Masternode Service Update")
                     .font(.headline)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                if let service = transaction.providerServiceAddress {
+                if let service = transaction.record.providerServiceAddress {
                     TransactionDetailRow(label: "Service", value: service)
                 }
-                if let proTxHash = transaction.providerProTxHashHex {
+                if let proTxHash = transaction.record.providerProTxHashHex {
                     copyableHashRow(title: "Pro Tx Hash", value: proTxHash)
                 }
-                if let collateral = transaction.providerCollateralDisplay {
+                if let collateral = transaction.record.providerCollateralDisplay {
                     copyableHashRow(title: "Collateral Outpoint", value: collateral)
                 }
-                if let ownerKeyHash = transaction.providerOwnerKeyHashHex {
+                if let ownerKeyHash = transaction.record.providerOwnerKeyHashHex {
                     copyableHashRow(title: "Owner Key Hash", value: ownerKeyHash)
                 }
-                if let votingKeyHash = transaction.providerVotingKeyHashHex {
+                if let votingKeyHash = transaction.record.providerVotingKeyHashHex {
                     copyableHashRow(title: "Voting Key Hash", value: votingKeyHash)
                 }
             }
@@ -201,14 +180,14 @@ struct TransactionDetailView: View {
                             value: formatDate(transactionDate)
                         )
 
-                        if transaction.blockHeight != 0 {
+                        if transaction.record.blockHeight != 0 {
                             TransactionDetailRow(
                                 label: "Block Height",
-                                value: "\(transaction.blockHeight)"
+                                value: "\(transaction.record.blockHeight)"
                             )
                         }
 
-                        if let fee = formattedFee, transaction.netAmount < 0 {
+                        if let fee = formattedFee, let amount = netAmount, amount < 0 {
                             TransactionDetailRow(
                                 label: "Network Fee",
                                 value: fee
@@ -218,7 +197,7 @@ struct TransactionDetailView: View {
                         masternodeSection
 
                         // Transaction ID
-                        copyableHashRow(title: "Transaction ID", value: transaction.txidHex)
+                        copyableHashRow(title: "Transaction ID", value: transaction.record.txidHex)
 
                         // Block Hash (if available)
                         if let blockHash = blockHashHex {

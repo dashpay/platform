@@ -1,5 +1,7 @@
 use crate::error::Error;
-use crate::execution::check_tx::{CheckTxLevel, CheckTxResult};
+use crate::execution::check_tx::{inactive_batch_error, CheckTxLevel, CheckTxResult};
+use crate::execution::types::execution_event::ExecutionEvent;
+use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::validation::state_transition::check_tx_verification::state_transition_to_execution_event_for_check_tx;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::ShieldedProofAdmissionKey;
 use crate::execution::validation::state_transition::processor::traits::shielded_proof::{
@@ -17,6 +19,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 
 use dpp::consensus::ConsensusError;
+use dpp::fee::archive_fee::ArchiveBytes;
 
 use crate::error::execution::ExecutionError;
 use crate::execution::types::state_transition_container::v0::{
@@ -25,6 +28,9 @@ use crate::execution::types::state_transition_container::v0::{
 };
 #[cfg(test)]
 use crate::execution::validation::state_transition::processor::process_state_transition;
+use dpp::fee::fee_result::FeeResult;
+use dpp::fee::Credits;
+use dpp::prelude::UserFeeIncrease;
 #[cfg(test)]
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::state_transition::StateTransition;
@@ -34,7 +40,11 @@ use dpp::version::PlatformVersion;
 #[cfg(test)]
 use drive::grovedb::Transaction;
 
-const PRIORITY_USER_FEE_INCREASE_MULTIPLIER: u32 = 100;
+/// Scale factor applied to `user_fee_increase / raw_tx.len()` when computing mempool priority.
+/// Normalizing by serialized byte length prevents large transitions from outbidding compact
+/// transactions cheaply, while keeping `user_fee_increase == 0` at priority `0` (FIFO) across
+/// both `FirstTimeCheck` and `Recheck`.
+const PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE: u64 = 1_000_000;
 
 impl<C> Platform<C>
 where
@@ -62,6 +72,10 @@ where
             &platform_ref,
             self.state.load().last_block_info(),
             state_transition,
+            ArchiveBytes {
+                tx_bytes: raw_tx.len() as u64,
+                declared_witness_bytes: 0,
+            },
             Some(transaction),
         )?;
 
@@ -76,7 +90,6 @@ where
                 None,   // address_balances_in_update not needed for check_tx
                 &mut 0, // check_tx's transaction is discarded, its mints are never recorded
                 platform_ref.state.current_platform_version()?,
-                platform_ref.state.previous_fee_versions(),
             )
         } else {
             Ok(UnpaidConsensusExecutionError(
@@ -107,6 +120,36 @@ where
         platform_ref: &PlatformRef<C>,
         platform_version: &PlatformVersion,
     ) -> Result<ValidationResult<CheckTxResult, ConsensusError>, Error> {
+        let (check_tx_result, decoded) =
+            self.decode_for_check_tx(raw_tx, check_tx_level, platform_version)?;
+        match decoded {
+            Ok(state_transition) => self.check_decoded_tx(
+                raw_tx,
+                state_transition,
+                check_tx_result,
+                platform_ref,
+                platform_version,
+            ),
+            Err(error) => Ok(ValidationResult::new_with_data_and_errors(
+                check_tx_result,
+                vec![error],
+            )),
+        }
+    }
+
+    /// The first half of check tx: decode a transaction and report what its bytes alone say of
+    /// it. Generation 1 looks at the decoded transition before the second half,
+    /// [`Self::check_decoded_tx`], so the bytes are decoded once.
+    ///
+    /// # Returns
+    ///
+    /// * The result so far, and the state transition or the consensus error its bytes earn.
+    pub(super) fn decode_for_check_tx(
+        &self,
+        raw_tx: &[u8],
+        check_tx_level: CheckTxLevel,
+        platform_version: &PlatformVersion,
+    ) -> Result<(CheckTxResult, Result<StateTransition, ConsensusError>), Error> {
         let mut state_transition_hash = None;
         if tracing::enabled!(tracing::Level::TRACE) {
             state_transition_hash = Some(hash_single(raw_tx));
@@ -114,7 +157,9 @@ where
 
         let mut check_tx_result = CheckTxResult {
             level: check_tx_level,
+            item_index: None,
             fee_result: None,
+            gas_wanted: 0,
             unique_identifiers: vec![],
             priority: 0,
             state_transition_name: None,
@@ -138,10 +183,7 @@ where
                 ..
             }) => decoded,
             DecodedStateTransition::InvalidEncoding(InvalidStateTransition { error, .. }) => {
-                return Ok(ValidationResult::new_with_data_and_errors(
-                    check_tx_result,
-                    vec![error],
-                ));
+                return Ok((check_tx_result, Err(error)));
             }
             DecodedStateTransition::FailedToDecode(InvalidWithProtocolErrorStateTransition {
                 error,
@@ -151,18 +193,50 @@ where
             }
         };
 
-        let user_fee_increase = state_transition.user_fee_increase() as u32;
+        let user_fee_increase = state_transition.user_fee_increase();
 
-        check_tx_result.priority =
-            user_fee_increase.saturating_mul(PRIORITY_USER_FEE_INCREASE_MULTIPLIER);
+        check_tx_result.priority = if user_fee_increase == 0 {
+            0
+        } else {
+            let tx_len = (raw_tx.len() as u64).max(1);
+            ((user_fee_increase as u64).saturating_mul(PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
+                / tx_len)
+                .min(u32::MAX as u64) as u32
+        };
 
         check_tx_result.state_transition_name = Some(state_transition.name().to_string());
 
         check_tx_result.unique_identifiers = state_transition.unique_identifiers();
 
+        Ok((check_tx_result, Ok(state_transition)))
+    }
+
+    /// The second half of check tx: validate a transition [`Self::decode_for_check_tx`] decoded
+    /// and check that its fees can be paid.
+    pub(super) fn check_decoded_tx(
+        &self,
+        raw_tx: &[u8],
+        state_transition: StateTransition,
+        mut check_tx_result: CheckTxResult,
+        platform_ref: &PlatformRef<C>,
+        platform_version: &PlatformVersion,
+    ) -> Result<ValidationResult<CheckTxResult, ConsensusError>, Error> {
+        let check_tx_level = check_tx_result.level;
+
+        if let Some(error) = inactive_batch_error(&state_transition, platform_version) {
+            return Ok(ValidationResult::new_with_data_and_errors(
+                check_tx_result,
+                vec![error],
+            ));
+        }
+
         let validation_result = state_transition_to_execution_event_for_check_tx(
             platform_ref,
             &state_transition,
+            ArchiveBytes {
+                tx_bytes: raw_tx.len() as u64,
+                declared_witness_bytes: 0,
+            },
             check_tx_level,
             &self.check_tx_proof_verifier,
             platform_version,
@@ -181,17 +255,59 @@ where
 
         // We should run the execution event in dry run (estimated fees)
         // to see if we would have enough fees for the transition
-        if let Some(execution_event) = validation_result.into_data()? {
+        if let Some(checked) = validation_result.into_data()? {
             let validation_result = self.validate_fees_of_event(
-                &execution_event,
+                &checked.event,
                 platform_ref.state.last_block_info(),
                 None,
                 platform_version,
-                platform_ref.state.previous_fee_versions(),
             )?;
 
             let (estimated_fee_result, mut errors) = validation_result.into_data_and_errors()?;
 
+            check_tx_result.gas_wanted = gas_wanted_without_reservations(
+                &estimated_fee_result,
+                &checked.reserved_bounds,
+                state_transition.user_fee_increase(),
+                platform_version,
+            )?;
+            // Registration prices the right to register a contract, independently of
+            // block resources. Only fee validation generations from v2 include it
+            // in the funding estimate. PV1–15 select v0 or v1 and skip this adjustment.
+            // Keep the full estimate for settlement and bill every transaction byte.
+            if let (
+                2..,
+                StateTransition::DataContractCreate(_) | StateTransition::DataContractUpdate(_),
+                ExecutionEvent::Paid {
+                    additional_fixed_fee_cost: Some(registration),
+                    ..
+                },
+            ) = (
+                platform_version
+                    .drive_abci
+                    .methods
+                    .state_transition_processing
+                    .validate_fees_of_event,
+                &state_transition,
+                &checked.event,
+            ) {
+                check_tx_result.gas_wanted =
+                    check_tx_result.gas_wanted.saturating_sub(*registration);
+            }
+
+            // The estimate says whether the signer of a sponsored batch could pay for a refusal
+            // of it. If not, its state is validated now, before any proof it carries.
+            if errors.is_empty() {
+                let result = checked.validate_state_unless_signer_covers_a_refusal(
+                    &estimated_fee_result,
+                    platform_ref,
+                    &state_transition,
+                    None,
+                    check_tx_level,
+                    platform_version,
+                )?;
+                errors.extend(result.errors);
+            }
             check_tx_result.fee_result = Some(estimated_fee_result);
 
             // A batch that spends a token shielded pool note the pool already records can only
@@ -213,6 +329,7 @@ where
                     let result = validate_batch_token_pool_nullifiers_unspent(
                         batch,
                         platform_ref.drive,
+                        &mut vec![],
                         platform_version,
                     )?;
                     errors.extend(result.errors);
@@ -227,22 +344,10 @@ where
                 if let Some(admission_key) =
                     state_transition.shielded_proof_identity_nonce_admission_key()
                 {
-                    let committed_nonce = match admission_key {
-                        ShieldedProofAdmissionKey::Identity { identity_id, .. } => platform_ref
-                            .drive
-                            .fetch_identity_nonce(identity_id, true, None, platform_version)?,
-                        ShieldedProofAdmissionKey::IdentityContract {
-                            identity_id,
-                            contract_id,
-                            ..
-                        } => platform_ref.drive.fetch_identity_contract_nonce(
-                            identity_id,
-                            contract_id,
-                            true,
-                            None,
-                            platform_version,
-                        )?,
-                    };
+                    let committed_nonce =
+                        committed_nonce(admission_key, platform_ref, platform_version)?;
+                    // CheckTx admission is node-local and not consensus, so every
+                    // protocol version uses this path in place.
                     let verification = self
                         .check_tx_proof_verifier
                         .try_acquire_identity_nonce(
@@ -253,9 +358,7 @@ where
                             state_transition.shielded_proof_action_count(),
                             platform_version.protocol_version,
                         )
-                        .ok_or(Error::Execution(
-                            ExecutionError::CheckTxProofVerificationBusy,
-                        ))?;
+                        .map_err(|refusal| Error::Execution(refusal.into()))?;
                     if let IdentityProofVerification::Required(permit) = verification {
                         let proof_result =
                             state_transition.validate_shielded_proof(platform_version)?;
@@ -279,8 +382,57 @@ where
     }
 }
 
+pub(super) fn committed_nonce<C: CoreRPCLike>(
+    admission_key: ShieldedProofAdmissionKey,
+    platform_ref: &PlatformRef<C>,
+    platform_version: &PlatformVersion,
+) -> Result<Option<u64>, Error> {
+    let committed_nonce = match admission_key {
+        ShieldedProofAdmissionKey::Identity { identity_id, .. } => platform_ref
+            .drive
+            .fetch_identity_nonce(identity_id, true, None, platform_version)?,
+        ShieldedProofAdmissionKey::IdentityContract {
+            identity_id,
+            contract_id,
+            ..
+        } => platform_ref.drive.fetch_identity_contract_nonce(
+            identity_id,
+            contract_id,
+            true,
+            None,
+            platform_version,
+        )?,
+    };
+    Ok(committed_nonce)
+}
+
+/// The `gas_wanted` check tx reports for a transition whose estimate, raised by its
+/// `user_fee_increase`, is `estimated_fee_result`: that estimate without the bounds check tx
+/// reserved on top of it (`reserved_bounds`) for state it did not validate, raised as fee
+/// validation raises the estimate. Tenderdash fills a block's gas with what transitions want,
+/// and a bound is what a block may bill, not what it is expected to; the reserved work a block
+/// bills whenever it processes the transition stays in. The increase is rounded down over the
+/// whole processing fee, so this is the estimate without the bounds, or one credit above it.
+/// Tenderdash reads it to reap transactions into a proposal and to refuse one wanting more than
+/// a block's gas (its post-check), so leaving the bounds out also admits a transition only they
+/// made want more than that.
+pub(super) fn gas_wanted_without_reservations(
+    estimated_fee_result: &FeeResult,
+    reserved_bounds: &[ValidationOperation],
+    user_fee_increase: UserFeeIncrease,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, Error> {
+    let mut reserved = FeeResult::default();
+    ValidationOperation::add_many_to_fee_result(reserved_bounds, &mut reserved, platform_version)?;
+    reserved.apply_user_fee_increase(user_fee_increase);
+    Ok(estimated_fee_result
+        .total_base_fee()
+        .saturating_sub(reserved.total_base_fee()))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE;
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::check_tx::CheckTxResult;
     use crate::platform_types::event_execution_result::EventExecutionResult::{
@@ -296,10 +448,11 @@ mod tests {
     use simple_signer::signer::SimpleSigner;
 
     use dpp::consensus::ConsensusError;
-    use dpp::dashcore::secp256k1::Secp256k1;
-    use dpp::dashcore::{key::Keypair, signer, Network, PrivateKey};
+    use dpp::dashcore::{signer, Network, PrivateKey};
+    use dpp::util::ecdsa::random_secret_key;
 
     use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+    use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
     use dpp::data_contract::document_type::random_document::{
         CreateRandomDocument, DocumentFieldFillSize, DocumentFieldFillType,
     };
@@ -308,7 +461,7 @@ mod tests {
     use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 
     use dpp::identity::KeyType::ECDSA_SECP256K1;
-    use dpp::identity::{Identity, IdentityV0, Purpose, SecurityLevel};
+    use dpp::identity::{Identity, IdentityV0, KeyType, Purpose, SecurityLevel};
     use dpp::prelude::{Identifier, IdentityPublicKey};
     use dpp::serialization::{PlatformSerializable, Signable};
 
@@ -339,6 +492,8 @@ mod tests {
     use assert_matches::assert_matches;
     use dpp::consensus::state::state_error::StateError;
     use dpp::dash_to_credits;
+    use dpp::dashcore::key::rand::rngs::StdRng as SecpStdRng;
+    use dpp::dashcore::key::rand::SeedableRng as _;
     use dpp::data_contract::associated_token::token_configuration::accessors::v0::TokenConfigurationV0Setters;
     use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
     use dpp::data_contract::change_control_rules::v0::ChangeControlRulesV0;
@@ -654,7 +809,7 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 25_000_000_000, // 0.25 Dash
+            balance: 30_000_000_000, // 0.3 Dash
             revision: 0,
         }
         .into();
@@ -730,7 +885,33 @@ mod tests {
             // from protocol version 14 the contract's version item is stored in the contract's
             // other tree (one more tree insert), the config is version 2 (one more byte), and
             // the larger DashPay v2 schema adds byte-billed contract bytes
-            24003037140
+            // from protocol version 15 the contract is stored compiled (format version 2), about
+            // 1.8 times its bytes, which are byte-billed, and checking its compiled size is
+            // charged per compiled byte
+            // and a document type's schema size is billed at least the values the
+            // repeated-key walk read; the DashPay v3 schema adds its declarations, the
+            // privateContactRequest type (one more document type registration fee) and the
+            // contact request's encryptedShieldedAddress, and each of its four compiled document
+            // types records the width of its sums (one byte each)
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            // the DashPay v4 schema this copy registers adds the profile's post-quantum
+            // Platform address and its rule, and the rule that keeps the earlier address as
+            // stored: 431 more bytes as definitions
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the contract's four types, none declaring permissions)
+            // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
+            // type to register, without an index, and its definition's bytes
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+380_100 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
+            28018604940
         );
 
         let check_result = platform
@@ -917,6 +1098,10 @@ mod tests {
         ));
     }
 
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: the invalid
+    /// document type here is invalid for an unknown keyword, `invalid`, which only a schema can
+    /// hold. From protocol version 16 a transition carries typed definitions, which hold no
+    /// unknown keyword, so no transition can carry this contract.
     #[test]
     fn data_contract_create_check_tx_for_invalid_contract() {
         let platform_config = PlatformConfig {
@@ -929,6 +1114,7 @@ mod tests {
 
         let platform = TestPlatformBuilder::new()
             .with_config(platform_config)
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc();
 
         let platform_state = platform.state.load();
@@ -959,7 +1145,7 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 27_000_000_000,
+            balance: 29_000_000_000,
             revision: 0,
         }
         .into();
@@ -1084,7 +1270,11 @@ mod tests {
         // We have one invalid paid for state transition
         assert_eq!(processing_result.invalid_paid_count(), 1);
 
-        assert_eq!(processing_result.aggregated_fees().processing_fee, 346660);
+        // From protocol version 15 a document type's schema size is billed at least the
+        // values the repeated-key walk read
+        // and DashPay v3's declarations and its contact request's shielded address add to the
+        // schema the validation is billed for
+        assert_eq!(processing_result.aggregated_fees().processing_fee, 346990);
 
         let check_result = platform
             .check_tx(
@@ -1205,7 +1395,11 @@ mod tests {
 
         assert_eq!(validation_result.errors.as_slice(), &[]);
 
-        assert_eq!(validation_result.data.unwrap().priority, 10000);
+        let expected_priority = ((100u64 * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
+            / (serialized.len() as u64)) as u32;
+        assert!(expected_priority > 0);
+        let first_priority = validation_result.data.unwrap().priority;
+        assert_eq!(first_priority, expected_priority);
 
         let check_result = platform
             .check_tx(
@@ -1218,7 +1412,7 @@ mod tests {
 
         assert!(check_result.is_valid());
 
-        assert_eq!(check_result.data.unwrap().priority, 10000);
+        assert_eq!(check_result.data.unwrap().priority, first_priority);
 
         let transaction = platform.drive.grove.start_transaction();
 
@@ -1250,7 +1444,7 @@ mod tests {
 
         assert!(check_result.is_valid()); // it should still be valid, because we didn't commit the transaction
 
-        assert_eq!(check_result.data.unwrap().priority, 10000);
+        assert_eq!(check_result.data.unwrap().priority, first_priority);
 
         platform
             .drive
@@ -1318,7 +1512,7 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 25_000_000_000, // 0.25 Dash
+            balance: 30_000_000_000, // 0.3 Dash
             revision: 0,
         }
         .into();
@@ -1359,7 +1553,11 @@ mod tests {
 
         assert_eq!(validation_result.errors.as_slice(), &[]);
 
-        assert_eq!(validation_result.data.unwrap().priority, 10000);
+        let expected_priority = ((100u64 * PRIORITY_USER_FEE_INCREASE_PER_BYTE_SCALE)
+            / (serialized.len() as u64)) as u32;
+        assert!(expected_priority > 0);
+        let first_priority = validation_result.data.unwrap().priority;
+        assert_eq!(first_priority, expected_priority);
 
         let check_result = platform
             .check_tx(
@@ -1372,7 +1570,7 @@ mod tests {
 
         assert!(check_result.is_valid());
 
-        assert_eq!(check_result.data.unwrap().priority, 10000);
+        assert_eq!(check_result.data.unwrap().priority, first_priority);
 
         let transaction = platform.drive.grove.start_transaction();
 
@@ -1397,7 +1595,33 @@ mod tests {
             // from protocol version 14 the contract's version item is stored in the contract's
             // other tree (one more tree insert), the config is version 2 (one more byte), and
             // the larger DashPay v2 schema adds byte-billed contract bytes
-            24006074280
+            // from protocol version 15 the contract is stored compiled (format version 2), about
+            // 1.8 times its bytes, which are byte-billed, and checking its compiled size is
+            // charged per compiled byte
+            // and a document type's schema size is billed at least the values the
+            // repeated-key walk read; the DashPay v3 schema adds its declarations, the
+            // privateContactRequest type (one more document type registration fee) and the
+            // contact request's encryptedShieldedAddress, and each of its four compiled document
+            // types records the width of its sums (one byte each)
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            // the DashPay v4 schema this copy registers adds the profile's post-quantum
+            // Platform address and its rule, and the rule that keeps the earlier address as
+            // stored: 431 more bytes as definitions
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the contract's four types, none declaring permissions)
+            // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
+            // type to register, without an index, and its definition's bytes
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+760_200 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +1_680 in fees for the two)
+            28037209880
         );
 
         let check_result = platform
@@ -1411,7 +1635,7 @@ mod tests {
 
         assert!(check_result.is_valid()); // it should still be valid, because we didn't commit the transaction
 
-        assert_eq!(check_result.data.unwrap().priority, 10000);
+        assert_eq!(check_result.data.unwrap().priority, first_priority);
 
         platform
             .drive
@@ -1435,6 +1659,265 @@ mod tests {
             check_result.errors.first().expect("expected an error"),
             ConsensusError::StateError(StateError::InvalidIdentityNonceError(_))
         ));
+    }
+
+    #[test]
+    fn should_prioritize_small_transfer_over_large_transition_by_fee_increase_per_byte() {
+        use dpp::data_contract::DataContractFactory;
+        use dpp::identity::{Purpose, SecurityLevel};
+        use dpp::platform_value::Value;
+        use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
+        use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
+        use dpp::state_transition::StateTransitionHasUserFeeIncrease;
+
+        let platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+
+        let platform_state = platform.state.load();
+        let protocol_version = platform_state.current_protocol_version_in_consensus();
+        let platform_version = PlatformVersion::get(protocol_version).unwrap();
+
+        let platform_ref = PlatformRef {
+            drive: &platform.drive,
+            state: &platform_state,
+            config: &platform.config,
+            core_rpc: &platform.core_rpc,
+        };
+
+        let mut rng = StdRng::seed_from_u64(4242);
+        let (auth_key, auth_priv) =
+            IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
+                1,
+                Some(11),
+                platform_version,
+            )
+            .expect("expected auth key pair");
+        let (transfer_key, transfer_priv) = IdentityPublicKey::random_key_with_known_attributes(
+            2,
+            &mut rng,
+            Purpose::TRANSFER,
+            SecurityLevel::CRITICAL,
+            ECDSA_SECP256K1,
+            None,
+            platform_version,
+        )
+        .expect("expected transfer key pair");
+
+        let sender_id = Identifier::new([0x11; 32]);
+        let recipient_id = Identifier::new([0x22; 32]);
+
+        let sender: Identity = IdentityV0 {
+            id: sender_id,
+            public_keys: BTreeMap::from([(1, auth_key.clone()), (2, transfer_key.clone())]),
+            balance: 5_000_000_000_000, // 50 Dash
+            revision: 0,
+        }
+        .into();
+        let recipient: Identity = IdentityV0 {
+            id: recipient_id,
+            public_keys: BTreeMap::new(),
+            balance: 1_000_000_000,
+            revision: 0,
+        }
+        .into();
+
+        platform
+            .drive
+            .add_new_identity(
+                sender,
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("expected to add sender");
+        platform
+            .drive
+            .add_new_identity(
+                recipient,
+                false,
+                &BlockInfo::default(),
+                true,
+                None,
+                platform_version,
+            )
+            .expect("expected to add recipient");
+
+        // 1. Small (~140 B) credit transfer with user_fee_increase = 100.
+        let mut small_transfer: StateTransition =
+            IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0 {
+                identity_id: sender_id,
+                recipient_id,
+                amount: 100_000,
+                nonce: 1,
+                user_fee_increase: 100,
+                signature_public_key_id: transfer_key.id(),
+                signature: Default::default(),
+            })
+            .into();
+        small_transfer
+            .sign(&transfer_key, transfer_priv.as_slice(), &NativeBlsModule)
+            .expect("expected to sign transfer");
+        let small_bytes = small_transfer
+            .serialize_to_bytes()
+            .expect("expected to serialize small transfer");
+        assert!(
+            small_bytes.len() < 250,
+            "expected compact transfer (<250 B), got {} B",
+            small_bytes.len()
+        );
+
+        // 2. Zero user_fee_increase transfer must keep priority 0 (FIFO).
+        let mut zero_ufi_transfer: StateTransition =
+            IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0 {
+                identity_id: sender_id,
+                recipient_id,
+                amount: 100_000,
+                nonce: 2,
+                user_fee_increase: 0,
+                signature_public_key_id: transfer_key.id(),
+                signature: Default::default(),
+            })
+            .into();
+        zero_ufi_transfer
+            .sign(&transfer_key, transfer_priv.as_slice(), &NativeBlsModule)
+            .expect("expected to sign zero-ufi transfer");
+        let zero_ufi_bytes = zero_ufi_transfer
+            .serialize_to_bytes()
+            .expect("expected to serialize zero-ufi transfer");
+
+        // 3. Large (~100 KB) DataContractCreate with user_fee_increase = 1000.
+        let mut document_schemas: BTreeMap<String, Value> = BTreeMap::new();
+        for doc_idx in 0..60 {
+            let mut props = Vec::new();
+            for prop_idx in 0..45 {
+                let prop_name = format!("field_long_property_name_{doc_idx:02}_{prop_idx:02}");
+                props.push((
+                    Value::Text(prop_name),
+                    Value::Map(vec![
+                        (Value::Text("type".into()), Value::Text("string".into())),
+                        (Value::Text("maxLength".into()), Value::U64(64)),
+                        (Value::Text("position".into()), Value::U64(prop_idx)),
+                    ]),
+                ));
+            }
+            document_schemas.insert(
+                format!("doc_{doc_idx:02}"),
+                Value::Map(vec![
+                    (Value::Text("type".into()), Value::Text("object".into())),
+                    (Value::Text("properties".into()), Value::Map(props)),
+                    (
+                        Value::Text("additionalProperties".into()),
+                        Value::Bool(false),
+                    ),
+                ]),
+            );
+        }
+        let factory = DataContractFactory::new(protocol_version).expect("expected factory");
+        let created_contract = factory
+            .create(sender_id, 3, Value::from(document_schemas), None, None)
+            .expect("expected created contract");
+        let mut large_contract_create: StateTransition = created_contract
+            .try_into_platform_versioned(platform_version)
+            .expect("expected contract create transition");
+        large_contract_create.set_user_fee_increase(1000);
+        large_contract_create
+            .sign(&auth_key, auth_priv.as_slice(), &NativeBlsModule)
+            .expect("expected to sign large contract create");
+        let large_bytes = large_contract_create
+            .serialize_to_bytes()
+            .expect("expected to serialize large contract create");
+        assert!(
+            (90_000..=112_000).contains(&large_bytes.len()),
+            "expected ~100 KB contract create transition, got {} B",
+            large_bytes.len()
+        );
+
+        let small_first = platform
+            .check_tx(
+                small_bytes.as_slice(),
+                FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("expected check_tx Ok for small transfer");
+        assert!(
+            small_first.is_valid(),
+            "small transfer must pass FirstTimeCheck: {:?}",
+            small_first.errors
+        );
+        let small_recheck = platform
+            .check_tx(
+                small_bytes.as_slice(),
+                Recheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("expected recheck Ok for small transfer");
+        assert!(small_recheck.is_valid());
+
+        let large_first = platform
+            .check_tx(
+                large_bytes.as_slice(),
+                FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("expected check_tx Ok for large contract create");
+        assert!(
+            large_first.is_valid(),
+            "large contract create must pass FirstTimeCheck: {:?}",
+            large_first.errors
+        );
+        let large_recheck = platform
+            .check_tx(
+                large_bytes.as_slice(),
+                Recheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("expected recheck Ok for large contract create");
+        assert!(large_recheck.is_valid());
+
+        let zero_first = platform
+            .check_tx(
+                zero_ufi_bytes.as_slice(),
+                FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("expected check_tx Ok for zero-ufi transfer");
+        assert!(zero_first.is_valid());
+        let zero_recheck = platform
+            .check_tx(
+                zero_ufi_bytes.as_slice(),
+                Recheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("expected recheck Ok for zero-ufi transfer");
+        assert!(zero_recheck.is_valid());
+
+        let small_priority = small_first.data.unwrap().priority;
+        let large_priority = large_first.data.unwrap().priority;
+        assert_eq!(small_bytes.len(), 140);
+        assert_eq!(small_priority, 714_285);
+        assert_eq!(large_bytes.len(), 97_964);
+        assert_eq!(large_priority, 10_207);
+        assert_eq!(small_priority, small_recheck.data.unwrap().priority);
+        assert_eq!(large_priority, large_recheck.data.unwrap().priority);
+        assert_eq!(zero_first.data.unwrap().priority, 0);
+        assert_eq!(zero_recheck.data.unwrap().priority, 0);
+        assert!(
+            small_priority > large_priority,
+            "expected small transfer (len={}, ufi=100, priority={}) to beat large transition (len={}, ufi=1000, priority={})",
+            small_bytes.len(),
+            small_priority,
+            large_bytes.len(),
+            large_priority
+        );
     }
 
     #[test]
@@ -1479,7 +1962,11 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 24_200_000_000, // we have enough balance only for 1 insertion (this is where this test is different)
+            // we have enough balance only for 1 insertion (this is where this test is different);
+            // from protocol version 15 one insertion stores the contract compiled, about 1.8
+            // times its bytes, DashPay v3 adds its declarations and a document type, and DashPay
+            // v4 the private `privateContactRequestV2`, so it needs more
+            balance: 29_500_000_000,
             revision: 0,
         }
         .into();
@@ -1875,7 +2362,33 @@ mod tests {
             // from protocol version 14 the contract's version item is stored in the contract's
             // other tree (one more tree insert), the config is version 2 (one more byte), and
             // the larger DashPay v2 schema adds byte-billed contract bytes
-            24003037140
+            // from protocol version 15 the contract is stored compiled (format version 2), about
+            // 1.8 times its bytes, which are byte-billed, and checking its compiled size is
+            // charged per compiled byte
+            // and a document type's schema size is billed at least the values the
+            // repeated-key walk read; the DashPay v3 schema adds its declarations, the
+            // privateContactRequest type (one more document type registration fee) and the
+            // contact request's encryptedShieldedAddress, and each of its four compiled document
+            // types records the width of its sums (one byte each)
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            // the DashPay v4 schema this copy registers adds the profile's post-quantum
+            // Platform address and its rule, and the rule that keeps the earlier address as
+            // stored: 431 more bytes as definitions
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the contract's four types, none declaring permissions)
+            // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
+            // type to register, without an index, and its definition's bytes
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+380_100 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, +840 in fees)
+            28018604940
         );
 
         platform
@@ -1965,8 +2478,38 @@ mod tests {
             // from protocol version 14 the contract's version item is stored in the contract's
             // other tree (an update reads what key `2` holds, billed, before writing under it),
             // the config is version 2, and the larger DashPay v2 schema adds byte-billed
-            // contract bytes
-            27003119120
+            // contract bytes; the DPNS v3 preorder type the update copies in has its own
+            // (its per-owner index, its non-unique `nameHashAndHeight` index and its countable
+            // `nameHash` index each registered at 0.01 Dash, `$createdAt` and
+            // `$createdAtBlockHeight` required, a ttl, the `atMostAThousandPerName` rule); from
+            // protocol version 15 the contract is read and stored compiled (format version 2),
+            // about 1.8 times its bytes, which are byte-billed, and checking its compiled size
+            // is charged per compiled byte
+            // and a document type's schema size is billed at least the values the
+            // repeated-key walk read; the DashPay v3 schema adds its declarations, the
+            // privateContactRequest type (one more document type registration fee) and the
+            // contact request's encryptedShieldedAddress, and each compiled document type of the
+            // contract read and of the one stored records the width of its sums (one byte each)
+            // from protocol version 16 the transition carries typed definitions, and a
+            // document type's size is billed as the bytes its definition and the contract's
+            // definitions encode to, not the values of its schema
+            // and the contract is stored as those definitions alone (format version 3), with
+            // no schema and no compiled document type: far fewer byte-billed bytes
+            // and its size is checked, and charged per byte, on its stored bytes plus the
+            // bytes its document types compile to, which are measured and not stored
+            // the DashPay v4 schema this copy holds adds the profile's post-quantum
+            // Platform address and its rule, and the rule that keeps the earlier address as
+            // stored: 431 more bytes as definitions, read and stored
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the updated contract's types, none declaring permissions)
+            // and DashPay v4 adds the private type `privateContactRequestV2`: a sixth document
+            // type in the updated contract, without an index, and its definition's bytes, read
+            // and stored
+            // From protocol version 16 an identity signature also pays for hashing the
+            // transition's signable bytes (+415_100 in fees).
+            // and DashPay v4 closes `contactRequest` and `privateContactRequest` to new ones
+            // (`creationRestrictionMode` 2 in both definitions, read and stored: +960 in fees)
+            33004095630
         );
 
         let check_result = platform
@@ -2466,8 +3009,13 @@ mod tests {
         ));
     }
 
+    /// Pinned to protocol version 15, the last one whose transitions carry schemas: the update's
+    /// document type is invalid for an unknown keyword, `invalid`, which only a schema can hold.
+    /// From protocol version 16 a transition carries typed definitions, which hold no unknown
+    /// keyword, so no transition can carry this update. Named for protocol version 15 since it
+    /// stopped running at the latest one.
     #[test]
-    fn data_contract_update_check_tx_for_invalid_update_latest_protocol_version() {
+    fn data_contract_update_check_tx_for_invalid_update_protocol_version_15() {
         let platform_config = PlatformConfig {
             testing_configs: PlatformTestConfig {
                 disable_instant_lock_signature_verification: true,
@@ -2478,6 +3026,7 @@ mod tests {
 
         let platform = TestPlatformBuilder::new()
             .with_config(platform_config)
+            .with_initial_protocol_version(15)
             .build_with_mock_rpc();
 
         let platform_state = platform.state.load();
@@ -2557,7 +3106,15 @@ mod tests {
             // from protocol version 14 the contract's version item is stored in the contract's
             // other tree (one more tree insert), the config is version 2 (one more byte), and
             // the larger DashPay v2 schema adds byte-billed contract bytes
-            24003037140
+            // from protocol version 15 the contract is stored compiled (format version 2), about
+            // 1.8 times its bytes, which are byte-billed, and checking its compiled size is
+            // charged per compiled byte
+            // and a document type's schema size is billed at least the values the
+            // repeated-key walk read; the DashPay v3 schema adds its declarations, the
+            // privateContactRequest type (one more document type registration fee) and the
+            // contact request's encryptedShieldedAddress, and each of its four compiled document
+            // types records the width of its sums (one byte each)
+            26005989310
         );
 
         platform
@@ -2680,7 +3237,11 @@ mod tests {
         // We have one invalid paid for state transition
         assert_eq!(processing_result.invalid_paid_count(), 1);
 
-        assert_eq!(processing_result.aggregated_fees().processing_fee, 448640);
+        // From protocol version 15 a document type's schema size is billed at least the
+        // values the repeated-key walk read
+        // and DashPay v3's declarations and its contact request's shielded address add to the
+        // schema the validation is billed for
+        assert_eq!(processing_result.aggregated_fees().processing_fee, 448970);
 
         let check_result = platform
             .check_tx(
@@ -2747,17 +3308,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -2833,6 +3399,15 @@ mod tests {
             .expect("expected to set the document id");
 
         document.set("avatarUrl", "http://test.com/bob.jpg".into());
+        // The generator fills the payment addresses with random bytes, and a rule holds each
+        // to its type byte: 0x00 or 0x01 for the Core address and, from DashPay v4 (protocol
+        // version 16), 0x02 or 0x03 for the post-quantum Platform address, 33 bytes. The
+        // 21-byte Platform address of DashPay v3 is one no create may carry from v4.
+        if profile.properties().contains_key("corePaymentAddress") {
+            document.set("corePaymentAddress", vec![0u8; 21].into());
+            document.remove("platformPaymentAddress");
+            document.set("postQuantumPlatformPaymentAddress", vec![2u8; 33].into());
+        }
 
         let mut altered_document = document.clone();
 
@@ -2948,17 +3523,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3098,17 +3678,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3384,17 +3969,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3509,17 +4099,22 @@ mod tests {
         let mut signer = SimpleSigner::default();
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(4), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(4),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(50),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(50),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3614,17 +4209,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3649,9 +4249,33 @@ mod tests {
         }
         .into();
 
-        let mut identity_create_transition: StateTransition =
+        // An identity without a master key fails the key structure check. The asset lock key
+        // signs the keys, so that failure is charged to the asset lock, which is then partially
+        // used
+        let (critical_key_in_place_of_master, critical_private_key_in_place_of_master) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                0,
+                Some(23),
+                platform_version,
+            )
+            .expect("expected to get key pair");
+
+        signer.add_identity_public_key(
+            critical_key_in_place_of_master.clone(),
+            critical_private_key_in_place_of_master,
+        );
+
+        let identity_without_master_key: Identity = IdentityV0 {
+            id: identifier,
+            public_keys: BTreeMap::from([(0, critical_key_in_place_of_master), (1, key.clone())]),
+            balance: 1000000000,
+            revision: 0,
+        }
+        .into();
+
+        let identity_create_transition: StateTransition =
             IdentityCreateTransition::try_from_identity_with_signer_and_private_key(
-                &identity,
+                &identity_without_master_key,
                 asset_lock_proof.clone(),
                 pk.as_slice(),
                 &signer,
@@ -3661,21 +4285,6 @@ mod tests {
             )
             .await
             .expect("expected an identity create transition");
-
-        let valid_identity_create_transition = identity_create_transition.clone();
-
-        // let's add an error so this fails on state validation
-
-        if let StateTransition::IdentityCreate(identity_create_transition_inner) =
-            &mut identity_create_transition
-        {
-            // let's create a new key that isn't signed
-            let master_key = identity_create_transition_inner
-                .public_keys_mut()
-                .get_mut(0)
-                .expect("expected master key");
-            master_key.set_signature(vec![].into());
-        };
 
         let identity_create_serialized_transition = identity_create_transition
             .serialize_to_bytes()
@@ -3689,7 +4298,7 @@ mod tests {
         let transaction = platform.drive.grove.start_transaction();
 
         let validation_result = platform
-            .execute_tx(identity_create_serialized_transition, &transaction)
+            .execute_tx(identity_create_serialized_transition.clone(), &transaction)
             .expect("expected to execute identity_create tx");
         assert!(matches!(validation_result, UnsuccessfulPaidExecution(..)));
 
@@ -3700,33 +4309,20 @@ mod tests {
             .unwrap()
             .expect("expected to commit transaction");
 
-        // now lets try to recreate the valid identity
-
-        // This one will use the balance from the transaction outpoint that was already saved
-
-        let valid_identity_create_serialized_transition = valid_identity_create_transition
-            .serialize_to_bytes()
-            .expect("serialized state transition");
-
+        // The same signed bytes again are a replay, so this is unpaid
         let transaction = platform.drive.grove.start_transaction();
 
         let validation_result = platform
-            .execute_tx(valid_identity_create_serialized_transition, &transaction)
+            .execute_tx(identity_create_serialized_transition, &transaction)
             .expect("expected to execute identity_create tx");
 
-        platform
-            .drive
-            .grove
-            .commit_transaction(transaction)
-            .unwrap()
-            .expect("expected to commit transaction");
-
-        // this is unpaid because it will look like a replay attack
         assert!(matches!(
             validation_result,
             UnpaidConsensusExecutionError(..)
         ));
 
+        // The valid identity's keys differ from the refused one's, so its signable bytes are not
+        // a replay; it uses the balance left in the partially used asset lock
         let valid_identity_create_transition: StateTransition =
             IdentityCreateTransition::try_from_identity_with_signer_and_private_key(
                 &identity,
@@ -3734,7 +4330,7 @@ mod tests {
                 pk.as_slice(),
                 &signer,
                 &NativeBlsModule,
-                1,
+                0,
                 platform_version,
             )
             .await
@@ -3750,7 +4346,6 @@ mod tests {
             .execute_tx(valid_identity_create_serialized_transition, &transaction)
             .expect("expected to execute identity_create tx");
 
-        // the user fee increase changed, so this is now passing
         assert!(matches!(validation_result, SuccessfulPaidExecution(..)));
 
         platform
@@ -3814,17 +4409,22 @@ mod tests {
         let mut signer = SimpleSigner::default();
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(4), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(4),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(50),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(50),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -3907,35 +4507,24 @@ mod tests {
             .build_with_mock_rpc()
             .set_genesis_state();
 
-        let mut rng = StdRng::seed_from_u64(433);
-
         let platform_state = platform.state.load();
 
         let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(0.1));
 
-        let secp = Secp256k1::new();
-
-        let new_key_pair = Keypair::new(&secp, &mut rng);
-
-        let mut new_key = IdentityPublicKeyInCreationV0 {
+        // A key a transition may add from protocol version 16, where a lasting ECDSA key may
+        // not be: the hash of an ML-DSA-65 key, which carries no proof of possession. What is
+        // checked here is the key that signs the update.
+        let new_key_hash = [0x5a; 32];
+        let new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
-            key_type: ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65_HASH256,
             read_only: false,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: new_key_hash.to_vec().into(),
             signature: Default::default(),
             contract_bounds: None,
         };
-
-        let signable_bytes = new_key
-            .signable_bytes()
-            .expect("expected to get signable bytes");
-        let secret = new_key_pair.secret_key();
-        let signature =
-            signer::sign(&signable_bytes, &secret.secret_bytes()).expect("expected to sign");
-
-        new_key.signature = signature.to_vec().into();
 
         let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
             identity_id: identity.id(),
@@ -4011,31 +4600,25 @@ mod tests {
         let (identity, signer, _, key) =
             setup_identity_return_master_key(&mut platform, 958, dash_to_credits!(0.1));
 
-        let mut rng = StdRng::seed_from_u64(1);
-
-        let secp = Secp256k1::new();
+        let mut rng = SecpStdRng::seed_from_u64(1);
 
         let platform_state = platform.state.load();
 
-        let new_key_pair = Keypair::new(&secp, &mut rng);
+        let new_key_pair = random_secret_key(&mut rng);
 
-        let new_key = IdentityPublicKeyInCreationV0 {
+        let mut new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
             purpose: Purpose::ENCRYPTION,
             security_level: SecurityLevel::MEDIUM,
             key_type: ECDSA_SECP256K1,
             read_only: true,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: new_key_pair.public_key().to_compressed().to_vec().into(),
             signature: Default::default(),
             contract_bounds: Some(SingleContractDocumentType {
                 id: Dashpay.id(),
                 document_type_name: "contactRequest".to_string(),
             }),
         };
-
-        let _signable_bytes = new_key
-            .signable_bytes()
-            .expect("expected to get signable bytes");
 
         let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
             identity_id: identity.id(),
@@ -4049,11 +4632,33 @@ mod tests {
         }
         .into();
 
-        let mut update_transition: StateTransition = update_transition.into();
+        let update_transition: StateTransition = update_transition.into();
 
+        // The added key proves possession by signing the transition's signable bytes, which
+        // leave the key signatures out
         let data = update_transition
             .signable_bytes()
             .expect("expected signable bytes");
+        let secret = &new_key_pair;
+        new_key.signature = signer::sign(&data, secret.to_bytes().as_ref())
+            .expect("expected to sign")
+            .to_vec()
+            .into();
+
+        let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
+            identity_id: identity.id(),
+            revision: 1,
+            nonce: 1,
+            add_public_keys: vec![IdentityPublicKeyInCreation::V0(new_key)],
+            disable_public_keys: vec![],
+            user_fee_increase: 0,
+            signature_public_key_id: key.id(),
+            signature: Default::default(),
+        }
+        .into();
+
+        let mut update_transition: StateTransition = update_transition.into();
+
         update_transition.set_signature(
             signer
                 .sign(&key, data.as_slice())
@@ -4084,6 +4689,108 @@ mod tests {
         // we shouldn't have any errors
 
         assert_eq!(validation_result.errors.len(), 0);
+    }
+
+    /// The fee estimate reads the stored keys an update disables; a key id the identity does
+    /// not have must be refused with the consensus error before it, not fail as a Drive
+    /// internal error, while a key it has passes the check and gets its fee estimated.
+    /// Checked at protocol version 14 and the latest version.
+    #[tokio::test]
+    async fn should_refuse_identity_update_disabling_a_missing_key_with_a_consensus_error() {
+        for (protocol_version, disable_key_id) in [14, PlatformVersion::latest().protocol_version]
+            .into_iter()
+            .flat_map(|version| [(version, 42), (version, 1)])
+        {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected a platform version");
+
+            let platform_config = PlatformConfig {
+                testing_configs: PlatformTestConfig {
+                    disable_instant_lock_signature_verification: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+
+            let mut platform = TestPlatformBuilder::new()
+                .with_config(platform_config)
+                .with_initial_protocol_version(protocol_version)
+                .build_with_mock_rpc()
+                .set_genesis_state();
+
+            let (identity, signer, _, key) =
+                setup_identity_return_master_key(&mut platform, 958, dash_to_credits!(0.1));
+
+            let platform_state = platform.state.load();
+
+            let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
+                identity_id: identity.id(),
+                revision: 1,
+                nonce: 1,
+                add_public_keys: vec![],
+                disable_public_keys: vec![disable_key_id],
+                user_fee_increase: 0,
+                signature_public_key_id: key.id(),
+                signature: Default::default(),
+            }
+            .into();
+
+            let mut update_transition: StateTransition = update_transition.into();
+
+            let data = update_transition
+                .signable_bytes()
+                .expect("expected signable bytes");
+            update_transition.set_signature(
+                signer
+                    .sign(&key, data.as_slice())
+                    .await
+                    .expect("expected to sign"),
+            );
+
+            let update_transition_bytes = update_transition
+                .serialize_to_bytes()
+                .expect("expected to serialize");
+
+            let platform_ref = PlatformRef {
+                drive: &platform.drive,
+                state: &platform_state,
+                config: &platform.config,
+                core_rpc: &platform.core_rpc,
+            };
+
+            let validation_result = platform
+                .check_tx(
+                    update_transition_bytes.as_slice(),
+                    FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected a consensus error, not an internal error");
+
+            if disable_key_id == 42 {
+                assert_matches!(
+                    validation_result.errors.as_slice(),
+                    [ConsensusError::StateError(
+                        StateError::MissingIdentityPublicKeyIdsError(error)
+                    )] if error.ids() == &vec![42],
+                    "protocol version {protocol_version}"
+                );
+            } else {
+                assert!(
+                    validation_result.errors.is_empty(),
+                    "protocol version {protocol_version}: {:?}",
+                    validation_result.errors
+                );
+                assert!(
+                    validation_result
+                        .data
+                        .as_ref()
+                        .and_then(|result| result.fee_result.as_ref())
+                        .is_some(),
+                    "protocol version {protocol_version}: expected a fee estimate"
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -4340,7 +5047,7 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 25_000_000_000, // 0.25 Dash
+            balance: 30_000_000_000, // 0.3 Dash
             revision: 0,
         }
         .into();
@@ -4449,17 +5156,22 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(567);
 
         let (master_key, master_private_key) =
-            IdentityPublicKey::random_ecdsa_master_authentication_key(0, Some(3), platform_version)
-                .expect("expected to get key pair");
+            IdentityPublicKey::random_addable_master_authentication_key(
+                0,
+                Some(3),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(master_key.clone(), master_private_key);
 
-        let (key, private_key) = IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
-            1,
-            Some(19),
-            platform_version,
-        )
-        .expect("expected to get key pair");
+        let (key, private_key) =
+            IdentityPublicKey::random_addable_critical_level_authentication_key(
+                1,
+                Some(19),
+                platform_version,
+            )
+            .expect("expected to get key pair");
 
         signer.add_identity_public_key(key.clone(), private_key);
 
@@ -4608,7 +5320,7 @@ mod tests {
         let identity: Identity = IdentityV0 {
             id: Identifier::new([7; 32]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 25_000_000_000, // 0.25 Dash
+            balance: 30_000_000_000, // 0.3 Dash
             revision: 0,
         }
         .into();
@@ -4736,7 +5448,7 @@ mod tests {
                     BasicError::SerializedObjectParsingError(_)
                 ))
             );
-            assert_eq!(balance, 25_000_000_000, "nothing is charged");
+            assert_eq!(balance, 30_000_000_000, "nothing is charged");
         }
     }
 
@@ -4758,7 +5470,7 @@ mod tests {
                 execution_result,
                 StateTransitionExecutionResult::SuccessfulExecution { .. }
             );
-            assert!(balance < 25_000_000_000, "the create is paid");
+            assert!(balance < 30_000_000_000, "the create is paid");
         }
     }
 }

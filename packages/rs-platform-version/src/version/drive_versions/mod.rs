@@ -15,6 +15,7 @@ use drive_token_method_versions::DriveTokenMethodVersions;
 use drive_verify_method_versions::DriveVerifyMethodVersions;
 use drive_vote_method_versions::DriveVoteMethodVersions;
 use grovedb_version::version::GroveVersion;
+use versioned_feature_core::OptionalFeatureVersion;
 
 pub mod drive_address_funds_method_versions;
 pub mod drive_contract_group_method_versions;
@@ -30,6 +31,8 @@ pub mod drive_token_method_versions;
 pub mod drive_verify_method_versions;
 pub mod drive_vote_method_versions;
 pub mod v1;
+pub mod v10;
+pub mod v11;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -86,6 +89,8 @@ pub struct DrivePlatformStateMethodVersions {
     pub fetch_platform_state_entries_bytes: FeatureVersion,
     pub store_platform_state_entry_bytes: FeatureVersion,
     pub delete_platform_state_entry: FeatureVersion,
+    pub store_consensus_params_bytes: FeatureVersion,
+    pub fetch_consensus_params_bytes: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -121,7 +126,14 @@ pub struct DriveFetchMethodVersions {
 pub struct DriveProveMethodVersions {
     pub prove_elements: FeatureVersion,
     pub prove_multiple_state_transition_results: FeatureVersion,
+    /// Also selects the layout `verify_state_transition_was_executed_with_proof`
+    /// expects from a producer at this version: from 1, the proof of an owned,
+    /// fee-paying transition carries the owner's credit balance. A new generation
+    /// needs a mapping in `Drive::proof_carries_owner_balance`, which refuses an
+    /// unmapped one with `UnknownVersionMismatch`.
     pub prove_state_transition: FeatureVersion,
+    /// Merged final-state proof for a V1 batch when the item limit exceeds one.
+    pub prove_batch_state_transition: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -138,11 +150,15 @@ pub struct DrivePrefundedSpecializedMethodVersions {
 
 #[derive(Clone, Debug, Default)]
 pub struct DriveBalancesMethodVersions {
+    /// Proves the total credits item with what a client adds the unpaid rewards from.
+    pub prove_total_credits_in_platform: FeatureVersion,
     pub add_to_system_credits: FeatureVersion,
     pub add_to_system_credits_operations: FeatureVersion,
     pub remove_from_system_credits: FeatureVersion,
     pub remove_from_system_credits_operations: FeatureVersion,
     pub calculate_total_credits_balance: FeatureVersion,
+    /// Reads the total credits item alone, unbilled.
+    pub fetch_total_system_credits: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -150,6 +166,7 @@ pub struct DriveAssetLockMethodVersions {
     pub add_asset_lock_outpoint: FeatureVersion,
     pub add_estimation_costs_for_adding_asset_lock: FeatureVersion,
     pub fetch_asset_lock_outpoint_info: FeatureVersion,
+    pub prove_asset_lock_outpoint_info: FeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -160,6 +177,12 @@ pub struct DriveFeesMethodVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DrivePlatformSystemMethodVersions {
     pub estimation_costs: DriveSystemEstimationCostsMethodVersions,
+    /// Reads the chain locked Core height at which Platform first saw a Core fork active.
+    /// `None` (not active) before protocol version 15.
+    pub fetch_core_fork_activation_height: OptionalFeatureVersion,
+    /// Records the chain locked Core height at which Platform first saw a Core fork active.
+    /// `None` (not active) before protocol version 15.
+    pub store_core_fork_activation_height: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

@@ -10,10 +10,9 @@
 //! can decode it with one `Codable` family. Per-action `params` are
 //! keyed off a `"type"` discriminator that mirrors the
 //! `TokenEvent::associated_document_type_name()` token-history
-//! document names — proposals for variants the iOS co-sign UI doesn't
-//! replay yet (`claim`, `transfer`, `configUpdate`, …) come back with
-//! `"type": "<name>"` and an empty `"params": {}` so the row still
-//! renders.
+//! document names — proposals for variants a host cannot co-sign yet
+//! (`claim`, `transfer`, …) come back with `"type": "<name>"` and an
+//! empty `"params": {}` so the row still renders.
 
 use std::os::raw::c_char;
 
@@ -25,6 +24,7 @@ use platform_wallet::wallet::tokens::{
 };
 use serde_json::{json, Value};
 
+use super::update_config::encode_change_item;
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
@@ -45,11 +45,11 @@ fn decode_status(status: u8) -> Result<GroupActionStatus, PlatformWalletFFIResul
 }
 
 /// Render a group-action `params` payload as a JSON object.
-fn render_params(params: &GroupActionParams) -> (String, Value) {
+fn render_params(params: &GroupActionParams) -> Result<(String, Value), serde_json::Error> {
     fn id(b: &dpp::prelude::Identifier) -> String {
         bs58::encode(b.as_bytes()).into_string()
     }
-    match params {
+    Ok(match params {
         GroupActionParams::Mint {
             amount,
             recipient,
@@ -138,21 +138,36 @@ fn render_params(params: &GroupActionParams) -> (String, Value) {
                 "totalCost": total_cost.to_string(),
             }),
         ),
+        GroupActionParams::ConfigUpdate {
+            change_item,
+            public_note,
+        } => {
+            let (tag, payload) = encode_change_item(change_item)?.unzip();
+            (
+                "configUpdate".to_string(),
+                json!({
+                    "description": change_item.to_string(),
+                    "changeItemTag": tag,
+                    "changeItemPayloadJson": payload,
+                    "publicNote": public_note,
+                }),
+            )
+        }
         GroupActionParams::Other { name } => (name.clone(), json!({})),
-    }
+    })
 }
 
-fn render_action_entry(entry: &GroupActionEntry) -> Value {
-    let (kind, params) = render_params(&entry.params);
+fn render_action_entry(entry: &GroupActionEntry) -> Result<Value, serde_json::Error> {
+    let (kind, params) = render_params(&entry.params)?;
     let closed = matches!(entry.status, GroupActionStatus::ActionClosed);
-    json!({
+    Ok(json!({
         "actionId": bs58::encode(entry.action_id.as_bytes()).into_string(),
         "type": kind,
         "proposer": bs58::encode(entry.proposer.as_bytes()).into_string(),
         "tokenContractPosition": entry.token_contract_position,
         "closed": closed,
         "params": params,
-    })
+    }))
 }
 
 fn render_signer_entry(entry: &GroupActionSignerEntry) -> Value {
@@ -181,7 +196,7 @@ unsafe fn emit_json(value: Value, out_json: *mut *mut c_char) -> PlatformWalletF
 ///   "actionId": "<base58 32-byte id>",
 ///   "type": "mint" | "burn" | "freeze" | "unfreeze"
 ///         | "destroyFrozenFunds" | "pause" | "resume"
-///         | "setPrice" | "directPurchase" | "<other>",
+///         | "setPrice" | "directPurchase" | "configUpdate" | "<other>",
 ///   "proposer": "<base58 identity id>",
 ///   "tokenContractPosition": <u16>,
 ///   "closed": <bool>,
@@ -191,6 +206,17 @@ unsafe fn emit_json(value: Value, out_json: *mut *mut c_char) -> PlatformWalletF
 ///
 /// `params` carries the per-variant payload, e.g. for mint:
 /// `{ "amount": "...", "recipient": "...", "publicNote": "..." }`.
+///
+/// For `configUpdate`, a change of one item of the token's configuration:
+/// `{ "description": "Max Supply: 5000", "changeItemTag": 0,
+///    "changeItemPayloadJson": "{\"newMaxSupply\":\"5000\"}",
+///    "publicNote": "..." }`. `description` is the text dpp gives the item.
+/// `changeItemTag` and `changeItemPayloadJson` (a JSON text, in a string)
+/// are the `change_item_tag` and `change_item_payload_json` to pass to
+/// `platform_wallet_token_update_config_and_refresh` to co-sign the
+/// proposal; send them back unchanged, since Platform refuses a
+/// co-signature whose item differs from the proposed one. Both are `null`
+/// for an item that function has no tag for.
 ///
 /// `amount` / `pricePerToken` / `totalCost` are emitted as JSON
 /// strings to dodge JS's 53-bit integer precision cliff. Swift
@@ -249,7 +275,10 @@ pub unsafe extern "C" fn platform_wallet_token_pending_group_actions(
     });
     let result = unwrap_option_or_return!(option);
     let entries = unwrap_result_or_return!(result);
-    let array: Vec<Value> = entries.iter().map(render_action_entry).collect();
+    let array: Vec<Value> = unwrap_result_or_return!(entries
+        .iter()
+        .map(render_action_entry)
+        .collect::<Result<_, _>>());
     emit_json(Value::Array(array), out_json)
 }
 
@@ -290,4 +319,65 @@ pub unsafe extern "C" fn platform_wallet_token_group_action_signers(
     let entries = unwrap_result_or_return!(result);
     let array: Vec<Value> = entries.iter().map(render_signer_entry).collect();
     emit_json(Value::Array(array), out_json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
+    use dpp::prelude::Identifier;
+
+    fn entry(params: GroupActionParams) -> GroupActionEntry {
+        GroupActionEntry {
+            action_id: Identifier::from([1u8; 32]),
+            proposer: Identifier::from([2u8; 32]),
+            token_contract_position: 3,
+            status: GroupActionStatus::ActionActive,
+            params,
+        }
+    }
+
+    #[test]
+    fn should_render_a_config_update_proposal_with_what_co_signing_it_takes() {
+        let value = render_action_entry(&entry(GroupActionParams::ConfigUpdate {
+            change_item: TokenConfigurationChangeItem::MaxSupply(Some(5000)),
+            public_note: Some("raise the cap".to_string()),
+        }))
+        .unwrap();
+        assert_eq!(value["type"], "configUpdate");
+        assert_eq!(value["tokenContractPosition"], 3);
+        assert_eq!(value["closed"], false);
+        assert_eq!(
+            value["params"],
+            json!({
+                "description": "Max Supply: 5000",
+                "changeItemTag": 0,
+                "changeItemPayloadJson": r#"{"newMaxSupply":"5000"}"#,
+                "publicNote": "raise the cap",
+            })
+        );
+    }
+
+    #[test]
+    fn should_render_a_config_update_without_a_tag_as_not_co_signable() {
+        let value = render_action_entry(&entry(GroupActionParams::ConfigUpdate {
+            change_item: TokenConfigurationChangeItem::TokenConfigurationNoChange,
+            public_note: None,
+        }))
+        .unwrap();
+        assert_eq!(value["type"], "configUpdate");
+        assert!(value["params"]["changeItemTag"].is_null());
+        assert!(value["params"]["changeItemPayloadJson"].is_null());
+        assert!(value["params"]["publicNote"].is_null());
+    }
+
+    #[test]
+    fn should_render_an_event_without_a_co_sign_path_with_empty_params() {
+        let value = render_action_entry(&entry(GroupActionParams::Other {
+            name: "claim".to_string(),
+        }))
+        .unwrap();
+        assert_eq!(value["type"], "claim");
+        assert_eq!(value["params"], json!({}));
+    }
 }

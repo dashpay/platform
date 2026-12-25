@@ -42,6 +42,10 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         max_version: 1,
         default_current_version: 1,
     },
+    contract_storage_serialization_version: 1,
+    contract_transition_serialization_version: 1,
+    contract_client_serialization_version: 0,
+    contract_storage_document_type_version: 0,
     contract_structure_version: 1,
     created_data_contract_structure: 0,
     // Config V2 (protocol version 14) carries the optional contract moderation declaration.
@@ -53,7 +57,7 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         default_current_version: 2,
     },
     methods: DataContractMethodVersions {
-        validate_document: 0,
+        validate_document: 1, // rejects repeated nested text keys before document property reads
         // Generation 1 (requiredSince): feeds the new contract version into
         // per-document-type update validation and validates requiredSince
         // annotations on document types introduced by the update, which the
@@ -62,9 +66,15 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         validate_update: 1,
         schema: 0,
         validate_groups: 0,
+        validate_new_contract_description: 0,
         validate_moderation_config: 0,
         equal_ignoring_time_fields: 0,
         registration_cost: 2, // changed: charges the once-per-identity token distribution surcharge
+        validate_schema_patterns: None,
+        validate_no_transient_summed_property: None,
+        validate_distinct_index_properties: None,
+        validate_gained_requirements: None,
+        validate_compiled_size: 0,
     },
     document_type_versions: DocumentTypeVersions {
         index_versions: DocumentTypeIndexVersions {
@@ -73,10 +83,13 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
         class_method_versions: DocumentTypeClassMethodVersions {
             try_from_schema: 3, // changed: parser generation 3 — generation 2 plus the ranked index keywords
             create_document_types_from_document_schemas: 1,
+            try_from_definition: None,
+            create_document_types_from_definitions: None,
         },
         structure_version: 0,
         schema: DocumentTypeSchemaVersions {
             document_type_schema: 3, // changed: v3 document meta-schema — v2 plus the ranked index keywords, and the gate the index parser reads
+            check_document_type_schema: 0,
             should_add_creator_id: 1,
             enrich_with_base_schema: 1,
             find_identifier_and_binary_paths: 1, // changed: a typed array's identifier and byte array elements are registered as `path[]` conversion paths
@@ -87,8 +100,16 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
             apply_max_bytes: Some(0), // changed: the meta-schema v3 `maxBytes` keyword (the most UTF-8 bytes a string property, or each string element of a typed array, may hold) is folded into the string's `StringPropertySizes`; None before this version means the keyword is ignored, as it was before it existed
             parse_typed_array: Some(0), // changed: a meta-schema v3 typed array (`type: "array"` with an `items` element schema) parses to `DocumentPropertyType::TypedArray`; None before this version leaves it to the scalar parser, which refuses an array that is not a byte array
             parse_property_constraints: Some(0), // changed: the meta-schema v3 `propertyConstraints` doctype keyword (named comparisons between integer expressions over the document's properties) is parsed onto the document type and the properties it reads are checked; None before this version means the keyword is ignored, as it was before it existed
+            validation_schema: None,
+            parse_private_document: None,
+            parse_contested_documents_resolution: None,
             apply_generated_from: Some(0), // changed: the meta-schema v3 `generatedFrom` keyword (a string property whose value a built-in function generates from other properties of the same document) is parsed onto the property and the properties it reads are checked at registration; None before this version means the keyword is ignored, as it was before it existed
-            validate_max_depth: 0,
+            expand_property_type_shorthands: Some(0), // new: a property schema of `"type": "identifier"`, or `"type": "bytes"` with a `size`, is read as the byte array it stands for, before the meta-schema, the parser and the document validator see it; the contract is stored as sent. None before this version leaves the schema as sent, which every earlier meta-schema refuses
+            integer_type_names: None,
+            parse_permission_condition: None,
+            validate_permissions: None,
+            compile_role: None,
+            validate_max_depth: 1, // changed: a scalar `$ref` target is not walked and the visited set is never cleared, so the depth check is bounded; v0 was exponential on a crafted `$defs` chain
             max_depth: 256,
             recursive_schema_validator_versions: RecursiveSchemaValidatorVersions {
                 traversal_validator: 0,
@@ -114,8 +135,8 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
             // for replay at protocol versions <= 13.
             index_for_types: 1,
             max_size: 0,
-            serialize_value_for_key: 0,
-            deserialize_value_for_key: 0,
+            serialize_value_for_key: 1, // changed: a property (or derived index property) of an unsigned integer type is keyed by its plain big-endian bytes, so its keys sort as its values do; generation 0 flipped the top bit as for a signed value. The `$` system fields, and an unsigned property ending a `rangeSummable` index, keep their keys. The key of a typed array property is one of its elements, keyed as a property of the element's type
+            deserialize_value_for_key: 1, // changed: reads the generation 1 keys, a typed array key decoding to one element
             validate_distinct_from: Some(0), // changed: `validate_distinct_from_properties` refuses a document whose `distinctFrom` property equals what it must differ from (DocumentPropertyNotDistinctError, 10419); None before this version, where no property can carry the keyword
             validate_encrypted_property_shapes: Some(0), // changed: refuses an `encryptedFor` property whose bytes are not the shape its scheme produces; None before this version returns an empty result
             validate_max_bytes: Some(0), // changed: refuses a string longer in UTF-8 bytes than its property's `maxBytes` (DocumentPropertyMaxBytesExceededError, 10421); None before this version returns an empty result
@@ -123,6 +144,7 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
             canonical_contested_index_values: Some(0), // new: identifier index values of a contest are written as identifiers
             fill_generated_properties: Some(0), // new: a created or replaced document that leaves out a `generatedFrom` property whose params it supplies gets the property generated on arrival; None before this version leaves the data as sent
             validate_generated_from: Some(0), // new: `validate_generated_from_properties` refuses a document whose `generatedFrom` property is not what its function generates from its params, or is present without them (DocumentPropertyNotGeneratedError, 10424); None before this version returns an empty result
+            authorize_document_action: None,
         },
     },
     token_versions: TokenVersions {
