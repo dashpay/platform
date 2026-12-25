@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -32,6 +33,7 @@ class WalletKeyHealthRowTest {
 
     private fun key(recoverable: Boolean = false, slot: Boolean = true, stored: Boolean = false) = KeyHealthRow(
         keyId = 7,
+        keyType = "0",
         purpose = "0",
         securityLevel = "2",
         pubkeyHex = "02".repeat(33),
@@ -89,6 +91,15 @@ class WalletKeyHealthRowTest {
         assertEquals(KeyStatus.HEALTHY, key(recoverable = true, slot = false).status)
         assertEquals(KeyStatus.NEEDS_REPAIR, key().status)
         assertEquals(KeyStatus.EXTERNAL, key(slot = false).status)
+    }
+
+    @Test
+    fun `should not carry a repair over to another key under the same key id`() {
+        val repaired = RepairedKey("aa", key())
+        assertEquals("the same key, whatever its state", repaired, RepairedKey("aa", key(recoverable = true)))
+        assertNotEquals(repaired, RepairedKey("aa", key().copy(pubkeyHex = "03".repeat(33))))
+        assertNotEquals(repaired, RepairedKey("aa", key().copy(keyType = "2")))
+        assertNotEquals(repaired, RepairedKey("bb", key()))
     }
 
     @Test

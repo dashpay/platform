@@ -85,8 +85,8 @@ fun WalletKeyHealthSheet(
 
     // Bumping this re-runs the key check after a repair writes new material.
     var refreshTick by remember { mutableStateOf(0) }
-    // How the last repair of a key stands, by identity (hex) and key id.
-    val repairs = remember { mutableStateMapOf<Pair<String, Int>, KeyRepair>() }
+    // How the last repair of a key stands.
+    val repairs = remember { mutableStateMapOf<RepairedKey, KeyRepair>() }
 
     // identityId(base58) → list of (keyId, purpose, pubkeyHexShort, healthy).
     // Rebuilt when an identity joins or leaves the wallet or changes index
@@ -116,6 +116,7 @@ fun WalletKeyHealthSheet(
                         val pubkeyHex = row.publicKeyData.joinToString("") { "%02x".format(it) }
                         KeyHealthRow(
                             keyId = row.keyId,
+                            keyType = row.keyType,
                             purpose = row.purpose,
                             securityLevel = row.securityLevel,
                             pubkeyHex = pubkeyHex,
@@ -209,7 +210,7 @@ fun WalletKeyHealthSheet(
                             }
                             report.keys.forEach { key ->
                                 val activeManager = manager
-                                val repairKey = report.identityId.toHex() to key.keyId
+                                val repairKey = RepairedKey(report.identityId.toHex(), key)
                                 KeyRow(
                                     key = key,
                                     repair = repairs[repairKey],
@@ -288,8 +289,24 @@ internal suspend fun runKeyRepair(repair: suspend () -> String?): KeyRepair = tr
     KeyRepair.Failed(errorMessageWithCode(e) ?: e.javaClass.simpleName)
 }
 
+/**
+ * The key a repair was for. Its type and data belong to it: a stored row can
+ * become another key under the same key id, which has had no repair.
+ */
+internal data class RepairedKey(
+    val identityIdHex: String,
+    val keyId: Int,
+    val keyType: String,
+    val pubkeyHex: String,
+) {
+    constructor(identityIdHex: String, key: KeyHealthRow) :
+        this(identityIdHex, key.keyId, key.keyType, key.pubkeyHex)
+}
+
 internal data class KeyHealthRow(
     val keyId: Int,
+    /** `KeyType.rawValue` stringified, as stored. */
+    val keyType: String,
     val purpose: String,
     val securityLevel: String,
     val pubkeyHex: String,
