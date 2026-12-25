@@ -293,6 +293,31 @@ fn should_not_start_on_stores_that_contradict_each_other() {
 }
 
 #[test]
+fn should_not_go_on_with_stored_parameters_that_it_cannot_follow() {
+    let state = &History::read().states[2];
+    let stored = |consensus_version, voting_power_threshold| {
+        let store = Store::new(Arc::new(MemoryDatabase::default()));
+        let state = ChainState {
+            params: ConsensusParams {
+                consensus_version,
+                voting_power_threshold,
+                ..state.params.clone()
+            },
+            ..state.clone()
+        };
+        store.save_state(&state).expect("it saves");
+        let (read, params) = (store.state(&Bls), store.params(state.next_height()));
+        assert_eq!(read.is_ok(), params.is_ok());
+        read.is_ok()
+    };
+    assert!(stored(2, None) && stored(3, Some(0)));
+    // From version 3 on, headers commit to the threshold.
+    assert!(!stored(3, None));
+    // A later version has rules that this engine does not know.
+    assert!(!stored(4, Some(0)) && !stored(-1, None));
+}
+
+#[test]
 fn should_not_take_over_a_commit_that_does_not_verify() {
     let history = Arc::new(History::read());
     for app in 1..=2 {
