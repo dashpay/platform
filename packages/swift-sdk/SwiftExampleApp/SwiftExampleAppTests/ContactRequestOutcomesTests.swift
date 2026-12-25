@@ -665,6 +665,13 @@ final class ContactRequestOutcomesTests: XCTestCase {
     }
 }
 
+extension ContactRequestSubmissionOutcome {
+    /// How an older send or accept that was called ended.
+    static func of(_ error: Error) -> ContactRequestSubmissionOutcome {
+        of(error, sentOn: .classical)
+    }
+}
+
 /// A read of both holds that found `contacts` held for a private request and
 /// none awaiting a public request's outcome.
 private func privatelyHeld(_ contacts: Set<Data>) -> ContactRequestHolds {

@@ -70,13 +70,31 @@ final class ContactRequestRoutesTests: XCTestCase {
     func testShouldStayQuietAboutANetworkWithoutKeyExchanges() {
         XCTAssertNil(ContactRequestRouteReader.unfinished(
             after: PlatformWalletError.protocolVersionNotActive("needs protocol version 16")))
-        XCTAssertNil(ContactRequestRouteReader.unfinished(secureStoreLocked: false))
+        XCTAssertNil(ContactRequestRouteReader.unfinished(
+            secureStoreLocked: false, unpersistedIdentityCount: 0))
         for text in [
-            ContactRequestRouteReader.unfinished(secureStoreLocked: true),
+            ContactRequestRouteReader.unfinished(secureStoreLocked: true, unpersistedIdentityCount: 0),
+            ContactRequestRouteReader.unfinished(secureStoreLocked: false, unpersistedIdentityCount: 1),
             ContactRequestRouteReader.unfinished(
                 after: PlatformWalletError.walletOperation("no node answered")),
         ] {
             XCTAssertTrue(text?.contains("othing was sent") == true, text ?? "nil")
+        }
+    }
+
+    /// Code 31, which Rust classes as maybe sent although the read pays for
+    /// nothing. It is said as what it is, and with no advice to try again.
+    func testShouldSayThatTheRecoveryPhraseIsMissing() {
+        let error = PlatformWalletError.signingKeyUnavailable(
+            "signer_error:key_unavailable: x", payment: .maybeSent)
+        for text in [
+            ContactRequestRouteReader.unfinished(after: error),
+            KeyExchangeContactRefreshNotice.notice(for: error),
+        ] {
+            XCTAssertTrue(text?.contains("recovery phrase is not stored") == true, text ?? "nil")
+            for wrong in ["signer_error", "ry again", "may have gone through"] {
+                XCTAssertFalse(text?.contains(wrong) == true, text ?? "nil")
+            }
         }
     }
 
@@ -161,22 +179,43 @@ final class ContactRequestRoutesTests: XCTestCase {
         for route in [ContactRequestRoute.keyExchange, .classical] {
             XCTAssertEqual(
                 ContactRequestSubmissionOutcome.of(
-                    PlatformWalletError.privateContactRequestPending("x", payment: notSent), route: route),
+                    PlatformWalletError.privateContactRequestPending("x", payment: notSent), sentOn: route),
                 .privateRequestPending)
             XCTAssertEqual(
                 ContactRequestSubmissionOutcome.of(
-                    PlatformWalletError.privateContactRequestPending("x", payment: .maybeSent), route: route),
+                    PlatformWalletError.privateContactRequestPending("x", payment: .maybeSent), sentOn: route),
                 .paidNotReadBack)
         }
+    }
+
+    /// Before a send or an accept was called nothing can have been sent,
+    /// whatever class the error carries: a failed name lookup is maybe sent.
+    func testShouldTakeOnlyACallThatWasMadeForPossiblySent() {
+        let errors: [PlatformWalletError] = [
+            .walletOperation("Failed to resolve DPNS name 'alice'", payment: .maybeSent),
+            .privateContactRequestPending("x", payment: .maybeSent),
+            .shieldedSpendUnconfirmed("x", payment: .maybeSent),
+            .walletOperation("no class"),
+        ]
+        for error in errors {
+            let before = ContactRequestSubmissionOutcome.of(error, sentOn: nil)
+            XCTAssertEqual(before, .failed(PlatformRefusalText.describe(error)))
+            XCTAssertNil(ContactRequestClosingNotice.after(before, error: error), "the sheet stays open")
+
+            let called = ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange)
+            XCTAssertEqual(ContactRequestClosingNotice.after(called, error: error)?.title, "Submitted")
+        }
+        // What the user can act on is still told apart
+        XCTAssertEqual(ContactRequestSubmissionOutcome.of(notRead, sentOn: nil), .privateStoreNotRead)
     }
 
     /// A paid call that failed with no class is unconfirmed. An older request
     /// keeps what it showed before.
     func testShouldKeepAnUnclassifiedFailureOfAPaidCallUnconfirmed() {
         let error = PlatformWalletError.walletOperation("lost")
-        XCTAssertEqual(ContactRequestSubmissionOutcome.of(error, route: .keyExchange), .mayHaveGoneThrough)
+        XCTAssertEqual(ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange), .mayHaveGoneThrough)
         XCTAssertEqual(
-            ContactRequestSubmissionOutcome.of(error, route: .classical), .failed(error.localizedDescription))
+            ContactRequestSubmissionOutcome.of(error, sentOn: .classical), .failed(error.localizedDescription))
     }
 
     func testShouldWordEveryRefusalOfAKeyExchangeInPlainWords() {
@@ -191,7 +230,7 @@ final class ContactRequestRoutesTests: XCTestCase {
         ]
         var texts: Set<String> = []
         for refusal in refusals {
-            guard case .failed(let text) = ContactRequestSubmissionOutcome.of(refusal, route: .keyExchange)
+            guard case .failed(let text) = ContactRequestSubmissionOutcome.of(refusal, sentOn: .keyExchange)
             else { return XCTFail("\(refusal)") }
             XCTAssertFalse(text.contains("raw"), text)
             XCTAssertTrue(text.hasSuffix("Nothing was sent."), text)
@@ -352,7 +391,7 @@ final class ContactRequestRoutesTests: XCTestCase {
         ] {
             var snapshot = PrivateRepliesPendingSnapshot()
             snapshot.record(held(keyExchange: true), for: [contact])
-            let outcome = ContactRequestSubmissionOutcome.of(error, route: .keyExchange)
+            let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange)
             snapshot.recordOutcome(outcome, for: contact)
             snapshot.record(held(keyExchange: true), for: [contact])
 
@@ -375,7 +414,7 @@ final class ContactRequestRoutesTests: XCTestCase {
         ] {
             var snapshot = PrivateRepliesPendingSnapshot()
             snapshot.record(held(keyExchange: true), for: [contact])
-            let outcome = ContactRequestSubmissionOutcome.of(error, route: .keyExchange)
+            let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: .keyExchange)
             snapshot.recordOutcome(outcome, for: contact)
             XCTAssertFalse(snapshot.allowsSubmission(to: contact))
             snapshot.record(held(keyExchange: true), for: [contact])

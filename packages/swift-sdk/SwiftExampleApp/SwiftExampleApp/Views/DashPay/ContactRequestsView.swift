@@ -429,7 +429,7 @@ struct ContactRequestsView: View {
                 removedOverlayIds.insert(contactId)
                 kickDashPaySync(walletManager)
             } catch {
-                let outcome = ContactRequestSubmissionOutcome.of(error, route: acceptingOn)
+                let outcome = ContactRequestSubmissionOutcome.of(error, sentOn: acceptingOn)
                 walletPending.recordOutcome(outcome, for: contactId)
                 switch outcome {
                 case .mayHaveGoneThrough, .paidNotReadBack, .publicRequestUnconfirmed:
