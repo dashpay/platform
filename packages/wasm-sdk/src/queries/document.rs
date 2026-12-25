@@ -1323,7 +1323,8 @@ impl WasmSdk {
                 Arc::new(data_contract),
                 document_type,
                 doc_id,
-                Duration::from_millis(timeout_ms.into()),
+                // A timer of the browser takes no longer one
+                Duration::from_millis(timeout_ms.min(i32::MAX as u32).into()),
                 None,
             )
             .await?;

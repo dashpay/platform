@@ -12,19 +12,25 @@ use dapi_grpc::platform::v0::get_block_seed_request::{self, GetBlockSeedRequestV
 use dapi_grpc::platform::v0::{GetBlockSeedRequest, Proof, ResponseMetadata};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::prelude::{DataContract, Identifier};
+use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use drive_proof_verifier::block_seed::{verify_block_seed, BLOCK_SEED_LENGTH};
 use rs_dapi_client::transport::sleep;
 use rs_dapi_client::RequestSettings;
 use rs_dapi_client::{DapiRequest, ExecutionError, ExecutionResponse, InnerInto, IntoInner};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How long [`Sdk::wait_for_random_values`] pauses before it asks again. The quorum takes a
-/// fraction of a second to sign a seed.
-const RETRY_DELAY: Duration = Duration::from_millis(200);
+/// How long [`Sdk::wait_for_random_values`] pauses at first before it asks again. The quorum
+/// takes a fraction of a second to sign a seed.
+const MIN_RETRY_DELAY: Duration = Duration::from_millis(200);
+
+/// How long it pauses at most. What takes many seconds is not about to change.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 impl Sdk {
     /// Fetch the document `document_id` of the type `document_type_name` in `data_contract`
@@ -33,14 +39,13 @@ impl Sdk {
     /// Call it once the state transition that creates the document was executed. The document
     /// is proved. While it still waits for its values, they are drawn here from the seed of
     /// the block it was created in, which is checked with the key of the quorum that signed
-    /// the document's proof. They are the ones the next block writes.
-    ///
-    /// With proofs off nothing can check a seed, so the values are those of the next block.
+    /// the document's proof. They are the ones the next block writes. If no node gives the
+    /// seed, or the network runs a protocol version this build does not know, the values are
+    /// read once the next block has written them.
     ///
     /// # Errors
     /// [`Error::TimeoutReached`] if the document, or its values, cannot be read within
-    /// `timeout`: it does not exist, for example. Any error of the requests that is not a
-    /// node lacking what was asked for.
+    /// `timeout`: it does not exist, for example. Any error of reading the document.
     pub async fn wait_for_random_values(
         &self,
         data_contract: Arc<DataContract>,
@@ -49,11 +54,18 @@ impl Sdk {
         timeout: Duration,
         settings: Option<RequestSettings>,
     ) -> Result<Document, Error> {
-        let wait = self.poll_for_random_values(
-            data_contract,
-            document_type_name,
-            document_id,
-            settings.unwrap_or_default(),
+        let settings = settings.unwrap_or_default();
+        let query = &DocumentQuery::new(Arc::clone(&data_contract), document_type_name)?
+            .with_document_id(&document_id);
+        let document_type = data_contract
+            .document_type_for_name(document_type_name)
+            .map_err(ProtocolError::from)?;
+        let wait = poll_for_random_values(
+            document_type,
+            move || Document::fetch_with_metadata_and_proof(self, query.clone(), Some(settings)),
+            move |proof, metadata| async move {
+                self.fetch_block_seed(&proof, &metadata, settings).await
+            },
         );
         let expired = sleep(timeout);
         futures::pin_mut!(wait, expired);
@@ -66,57 +78,15 @@ impl Sdk {
         }
     }
 
-    async fn poll_for_random_values(
-        &self,
-        data_contract: Arc<DataContract>,
-        document_type_name: &str,
-        document_id: Identifier,
-        settings: RequestSettings,
-    ) -> Result<Document, Error> {
-        let query = DocumentQuery::new(Arc::clone(&data_contract), document_type_name)?
-            .with_document_id(&document_id);
-        let document_type = data_contract
-            .document_type_for_name(document_type_name)
-            .map_err(ProtocolError::from)?;
-        loop {
-            // A node that is behind may not hold the document yet
-            let (document, metadata, proof) =
-                Document::fetch_with_metadata_and_proof(self, query.clone(), Some(settings))
-                    .await?;
-            if let Some(mut document) = document {
-                if document_type
-                    .pending_random_properties(document.properties())
-                    .is_empty()
-                {
-                    return Ok(document);
-                }
-                // The values are pending at the height of the proof only in the state the
-                // creating block left: the next block starts with drawing them
-                if let Some(seed) = self.fetch_block_seed(&proof, &metadata, settings).await? {
-                    document_type.draw_pending_random_properties(
-                        &mut document,
-                        &seed,
-                        self.version(),
-                    )?;
-                    return Ok(document);
-                }
-            }
-            sleep(RETRY_DELAY).await;
-        }
-    }
-
     /// Fetch the seed of the block that a verified answer is about, given its `proof` and
     /// `metadata`, and verify it ([`verify_block_seed`]). `None` if the node knows none: the
-    /// block has no seed, or the quorum has not signed it yet. Always `None` with proofs off.
+    /// block has no seed, or the quorum has not signed it yet.
     pub async fn fetch_block_seed(
         &self,
         proof: &Proof,
         metadata: &ResponseMetadata,
         settings: RequestSettings,
     ) -> Result<Option<[u8; BLOCK_SEED_LENGTH]>, Error> {
-        if !self.prove() {
-            return Ok(None);
-        }
         let provider = self
             .context_provider()
             .ok_or(drive_proof_verifier::Error::ContextProviderNotSet)?;
@@ -161,5 +131,213 @@ impl Sdk {
             Err(error) if error.is_not_found() => Ok(None),
             Err(error) => Err(error),
         }
+    }
+}
+
+/// Reads a document until its values are known: `read_document` gives it as the latest state
+/// holds it, `read_seed` the verified seed of the block that state is of.
+async fn poll_for_random_values<D, S>(
+    document_type: DocumentTypeRef<'_>,
+    read_document: impl Fn() -> D,
+    read_seed: impl Fn(Proof, ResponseMetadata) -> S,
+) -> Result<Document, Error>
+where
+    D: Future<Output = Result<(Option<Document>, ResponseMetadata, Proof), Error>>,
+    S: Future<Output = Result<Option<[u8; BLOCK_SEED_LENGTH]>, Error>>,
+{
+    let mut delay = MIN_RETRY_DELAY;
+    loop {
+        // A node that is behind may not hold the document yet
+        if let (Some(document), metadata, proof) = read_document().await? {
+            if document_type
+                .pending_random_properties(document.properties())
+                .is_empty()
+            {
+                return Ok(document);
+            }
+            // The values are pending at the height of the proof only in the state the
+            // creating block left: the next block starts with drawing them
+            let protocol_version = metadata.protocol_version;
+            match read_seed(proof, metadata).await {
+                Ok(Some(seed)) => match draw_at(document_type, document, &seed, protocol_version) {
+                    Ok(drawn) => return Ok(drawn),
+                    Err(error) => tracing::debug!(
+                        %error,
+                        protocol_version,
+                        "cannot draw at the protocol version of the block",
+                    ),
+                },
+                Ok(None) => {}
+                // The next block writes the values without anybody's help
+                Err(error) => tracing::debug!(%error, "cannot read the seed of the block"),
+            }
+        }
+        sleep(delay).await;
+        delay = (delay * 5 / 4).min(MAX_RETRY_DELAY);
+    }
+}
+
+/// `document` with its values, drawn as the block that created it, which ran at
+/// `protocol_version`, has them drawn.
+fn draw_at(
+    document_type: DocumentTypeRef<'_>,
+    mut document: Document,
+    seed: &[u8],
+    protocol_version: u32,
+) -> Result<Document, ProtocolError> {
+    let platform_version = PlatformVersion::get(protocol_version)?;
+    document_type.draw_pending_random_properties(&mut document, seed, platform_version)?;
+    Ok(document)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::document::DocumentV0;
+    use dpp::platform_value::{platform_value, Value};
+    use rs_dapi_client::CanRetry;
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, VecDeque};
+
+    const SEED: [u8; BLOCK_SEED_LENGTH] = [7; BLOCK_SEED_LENGTH];
+
+    fn contract() -> DataContract {
+        DataContract::from_value(
+            platform_value!({
+                "$formatVersion": "1",
+                "id": Identifier::from([9; 32]),
+                "ownerId": Identifier::from([1; 32]),
+                "version": 1u32,
+                "documentSchemas": { "card": {
+                    "type": "object",
+                    "properties": { "rarity": {
+                        "type": "u8", "minimum": 1, "maximum": 100, "position": 0,
+                        "generatedFrom": { "function": "sys.random.uniform", "params": [] }
+                    } },
+                    "additionalProperties": false
+                } }
+            }),
+            false,
+            PlatformVersion::latest(),
+        )
+        .expect("the contract")
+    }
+
+    fn card(rarity: Option<u8>) -> Document {
+        let properties = rarity.map(|rarity| ("rarity".to_string(), Value::U8(rarity)));
+        Document::V0(DocumentV0 {
+            id: Identifier::from([3; 32]),
+            properties: BTreeMap::from_iter(properties),
+            ..Default::default()
+        })
+    }
+
+    /// Polls nodes that answer with `documents` and `seeds` in turn, at `protocol_version`.
+    /// Returns the rarity, how many answers of each kind are left, and the time it took.
+    async fn poll(
+        protocol_version: u32,
+        documents: Vec<Result<Option<Document>, Error>>,
+        seeds: Vec<Result<Option<[u8; BLOCK_SEED_LENGTH]>, Error>>,
+    ) -> (Result<Option<u8>, Error>, (usize, usize), Duration) {
+        let contract = contract();
+        let document_type = contract.document_type_for_name("card").expect("the type");
+        let documents = RefCell::new(VecDeque::from(documents));
+        let seeds = RefCell::new(VecDeque::from(seeds));
+        let started = tokio::time::Instant::now();
+        let document = poll_for_random_values(
+            document_type,
+            || {
+                let answer = documents.borrow_mut().pop_front().expect("one more read");
+                let metadata = ResponseMetadata {
+                    protocol_version,
+                    ..Default::default()
+                };
+                std::future::ready(answer.map(|document| (document, metadata, Proof::default())))
+            },
+            |_, _| {
+                let answer = seeds.borrow_mut().pop_front();
+                std::future::ready(answer.expect("one more seed request"))
+            },
+        )
+        .await;
+        let rarity = document.map(|document| {
+            let rarity = document.properties().get("rarity");
+            rarity.map(|rarity| rarity.to_integer().expect("a number"))
+        });
+        let left = (documents.borrow().len(), seeds.borrow().len());
+        (rarity, left, started.elapsed())
+    }
+
+    fn drawn_early() -> Option<u8> {
+        let contract = contract();
+        let document_type = contract.document_type_for_name("card").expect("the type");
+        let drawn = draw_at(document_type, card(None), &SEED, 17).expect("the draw");
+        let rarity = drawn.properties().get("rarity").expect("a rarity");
+        Some(rarity.to_integer().expect("a number"))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_draw_as_soon_as_the_seed_is_known() {
+        // A node that is behind lacks the document, and the quorum still signs
+        let (rarity, left, took) = poll(
+            17,
+            vec![Ok(None), Ok(Some(card(None))), Ok(Some(card(None)))],
+            vec![Ok(None), Ok(Some(SEED))],
+        )
+        .await;
+        assert_eq!(rarity.expect("the document"), drawn_early());
+        assert_eq!(left, (0, 0));
+        assert!(took < Duration::from_secs(1), "{took:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_take_the_values_the_next_block_wrote() {
+        let (rarity, left, _) = poll(17, vec![Ok(Some(card(Some(42))))], vec![]).await;
+        assert_eq!(rarity.expect("the document"), Some(42));
+        assert_eq!(left, (0, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_wait_for_the_next_block_when_no_seed_can_be_used() {
+        let failure = || Error::Generic("no node answers".to_string());
+        for (protocol_version, seed) in [
+            (17, Err(failure())),
+            // The version of the block decides how to draw, and this build does not know it
+            (u32::MAX, Ok(Some(SEED))),
+        ] {
+            let (rarity, left, _) = poll(
+                protocol_version,
+                vec![Ok(Some(card(None))), Ok(Some(card(Some(42))))],
+                vec![seed],
+            )
+            .await;
+            assert_eq!(rarity.expect("the document"), Some(42));
+            assert_eq!(left, (0, 0));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_ask_less_often_the_longer_it_takes() {
+        let mut documents: Vec<_> = (0..40).map(|_| Ok(None)).collect();
+        documents.push(Ok(Some(card(Some(42)))));
+        let (_, _, took) = poll(17, documents, vec![]).await;
+        assert!(took > Duration::from_secs(60), "{took:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_report_that_the_document_cannot_be_read() {
+        let failure = Error::Generic("no node answers".to_string());
+        let (rarity, _, _) = poll(17, vec![Err(failure)], vec![]).await;
+        rarity.expect_err("the error of the read");
+    }
+
+    /// `retry` asks another node, and bans this one, only for such an error.
+    #[test]
+    fn should_ask_another_node_for_a_seed_that_does_not_verify() {
+        let error = drive_proof_verifier::Error::InvalidSignature {
+            error: "not the seed".to_string(),
+        };
+        assert!(Error::from(error).can_retry());
     }
 }

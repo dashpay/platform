@@ -21,21 +21,23 @@ impl PlatformServiceImpl {
         request: Request<GetBlockSeedRequest>,
     ) -> DAPIResult<Response<GetBlockSeedResponse>> {
         let height = requested_height(request.get_ref())?;
-        let seed =
-            self.tenderdash_client
-                .block_seed(height)
-                .await
-                .map_err(|error| match error {
-                    DapiError::TenderdashClientError(status)
-                        if status.code == BLOCK_SEED_NOT_AVAILABLE =>
-                    {
-                        DapiError::NotFound(format!(
-                            "no seed known for the block at height {height}"
-                        ))
-                    }
-                    error => error,
-                })?;
+        let seed = self
+            .tenderdash_client
+            .block_seed(height)
+            .await
+            .map_err(|error| not_found_if_unknown(height, error))?;
         Ok(Response::new(build_response(height, &seed)?))
+    }
+}
+
+/// A seed the node does not know, or not yet, is not found: a client asks again and holds
+/// nothing against the node.
+fn not_found_if_unknown(height: u64, error: DapiError) -> DapiError {
+    match error {
+        DapiError::TenderdashClientError(status) if status.code == BLOCK_SEED_NOT_AVAILABLE => {
+            DapiError::NotFound(format!("no seed known for the block at height {height}"))
+        }
+        error => error,
     }
 }
 
@@ -77,6 +79,7 @@ fn build_response(height: u64, seed: &ResultBlockSeed) -> DAPIResult<GetBlockSee
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::platform_service::TenderdashStatus;
     use dapi_grpc::platform::v0::get_block_seed_request::GetBlockSeedRequestV0;
 
     fn request(height: u64) -> GetBlockSeedRequest {
@@ -104,6 +107,22 @@ mod tests {
                 Err(DapiError::InvalidArgument(_))
             ));
         }
+    }
+
+    #[test]
+    fn should_answer_not_found_only_for_a_seed_the_node_does_not_know() {
+        let answer = |code| {
+            let status = TenderdashStatus::new(code, None, None);
+            not_found_if_unknown(7, DapiError::TenderdashClientError(status))
+        };
+        assert!(matches!(
+            answer(BLOCK_SEED_NOT_AVAILABLE),
+            DapiError::NotFound(_)
+        ));
+        assert!(matches!(
+            answer(-32603),
+            DapiError::TenderdashClientError(_)
+        ));
     }
 
     #[test]
