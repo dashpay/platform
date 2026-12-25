@@ -330,7 +330,7 @@ mod tests {
     #[test]
     fn should_leave_the_latest_expiry_unwritten_when_it_cannot_be_read() {
         let identity_id = [1u8; 32];
-        let (mut has_latest, mut latest) = (true, 7);
+        let (mut has_latest, mut latest) = (true, 7u64);
         let null = PlatformWalletFFIResultCode::ErrorNullPointer;
         for (out_has_latest, out_latest, code) in [
             (std::ptr::null_mut(), &mut latest as *mut u64, null),
