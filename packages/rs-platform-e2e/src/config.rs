@@ -1,3 +1,4 @@
+use dpp::dashcore::{Address as CoreAddress, Network, PrivateKey};
 use rs_dapi_client::Address;
 use std::{env, fmt, path::Path};
 use thiserror::Error;
@@ -37,7 +38,24 @@ pub struct CoreRpcConfig {
 }
 
 #[derive(Debug)]
+pub struct FaucetConfig {
+    pub key: Secret<PrivateKey>,
+    pub address: CoreAddress,
+}
+
+impl NetworkKind {
+    pub fn core(self) -> Network {
+        match self {
+            Self::Regtest => Network::Regtest,
+            Self::Testnet => Network::Testnet,
+            Self::Devnet => Network::Devnet,
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct E2eConfig {
+    pub faucet: Option<FaucetConfig>,
     pub network: NetworkKind,
     pub dapi_addresses: Vec<String>,
     pub core_block_seconds: u32,
@@ -117,7 +135,28 @@ impl E2eConfig {
             .filter(|n| *n > 0)
             .ok_or_else(|| invalid("CORE_RPC_PORT"))?;
         let local = network == NetworkKind::Regtest;
+        let faucet = match (value("FAUCET_PRIVATE_KEY"), value("FAUCET_ADDRESS")) {
+            (None, None) => None,
+            (None, Some(_)) => {
+                return Err(ConfigError("Missing DASH_E2E_FAUCET_PRIVATE_KEY".into()))
+            }
+            (Some(wif), expected) => {
+                let key = PrivateKey::from_wif(&wif).map_err(|_| invalid("FAUCET_PRIVATE_KEY"))?;
+                if key.network == Network::Mainnet || !key.compressed {
+                    return Err(invalid("FAUCET_PRIVATE_KEY"));
+                }
+                let address = CoreAddress::p2pkh(&key.public_key(), network.core());
+                if expected.is_some_and(|s| s != address.to_string()) {
+                    return Err(invalid("FAUCET_ADDRESS"));
+                }
+                Some(FaucetConfig {
+                    key: Secret(key),
+                    address,
+                })
+            }
+        };
         Ok(Self {
+            faucet,
             network,
             dapi_addresses,
             core_rpc: Some(CoreRpcConfig {
@@ -214,5 +253,37 @@ mod tests {
             vars.insert(key, value);
             assert!(load(vars).unwrap_err().to_string().contains(key));
         }
+    }
+
+    #[test]
+    fn should_validate_and_hide_the_faucet_pair() {
+        let mut vars = local();
+        assert!(load(vars.clone()).unwrap().faucet.is_none());
+        vars.insert("FAUCET_ADDRESS", "wrong");
+        assert!(load(vars.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("FAUCET_PRIVATE_KEY"));
+        vars.insert("FAUCET_PRIVATE_KEY", "sentinel");
+        assert!(!load(vars.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("sentinel"));
+        let key = PrivateKey::from_byte_array(&[1; 32], Network::Regtest).unwrap();
+        let wif = key.to_wif();
+        vars.insert("FAUCET_PRIVATE_KEY", &wif);
+        assert!(load(vars.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("FAUCET_ADDRESS"));
+        vars.remove("FAUCET_ADDRESS");
+        let address = load(vars.clone())
+            .unwrap()
+            .faucet
+            .unwrap()
+            .address
+            .to_string();
+        vars.insert("FAUCET_ADDRESS", &address);
+        assert!(!format!("{:?}", load(vars).unwrap()).contains(&wif));
     }
 }

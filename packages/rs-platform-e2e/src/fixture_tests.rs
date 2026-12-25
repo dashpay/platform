@@ -1,0 +1,101 @@
+use crate::{
+    contracts::register,
+    fixtures::contracts::nice_documents,
+    identity::{key_set, signer},
+};
+use dash_sdk::platform::ContextProvider;
+use dpp::{
+    dashcore::Network,
+    data_contract::{
+        accessors::v0::{DataContractV0Getters, DataContractV0Setters},
+        config::v0::DataContractConfigGettersV0,
+        document_type::accessors::DocumentTypeV0Getters,
+    },
+    identity::{
+        identity_public_key::accessors::v0::IdentityPublicKeyGettersV0, signer::Signer, KeyType,
+        Purpose::*, SecurityLevel::*,
+    },
+    prelude::Identifier,
+    state_transition::public_key_in_creation::IdentityPublicKeyInCreation,
+    version::PlatformVersion,
+};
+use rand::{rngs::StdRng, SeedableRng};
+use rs_sdk_trusted_context_provider::TrustedHttpContextProvider;
+
+#[tokio::test]
+async fn should_create_valid_signing_keys_for_both_protocols() {
+    for (pv, ty) in [
+        (PlatformVersion::latest(), KeyType::ML_DSA_65),
+        (PlatformVersion::get(15).unwrap(), KeyType::ECDSA_SECP256K1),
+    ] {
+        let keys = key_set(&mut StdRng::seed_from_u64(123), pv).unwrap();
+        let signer = signer(&keys);
+        assert_eq!(keys.len(), 4);
+        let mut creation = Vec::new();
+        for (i, (key, _)) in keys.iter().enumerate() {
+            assert_eq!(
+                (
+                    key.id(),
+                    key.key_type(),
+                    key.security_level(),
+                    key.purpose()
+                ),
+                (
+                    i as u32,
+                    ty,
+                    [MASTER, CRITICAL, HIGH, CRITICAL][i],
+                    if i == 3 { TRANSFER } else { AUTHENTICATION }
+                )
+            );
+            signer.sign(key, b"fixture").await.unwrap();
+            creation.push(IdentityPublicKeyInCreation::from(key));
+        }
+        let result = IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+            &creation, true, pv,
+        )
+        .unwrap();
+        assert!(result.is_valid(), "{result:?}");
+    }
+}
+
+#[test]
+fn should_register_only_the_latest_contract_with_its_document_types() {
+    let pv = PlatformVersion::latest();
+    let provider = TrustedHttpContextProvider::new_with_url(
+        Network::Regtest,
+        "http://127.0.0.1:1".into(),
+        10.try_into().unwrap(),
+    )
+    .unwrap();
+    let c = nice_documents(Identifier::from([42; 32]), 1, pv).unwrap();
+    assert_eq!(c.document_types().len(), 3);
+    let cfg = c.config();
+    assert!(cfg.keeps_history() && cfg.documents_mutable_contract_default());
+    assert!(
+        !cfg.can_be_deleted() && !cfg.readonly() && !cfg.documents_keep_history_contract_default()
+    );
+    for (name, count) in [
+        ("niceDocument", 0),
+        ("withByteArrays", 1),
+        ("indexedDocument", 6),
+    ] {
+        assert_eq!(
+            c.document_type_for_name(name).unwrap().indexes().len(),
+            count
+        );
+    }
+    let lookup = || provider.get_data_contract(c.id_ref(), pv).unwrap();
+    assert!(lookup().is_none());
+    register(&provider, &c);
+    assert_eq!(lookup().unwrap().version(), 1);
+    let mut v2 = c.clone();
+    v2.set_version(2);
+    v2.document_types_mut().insert(
+        "extra".into(),
+        c.document_type_cloned_for_name("niceDocument").unwrap(),
+    );
+    register(&provider, &v2);
+    assert!(lookup().unwrap().has_document_type_for_name("extra"));
+    register(&provider, &c);
+    assert_eq!(lookup().unwrap().version(), 2);
+}

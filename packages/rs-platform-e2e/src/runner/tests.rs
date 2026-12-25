@@ -639,3 +639,34 @@ async fn should_bound_and_isolate_logs_by_case_span() {
     assert!(logs.lines().all(|line| line.len() <= 2048));
     assert!(r.results[1].logs.is_empty());
 }
+
+#[test]
+fn should_leave_only_unfunded_cases_runnable_without_a_faucet() {
+    let ctx = offline(16);
+    let plans = select(
+        &cases::all(),
+        &Selection::default(),
+        &ctx.facts,
+        &ctx.config,
+    );
+    let mut missing = 0;
+    let mut runnable = Vec::new();
+    for plan in plans {
+        match plan {
+            Run(case) => runnable.push(case),
+            Missing(case, reason) if case.requires.contains(&Requirement::Faucet) => {
+                assert_eq!(reason, "no faucet key");
+                missing += 1;
+            }
+            Missing(..) => {}
+        }
+    }
+    assert_eq!(
+        missing,
+        cases::all()
+            .iter()
+            .filter(|case| case.requires.contains(&Requirement::Faucet))
+            .count()
+    );
+    assert_eq!(declared_cost(&runnable), (0, 0));
+}

@@ -1,15 +1,11 @@
-use crate::config::{E2eConfig, NetworkKind};
+use crate::config::E2eConfig;
 use anyhow::{Context, Result};
 use dash_sdk::{RequestSettings, Sdk, SdkBuilder};
 use dpp::dashcore::Network;
 use rs_dapi_client::{Address, AddressList};
 
 pub fn build_sdk(config: &E2eConfig) -> Result<Sdk> {
-    let network = match config.network {
-        NetworkKind::Regtest => Network::Regtest,
-        NetworkKind::Devnet => Network::Devnet,
-        NetworkKind::Testnet => Network::Testnet,
-    };
+    let network = config.network.core();
     let addresses = config
         .dapi_addresses
         .iter()

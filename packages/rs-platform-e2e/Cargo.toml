@@ -15,9 +15,11 @@ name = "platform-e2e"
 path = "src/main.rs"
 
 [dependencies]
+bip37-bloom-filter = { git = "https://github.com/dashpay/rs-bip37-bloom-filter", branch = "develop" }
 # The SDK's emergency switch helpers need this consumer to pass Clippy with -D warnings.
 dash-sdk = { path = "../rs-sdk", features = ["key-exchange-contract"] }
 dpp = { path = "../rs-dpp", features = ["state-transition-signing", "random-identities", "random-public-keys", "json-conversion", "system_contracts"] }
+simple-signer = { path = "../simple-signer", features = ["state-transitions"] }
 rs-dapi-client = { path = "../rs-dapi-client" }
 dapi-grpc = { path = "../dapi-grpc", features = ["client"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "signal"] }
@@ -31,14 +33,16 @@ thiserror = "2"
 dotenvy = "0.15"
 tracing = "0.1"
 tracing-subscriber = "0.3"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = "0.8"
 ureq = "3.3"
 async-trait = "0.1"
 
 [dev-dependencies]
+rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider" }
 tokio = { workspace = true, features = ["test-util", "net", "io-util"] }
-serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 regex = "1"
 tempfile = "3"
