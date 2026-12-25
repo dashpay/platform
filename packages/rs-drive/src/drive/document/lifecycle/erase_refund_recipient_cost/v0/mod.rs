@@ -70,6 +70,7 @@ impl Drive {
             fee_refunds: Default::default(),
             removed_bytes_from_system: 0,
             lifetime_storage_fees: Default::default(),
+            archive_fee: 0,
         })
     }
 }

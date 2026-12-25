@@ -1,12 +1,14 @@
 //! Identity creation from addresses operations
 
+use crate::wait_result::{with_wait_result, WaitEvidence};
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::dashcore::{Network, PrivateKey};
 use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::identity::Identity;
 use dash_sdk::dpp::prelude::AddressNonce;
-use dash_sdk::platform::transition::put_identity::PutIdentity;
+use dash_sdk::platform::transition::checked_identity_create::CheckedIdentityCreate;
 use std::collections::BTreeMap;
+use std::os::raw::c_char;
 use std::panic::{self, AssertUnwindSafe};
 
 use crate::address::transitions::AddressSigner;
@@ -42,6 +44,11 @@ pub struct DashSDKIdentityCreateFromAddressesResult {
 /// # Returns
 /// DashSDKResult with custom data type containing created identity handle and address infos
 ///
+/// # Errors
+/// `IdentityCreateKeysRefused` when Platform at the protocol version the network proves would
+/// refuse the identity's keys: checked before anything is signed or sent, so the input
+/// addresses are untouched.
+///
 /// # Safety
 /// - All pointers must be valid and non-null (except put_settings and output which can be null).
 /// - Arrays must contain at least the specified count of elements.
@@ -55,6 +62,64 @@ pub unsafe extern "C" fn dash_sdk_identity_create_from_addresses(
     output: *const DashSDKAddressTransferOutput,
     identity_signer_handle: *const crate::types::SignerHandle,
     put_settings: *const DashSDKPutSettings,
+) -> DashSDKResult {
+    identity_create_from_addresses(
+        sdk_handle,
+        identity_handle,
+        inputs,
+        inputs_count,
+        output,
+        identity_signer_handle,
+        put_settings,
+        &mut WaitEvidence::discard(),
+    )
+}
+
+/// The same as [`dash_sdk_identity_create_from_addresses`], and on success it also writes the evidence of the wait
+/// (`crate::wait_result`) to `wait_result_json_out`, to be freed with
+/// `dash_sdk_string_free`. On failure `wait_result_json_out` is left null.
+///
+/// For a create, the evidence's `state_before_block` shows the keys the create names as
+/// absent before its block (`verified_entries`), not a whole identity.
+///
+/// # Safety
+/// - As for [`dash_sdk_identity_create_from_addresses`].
+/// - `wait_result_json_out` is null or points to a writable `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn dash_sdk_identity_create_from_addresses_with_wait_result(
+    sdk_handle: *const SDKHandle,
+    identity_handle: *const IdentityHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    output: *const DashSDKAddressTransferOutput,
+    identity_signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    wait_result_json_out: *mut *mut c_char,
+) -> DashSDKResult {
+    with_wait_result(wait_result_json_out, |evidence| {
+        identity_create_from_addresses(
+            sdk_handle,
+            identity_handle,
+            inputs,
+            inputs_count,
+            output,
+            identity_signer_handle,
+            put_settings,
+            evidence,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn identity_create_from_addresses(
+    sdk_handle: *const SDKHandle,
+    identity_handle: *const IdentityHandle,
+    inputs: *const DashSDKAddressTransferInput,
+    inputs_count: usize,
+    output: *const DashSDKAddressTransferOutput,
+    identity_signer_handle: *const crate::types::SignerHandle,
+    put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     // SAFETY: catch_unwind is kept intentionally despite `panic = "abort"` in the release profile.
     // With panic=abort, catch_unwind is optimized away (zero cost). But keeping it:
@@ -70,6 +135,7 @@ pub unsafe extern "C" fn dash_sdk_identity_create_from_addresses(
             output,
             identity_signer_handle,
             put_settings,
+            evidence,
         )
     }));
 
@@ -94,6 +160,7 @@ pub unsafe extern "C" fn dash_sdk_identity_create_from_addresses(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn dash_sdk_identity_create_from_addresses_inner(
     sdk_handle: *const SDKHandle,
     identity_handle: *const IdentityHandle,
@@ -102,6 +169,7 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
     output: *const DashSDKAddressTransferOutput,
     identity_signer_handle: *const crate::types::SignerHandle,
     put_settings: *const DashSDKPutSettings,
+    evidence: &mut WaitEvidence,
 ) -> DashSDKResult {
     // Validate parameters
     if sdk_handle.is_null() {
@@ -157,7 +225,7 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(input.address, input.address_len);
-        let address = match PlatformAddress::from_bytes(address_bytes) {
+        let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {
                 return DashSDKResult::error(DashSDKError::new(
@@ -179,7 +247,12 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
             }
         };
 
-        address_signer.add_key(&address, private_key);
+        if let Err(e) = address_signer.add_key(&address, private_key) {
+            return DashSDKResult::error(DashSDKError::new(
+                DashSDKErrorCode::InvalidParameter,
+                format!("Input {}: {}", i, e),
+            ));
+        }
         // Use nonce from input, or fetch if 0
         let nonce = if input.nonce == 0 {
             // For now, we'll require nonce to be provided
@@ -210,7 +283,8 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(out.address, out.address_len);
-        let address = match PlatformAddress::from_bytes(address_bytes) {
+        // Exact: the output is paid, so bytes past the address are refused, not dropped.
+        let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {
                 return DashSDKResult::error(DashSDKError::new(
@@ -229,9 +303,12 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
     // Execute the creation
     let result: Result<DashSDKIdentityCreateFromAddressesResult, FFIError> =
         wrapper.runtime.block_on(async {
-            let (created_identity, address_infos, _proof_height) = identity
-                .put_with_address_funding(
-                    &wrapper.sdk,
+            // Refuse keys Platform would refuse before the input addresses pay for them
+            let checked = CheckedIdentityCreate::check_now(&wrapper.sdk, identity)
+                .await
+                .map_err(FFIError::IdentityCreateKeysRefused)?;
+            let waited = checked
+                .put_with_address_funding_with_wait_result(
                     input_map,
                     output_option,
                     identity_signer,
@@ -240,6 +317,9 @@ unsafe fn dash_sdk_identity_create_from_addresses_inner(
                 )
                 .await
                 .map_err(FFIError::from)?;
+
+            // The proof height is the evidence's `metadata.height`.
+            let (created_identity, address_infos) = evidence.keep(waited);
 
             // Convert address infos to FFI type
             let entries: Vec<DashSDKAddressInfoEntry> = address_infos
@@ -314,5 +394,95 @@ pub unsafe extern "C" fn dash_sdk_identity_create_from_addresses_result_free(
         // heap allocation), which would cause a double-free / heap corruption.
         crate::types::free_address_info_map_entries(&result.address_info_map);
         // Note: identity_handle must be freed separately by the caller using dash_sdk_identity_destroy
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::dash_sdk_error_free;
+    use crate::signer::VTableSigner;
+    use crate::test_utils::test_utils::{
+        create_counting_signer, create_identity_with_classical_master_key,
+        create_mock_sdk_handle_on_network, destroy_mock_sdk_handle,
+    };
+    use crate::types::SignerHandle;
+    use std::ffi::CStr;
+    use std::sync::atomic::Ordering;
+
+    /// Creates the identity from one P2PKH input on a network at `network_version`, and
+    /// returns the error code and message, freeing the error, and how many signatures the
+    /// identity's signer was asked for.
+    fn create_on_network(network_version: u32) -> (DashSDKErrorCode, u32, String, usize) {
+        let sdk = create_mock_sdk_handle_on_network(network_version);
+        let identity = create_identity_with_classical_master_key();
+        let (signer, signed) = create_counting_signer();
+        let address = PlatformAddress::P2pkh([7; 20]).to_bytes();
+        let private_key = [1u8; 32];
+        let input = DashSDKAddressTransferInput {
+            address: address.as_ptr(),
+            address_len: address.len(),
+            amount: 1_000_000,
+            nonce: 1,
+            private_key: private_key.as_ptr(),
+        };
+        let result = unsafe {
+            dash_sdk_identity_create_from_addresses(
+                sdk,
+                &*identity as *const Identity as *const IdentityHandle,
+                &input,
+                1,
+                std::ptr::null(),
+                &*signer as *const VTableSigner as *const SignerHandle,
+                std::ptr::null(),
+            )
+        };
+        assert!(result.data.is_null(), "the mock SDK accepts no create");
+        let outcome = unsafe {
+            let error = &*result.error;
+            let outcome = (
+                error.code,
+                error.consensus_code,
+                CStr::from_ptr(error.message).to_string_lossy().into_owned(),
+            );
+            dash_sdk_error_free(result.error);
+            outcome
+        };
+        drop(signer);
+        destroy_mock_sdk_handle(sdk);
+        (
+            outcome.0,
+            outcome.1,
+            outcome.2,
+            signed.load(Ordering::SeqCst),
+        )
+    }
+
+    /// From protocol version 16 Platform refuses a new classical master key and charges the
+    /// input addresses for it: the create refuses it first, before it signs anything, with a
+    /// code no sent transition gives. While the network runs 15 the same key goes on to the
+    /// put, which signs it.
+    #[test]
+    fn should_refuse_a_classical_master_key_before_signing_only_from_16() {
+        let (code, consensus_code, message, signed) = create_on_network(16);
+        assert_eq!(
+            code,
+            DashSDKErrorCode::IdentityCreateKeysRefused,
+            "{message}"
+        );
+        assert_eq!(consensus_code, 0, "{message}");
+        assert!(
+            message.contains("refused before anything was sent"),
+            "{message}"
+        );
+        assert_eq!(signed, 0, "nothing was signed");
+
+        let (code, _, message, signed) = create_on_network(15);
+        assert_ne!(
+            code,
+            DashSDKErrorCode::IdentityCreateKeysRefused,
+            "{message}"
+        );
+        assert_eq!(signed, 1, "the put signed the identity's one key");
     }
 }

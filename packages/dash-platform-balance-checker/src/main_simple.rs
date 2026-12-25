@@ -108,6 +108,10 @@ async fn main() -> Result<()> {
                             println!("✗ No result in response");
                         }
                     }
+                    // The request above is V0, which a node answers in V0.
+                    get_identity_response::Version::V1(_) => {
+                        println!("✗ Response version does not match the request");
+                    }
                 }
             } else {
                 println!("✗ No version in response");

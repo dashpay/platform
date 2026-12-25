@@ -2,7 +2,7 @@ use dapi_grpc::platform::v0::ResponseMetadata;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::address_inputs::collect_address_infos_from_proof;
-use super::broadcast::BroadcastStateTransition;
+use super::broadcast::{BroadcastStateTransition, TypedWaitResult};
 use super::put_settings::PutSettings;
 use super::validation::ensure_valid_state_transition_structure;
 use crate::platform::transition::waitable::Waitable;
@@ -67,7 +67,7 @@ impl TransferToAddresses for Identity {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(AddressInfos, Credits, u64), Error> {
-        self.transfer_credits_to_addresses_with_metadata(
+        self.transfer_credits_to_addresses_with_wait_result(
             sdk,
             recipient_addresses,
             signing_transfer_key_to_use,
@@ -75,7 +75,7 @@ impl TransferToAddresses for Identity {
             settings,
         )
         .await
-        .map(|(infos, balance, metadata)| (infos, balance, metadata.height))
+        .map(|waited| (waited.value.0, waited.value.1, waited.metadata.height))
     }
 }
 
@@ -89,42 +89,88 @@ impl TransferToAddressesWithMetadata for Identity {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(AddressInfos, Credits, ResponseMetadata), Error> {
+        self.transfer_credits_to_addresses_with_wait_result(
+            sdk,
+            recipient_addresses,
+            signing_transfer_key_to_use,
+            signer,
+            settings,
+        )
+        .await
+        .map(|waited| (waited.value.0, waited.value.1, waited.metadata))
+    }
+}
+
+/// The [`TransferToAddresses`] write that returns the proved address infos and the identity's
+/// balance with what its wait established. The `_with_metadata` form shares it; the height the
+/// plain form returns is `metadata.height`.
+#[async_trait::async_trait]
+pub trait TransferToAddressesWithWaitResult: TransferToAddresses {
+    /// [`TransferToAddresses::transfer_credits_to_addresses`] that returns the address infos and
+    /// the identity's new balance with the guarantee, the metadata, the receipt and the state
+    /// before the transition's block.
+    async fn transfer_credits_to_addresses_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        recipient_addresses: BTreeMap<PlatformAddress, Credits>,
+        signing_transfer_key_to_use: Option<&IdentityPublicKey>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(AddressInfos, Credits)>, Error>;
+}
+
+#[async_trait::async_trait]
+impl TransferToAddressesWithWaitResult for Identity {
+    async fn transfer_credits_to_addresses_with_wait_result<S: Signer<IdentityPublicKey> + Send>(
+        &self,
+        sdk: &Sdk,
+        recipient_addresses: BTreeMap<PlatformAddress, Credits>,
+        signing_transfer_key_to_use: Option<&IdentityPublicKey>,
+        signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<TypedWaitResult<(AddressInfos, Credits)>, Error> {
         if recipient_addresses.is_empty() {
             return Err(Error::Generic(
                 "recipient_addresses must contain at least one address".to_string(),
             ));
         }
 
-        let new_identity_nonce = sdk.get_identity_nonce(self.id(), true, settings).await?;
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or_default();
 
-        let state_transition = IdentityCreditTransferToAddressesTransition::try_from_identity(
-            self,
-            recipient_addresses.clone(),
-            user_fee_increase,
-            signer,
-            signing_transfer_key_to_use,
-            new_identity_nonce,
-            sdk.version(),
-            None,
-        )
-        .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        let recipients = &recipient_addresses;
+        let state_transition = sdk
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+                let state_transition =
+                    IdentityCreditTransferToAddressesTransition::try_from_identity(
+                        self,
+                        recipients.clone(),
+                        user_fee_increase,
+                        signer,
+                        signing_transfer_key_to_use,
+                        new_identity_nonce,
+                        sdk.version(),
+                        None,
+                    )
+                    .await?;
+                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                Ok(state_transition)
+            })
+            .await?;
 
         let expected_addresses: BTreeSet<PlatformAddress> =
             recipient_addresses.keys().copied().collect();
 
         // `metadata.height` is the proof's committed block — the height
         // pin for these absolutes (`AddressFunds::as_of_height`).
-        let (st_result, metadata) = state_transition
-            .broadcast_and_wait_for_affected_state_with_metadata::<StateTransitionProofResult>(
+        let waited = state_transition
+            .broadcast_and_wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(
                 sdk, settings,
             )
             .await?;
-        match st_result {
+        waited.try_map(|st_result| match st_result {
             StateTransitionProofResult::VerifiedIdentityWithAddressInfos(
                 identity,
                 address_infos_map,
@@ -146,12 +192,12 @@ impl TransferToAddressesWithMetadata for Identity {
                     )
                 })?;
 
-                Ok((address_infos, balance, metadata))
+                Ok((address_infos, balance))
             }
             other => Err(Error::InvalidProvedResponse(format!(
                 "identity proof was expected for {:?}, but received {:?}",
                 state_transition, other
             ))),
-        }
+        })
     }
 }

@@ -5,12 +5,12 @@
  * @return {HDPrivateKey}
  */
 function getIdentityHDKeyById(identityId, keyIndex) {
+  // The slot the identity was stored at, which its keys are derived at
   const identityIndex = this.storage
     .getWalletStore(this.walletId)
-    .getIndexedIdentityIds()
-    .indexOf(identityId);
+    .getIdentityIndexById(identityId);
 
-  if (identityIndex === -1) {
+  if (identityIndex === undefined) {
     throw new Error(`Identity with ID ${identityId} is not associated with wallet, or it's not synced`);
   }
 

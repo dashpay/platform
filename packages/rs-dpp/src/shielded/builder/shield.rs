@@ -7,12 +7,21 @@ use crate::identity::signer::Signer;
 use crate::prelude::{AddressNonce, UserFeeIncrease};
 use crate::shielded::shield_extra_sighash_data;
 use crate::state_transition::shield_transition::methods::ShieldTransitionMethodsV0;
+use crate::state_transition::shield_transition::v0::ShieldTransitionV0;
 use crate::state_transition::shield_transition::ShieldTransition;
+use crate::state_transition::split_form::sign::AddressInput;
+use crate::state_transition::split_form::{require_split_form, RawStateTransition};
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
-use super::{build_output_only_bundle, serialize_authorized_bundle, OrchardProver};
+use super::split_form::{
+    check_pool_amount, check_value_balance, prove_and_sign_bundles, single_bundle, UnprovenBundle,
+};
+use super::{
+    build_output_only_bundle, output_only_bundle_builder, serialize_authorized_bundle,
+    OrchardProver, SerializedBundle,
+};
 
 /// Builds a Shield state transition (transparent platform addresses -> shielded pool).
 ///
@@ -83,6 +92,117 @@ pub async fn build_shield_transition<S: Signer<PlatformAddress>, P: OrchardProve
         platform_version,
     )
     .await
+}
+
+/// Builds the split form of a `Shield`: the transaction and its witness. The recipient, the
+/// amount, the inputs, the fee strategy and the outputs-only bundle are those of
+/// [`build_shield_transition`].
+///
+/// `input_signing` holds the signing choices of every input, in the order of `inputs`: the
+/// witness form, the redeem script, P2SH signer positions and check bound, the P2PQKH key and
+/// form, the P2PQSH set and signers. They fix the declarations of the address slots, which
+/// precede the bundle's slot in the signed part, so they are needed before anything is signed.
+/// The bundle is proved first, since the signed part also declares the hash of its proof; it
+/// then signs the split sighash of its slot, which binds the inputs and the fee strategy, and
+/// `signer` makes the witness of each input over its slot message. Each witness is normalized
+/// and verified before it is attached; a P2SH check bound below the script's key count is
+/// declared in the transaction. The split form must be available at `platform_version`; that is
+/// checked before proving.
+#[allow(clippy::too_many_arguments)]
+pub async fn build_split_shield_transition<S: Signer<PlatformAddress>, P: OrchardProver>(
+    recipient: &OrchardAddress,
+    shield_amount: u64,
+    inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    input_signing: &BTreeMap<PlatformAddress, AddressInput<()>>,
+    fee_strategy: AddressFundsFeeStrategy,
+    signer: &S,
+    user_fee_increase: UserFeeIncrease,
+    prover: &P,
+    memo: [u8; 36],
+    sender_ovk: Option<grovedb_commitment_tree::OutgoingViewingKey>,
+    platform_version: &PlatformVersion,
+) -> Result<RawStateTransition, ProtocolError> {
+    require_split_form(platform_version)?;
+    if fee_strategy.is_empty() {
+        return Err(ProtocolError::ShieldedBuildError(
+            "fee_strategy must have at least one step".to_string(),
+        ));
+    }
+    check_pool_amount("shield amount", shield_amount)?;
+    if !inputs.keys().eq(input_signing.keys()) {
+        return Err(ProtocolError::ShieldedBuildError(
+            "signing choices must match all address inputs".to_string(),
+        ));
+    }
+    // The unproved bundle is not `Send`; it ends with this block, before the signer is
+    // awaited, so the future stays `Send`.
+    let (transition, signed_part) = {
+        let builder = output_only_bundle_builder(recipient, shield_amount, memo, sender_ovk, 0)?;
+        let bundle = UnprovenBundle::build(builder, &[])?;
+        check_value_balance("shield", &bundle, -(shield_amount as i64))?;
+        prove_and_sign_bundles(
+            vec![bundle],
+            prover,
+            |bundles| {
+                unsigned_shield(
+                    inputs.clone(),
+                    shield_amount,
+                    single_bundle(bundles)?,
+                    fee_strategy.clone(),
+                    user_fee_increase,
+                    platform_version,
+                )
+            },
+            |transition| {
+                transition.address_inputs_split_signed_part(input_signing, platform_version)
+            },
+            platform_version,
+        )?
+    };
+    let signing = transition
+        .sign_address_inputs_external_split(input_signing, signer, platform_version)
+        .await?;
+    if signing.signed_part() != signed_part {
+        return Err(ProtocolError::ShieldedBuildError(
+            "the inputs signed another signed part than the bundle".to_string(),
+        ));
+    }
+    signing.into_raw(platform_version)
+}
+
+/// The `Shield` of `bundle`, without input witnesses.
+fn unsigned_shield(
+    inputs: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    amount: u64,
+    bundle: SerializedBundle,
+    fee_strategy: AddressFundsFeeStrategy,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    match platform_version
+        .dpp
+        .state_transition_serialization_versions
+        .shield_state_transition
+        .default_current_version
+    {
+        0 => Ok(ShieldTransitionV0 {
+            inputs,
+            actions: bundle.actions,
+            amount,
+            anchor: bundle.anchor,
+            proof: bundle.proof,
+            binding_signature: bundle.binding_signature,
+            fee_strategy,
+            user_fee_increase,
+            input_witnesses: Vec::new(),
+        }
+        .into()),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "build_split_shield_transition".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
 }
 
 #[cfg(test)]

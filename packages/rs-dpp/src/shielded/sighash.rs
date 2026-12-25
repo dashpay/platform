@@ -5,7 +5,9 @@
 //! These helpers build the transparent `extra_data` each transition binds into that sighash so the
 //! signing (client/builder) and verifying (consensus) sides commit to identical bytes. The byte
 //! layouts are consensus-critical and versioned via `dpp.methods.shielded_extra_sighash_data`; the
-//! credit pool's outputs-only bundles via `dpp.methods.credit_pool_bundle_binding`.
+//! credit pool's outputs-only bundles via `dpp.methods.credit_pool_bundle_binding`; and what the
+//! token bundle of an identity-less token pool transition binds after its own layout via
+//! `dpp.methods.token_pool_paid_fee_binding`.
 
 use crate::address_funds::PlatformAddress;
 use crate::fee::Credits;
@@ -14,6 +16,7 @@ use crate::identity::state_transition::asset_lock_proof::AssetLockProof;
 use crate::prelude::AddressNonce;
 use crate::shielded::{serialized_actions_digest, SerializedAction};
 use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentEntriesTargetRef;
 use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::withdrawal::Pooling;
@@ -232,7 +235,8 @@ pub fn identity_top_up_from_shielded_extra_sighash_data_v0(
 /// Builds the transparent `extra_data` bound into an `IdentityCreateFromShieldedPool`'s platform
 /// sighash, with the byte layout
 /// `identity_id (32) || denomination (u64 LE)
-///   || send_to_address_on_creation_failure (tag u8: 0=P2pkh, 1=P2sh || hash 20)
+///   || send_to_address_on_creation_failure (tag u8: 0=P2pkh, 1=P2sh || hash 20, or tag 2=P2pqkh,
+///   3=P2pqsh || hash 32)
 ///   || num_keys (u16 LE)
 ///   || for each key in supplied order: key_id (u32 LE) || purpose (u8) || security_level (u8)
 ///   || key_type (u8) || key_data_len (u16 LE) || key_data || read_only (u8)
@@ -298,7 +302,7 @@ pub fn identity_create_from_shielded_extra_sighash_data_v0(
     let mut data = Vec::with_capacity(32 + 8 + 21 + 2 + public_keys.len() * 44);
     data.extend_from_slice(identity_id);
     data.extend_from_slice(&denomination.to_le_bytes());
-    // Bind the fallback address (type tag || 20-byte hash) so a relayer cannot redirect the
+    // Bind the fallback address (type tag || hash) so a relayer cannot redirect the
     // failure credit. Mirrors the way `unshield`/`withdrawal` bind their output address.
     match send_to_address_on_creation_failure {
         PlatformAddress::P2pkh(hash) => {
@@ -307,6 +311,19 @@ pub fn identity_create_from_shielded_extra_sighash_data_v0(
         }
         PlatformAddress::P2sh(hash) => {
             data.push(1u8);
+            data.extend_from_slice(hash);
+        }
+        // A P2PQKH address (protocol version 16) binds its type tag and its 32 byte hash, the
+        // bytes it is stored under. A transition naming one is not active before that version
+        // (`StateTransition::active_version_range`), so the bytes of every input an earlier
+        // version reaches are unchanged.
+        PlatformAddress::P2pqkh(hash) => {
+            data.push(2u8);
+            data.extend_from_slice(hash);
+        }
+        // A P2PQSH address (protocol version 16), in the same way.
+        PlatformAddress::P2pqsh(hash) => {
+            data.push(3u8);
             data.extend_from_slice(hash);
         }
     }
@@ -487,7 +504,8 @@ pub fn document_token_payment_extra_sighash_data_v0(
 
 /// Extra sighash data of the token bundle of a `TokenShieldedTransferWithShieldedFee`: the
 /// state transition type and the token id, so the bundle is pinned to one token pool and one
-/// transition kind.
+/// transition kind. Where the token bundle binds its fee bundle, the fee bundle's commitment
+/// follows (see [`token_pool_paid_fee_binding_extra_sighash_data`]).
 pub fn token_shielded_transfer_with_shielded_fee_extra_sighash_data(
     token_id: &[u8; 32],
     platform_version: &PlatformVersion,
@@ -514,7 +532,9 @@ pub fn token_shielded_transfer_with_shielded_fee_extra_sighash_data_v0(
 
 /// Extra sighash data of the token bundle of a `TokenUnshieldWithShieldedFee`: the state
 /// transition type, the token id, the recipient and the amount, so the bundle cannot be
-/// replayed against another token, recipient or amount.
+/// replayed against another token, recipient or amount. Where the token bundle binds its fee
+/// bundle, the fee bundle's commitment follows (see
+/// [`token_pool_paid_fee_binding_extra_sighash_data`]).
 pub fn token_unshield_with_shielded_fee_extra_sighash_data(
     token_id: &[u8; 32],
     recipient_id: &[u8; 32],
@@ -551,7 +571,9 @@ pub fn token_unshield_with_shielded_fee_extra_sighash_data_v0(
 }
 
 /// Extra sighash data of the token bundle of a `TokenPurchaseFromShieldedPool`: the state
-/// transition type, the token id, the token count and the agreed price.
+/// transition type, the token id, the token count and the agreed price. Where the token bundle
+/// binds its fee bundle, the fee bundle's commitment follows (see
+/// [`token_pool_paid_fee_binding_extra_sighash_data`]).
 pub fn token_purchase_from_shielded_pool_extra_sighash_data(
     token_id: &[u8; 32],
     token_count: u64,
@@ -640,6 +662,58 @@ pub fn private_document_create_from_shielded_pool_extra_sighash_data_v0(
     data
 }
 
+/// Extra sighash data of a private document create of version 1, which names the stores its
+/// entries go to (protocol version 16): every target in order, with its contract, type name,
+/// bucket and every entry, so a relay can move the payment neither to other entries nor to
+/// another store, and can neither drop a target nor reorder them.
+pub fn private_document_create_targets_extra_sighash_data(
+    targets: &[PrivateDocumentEntriesTargetRef<'_>],
+    platform_version: &PlatformVersion,
+) -> Result<Vec<u8>, ProtocolError> {
+    match platform_version.dpp.methods.shielded_extra_sighash_data {
+        0 => Ok(private_document_create_targets_extra_sighash_data_v0(
+            targets,
+        )),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "private_document_create_targets_extra_sighash_data".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
+/// Version 0 layout: `state transition type (1, = 29) || transition version (1, = 1) ||
+/// SHA-256(target count (4, LE) || for each target, in order: data_contract_id (32) || type
+/// name length (4, LE) || type name || bucket (2, LE) || entry count (4, LE) || for each entry,
+/// in order: its length (4, LE) || the entry)`, 34 bytes. Every count and every variable-length
+/// part carries its length, so no two lists of targets share a preimage. The transition
+/// version byte makes it one byte longer than the data of a create of version 0
+/// (`private_document_create_from_shielded_pool_extra_sighash_data_v0`, 33 bytes), so the two
+/// never commit to the same bytes and neither can be passed off as the other.
+pub fn private_document_create_targets_extra_sighash_data_v0(
+    targets: &[PrivateDocumentEntriesTargetRef<'_>],
+) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    hasher.update((targets.len() as u32).to_le_bytes());
+    for target in targets {
+        hasher.update(target.data_contract_id.to_buffer());
+        hasher.update((target.document_type_name.len() as u32).to_le_bytes());
+        hasher.update(target.document_type_name.as_bytes());
+        hasher.update(target.bucket.to_le_bytes());
+        hasher.update((target.entries.len() as u32).to_le_bytes());
+        for entry in target.entries {
+            hasher.update((entry.len() as u32).to_le_bytes());
+            hasher.update(entry.as_slice());
+        }
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    let mut data = Vec::with_capacity(2 + 32);
+    data.push(PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_TYPE);
+    data.push(1);
+    data.extend_from_slice(&digest);
+    data
+}
+
 /// Extra sighash data of the credit pool fee bundle of an identity-less token pool transition:
 /// the state transition type, the token id and a digest of the token bundle's actions, so the
 /// fee bundle can only ever pay for that exact token bundle.
@@ -675,6 +749,51 @@ pub fn token_pool_fee_bundle_extra_sighash_data_v0(
     data.extend_from_slice(token_id);
     data.extend_from_slice(token_actions_digest);
     data
+}
+
+/// The extra sighash data of the token bundle of a `TokenShieldedTransferWithShieldedFee`,
+/// `TokenUnshieldWithShieldedFee` or `TokenPurchaseFromShieldedPool`, given the layout of its
+/// kind (`token_extra_sighash_data`, from that kind's builder above): the layout alone where the
+/// token bundle binds no fee bundle, followed by `fee_bundle_commitment`, the Orchard bundle
+/// commitment of the transition's fee bundle, from version 0.
+///
+/// The fee bundle binds a digest of the token bundle's actions
+/// ([`token_pool_fee_bundle_extra_sighash_data`]), so with the token bundle binding the fee
+/// bundle's commitment neither bundle can be paired with a bundle of different effects. The
+/// commitment covers the fee bundle's effecting data — its actions without their signatures, its
+/// flags, value balance and anchor — and not its proof or signatures. A builder therefore takes
+/// it from the fee bundle before proving it, signs the token bundle, and only then signs the fee
+/// bundle over the token bundle's signed actions.
+///
+/// Dispatches on `dpp.methods.token_pool_paid_fee_binding`, which the client builders and the
+/// consensus verifier both read.
+pub fn token_pool_paid_fee_binding_extra_sighash_data(
+    token_extra_sighash_data: Vec<u8>,
+    fee_bundle_commitment: &[u8; 32],
+    platform_version: &PlatformVersion,
+) -> Result<Vec<u8>, ProtocolError> {
+    match platform_version.dpp.methods.token_pool_paid_fee_binding {
+        None => Ok(token_extra_sighash_data),
+        Some(0) => Ok(token_pool_paid_fee_binding_extra_sighash_data_v0(
+            token_extra_sighash_data,
+            fee_bundle_commitment,
+        )),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "token_pool_paid_fee_binding_extra_sighash_data".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
+/// Version 0 layout: the token bundle's own layout followed by the fee bundle's commitment (32).
+/// Frozen.
+pub fn token_pool_paid_fee_binding_extra_sighash_data_v0(
+    mut token_extra_sighash_data: Vec<u8>,
+    fee_bundle_commitment: &[u8; 32],
+) -> Vec<u8> {
+    token_extra_sighash_data.extend_from_slice(fee_bundle_commitment);
+    token_extra_sighash_data
 }
 
 /// Builds the transparent `extra_data` bound into a `TokenShieldedTransfer`'s platform sighash,
@@ -828,7 +947,8 @@ pub fn token_pool_output_only_extra_sighash_data_v0(
 /// credit pool's outputs-only bundles bind anything at all.
 ///
 /// A `Shield` has no identity, so its owner is its funding: the SHA-256 of its input addresses,
-/// each in its 21-byte encoding ([`PlatformAddress::to_bytes`]), in the order the `inputs` map
+/// each in its storage encoding ([`PlatformAddress::to_bytes`]: a type byte and the hash, 21 bytes
+/// for a P2PKH or a P2SH address and 33 for a P2PQKH address), in the order the `inputs` map
 /// holds them. That order is part of the wire format. It is the map's key order, which is also
 /// the order the transition serializes its inputs in, so a client that assembles the same set in
 /// any other order still binds the same bytes.
@@ -863,8 +983,9 @@ pub fn shield_extra_sighash_data(
     }
 }
 
-/// The version 0 owner of a `Shield` bundle: SHA-256 over the 21-byte encoding of each input
-/// address, in the map's key order. Frozen: never mutate; see [`shield_extra_sighash_data`].
+/// The version 0 owner of a `Shield` bundle: SHA-256 over the storage encoding of each input
+/// address, in the map's key order. The type byte an encoding starts with says how long it is,
+/// so the concatenation reads one way only. Frozen: never mutate; see [`shield_extra_sighash_data`].
 fn shield_funding_digest_v0(
     inputs: &BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
 ) -> [u8; 32] {
@@ -1318,6 +1439,62 @@ mod tests {
         assert_eq!(fee[0], 27);
         assert_eq!(&fee[1..33], &[1u8; 32]);
         assert_eq!(&fee[33..], &[3u8; 32]);
+    }
+
+    #[test]
+    fn should_append_the_fee_bundle_commitment_to_the_token_layouts_from_protocol_version_15() {
+        // Every byte here is consensus: the token bundles of protocol version 14 bind their own
+        // layout alone, those of later versions the fee bundle's commitment after it.
+        let v14 = PlatformVersion::get(14).expect("protocol version 14");
+        let latest = PlatformVersion::latest();
+        let commitment = [0xCC; 32];
+        let layouts = [
+            token_shielded_transfer_with_shielded_fee_extra_sighash_data(&[1u8; 32], latest)
+                .expect("transfer layout"),
+            token_unshield_with_shielded_fee_extra_sighash_data(
+                &[1u8; 32], &[2u8; 32], 300, latest,
+            )
+            .expect("unshield layout"),
+            token_purchase_from_shielded_pool_extra_sighash_data(&[1u8; 32], 5, 900, latest)
+                .expect("purchase layout"),
+        ];
+        for (layout, bound_length) in layouts.into_iter().zip([65, 105, 81]) {
+            assert_eq!(
+                token_pool_paid_fee_binding_extra_sighash_data(layout.clone(), &commitment, v14)
+                    .expect("protocol version 14"),
+                layout,
+                "protocol version 14 binds no fee bundle"
+            );
+            let bound =
+                token_pool_paid_fee_binding_extra_sighash_data(layout.clone(), &commitment, latest)
+                    .expect("latest protocol version");
+            assert_eq!(bound.len(), bound_length);
+            assert_eq!(&bound[..layout.len()], layout.as_slice());
+            assert_eq!(&bound[layout.len()..], &commitment);
+        }
+
+        let transfer = token_pool_paid_fee_binding_extra_sighash_data(
+            token_shielded_transfer_with_shielded_fee_extra_sighash_data_v0(&[1u8; 32]),
+            &commitment,
+            latest,
+        )
+        .expect("bound transfer");
+        let mut expected = vec![26u8];
+        expected.extend_from_slice(&[1u8; 32]);
+        expected.extend_from_slice(&[0xCC; 32]);
+        assert_eq!(transfer, expected);
+    }
+
+    #[test]
+    fn should_refuse_an_unknown_fee_binding_version() {
+        // Neither side may guess: a builder that bound one layout while the verifier rebuilt
+        // another would have every honest token pool transition refused.
+        let mut version = PlatformVersion::latest().clone();
+        version.dpp.methods.token_pool_paid_fee_binding = Some(1);
+        assert_matches::assert_matches!(
+            token_pool_paid_fee_binding_extra_sighash_data(vec![26], &[0u8; 32], &version),
+            Err(ProtocolError::UnknownVersionMismatch { received: 1, .. })
+        );
     }
 
     #[test]

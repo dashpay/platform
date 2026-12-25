@@ -333,6 +333,60 @@ mod tests {
         assert_eq!(StateTransitionWitnessSigned::witnesses(&t).len(), 0);
     }
 
+    /// [`make_valid_v0`] with a change output to `output`, from an input large enough to fund
+    /// the identity and the change.
+    fn with_change_to(output: PlatformAddress) -> IdentityTopUpFromAddressesTransitionV0 {
+        let mut t = make_valid_v0();
+        t.inputs = BTreeMap::from([(PlatformAddress::P2pkh([1u8; 20]), (1, 1_000_000))]);
+        t.output = Some((output, 500_000));
+        t
+    }
+
+    #[test]
+    fn should_refuse_a_p2pkh_or_p2sh_change_output() {
+        for output in [
+            PlatformAddress::P2pkh([2u8; 20]),
+            PlatformAddress::P2sh([2u8; 20]),
+        ] {
+            let result = with_change_to(output).validate_structure(pv());
+            assert!(
+                matches!(
+                    result.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::DeprecatedPlatformAddressTypeError(error)
+                    )] if error.address() == &output
+                ),
+                "{output}: {:?}",
+                result.errors
+            );
+        }
+    }
+
+    #[test]
+    fn should_accept_a_p2pqkh_change_output_from_a_p2pkh_or_p2sh_input() {
+        for input in [
+            PlatformAddress::P2pkh([1u8; 20]),
+            PlatformAddress::P2sh([1u8; 20]),
+        ] {
+            let mut t = with_change_to(PlatformAddress::P2pqkh([2u8; 32]));
+            t.inputs = BTreeMap::from([(input, (1, 1_000_000))]);
+            let result = t.validate_structure(pv());
+            assert!(result.is_valid(), "{input}: {:?}", result.errors);
+        }
+    }
+
+    #[test]
+    fn should_accept_p2pkh_and_p2sh_change_outputs_protocol_version_15() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        for output in [
+            PlatformAddress::P2pkh([2u8; 20]),
+            PlatformAddress::P2sh([2u8; 20]),
+        ] {
+            let result = with_change_to(output).validate_structure(platform_version);
+            assert!(result.is_valid(), "{output}: {:?}", result.errors);
+        }
+    }
+
     #[test]
     fn into_state_transition_wraps_correctly() {
         use crate::state_transition::StateTransition;

@@ -22,6 +22,14 @@ and the proposer drops it from the block without a trace, so check_tx runs the v
 structure and state validation as well. A vote that a block would refuse, such as a Lock vote
 on a contest without locking, is refused when it is broadcast, with its error.
 
+A transition that adds keys to an identity (an identity update, and an identity create in each
+of its forms) has the contract bounds of those keys judged in check_tx too, with the validation
+a block runs for them in its state validation. The fee estimate of check_tx prices the references
+Drive writes for a key bound to a contract or a document type, and Drive has nothing to price for
+bounds a block refuses, so the refusal comes first and carries its consensus error, such as
+`DataContractBoundsNotPresentError` for a key bound to a document type that asks for no bound
+keys.
+
 This is implemented in
 `packages/rs-drive-abci/src/execution/validation/state_transition/check_tx_verification/mod.rs`:
 
@@ -112,6 +120,12 @@ let mut maybe_identity = if state_transition.uses_identity_in_state() {
 If the signature does not match, the transition is rejected **without charging a fee**.
 This is critical: if someone forges a transition with your identity ID but a wrong
 signature, you should not pay for their garbage.
+
+A transition that passes the check carries its charges on: the read of the identity
+and its key, the verification of a signature of the key's type and, from protocol
+version 16, the hashing of the bytes the signature is checked over, by their SHA-256
+blocks (see [Processing Fees](../fees/overview.md#processing-fees)). They are part of
+its processing fee, and of the fee of a later refusal that is paid for.
 
 ## Stage 3: Address Witness Validation
 

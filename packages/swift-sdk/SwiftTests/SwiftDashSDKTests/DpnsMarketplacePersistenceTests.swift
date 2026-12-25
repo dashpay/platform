@@ -93,6 +93,39 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         XCTAssertEqual(labels, ["Alice", "Bob", "Carol"])
     }
 
+    /// An identity row can be shared across networks, so a cold restore
+    /// hands Rust only the owned names of the restoring wallet's network,
+    /// never the ones another network stored for the same identity row.
+    func testColdRestoreCarriesOnlyTheWalletNetworksNamesToRust() throws {
+        let context = ModelContext(container)
+        let wallet = PersistentWallet(walletId: walletId, network: .testnet)
+        context.insert(wallet)
+        let account = PersistentAccount(
+            wallet: wallet, accountType: 0, accountIndex: 0, accountTypeName: "Standard")
+        account.accountExtendedPubKeyBytes = Data(repeating: 0x30, count: 78)
+        context.insert(account)
+        let identity = PersistentIdentity(identityId: ownerId, network: .testnet)
+        identity.wallet = wallet
+        context.insert(identity)
+        for (label, acquiredAt, network) in [
+            ("Alice", UInt64(10), Network.testnet), ("Bob", 20, .devnet), ("Carol", 30, .testnet),
+        ] {
+            let row = PersistentDPNSName(identity: identity, label: label, acquiredAt: acquiredAt)
+            row.network = network
+            context.insert(row)
+        }
+        try context.save()
+
+        let loaded = handler.loadWalletList()
+        XCTAssertFalse(loaded.errored)
+        let entries = try XCTUnwrap(loaded.entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(entries)) }
+        let restored = try XCTUnwrap(entries[0].identities)[0]
+        let names = try XCTUnwrap(restored.dpns_names)
+        let labels = (0..<Int(restored.dpns_names_count)).map { String(cString: names[$0]!) }
+        XCTAssertEqual(labels, ["Alice", "Carol"])
+    }
+
     func testMarketplaceColumnsHaveMigrationSafeDefaults() {
         let identity = PersistentIdentity(
             identityId: ownerId,
@@ -163,7 +196,7 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         var readContext = ModelContext(container)
         var owned = try readContext.fetch(
             FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: ownerId)
+                predicate: PersistentDPNSName.predicate(identityId: ownerId, network: .testnet)
             )
         )
         XCTAssertEqual(owned.map(\.label), ["Bob"])
@@ -179,7 +212,7 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         readContext = ModelContext(container)
         owned = try readContext.fetch(
             FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: ownerId)
+                predicate: PersistentDPNSName.predicate(identityId: ownerId, network: .testnet)
             )
         )
         XCTAssertTrue(owned.isEmpty)
@@ -360,129 +393,303 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         XCTAssertEqual(persisted.saleStatusRaw, 0)
         XCTAssertTrue(try readContext.fetch(
             FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: ownerId)
+                predicate: PersistentDPNSName.predicate(identityId: ownerId, network: .testnet)
             )
         ).isEmpty)
     }
 
-    /// A transfer clears the previous owner's selection of the moved name;
-    /// its display cache falls back to another name it still owns, since no
-    /// snapshot for the previous owner may follow.
-    func testPreviousOwnerFallsBackToAnotherOwnedNameAfterTransfer() throws {
-        let context = ModelContext(container)
-        let oldOwner = PersistentIdentity(
-            identityId: ownerId,
-            isLocal: false,
-            dpnsName: "Alice",
-            mainDpnsName: "Alice",
-            network: .testnet
-        )
-        let nextOwner = PersistentIdentity(identityId: nextOwnerId, isLocal: false, network: .testnet)
-        context.insert(oldOwner)
-        context.insert(nextOwner)
-        context.insert(PersistentDPNSName(identity: oldOwner, label: "Alice", acquiredAt: 10))
-        context.insert(PersistentDPNSName(identity: oldOwner, label: "Bob", acquiredAt: 20))
-        try context.save()
+    // MARK: - A name traded between two identities on this device
 
-        applyIdentitySnapshot(id: nextOwnerId, names: [("Alice", 30)])
+    private let otherWalletId = Data(repeating: 0xBB, count: 32)
+    private let tradedDocumentId = Data(repeating: 0x36, count: 32)
 
-        let readContext = ModelContext(container)
-        let previous = try XCTUnwrap(PersistentIdentity.fetch(in: readContext, identityId: ownerId))
-        XCTAssertNil(previous.mainDpnsName)
-        XCTAssertEqual(previous.dpnsName, "Bob")
-        XCTAssertEqual(previous.displayName, "Bob")
-        XCTAssertEqual(previous.dpnsNames.map(\.label), ["Bob"])
-    }
-
-    func testSameWalletTransferRebindsSingleCanonicalRowToNewOwner() throws {
-        let documentId = Data(repeating: 0x36, count: 32).toBase58String()
-        let context = ModelContext(container)
-        let oldOwner = PersistentIdentity(
-            identityId: ownerId,
-            isLocal: false,
-            mainDpnsName: "Alice",
-            network: .testnet
-        )
-        let nextOwner = PersistentIdentity(
-            identityId: nextOwnerId,
-            isLocal: false,
-            network: .testnet
-        )
-        let row = PersistentDPNSName(identity: oldOwner, label: "Alice")
-        row.isOwned = false
-        row.documentIdBase58 = documentId
-        row.saleStatusRaw = 2
-        row.counterpartyIdBase58 = nextOwnerId.toBase58String()
-        context.insert(oldOwner)
-        context.insert(nextOwner)
-        context.insert(row)
-        try context.save()
-
+    private func inRound(_ walletId: Data, _ body: () -> Void) {
         handler.beginChangeset(walletId: walletId)
-        handler.persistIdentities(
-            walletId: walletId,
-            upserts: [identitySnapshot(id: nextOwnerId, names: [("Alice", 30)])],
-            removed: []
-        )
-        XCTAssertTrue(handler.persistDpnsNameStates(
-            walletId: walletId,
-            upserts: [
-                .init(
-                    documentIdBase58: documentId,
-                    walletIdentityId: nextOwnerId,
-                    label: "Alice",
-                    normalizedLabel: PersistentDPNSName.normalize("Alice"),
-                    normalizedParentDomainName: PersistentDPNSName.normalize("dash"),
-                    priceCredits: nil,
-                    statusRaw: 0,
-                    counterpartyIdBase58: nil,
-                    createdAtMs: 21,
-                    updatedAtMs: 22,
-                    transferredAtMs: 23,
-                    lastSyncedAtMs: 300
-                )
-            ],
-            removed: []
-        ))
+        body()
         XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+    }
+
+    private func labels(_ walletId: Data, _ id: Data, _ names: String...) {
+        inRound(walletId) {
+            handler.persistIdentities(
+                walletId: walletId,
+                upserts: [identitySnapshot(id: id, names: names.map { (label: $0, acquiredAt: 10) })],
+                removed: []
+            )
+        }
+    }
+
+    /// The state of "Alice" for one identity: owned, or sold to `soldTo`.
+    private func aliceState(
+        _ id: Data, soldTo: Data? = nil, documentId: Data? = nil, at: UInt64 = 10
+    ) -> PlatformWalletPersistenceHandler.DpnsNameStateSnapshot {
+        .init(
+            documentIdBase58: (documentId ?? tradedDocumentId).toBase58String(),
+            walletIdentityId: id,
+            label: "Alice",
+            normalizedLabel: "a11ce",
+            normalizedParentDomainName: "dash",
+            priceCredits: nil,
+            statusRaw: soldTo == nil ? 0 : 1,
+            counterpartyIdBase58: soldTo?.toBase58String(),
+            createdAtMs: 1,
+            updatedAtMs: 2,
+            transferredAtMs: 3,
+            lastSyncedAtMs: at
+        )
+    }
+
+    private func states(
+        _ walletId: Data,
+        _ upserts: [PlatformWalletPersistenceHandler.DpnsNameStateSnapshot],
+        removed: [(documentIdBase58: String, walletIdentityId: Data)] = []
+    ) {
+        inRound(walletId) {
+            XCTAssertTrue(handler.persistDpnsNameStates(
+                walletId: walletId, upserts: upserts, removed: removed))
+        }
+    }
+
+    private func rows(of id: Data) throws -> [PersistentDPNSName] {
+        try ModelContext(container).fetch(FetchDescriptor<PersistentDPNSName>(
+            predicate: #Predicate { $0.identity.identityId == id }))
+    }
+
+    private func ownedLabels(of id: Data) throws -> [String] {
+        try ModelContext(container).fetch(FetchDescriptor<PersistentDPNSName>(
+            predicate: PersistentDPNSName.predicate(identityId: id, network: .testnet))).map(\.label)
+    }
+
+    /// The one row the marketplace screen lists for the identity.
+    private func trackedRow(of id: Data) throws -> PersistentDPNSName {
+        let tracked = try ModelContext(container).fetch(FetchDescriptor<PersistentDPNSName>(
+            predicate: PersistentDPNSName.trackedPredicate(identityId: id, network: .testnet)))
+        XCTAssertEqual(tracked.count, 1)
+        return try XCTUnwrap(tracked.first)
+    }
+
+    private func assertSold(
+        from seller: Data, to buyer: Data, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        XCTAssertEqual(try ownedLabels(of: seller), [], file: file, line: line)
+        XCTAssertEqual(try trackedRow(of: seller).saleStatus, .sold(to: buyer), file: file, line: line)
+        XCTAssertEqual(try ownedLabels(of: buyer), ["Alice"], file: file, line: line)
+        XCTAssertEqual(try trackedRow(of: buyer).saleStatus, .owned, file: file, line: line)
+        XCTAssertEqual(
+            try ModelContext(container).fetchCount(FetchDescriptor<PersistentDPNSName>()), 2,
+            file: file, line: line)
+    }
+
+    /// Runs `body` on an on-disk store. `reopen` closes it and opens it
+    /// again, as an app restart does.
+    private func withStoreOnDisk(_ body: (_ reopen: () throws -> Void) throws -> Void) throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reopen = {
+            self.handler = nil
+            self.container = nil
+            self.container = try DashModelContainer.create(
+                url: directory.appendingPathComponent("names.store"))
+            self.handler = PlatformWalletPersistenceHandler(
+                modelContainer: self.container, network: .testnet)
+        }
+        try reopen()
+        try body(reopen)
+        handler = nil
+        container = nil
+    }
+
+    func testSaleWithinOneWalletShowsOnBothIdentities() throws {
+        try withStoreOnDisk { reopen in
+            labels(walletId, ownerId, "Alice")
+            labels(walletId, nextOwnerId)
+            states(walletId, [aliceState(ownerId)])
+
+            labels(walletId, ownerId)
+            labels(walletId, nextOwnerId, "Alice")
+            states(walletId, [aliceState(ownerId, soldTo: nextOwnerId), aliceState(nextOwnerId)])
+            try assertSold(from: ownerId, to: nextOwnerId)
+            try reopen()
+            try assertSold(from: ownerId, to: nextOwnerId)
+
+            // Sold back, then sold again: one row each, with the latest state.
+            labels(walletId, nextOwnerId)
+            labels(walletId, ownerId, "Alice")
+            states(walletId, [
+                aliceState(ownerId, at: 20), aliceState(nextOwnerId, soldTo: ownerId, at: 20),
+            ])
+            try assertSold(from: nextOwnerId, to: ownerId)
+            labels(walletId, ownerId)
+            labels(walletId, nextOwnerId, "Alice")
+            states(walletId, [
+                aliceState(ownerId, soldTo: nextOwnerId, at: 30), aliceState(nextOwnerId, at: 30),
+            ])
+            try assertSold(from: ownerId, to: nextOwnerId)
+            XCTAssertEqual(try trackedRow(of: ownerId).marketplaceUpdatedAt, 30)
+        }
+    }
+
+    func testSaleBetweenTwoWalletsShowsOnBothWhicheverSyncsLast() throws {
+        try withStoreOnDisk { reopen in
+            let context = ModelContext(container)
+            for id in [walletId, otherWalletId] {
+                context.insert(PersistentWallet(walletId: id, network: .testnet))
+            }
+            try context.save()
+            labels(walletId, ownerId, "Alice")
+            states(walletId, [aliceState(ownerId)])
+
+            labels(otherWalletId, nextOwnerId, "Alice")
+            states(otherWalletId, [aliceState(nextOwnerId)])
+            labels(walletId, ownerId)
+            states(walletId, [aliceState(ownerId, soldTo: nextOwnerId)])
+            try assertSold(from: ownerId, to: nextOwnerId)
+
+            labels(otherWalletId, nextOwnerId, "Alice")
+            states(otherWalletId, [aliceState(nextOwnerId, at: 20)])
+            try assertSold(from: ownerId, to: nextOwnerId)
+            try reopen()
+            try assertSold(from: ownerId, to: nextOwnerId)
+        }
+    }
+
+    /// The name was deleted and registered again: the identity still has one
+    /// row for it, and retiring the old document leaves that row alone.
+    func testNameRegisteredAgainReplacesTheIdentitysRow() throws {
+        labels(walletId, ownerId, "Alice")
+        states(walletId, [aliceState(ownerId)])
+        let again = Data(repeating: 0x38, count: 32)
+        states(
+            walletId, [aliceState(ownerId, documentId: again)],
+            removed: [(documentIdBase58: tradedDocumentId.toBase58String(), walletIdentityId: ownerId)])
+
+        XCTAssertEqual(try rows(of: ownerId).count, 1)
+        XCTAssertEqual(try trackedRow(of: ownerId).documentIdBase58, again.toBase58String())
+    }
+
+    /// The removal arrives as Rust sends it, through the C callback.
+    func testRemovingOneSidesStateLeavesTheOthers() throws {
+        labels(walletId, ownerId)
+        labels(walletId, nextOwnerId, "Alice")
+        states(walletId, [aliceState(ownerId, soldTo: nextOwnerId), aliceState(nextOwnerId)])
+
+        let callbacks = handler.makeCallbacks()
+        defer { Unmanaged<PlatformWalletPersistenceHandler>.fromOpaque(callbacks.context!).release() }
+        let persist = try XCTUnwrap(
+            handler.makePersistenceCallbacksExtension().on_persist_dpns_name_states_fn)
+        var key = DpnsNameStateKeyFFI()
+        withUnsafeMutableBytes(of: &key.document_id) { $0.copyBytes(from: tradedDocumentId) }
+        withUnsafeMutableBytes(of: &key.wallet_identity_id) { $0.copyBytes(from: nextOwnerId) }
+        inRound(walletId) {
+            let rc: Int32 = walletId.withUnsafeBytes { wallet in
+                persist(
+                    callbacks.context, wallet.bindMemory(to: UInt8.self).baseAddress, nil, 0, &key, 1)
+            }
+            XCTAssertEqual(rc, 0)
+        }
+
+        let buyer = try XCTUnwrap(rows(of: nextOwnerId).first)
+        XCTAssertNil(buyer.documentIdBase58)
+        XCTAssertTrue(buyer.isOwned)
+        XCTAssertEqual(try trackedRow(of: ownerId).saleStatus, .sold(to: nextOwnerId))
+    }
+
+    func testDeletingAnIdentityRemovesOnlyItsOwnNameRows() throws {
+        for deleted in [ownerId, nextOwnerId] {
+            labels(walletId, ownerId)
+            labels(walletId, nextOwnerId, "Alice")
+            states(walletId, [aliceState(ownerId, soldTo: nextOwnerId), aliceState(nextOwnerId)])
+            try assertSold(from: ownerId, to: nextOwnerId)
+
+            inRound(walletId) {
+                handler.persistIdentities(walletId: walletId, upserts: [], removed: [deleted])
+            }
+
+            let kept = deleted == ownerId ? nextOwnerId : ownerId
+            XCTAssertTrue(try rows(of: deleted).isEmpty)
+            XCTAssertEqual(try rows(of: kept).count, 1)
+            XCTAssertNotNil(try trackedRow(of: kept).saleStatus)
+        }
+    }
+
+    /// The seller's pick of the name it sold is skipped, and its display
+    /// falls back to a name it still owns, while the buyer shows the name.
+    func testSoldPickIsNotDisplayedForTheSeller() throws {
+        labels(walletId, ownerId, "Alice", "Bob")
+        labels(walletId, nextOwnerId)
+        let context = ModelContext(container)
+        for id in [ownerId, nextOwnerId] {
+            XCTAssertTrue(PersistentIdentity.updateMainDpnsName(
+                in: context, identityId: id, mainDpnsName: "Alice"))
+        }
+        try context.save()
+
+        labels(walletId, ownerId, "Bob")
+        labels(walletId, nextOwnerId, "Alice")
 
         let readContext = ModelContext(container)
-        let rows = try readContext.fetch(FetchDescriptor<PersistentDPNSName>())
-        XCTAssertEqual(rows.count, 1)
-        XCTAssertEqual(rows.first?.identity.identityId, nextOwnerId)
-        XCTAssertEqual(rows.first?.isOwned, true)
-        XCTAssertEqual(rows.first?.acquiredAt, 30)
-        XCTAssertEqual(rows.first?.saleStatusRaw, 0)
-        XCTAssertNil(rows.first?.counterpartyIdBase58)
-        XCTAssertTrue(try readContext.fetch(
-            FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: ownerId)
-            )
-        ).isEmpty)
-        XCTAssertEqual(try readContext.fetch(
-            FetchDescriptor<PersistentDPNSName>(
-                predicate: PersistentDPNSName.predicate(identityId: nextOwnerId)
-            )
-        ).map(\.label), ["Alice"])
+        let seller = try XCTUnwrap(PersistentIdentity.fetch(in: readContext, identityId: ownerId))
+        XCTAssertNil(seller.ownedMainDpnsName)
+        XCTAssertEqual(seller.dpnsName, "Bob")
+        XCTAssertEqual(seller.displayName, "Bob")
+        let buyer = try XCTUnwrap(PersistentIdentity.fetch(in: readContext, identityId: nextOwnerId))
+        XCTAssertEqual(buyer.ownedMainDpnsName, "Alice")
 
-        // The rebind clears the old owner's pick of the transferred name.
-        let previous = try XCTUnwrap(PersistentIdentity.fetch(in: readContext, identityId: ownerId))
-        XCTAssertNil(previous.mainDpnsName)
-        XCTAssertTrue(previous.dpnsNames.isEmpty)
-        XCTAssertNil(previous.ownedMainDpnsName)
-        XCTAssertNotEqual(previous.displayName, "Alice")
+        // Owning the same label on another network does not bring it back.
+        let elsewhere = PersistentDPNSName(identity: seller, label: "Alice")
+        elsewhere.networkRaw = Network.mainnet.rawValue
+        readContext.insert(elsewhere)
+        try readContext.save()
+        XCTAssertNil(seller.ownedMainDpnsName)
+    }
 
-        // Even once the recipient's row is gone (its wallet deleted), the old
-        // owner has no stale pick left to resurface.
-        let deleteContext = ModelContext(container)
-        for row in try deleteContext.fetch(FetchDescriptor<PersistentDPNSName>()) {
-            deleteContext.delete(row)
+    /// An identity with a pick and no name rows yet: another identity's owned
+    /// row of the name refutes the pick, one kept as history does not.
+    func testPickWithoutRowsYieldsOnlyToAnotherIdentityThatOwnsTheName() throws {
+        let context = ModelContext(container)
+        context.insert(PersistentIdentity(
+            identityId: nextOwnerId, isLocal: false, mainDpnsName: "Alice", network: .testnet))
+        try context.save()
+        labels(walletId, ownerId, "Alice")
+        states(walletId, [aliceState(ownerId)])
+
+        func pick() throws -> String? {
+            try XCTUnwrap(PersistentIdentity.fetch(
+                in: ModelContext(container), identityId: nextOwnerId)).ownedMainDpnsName
         }
-        try deleteContext.save()
-        let afterDelete = try XCTUnwrap(
-            PersistentIdentity.fetch(in: ModelContext(container), identityId: ownerId))
-        XCTAssertNil(afterDelete.ownedMainDpnsName)
-        XCTAssertNotEqual(afterDelete.displayName, "Alice")
+        XCTAssertNil(try pick())
+
+        labels(walletId, ownerId)
+        states(walletId, [aliceState(ownerId, soldTo: nextOwnerId)])
+        XCTAssertEqual(try pick(), "Alice")
+    }
+
+    /// A cold restore hands Rust the buyer's name and not the seller's.
+    func testColdRestoreCarriesASoldNameOnlyForItsOwner() throws {
+        let context = ModelContext(container)
+        let wallet = PersistentWallet(walletId: walletId, network: .testnet)
+        context.insert(wallet)
+        let account = PersistentAccount(
+            wallet: wallet, accountType: 0, accountIndex: 0, accountTypeName: "Standard")
+        account.accountExtendedPubKeyBytes = Data(repeating: 0x30, count: 78)
+        context.insert(account)
+        try context.save()
+        labels(walletId, ownerId)
+        labels(walletId, nextOwnerId, "Alice")
+        states(walletId, [aliceState(ownerId, soldTo: nextOwnerId), aliceState(nextOwnerId)])
+
+        let loaded = handler.loadWalletList()
+        XCTAssertFalse(loaded.errored)
+        let entries = try XCTUnwrap(loaded.entries)
+        defer { handler.loadWalletListFree(entries: UnsafeRawPointer(entries)) }
+        XCTAssertEqual(entries[0].identities_count, 2)
+        let identities = try XCTUnwrap(entries[0].identities)
+        for i in 0..<2 {
+            let isBuyer = withUnsafeBytes(of: identities[i].identity_id) { Data($0) } == nextOwnerId
+            XCTAssertEqual(identities[i].dpns_names_count, isBuyer ? 1 : 0)
+        }
     }
 
     func testMarketplaceRemovalClearsOnlyMarketplaceColumns() throws {
@@ -506,7 +713,7 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         XCTAssertTrue(handler.persistDpnsNameStates(
             walletId: walletId,
             upserts: [],
-            removed: [documentId]
+            removed: [(documentIdBase58: documentId, walletIdentityId: ownerId)]
         ))
         XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
 
@@ -524,6 +731,60 @@ final class DpnsMarketplacePersistenceTests: XCTestCase {
         XCTAssertNil(rows.first?.documentUpdatedAtMs)
         XCTAssertNil(rows.first?.documentTransferredAtMs)
         XCTAssertEqual(rows.first?.marketplaceUpdatedAt, 0)
+    }
+
+    /// The container is shared by the managers of every network and one
+    /// identity row can carry name rows of several networks, so the
+    /// owned-name query returns only the rows of the network it is given.
+    func testOwnedNamesPredicateReturnsOnlyRowsOfTheGivenNetwork() throws {
+        let context = ModelContext(container)
+        let identity = PersistentIdentity(identityId: ownerId, isLocal: false, network: .testnet)
+        context.insert(identity)
+        let rows: [(label: String, network: Network, owned: Bool)] = [
+            ("Alice", .testnet, true),
+            ("Bob", .testnet, true),
+            ("Carol", .testnet, false),
+            ("Alice", .devnet, true),
+            ("Dave", .devnet, true),
+        ]
+        for (label, network, owned) in rows {
+            let row = PersistentDPNSName(identity: identity, label: label)
+            row.network = network
+            row.isOwned = owned
+            context.insert(row)
+        }
+        try context.save()
+
+        func ownedLabels(on network: Network) throws -> [String] {
+            try ModelContext(container).fetch(
+                FetchDescriptor<PersistentDPNSName>(
+                    predicate: PersistentDPNSName.predicate(identityId: ownerId, network: network)
+                )
+            ).map(\.label).sorted()
+        }
+        XCTAssertEqual(try ownedLabels(on: .testnet), ["Alice", "Bob"])
+        XCTAssertEqual(try ownedLabels(on: .devnet), ["Alice", "Dave"])
+        XCTAssertTrue(try ownedLabels(on: .mainnet).isEmpty)
+    }
+
+    /// A snapshot carries one network's names, so its sweep leaves alone the
+    /// rows another network stored for an identity row both networks share.
+    func testSnapshotLeavesAnotherNetworksNamesOfTheIdentityAlone() throws {
+        applyIdentitySnapshot(id: ownerId, names: [("Alice", 10)])
+        let context = ModelContext(container)
+        let identity = try XCTUnwrap(PersistentIdentity.fetch(in: context, identityId: ownerId))
+        let carol = PersistentDPNSName(identity: identity, label: "Carol", acquiredAt: 20)
+        carol.network = .devnet
+        context.insert(carol)
+        try context.save()
+
+        // The testnet snapshot omits both names; only its own network's goes.
+        applyIdentitySnapshot(id: ownerId, names: [])
+
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentDPNSName>())
+        XCTAssertEqual(rows.map(\.label), ["Carol"])
+        XCTAssertEqual(rows.first?.network, .devnet)
+        XCTAssertEqual(rows.first?.isOwned, true)
     }
 
     func testOptionalIdentifiersRequireExactly32Bytes() throws {

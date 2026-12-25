@@ -1,10 +1,15 @@
 mod delete_platform_state_entry;
+mod fetch_consensus_params_bytes;
 mod fetch_platform_state_bytes;
 mod fetch_platform_state_entries_bytes;
 mod fetch_platform_state_recent_bytes;
+mod store_consensus_params_bytes;
 mod store_platform_state_bytes;
 mod store_platform_state_entry_bytes;
 mod store_platform_state_recent_bytes;
+
+/// Full effective Tenderdash parameters, outside the app hash.
+const CONSENSUS_PARAMS_KEY: &[u8] = b"consensus_params";
 
 const PLATFORM_STATE_KEY: &[u8; 11] = b"saved_state";
 

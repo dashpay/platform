@@ -1,5 +1,6 @@
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::state_transition_action::action_convert_to_operations::address_funds::store_input_public_keys_operations;
 use crate::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
 use crate::state_transition_action::address_funds::address_funding_from_asset_lock::AddressFundingFromAssetLockTransitionAction;
 use crate::util::batch::drive_op_batch::AddressFundsOperationType;
@@ -24,6 +25,7 @@ impl DriveHighLevelOperationConverter for AddressFundingFromAssetLockTransitionA
         {
             0 => {
                 let asset_lock_outpoint = self.asset_lock_outpoint();
+                let input_public_keys_to_store = self.input_public_keys_to_store().clone();
 
                 let (inputs, outputs, mut asset_lock_value, input_contributions_total) =
                     self.inputs_with_remaining_balance_outputs_and_asset_lock_value_owned();
@@ -52,6 +54,10 @@ impl DriveHighLevelOperationConverter for AddressFundingFromAssetLockTransitionA
                         },
                     ));
                 }
+
+                drive_operations.extend(store_input_public_keys_operations(
+                    input_public_keys_to_store,
+                ));
 
                 // Calculate the sum of explicit outputs
                 let explicit_outputs_sum: u64 = outputs.values().flatten().sum();
@@ -93,6 +99,9 @@ impl DriveHighLevelOperationConverter for AddressFundingFromAssetLockTransitionA
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state_transition_action::action_convert_to_operations::address_funds::test_helpers::{
+        key_to_store, stored_keys,
+    };
     use crate::state_transition_action::address_funds::address_funding_from_asset_lock::v0::AddressFundingFromAssetLockTransitionActionV0;
     use dpp::address_funds::PlatformAddress;
     use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
@@ -131,6 +140,7 @@ mod tests {
                 asset_lock_value_to_be_consumed: make_asset_lock_value(5000),
                 asset_lock_outpoint: Bytes36([0xDD; 36]),
                 inputs_with_remaining_balance: inputs,
+                input_public_keys_to_store: BTreeMap::new(),
                 outputs,
                 input_contributions_total: 2000,
                 fee_strategy: vec![],
@@ -208,6 +218,7 @@ mod tests {
                 asset_lock_value_to_be_consumed: make_asset_lock_value(5000),
                 asset_lock_outpoint: Bytes36([0xDD; 36]),
                 inputs_with_remaining_balance: BTreeMap::new(),
+                input_public_keys_to_store: BTreeMap::new(),
                 outputs,
                 input_contributions_total: 0,
                 fee_strategy: vec![],
@@ -223,5 +234,28 @@ mod tests {
 
         // AddToSystemCredits + AddUsedAssetLock + AddBalanceToAddress
         assert_eq!(ops.len(), 3);
+    }
+
+    /// The key an input witness asked to have stored becomes one operation that stores it; an
+    /// action that carries none stores none.
+    #[test]
+    fn should_store_the_public_key_an_input_witness_asked_for() {
+        let epoch = Epoch::new(0).unwrap();
+        let platform_version = PlatformVersion::latest();
+        let without = make_action()
+            .into_high_level_drive_operations(&epoch, platform_version)
+            .expect("expected operations");
+        assert_eq!(stored_keys(&without), vec![]);
+
+        let (address, public_key) = key_to_store();
+        let mut action = make_action();
+        let AddressFundingFromAssetLockTransitionAction::V0(v0) = &mut action;
+        v0.input_public_keys_to_store
+            .insert(address, public_key.clone());
+        let with = action
+            .into_high_level_drive_operations(&epoch, platform_version)
+            .expect("expected operations");
+        assert_eq!(stored_keys(&with), vec![(address, public_key)]);
+        assert_eq!(with.len(), without.len() + 1);
     }
 }

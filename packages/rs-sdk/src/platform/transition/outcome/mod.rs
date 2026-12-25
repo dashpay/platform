@@ -33,7 +33,10 @@ use dpp::address_funds::PlatformAddress;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::identifier::Identifier;
-use dpp::identity::identity_nonce::{validate_identity_nonce_update, MergeIdentityNonceResult};
+use dpp::identity::identity_nonce::{
+    validate_identity_contract_nonce_against_stored, validate_identity_nonce_update,
+    MergeIdentityNonceResult,
+};
 use dpp::prelude::IdentityNonce;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -64,9 +67,21 @@ const NULLIFIER_REREAD_DELAY: Duration = Duration::from_secs(1);
 ///
 /// Free a reservation, unlock a held contact pair or retry a payment only on
 /// [`TransitionOutcome::CannotExecute`]: it is the one answer that proves the transition did not
-/// execute and never will. Treat [`TransitionOutcome::ExecutedOrSuperseded`] as settled and never
+/// execute and never will. The one exception is the fee notes of a token pool transition paid
+/// from the credit pool whose token bundle is spent; see
+/// [`TransitionOutcome::ExecutedOrSuperseded`]. Treat [`TransitionOutcome::ExecutedOrSuperseded`] as settled and never
 /// retry on it: it may be this very transition. [`TransitionOutcome::StillPossible`] means keep
 /// waiting.
+///
+/// A token pool transition paid from the credit pool (`TokenShieldedTransferWithShieldedFee`,
+/// `TokenUnshieldWithShieldedFee`, `TokenPurchaseFromShieldedPool`) carries its effect in its
+/// token bundle and pays its fee from a credit pool bundle. Under protocol version 14 the token
+/// bundle does not commit to its fee bundle, so a [`TransitionOutcome::CannotExecute`] that the
+/// fee bundle alone decides (its anchor pruned, or its notes spent elsewhere) does not stop the
+/// token bundle from landing with another fee bundle: retry a transfer or an unshield by
+/// spending the same token notes (a purchase's token bundle spends none, and whoever lands it
+/// pays its price). From protocol version 15 the token bundle commits to its fee bundle, and
+/// such an answer is final for both. A refusal at admission is no proof either: see below.
 ///
 /// A node's own view
 /// ([`NodeTransitionStatus`](super::node_status::NodeTransitionStatus), from
@@ -84,17 +99,25 @@ const NULLIFIER_REREAD_DELAY: Duration = Duration::from_secs(1);
 ///
 /// No answer says a transition is invalid either. One that fails today's structure checks may
 /// pass a later protocol version's, so it stays [`TransitionOutcome::StillPossible`] while its
-/// inputs are free; a shielded spend is still bounded by its anchor's deadline.
+/// inputs are free; a shielded spend is still bounded by its anchor's deadline. Likewise a
+/// transition the network refused at admission is not a reason to pay again with other notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionOutcome {
     /// It can no longer execute, and the proofs do not show whether it did: every input it takes
-    /// is consumed, by this transition (executed, or failed with a paid error) or by others.
+    /// is consumed, by this transition (executed, or failed with a paid error) or by others, or
+    /// every nullifier of the token bundle that carries its effect is (see below).
     /// For a shielded spend every nullifier is spent; for a transition that takes nonces every
     /// nonce is used.
     ///
     /// Never retry or release anything on this answer alone: it may be this very transition.
     /// What it would have written, proved absent by a read at or above `consumed_by_height`,
     /// shows it did not execute, or failed with a paid error.
+    ///
+    /// A token pool transition paid from the credit pool also gets this answer when every
+    /// nullifier of its token bundle is spent, whatever its fee bundle shows: the token bundle
+    /// carries its effect. A wallet that reads those nullifiers spent and its fee notes unspent at
+    /// or above `consumed_by_height` may release the fee notes: the fee bundle commits to that
+    /// exact token bundle and cannot land without it.
     ExecutedOrSuperseded {
         /// The lowest height of a read that showed one of its inputs consumed: it cannot
         /// execute after this height.
@@ -214,14 +237,17 @@ impl Sdk {
             TransitionInputs::Shielded(spends) => {
                 read_shielded_spend(self, &spends, evidence.anchors_recorded_by).await?
             }
-            TransitionInputs::Nonces(nonces) => self.read_nonces(&nonces).await?,
+            TransitionInputs::Nonces(nonces) => {
+                self.read_nonces(&nonces, matches!(transition, StateTransition::Batch(_)))
+                    .await?
+            }
         };
         outcome_from(reads)
     }
 
     /// Read every nonce a transition takes, each as its own proven read: the address nonces
     /// in one read, each identity and identity-contract nonce in one read of its own.
-    async fn read_nonces(&self, nonces: &[NonceInput]) -> Result<Reads, Error> {
+    async fn read_nonces(&self, nonces: &[NonceInput], batch: bool) -> Result<Reads, Error> {
         let mut reads = Vec::with_capacity(nonces.len());
 
         let addresses: BTreeSet<PlatformAddress> = nonces
@@ -241,8 +267,7 @@ impl Sdk {
 
         let mut identity_nonces: BTreeMap<Identifier, (Option<IdentityNonce>, u64)> =
             BTreeMap::new();
-        let mut contract_nonces: BTreeMap<(Identifier, Identifier), (Option<IdentityNonce>, u64)> =
-            BTreeMap::new();
+        let mut contract_nonces = BTreeMap::new();
 
         for input in nonces {
             let read = match *input {
@@ -288,21 +313,27 @@ impl Sdk {
                     nonce,
                 } => {
                     let key = (identity_id, contract_id);
-                    let (stored, height) = match contract_nonces.get(&key) {
+                    let (stored, height, protocol) = match contract_nonces.get(&key) {
                         Some(read) => *read,
                         None => {
                             let (stored, metadata) =
                                 IdentityContractNonceFetcher::fetch_with_metadata(self, key, None)
                                     .await?;
-                            let read = (stored.map(|stored| stored.0), metadata.height);
+                            let read = (
+                                stored.map(|stored| stored.0),
+                                metadata.height,
+                                metadata.protocol_version,
+                            );
                             contract_nonces.insert(key, read);
                             read
                         }
                     };
-                    InputRead {
-                        consumed: identity_nonce_taken(stored, nonce, identity_id),
-                        height,
-                    }
+                    let consumed = if batch {
+                        batch_nonce_taken(stored, nonce, identity_id, protocol)?
+                    } else {
+                        identity_nonce_taken(stored, nonce, identity_id)
+                    };
+                    InputRead { consumed, height }
                 }
             };
             reads.push(read);
@@ -517,8 +548,16 @@ async fn read_shielded_spend<R: PoolReads + ?Sized>(
             )
         }))
         .await?;
+        // Only the token pool transitions paid from the credit pool spend from a token pool,
+        // and their token bundle carries the transition's effect.
+        let token_bundle: Vec<InputRead> = spends
+            .iter()
+            .zip(&per_pool)
+            .filter(|(spend, _)| matches!(spend.pool, ShieldedPool::Token(_)))
+            .flat_map(|(_, reads)| reads.iter().copied())
+            .collect();
         let nullifiers: Vec<InputRead> = per_pool.into_iter().flatten().collect();
-        match judge_shielded(&nullifiers, &anchors, anchors_recorded_by) {
+        match judge_shielded(&nullifiers, &token_bundle, &anchors, anchors_recorded_by) {
             InputsVerdict::Unordered if rereads < NULLIFIER_REREADS => {
                 rereads += 1;
                 sleep(NULLIFIER_REREAD_DELAY.saturating_mul(rereads)).await;
@@ -617,18 +656,41 @@ fn identity_nonce_taken(
     let Some(existing) = stored else {
         return false;
     };
-    validate_identity_nonce_update(existing, nonce, identity_id)
-        .errors
-        .iter()
-        .any(|error| match error {
-            ConsensusError::StateError(StateError::InvalidIdentityNonceError(error)) => matches!(
-                error.error(),
-                MergeIdentityNonceResult::NonceAlreadyPresentAtTip
-                    | MergeIdentityNonceResult::NonceAlreadyPresentInPast(_)
-                    | MergeIdentityNonceResult::NonceTooFarInPast
-            ),
-            _ => false,
-        })
+    permanently_unavailable(&validate_identity_nonce_update(existing, nonce, identity_id).errors)
+}
+
+/// Use the nonce rule of the block that proved the contract window.
+pub(crate) fn batch_nonce_taken(
+    stored: Option<IdentityNonce>,
+    nonce: IdentityNonce,
+    identity_id: Identifier,
+    protocol: u32,
+) -> Result<bool, Error> {
+    let revision = PlatformVersion::get(protocol)?
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .revision;
+    if revision >= 1 {
+        Ok(permanently_unavailable(
+            &validate_identity_contract_nonce_against_stored(stored, nonce, identity_id).errors,
+        ))
+    } else {
+        Ok(identity_nonce_taken(stored, nonce, identity_id))
+    }
+}
+
+fn permanently_unavailable(errors: &[ConsensusError]) -> bool {
+    errors.iter().any(|error| match error {
+        ConsensusError::StateError(StateError::InvalidIdentityNonceError(error)) => matches!(
+            error.error(),
+            MergeIdentityNonceResult::NonceAlreadyPresentAtTip
+                | MergeIdentityNonceResult::NonceAlreadyPresentInPast(_)
+                | MergeIdentityNonceResult::NonceTooFarInPast
+        ),
+        _ => false,
+    })
 }
 
 #[cfg(test)]
@@ -1134,6 +1196,37 @@ mod sdk_tests {
     }
 
     #[tokio::test]
+    async fn should_follow_the_proved_batch_nonce_window_at_distance_24() {
+        let stored = 41 | (1u64 << 63);
+        for (version, taken) in [
+            (15, false),
+            (PlatformVersion::latest().protocol_version, true),
+        ] {
+            let mut sdk = mock_sdk();
+            expect_contract_nonce(&mut sdk, stored).await;
+            sdk.mock()
+                .set_response_protocol_version(version)
+                .set_response_height(42);
+            let outcome = sdk
+                .state_transition_outcome(&document_batch(), OutcomeEvidence::default())
+                .await
+                .unwrap();
+            let expected = if taken {
+                TransitionOutcome::ExecutedOrSuperseded {
+                    consumed_by_height: 42,
+                }
+            } else {
+                TransitionOutcome::StillPossible {
+                    checked_at_height: 42,
+                    anchors_recorded_at: None,
+                    until_height: None,
+                }
+            };
+            assert_eq!(outcome, expected, "protocol {version}");
+        }
+    }
+
+    #[tokio::test]
     async fn should_read_a_document_batch_s_nonce_for_its_owner_and_contract() {
         let mut sdk = mock_sdk();
         expect_contract_nonce(&mut sdk, 16).await;
@@ -1589,10 +1682,11 @@ mod read_sequence_tests {
     }
 
     #[tokio::test]
-    async fn should_report_a_purchase_whose_token_bundle_landed_in_another_purchase_as_input_used()
-    {
-        // The same outputs-only token bundle went into a purchase with another fee bundle: its
-        // dummy nullifiers are recorded, this purchase's fee nullifiers are not.
+    async fn should_report_a_purchase_whose_token_bundle_landed_in_another_purchase_as_executed_or_superseded(
+    ) {
+        // Under protocol version 14 the same outputs-only token bundle can go into a purchase
+        // with another fee bundle: its dummy nullifiers are recorded, this purchase's fee
+        // nullifiers are not. The tokens it buys were minted to its notes all the same.
         let pools = two_pools(
             fee_pool(vec![FEE_ANCHOR], FEE_ANCHOR),
             PoolScript {
@@ -1607,12 +1701,47 @@ mod read_sequence_tests {
             .expect("expected an outcome");
         assert_eq!(
             outcome,
-            TransitionOutcome::CannotExecute(CannotExecuteReason::InputUsed)
+            TransitionOutcome::ExecutedOrSuperseded {
+                consumed_by_height: 200
+            }
         );
         assert!(
             !pools.reads().contains(&Read::Anchors(TOKEN)),
             "a purchase needs no token pool anchor"
         );
+    }
+
+    #[tokio::test]
+    async fn should_report_a_spent_token_bundle_as_executed_or_superseded_whatever_the_fee_bundle_shows(
+    ) {
+        // The token bundle carries the transition's effect: every one of its nullifiers is
+        // spent, while the fee bundle's are free at the same height. Another fee bundle carried
+        // it, or its notes were spent elsewhere; neither is an answer on which to pay again.
+        for transition in [token_transfer(), token_unshield(), token_purchase()] {
+            let pools = two_pools(
+                fee_pool(vec![FEE_ANCHOR], FEE_ANCHOR),
+                PoolScript {
+                    anchors: vec![TOKEN_ANCHOR],
+                    anchors_height: 200,
+                    recorded_nullifiers: TOKEN_NULLIFIERS.to_vec(),
+                    nullifier_heights: vec![200],
+                    newest_anchor: Some(TOKEN_ANCHOR),
+                    newest_anchor_height: 200,
+                },
+            );
+
+            let outcome = outcome(&pools, &transition, None)
+                .await
+                .expect("expected an outcome");
+            assert_eq!(
+                outcome,
+                TransitionOutcome::ExecutedOrSuperseded {
+                    consumed_by_height: 200
+                },
+                "{}",
+                transition.name()
+            );
+        }
     }
 
     #[tokio::test]

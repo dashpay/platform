@@ -30,8 +30,8 @@ The three paths are 1 to 256 characters each.
   "documentsMutable": false,
   "properties": {
     "recipientId": { "type": "identifier", "position": 0 },
-    "recipientKeyId": { "type": "integer", "minimum": 0, "maximum": 4294967295, "position": 1 },
-    "senderKeyId": { "type": "integer", "minimum": 0, "maximum": 4294967295, "position": 2 },
+    "recipientKeyId": { "type": "u32", "minimum": 0, "maximum": 4294967295, "position": 1 },
+    "senderKeyId": { "type": "u32", "minimum": 0, "maximum": 4294967295, "position": 2 },
     "encryptedMessage": {
       "type": "array", "byteArray": true, "minItems": 32, "maxItems": 1040,
       "encryptedFor": {
@@ -80,7 +80,7 @@ The SDKs do this from the declaration. The Rust SDK's `dash_sdk::platform::encry
   "position": 0
 },
 "senderKeyId": {
-  "type": "integer", "minimum": 0, "maximum": 4294967295,
+  "type": "u32", "minimum": 0, "maximum": 4294967295,
   "refersTo": {
     "type": "identityPublicKey",
     "identityProperty": "$ownerId",

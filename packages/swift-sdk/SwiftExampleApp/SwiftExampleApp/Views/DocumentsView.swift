@@ -240,18 +240,6 @@ struct DocumentDetailView: View {
         .accessibilityIdentifier("documentAction.menu")
     }
 
-    /// The `PersistentDocumentType` backing this document — preferred via
-    /// the persisted relationship, falling back to a contract+name lookup
-    /// (older rows may predate the relationship being linked). Drives the
-    /// `transferable` / `tradeMode` gating.
-    private var documentTypeRow: PersistentDocumentType? {
-        if let linked = document.documentType_relation {
-            return linked
-        }
-        return document.dataContract?.documentTypes?
-            .first { $0.name == document.documentType }
-    }
-
     /// True when the document's owner is an identity this wallet controls
     /// (held locally with a wallet, so a `KeychainSigner` can sign).
     private var ownerIsControlled: Bool {
@@ -276,7 +264,7 @@ struct DocumentDetailView: View {
     /// for-sale state and disables the button if it isn't for sale.
     private var availableActions: [DocumentAction] {
         var actions: [DocumentAction] = []
-        let docType = documentTypeRow
+        let docType = document.documentTypeRow
         // `tradeMode == 1` is DirectPurchase — the only mode that supports
         // listing/buying — matching the marketplace gating in
         // TransitionInputView (`$0.tradeMode == 1`).
@@ -394,71 +382,41 @@ struct DocumentActionSheet: View {
     }
 }
 
-/// Shared select-key → sign → call-wrapper → persist pipeline behind all
-/// five document mutate actions.
+/// Shared resolve-wallet → sign → call-wrapper → persist pipeline behind
+/// the five document mutate actions.
 ///
-/// Per `project_document_signing_key_purpose_bug` the signing key MUST be
-/// an AUTHENTICATION key (a TRANSFER/CRITICAL key is rejected by consensus
-/// with "requires AUTHENTICATION"); we resolve it via
-/// `KeyManager.findSigningKey(purpose: .authentication, ...)` and pass its
-/// id to the `ManagedPlatformWallet` wrapper, which re-validates it
-/// Rust-side. The actual signature is produced on demand by the
-/// `KeychainSigner` trampoline — no private bytes ever cross into Swift
-/// logic here.
+/// Swift resolves only the `ManagedPlatformWallet` that holds the signing
+/// identity. The key is chosen in Rust (`rs-platform-wallet`), which picks
+/// the identity's AUTHENTICATION key that the document type's security
+/// level requires and the `KeychainSigner` can sign with. That covers
+/// identities restored from their wallet mnemonic, whose private keys are
+/// not stored per public key but derived by the signer on demand. The
+/// signature itself is produced by the `KeychainSigner` trampoline, so no
+/// private bytes cross into Swift logic here.
 @MainActor
 enum DocumentActionRunner {
-    /// Resolve the controlled identity + its `ManagedPlatformWallet` and
-    /// the AUTHENTICATION signing-key id for `identity`, satisfying the
-    /// document type's security-level requirement. Throws a descriptive
-    /// error if any precondition is missing.
-    static func resolveSigning(
+    /// The `ManagedPlatformWallet` that holds `identity`. Throws
+    /// `DocumentActionError.noWallet` when no loaded wallet holds it.
+    static func resolveWallet(
         for identity: PersistentIdentity,
-        documentType: PersistentDocumentType?,
         walletManager: PlatformWalletManager
-    ) throws -> (wallet: ManagedPlatformWallet, signingKeyId: UInt32) {
+    ) throws -> ManagedPlatformWallet {
         guard let walletId = identity.wallet?.walletId,
               let wallet = walletManager.wallet(for: walletId) else {
             throw DocumentActionError.noWallet
         }
-
-        // The document type's security level bounds which AUTHENTICATION
-        // keys may sign (mirrors the Rust-side requirement). Fall back to
-        // HIGH when unknown — the same default the builder path uses.
-        let requiredLevel = SecurityLevel(rawValue: UInt8(documentType?.securityLevel ?? 2)) ?? .high
-
-        let dppIdentity = DPPIdentity(
-            id: identity.identityId,
-            publicKeys: Dictionary(
-                uniqueKeysWithValues: identity.identityPublicKeys.map { ($0.id, $0) }
-            ),
-            balance: UInt64(bitPattern: identity.balance),
-            revision: 0
-        )
-
-        let km = KeyManager.withSharedKeychain()
-        guard let key = km.findSigningKey(
-            for: dppIdentity,
-            purpose: .authentication,
-            minimumSecurityLevel: requiredLevel,
-            preferCritical: true
-        ) else {
-            throw DocumentActionError.noSigningKey(requiredLevel.name)
-        }
-        return (wallet, key.id)
+        return wallet
     }
 }
 
 enum DocumentActionError: LocalizedError {
     case noWallet
-    case noSigningKey(String)
     case identityNotFound
 
     var errorDescription: String? {
         switch self {
         case .noWallet:
             return "The owner identity is not held by a loaded wallet on this device."
-        case .noSigningKey(let level):
-            return "No AUTHENTICATION key with security \(level) or higher (and an available private key) found on the signing identity."
         case .identityNotFound:
             return "Could not resolve the controlled identity for this operation."
         }
@@ -549,11 +507,12 @@ struct ReplaceDocumentView: View {
                     }
                     immutabilitySection
                     Section {
-                        TextEditor(text: $propertiesText)
-                            .font(.system(.body, design: .monospaced))
-                            .frame(minHeight: 200)
-                            .disabled(isSubmitting)
-                            .accessibilityIdentifier("documentReplace.jsonEditor")
+                        PlainTextEditor(
+                            text: $propertiesText,
+                            accessibilityIdentifier: "documentReplace.jsonEditor"
+                        )
+                        .frame(minHeight: 200)
+                        .disabled(isSubmitting)
                     } header: {
                         Text("Properties (JSON)")
                     } footer: {
@@ -585,10 +544,11 @@ struct ReplaceDocumentView: View {
     /// (`DocumentImmutablePropertyChangedError`, code 40128), and the rejected
     /// transition is still paid for. This surface knows the stored document,
     /// so a settable-once property is listed as still open only while the
-    /// document really has no value for it.
+    /// document really has no value for it. A property frozen under a
+    /// condition is listed with the condition, which only Rust evaluates.
     @ViewBuilder
     private var immutabilitySection: some View {
-        let immutability = document.documentType_relation?.immutability
+        let immutability = document.documentTypeRow?.immutability
             ?? DocumentTypeImmutability.none
         if !immutability.isEmpty {
             let storedNames = Set((document.properties ?? [:]).keys)
@@ -614,12 +574,42 @@ struct ReplaceDocumentView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                 }
+                ForEach(immutability.conditionallyImmutable, id: \.property) { entry in
+                    Label(
+                        "Immutable under a condition: \(entry.summary)",
+                        systemImage: "lock.trianglebadge.exclamationmark"
+                    )
+                    .font(.caption)
+                    .foregroundColor(.orange)
+                    .accessibilityIdentifier("documentReplace.conditional.\(entry.property)")
+                }
             } header: {
                 Text("Immutable Properties")
             } footer: {
-                Text("Keep the immutable values exactly as seeded. A settable-once property may still be given a value while the document has none.")
+                Text(immutabilityFooter(
+                    hasFrozen: !frozen.isEmpty,
+                    hasSettable: !settableNow.isEmpty,
+                    hasConditional: !immutability.conditionallyImmutable.isEmpty
+                ))
             }
         }
+    }
+
+    /// One sentence per kind of entry the section lists.
+    private func immutabilityFooter(
+        hasFrozen: Bool, hasSettable: Bool, hasConditional: Bool
+    ) -> String {
+        var sentences: [String] = []
+        if hasFrozen {
+            sentences.append("Keep the immutable values exactly as seeded.")
+        }
+        if hasSettable {
+            sentences.append("A settable-once property may still be given a value while the document has none.")
+        }
+        if hasConditional {
+            sentences.append("Platform refuses a replace that changes, adds or removes a property while its condition holds, and still charges for it.")
+        }
+        return sentences.joined(separator: " ")
     }
 
     private var submitSection: some View {
@@ -680,12 +670,10 @@ struct ReplaceDocumentView: View {
             return
         }
 
-        let docType = document.documentType_relation
         let wallet: ManagedPlatformWallet
-        let signingKeyId: UInt32
         do {
-            (wallet, signingKeyId) = try DocumentActionRunner.resolveSigning(
-                for: owner, documentType: docType, walletManager: walletManager
+            wallet = try DocumentActionRunner.resolveWallet(
+                for: owner, walletManager: walletManager
             )
         } catch {
             actionError = .init(message: error.localizedDescription)
@@ -693,7 +681,7 @@ struct ReplaceDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -707,7 +695,6 @@ struct ReplaceDocumentView: View {
                     documentType: typeName,
                     documentId: docId,
                     propertiesJSON: trimmed,
-                    signingKeyId: signingKeyId,
                     signer: signer
                 )
                 _ = signer
@@ -723,7 +710,7 @@ struct ReplaceDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -813,12 +800,10 @@ struct DeleteDocumentView: View {
             actionError = .init(message: DocumentActionError.identityNotFound.localizedDescription)
             return
         }
-        let docType = document.documentType_relation
         let wallet: ManagedPlatformWallet
-        let signingKeyId: UInt32
         do {
-            (wallet, signingKeyId) = try DocumentActionRunner.resolveSigning(
-                for: owner, documentType: docType, walletManager: walletManager
+            wallet = try DocumentActionRunner.resolveWallet(
+                for: owner, walletManager: walletManager
             )
         } catch {
             actionError = .init(message: error.localizedDescription)
@@ -826,7 +811,7 @@ struct DeleteDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -839,7 +824,6 @@ struct DeleteDocumentView: View {
                     contractId: contractId,
                     documentType: typeName,
                     documentId: docId,
-                    signingKeyId: signingKeyId,
                     signer: signer
                 )
                 _ = signer
@@ -854,7 +838,7 @@ struct DeleteDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -913,10 +897,27 @@ struct EraseDocumentView: View {
     @State private var progress: String?
     @State private var persistWarning: String?
     @State private var actionError: DocumentActionErrorBox?
+    /// Network of a read that observed ABSENT without an erase being
+    /// submitted (the opening read, or a skipped erase's preflight). The
+    /// local copy is then removed only on an explicit tap: the network code
+    /// alone does not tell two devnets apart, so the row may belong to
+    /// another chain than the one just read.
+    @State private var openingAbsentNetworkRaw: UInt32?
+    @State private var localCopyRemoved = false
+    /// An erase whose outcome is unknown (it may have executed) holds this
+    /// sheet: no further erase until it is reopened, whose opening read
+    /// observes the lifecycle again.
+    @State private var eraseOutcomeUnconfirmed = false
+    /// Why the latest lifecycle read failed, shown next to the read-only
+    /// retry that replaces Erase; nil once a read succeeds.
+    @State private var lifecycleReadError: String?
+    @State private var isReadingLifecycle = false
 
     // This hides a button for presentation; Rust re-decides eligibility on every call.
+    // An erase is offered only after a lifecycle read succeeded, so the
+    // operator sees what remains before paying for a chunk.
     private var canSubmitAnother: Bool {
-        guard let lifecycle else { return submissions == 0 }
+        guard let lifecycle else { return false }
         return lifecycle.state == .erasing || lifecycle.state == .deleted
     }
 
@@ -946,12 +947,32 @@ struct EraseDocumentView: View {
                                     .font(.caption)
                                     .accessibilityIdentifier("documentErase.progress")
                             }
-                            if let warning = persistWarning {
-                                Label(warning, systemImage: "exclamationmark.triangle.fill")
-                                    .foregroundColor(.orange)
-                                    .font(.caption)
-                            }
                         }
+                    }
+                }
+                if let warning = persistWarning {
+                    // Shown on every path, including the opening read, which
+                    // changes neither `submissions` nor `progress`.
+                    Section {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundColor(.orange)
+                            .font(.caption)
+                            .accessibilityIdentifier("documentErase.localCopyWarning")
+                    }
+                }
+                // Follows the latest observation, not how many chunks this
+                // sheet submitted: an erase finished by another caller
+                // after an earlier chunk here also offers the removal.
+                if let networkRaw = openingAbsentNetworkRaw, !localCopyRemoved {
+                    Section {
+                        Button("Remove Local Copy") {
+                            persistWarning = removeLocalCopy(networkRaw: networkRaw)
+                            localCopyRemoved = persistWarning == nil
+                        }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("documentErase.removeLocalCopy")
+                    } footer: {
+                        Text("Platform reports no retained revisions of this document on the network the app is connected to. If this copy was saved from that network, it is stale and can be removed from this device. Nothing is broadcast.")
                     }
                 }
                 Section {
@@ -971,7 +992,20 @@ struct EraseDocumentView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("documentErase.submitButton")
-                        .disabled(isSubmitting)
+                        .disabled(isSubmitting || eraseOutcomeUnconfirmed)
+                    }
+                    if lifecycle == nil, let readError = lifecycleReadError {
+                        Text(readError)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .accessibilityIdentifier("documentErase.readLifecycleError")
+                        // Read-only: nothing is signed or broadcast.
+                        Button("Read Lifecycle Again") {
+                            Task { await readLifecycle(opening: false) }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("documentErase.readLifecycle")
+                        .disabled(isSubmitting || isReadingLifecycle)
                     }
                     if submissions > 0 {
                         Button("Done") { dismiss() }
@@ -990,18 +1024,49 @@ struct EraseDocumentView: View {
             }
             .interactiveDismissDisabled(isSubmitting)
             .task {
-                let observed = try? await appState.sdk?.documentGetLifecycle(
-                    dataContractId: contractIdBase58,
-                    documentType: documentTypeName,
-                    documentId: documentIdText
-                )
-                // A skipped submission also has a newer lifecycle observation.
-                guard !isSubmitting, submissions == 0, progress == nil else { return }
-                lifecycle = observed
+                await readLifecycle(opening: true)
             }
             .alert(item: $actionError) { err in
                 Alert(title: Text("Erase status"), message: Text(err.message), dismissButton: .default(Text("OK")))
             }
+        }
+    }
+
+    /// Read the document's lifecycle. The opening read yields to a
+    /// submission that started meanwhile (it has a newer observation); a
+    /// retry runs only while no lifecycle is shown, so it is the newest.
+    private func readLifecycle(opening: Bool) async {
+        isReadingLifecycle = true
+        defer { isReadingLifecycle = false }
+        // The network the read goes to, captured before awaiting it.
+        let readNetworkRaw = (appState.sdk?.network ?? appState.currentNetwork).rawValue
+        var observed: DocumentHistoryLifecycle?
+        var readError: String?
+        if let sdk = appState.sdk {
+            do {
+                observed = try await sdk.documentGetLifecycle(
+                    dataContractId: contractIdBase58,
+                    documentType: documentTypeName,
+                    documentId: documentIdText
+                )
+            } catch {
+                readError = "The lifecycle could not be read: \(error.localizedDescription)"
+            }
+        } else {
+            readError = "The SDK is not initialized, so the lifecycle cannot be read."
+        }
+        if opening {
+            // A skipped submission also has a newer lifecycle observation.
+            guard !isSubmitting, submissions == 0, progress == nil else { return }
+        } else {
+            guard !isSubmitting, lifecycle == nil else { return }
+        }
+        lifecycle = observed
+        lifecycleReadError = readError
+        // Already ABSENT (an earlier erase whose closing read failed):
+        // the submit button is hidden, so offer the local cleanup.
+        if observed?.state == .absent {
+            openingAbsentNetworkRaw = readNetworkRaw
         }
     }
 
@@ -1013,7 +1078,20 @@ struct EraseDocumentView: View {
         }
     }
 
+    /// Remove the local row for this document on the network that observed
+    /// it ABSENT; a row saved from another network with the same ids stays.
+    private func removeLocalCopy(networkRaw: UInt32) -> String? {
+        DocumentPersistence.removeErasedLocalCopy(
+            networkRaw: networkRaw,
+            contractId: contractIdBase58,
+            documentType: documentTypeName,
+            documentId: documentIdText,
+            modelContext: modelContext
+        )
+    }
+
     private func submit() {
+        guard !eraseOutcomeUnconfirmed, canSubmitAnother else { return }
         guard let owner = ownerIdentity() else {
             actionError = .init(message: DocumentActionError.identityNotFound.localizedDescription)
             return
@@ -1025,8 +1103,10 @@ struct EraseDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
+        // The erase runs on the owner's network; captured before awaiting it.
+        let eraseNetworkRaw = owner.networkRaw
         let contractId = document.contractIdData
         let typeName = document.documentType
         let docId = document.id
@@ -1043,26 +1123,43 @@ struct EraseDocumentView: View {
                 await MainActor.run {
                     progress = describeDocumentEraseOutcome(outcome)
                     switch outcome {
-                    case .notSubmitted(_, let before): lifecycle = before
+                    case .notSubmitted(_, let before):
+                        lifecycle = before
+                        lifecycleReadError = before == nil ? "The lifecycle could not be read before the erase; nothing was submitted." : nil
+                        // Nothing was submitted: offer the removal on a tap,
+                        // as for the opening read (the row may belong to
+                        // another devnet with the same network code).
+                        if before?.state == .absent {
+                            openingAbsentNetworkRaw = eraseNetworkRaw
+                        }
                     case .submitted(_, let after):
                         submissions += 1
                         lifecycle = after
+                        lifecycleReadError = after == nil ? "The lifecycle could not be read after this erase." : nil
+                        // The latest observation comes from a submission.
+                        openingAbsentNetworkRaw = nil
+                        // ABSENT after this submission: nothing is left to
+                        // show, so drop the local copy at once.
                         if after?.state == .absent {
-                            persistWarning = DocumentPersistence.applyDelete(
-                                document: document, modelContext: modelContext
-                            )
+                            persistWarning = removeLocalCopy(networkRaw: eraseNetworkRaw)
                         }
                     }
                     isSubmitting = false
                 }
-            } catch PlatformWalletError.transactionBroadcastUnconfirmed(_) {
+            } catch let error where PaymentFailure.holdsSubmission(after: error) {
                 await MainActor.run {
-                    actionError = .init(message: "Erase outcome unknown; do not resubmit automatically; read history first.")
+                    // The erase may have executed: hold the sheet until the
+                    // lifecycle is read again on reopening it.
+                    eraseOutcomeUnconfirmed = true
+                    actionError = .init(message: PlatformRefusalText.instruction(
+                        "Erase outcome unknown; do not resubmit automatically. Close and reopen this sheet to read the document's lifecycle before erasing again.",
+                        withRefusalOf: error
+                    ))
                     isSubmitting = false
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -1183,12 +1280,10 @@ struct TransferDocumentView: View {
             actionError = .init(message: "Enter a valid recipient identity ID.")
             return
         }
-        let docType = document.documentType_relation
         let wallet: ManagedPlatformWallet
-        let signingKeyId: UInt32
         do {
-            (wallet, signingKeyId) = try DocumentActionRunner.resolveSigning(
-                for: owner, documentType: docType, walletManager: walletManager
+            wallet = try DocumentActionRunner.resolveWallet(
+                for: owner, walletManager: walletManager
             )
         } catch {
             actionError = .init(message: error.localizedDescription)
@@ -1196,7 +1291,7 @@ struct TransferDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -1210,7 +1305,6 @@ struct TransferDocumentView: View {
                     documentType: typeName,
                     documentId: docId,
                     recipientId: recipient,
-                    signingKeyId: signingKeyId,
                     signer: signer
                 )
                 _ = signer
@@ -1227,7 +1321,7 @@ struct TransferDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -1334,12 +1428,10 @@ struct SetDocumentPriceView: View {
             actionError = .init(message: "Enter a valid price in credits.")
             return
         }
-        let docType = document.documentType_relation
         let wallet: ManagedPlatformWallet
-        let signingKeyId: UInt32
         do {
-            (wallet, signingKeyId) = try DocumentActionRunner.resolveSigning(
-                for: owner, documentType: docType, walletManager: walletManager
+            wallet = try DocumentActionRunner.resolveWallet(
+                for: owner, walletManager: walletManager
             )
         } catch {
             actionError = .init(message: error.localizedDescription)
@@ -1347,7 +1439,7 @@ struct SetDocumentPriceView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: owner.network)
         let ownerId = owner.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -1361,7 +1453,6 @@ struct SetDocumentPriceView: View {
                     documentType: typeName,
                     documentId: docId,
                     price: price,
-                    signingKeyId: signingKeyId,
                     signer: signer
                 )
                 _ = signer
@@ -1377,7 +1468,7 @@ struct SetDocumentPriceView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -1530,14 +1621,12 @@ struct PurchaseDocumentView: View {
             actionError = .init(message: "This document is not for sale (no price found).")
             return
         }
-        let docType = document.documentType_relation
         let wallet: ManagedPlatformWallet
-        let signingKeyId: UInt32
         do {
             // The purchaser signs (and becomes the new owner), so resolve
-            // the AUTHENTICATION key on the purchaser, not the owner.
-            (wallet, signingKeyId) = try DocumentActionRunner.resolveSigning(
-                for: purchaser, documentType: docType, walletManager: walletManager
+            // the purchaser's wallet; Rust picks the purchaser's key.
+            wallet = try DocumentActionRunner.resolveWallet(
+                for: purchaser, walletManager: walletManager
             )
         } catch {
             actionError = .init(message: error.localizedDescription)
@@ -1545,7 +1634,7 @@ struct PurchaseDocumentView: View {
         }
 
         isSubmitting = true
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: purchaser.network)
         let purchaserId = purchaser.identityId
         let contractId = document.contractIdData
         let typeName = document.documentType
@@ -1559,7 +1648,6 @@ struct PurchaseDocumentView: View {
                     documentType: typeName,
                     documentId: docId,
                     price: price,
-                    signingKeyId: signingKeyId,
                     signer: signer
                 )
                 _ = signer
@@ -1576,7 +1664,7 @@ struct PurchaseDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    actionError = .init(message: error.localizedDescription)
+                    actionError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     isSubmitting = false
                 }
             }
@@ -1632,6 +1720,44 @@ enum DocumentPersistence {
     ) -> String? {
         modelContext.delete(document)
         return save(modelContext)
+    }
+
+    /// Erase: once Rust observed the document ABSENT, remove the local row
+    /// for it on the erasing identity's network. Matches network, contract,
+    /// type and id, so a row saved from another network with the same ids
+    /// is kept. Returns a warning if the read or save failed, nil otherwise
+    /// (including when no local row exists).
+    static func removeErasedLocalCopy(
+        networkRaw: UInt32,
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        modelContext: ModelContext
+    ) -> String? {
+        let descriptor = FetchDescriptor<PersistentDocument>(
+            predicate: #Predicate {
+                $0.networkRaw == networkRaw
+                    && $0.contractId == contractId
+                    && $0.documentType == documentType
+                    && $0.documentId == documentId
+            }
+        )
+        let matches: [PersistentDocument]
+        do {
+            matches = try modelContext.fetch(descriptor)
+        } catch {
+            return "Platform reports the document absent, but reading the copy saved on this device failed: \(error.localizedDescription)."
+        }
+        guard !matches.isEmpty else { return nil }
+        for document in matches {
+            modelContext.delete(document)
+        }
+        do {
+            try modelContext.save()
+            return nil
+        } catch {
+            return "Platform reports the document absent, but removing the copy saved on this device failed: \(error.localizedDescription)."
+        }
     }
 
     /// Extract `$revision` from the canonical JSON, falling back to the
@@ -1962,7 +2088,10 @@ struct CreateDocumentView: View {
         // Prefer the parsed PersistentDocumentType rows (they carry the
         // schema the form needs); fall back to the stored name list.
         if let types = contract.documentTypes, !types.isEmpty {
-            return types.map { $0.name }.sorted()
+            // A private type (protocol version 15) takes no ordinary document: its
+            // store holds encrypted entries, read from the type's detail
+            // screen.
+            return types.filter { !$0.isPrivate }.map { $0.name }.sorted()
         }
         return contract.documentTypesList.sorted()
     }
@@ -2006,11 +2135,11 @@ struct CreateDocumentView: View {
         // Fresh `KeychainSigner` per submit pass, same as
         // `TransferCreditsView` / `RegisterNameView`: the trampoline
         // derives the signing key on demand — no bytes leave Rust.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let network = ownerIdentity.network
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
         let ownerId = ownerIdentity.identityId
         let contractId = docType.contractId
         let typeName = docType.name
-        let network = appState.currentNetwork
         let parentContract = docType.dataContract
 
         Task {
@@ -2048,7 +2177,7 @@ struct CreateDocumentView: View {
                 }
             } catch {
                 await MainActor.run {
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.submitError = .init(message: PlatformRefusalText.ownDescription(of: error))
                     self.isSubmitting = false
                 }
             }
@@ -2107,8 +2236,9 @@ struct CreateDocumentView: View {
             network: network
         )
         // Link to the parent contract so cascading cleanup works and the
-        // contract-scoped document list picks it up.
+        // contract-scoped document list picks it up, and to its type's row.
         document.dataContract = parentContract
+        document.documentType_relation = document.documentTypeRow
         modelContext.insert(document)
         document.linkToLocalIdentityIfNeeded(in: modelContext)
         do {
@@ -2132,8 +2262,9 @@ struct CreateDocumentView: View {
     /// fields arrive as the editor's raw JSON `String`; they are parsed
     /// back into a nested object so they serialize as objects, not as a
     /// JSON string. Other values are JSON-native and pass through,
-    /// typed arrays included: their elements are already `Int` / `Double` /
-    /// `Bool` / `String`, which the same sanitize step narrows or decodes
+    /// typed arrays included: their elements are already `Int` (`UInt64`
+    /// above `Int.max`) / `Double` / `Bool` / `String`, which the same
+    /// sanitize step narrows or decodes
     /// per element.
     ///
     /// Throws, so that nothing is broadcast, when a typed array failed its

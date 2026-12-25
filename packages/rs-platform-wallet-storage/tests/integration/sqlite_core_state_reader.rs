@@ -8,10 +8,12 @@ use crate::common;
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
 use dashcore::{OutPoint, Txid};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::Utxo;
 use platform_wallet::changeset::AccountRegistrationEntry;
 use platform_wallet::changeset::{
@@ -44,8 +46,8 @@ fn reopen(path: &std::path::Path) -> platform_wallet_storage::SqlitePersister {
 /// Build a wallet + a UTXO paying one of its BIP44 addresses, value
 /// `value`, confirmed at `height`.
 fn wallet_and_utxo(seed: [u8; 64], value: u64, height: u32, vout: u32) -> (Wallet, Utxo) {
-    let w = Wallet::from_seed_bytes(
-        seed,
+    let w = Wallet::from_seed(
+        Seed::new(seed),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -217,7 +219,7 @@ fn f2_no_bip44_wallet_nonzero_balance_survives_reopen() {
     // CoinJoin-only topology: empty BIP44/BIP32 sets, one CoinJoin
     // account, no special accounts.
     let mut coinjoin = BTreeSet::new();
-    coinjoin.insert(0u32);
+    coinjoin.insert(ChildIndex::ZERO);
     let opts = WalletAccountCreationOptions::SpecificAccounts(
         BTreeSet::new(),
         BTreeSet::new(),
@@ -227,7 +229,7 @@ fn f2_no_bip44_wallet_nonzero_balance_survives_reopen() {
         None,
     );
     let seed = [0x4F; 64];
-    let wallet = Wallet::from_seed_bytes(seed, key_wallet::Network::Testnet, opts).unwrap();
+    let wallet = Wallet::from_seed(Seed::new(seed), key_wallet::Network::Testnet, opts).unwrap();
     assert!(
         wallet.accounts.standard_bip44_accounts.is_empty(),
         "fixture must be BIP44-free to exercise F2"
@@ -458,11 +460,11 @@ fn first_external_info(
             continue;
         }
         for pool in managed.managed_account_type().address_pools() {
-            if pool.pool_type != AddressPoolType::External || pool.addresses.is_empty() {
+            if pool.pool_type() != AddressPoolType::External || pool.addresses().is_empty() {
                 continue;
             }
             let mut infos: Vec<key_wallet::AddressInfo> =
-                pool.addresses.values().cloned().collect();
+                pool.addresses().values().cloned().collect();
             infos.sort_by_key(|a| a.index);
             return infos.into_iter().next().unwrap();
         }
@@ -489,8 +491,8 @@ fn rehydration_routes_via_real_sql_resolver() {
     let w = wid(0xC1);
     ensure_wallet_meta(&persister, &w);
 
-    let wallet = Wallet::from_seed_bytes(
-        [0x9A; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x9A; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -500,16 +502,22 @@ fn rehydration_routes_via_real_sql_resolver() {
         matches!(
             at,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             }
         )
     });
     let coinjoin_info = first_external_info(&wallet, |at| {
-        matches!(at, AccountType::CoinJoin { index: 0 })
+        matches!(
+            at,
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO
+            }
+        )
     });
     assert_ne!(
-        bip44_info.script_pubkey, coinjoin_info.script_pubkey,
+        bip44_info.address.script_pubkey(),
+        coinjoin_info.address.script_pubkey(),
         "BIP44[0] and CoinJoin[0] must derive distinct scripts"
     );
 
@@ -520,7 +528,7 @@ fn rehydration_routes_via_real_sql_resolver() {
         },
         txout: dashcore::TxOut {
             value,
-            script_pubkey: info.script_pubkey.clone(),
+            script_pubkey: info.address.script_pubkey(),
         },
         address: info.address.clone(),
         height: 5,
@@ -547,12 +555,17 @@ fn rehydration_routes_via_real_sql_resolver() {
                 account_address_pools: vec![
                     pool_entry(
                         AccountType::Standard {
-                            index: 0,
+                            index: ChildIndex::ZERO,
                             standard_account_type: StandardAccountType::BIP44Account,
                         },
                         &bip44_info,
                     ),
-                    pool_entry(AccountType::CoinJoin { index: 0 }, &coinjoin_info),
+                    pool_entry(
+                        AccountType::CoinJoin {
+                            index: ChildIndex::ZERO,
+                        },
+                        &coinjoin_info,
+                    ),
                 ],
                 core: Some(CoreChangeSet {
                     new_utxos: vec![bip44_utxo, coinjoin_utxo],
@@ -591,8 +604,16 @@ fn rehydration_routes_via_real_sql_resolver() {
     )
     .expect("apply must not error");
 
-    let bip44 = managed.accounts.standard_bip44_accounts.get(&0).unwrap();
-    let coinjoin = managed.accounts.coinjoin_accounts.get(&0).unwrap();
+    let bip44 = managed
+        .accounts
+        .standard_bip44_accounts
+        .get(&ChildIndex::ZERO)
+        .unwrap();
+    let coinjoin = managed
+        .accounts
+        .coinjoin_accounts
+        .get(&ChildIndex::ZERO)
+        .unwrap();
     assert!(
         bip44.utxos.contains_key(&bip44_op),
         "BIP44 UTXO must route to the BIP44 account"
@@ -643,8 +664,8 @@ fn rehydration_routes_used_addresses_to_owning_account() {
     let w = wid(0xC2);
     ensure_wallet_meta(&persister, &w);
 
-    let wallet = Wallet::from_seed_bytes(
-        [0x9B; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x9B; 64]),
         key_wallet::Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -652,20 +673,26 @@ fn rehydration_routes_used_addresses_to_owning_account() {
 
     // CoinJoin[0] external index-0 address, marked used in the snapshot.
     let mut coinjoin_used = first_external_info(&wallet, |at| {
-        matches!(at, AccountType::CoinJoin { index: 0 })
+        matches!(
+            at,
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO
+            }
+        )
     });
     coinjoin_used.state = AddressState::Used;
     let bip44_info = first_external_info(&wallet, |at| {
         matches!(
             at,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             }
         )
     });
     assert_ne!(
-        bip44_info.script_pubkey, coinjoin_used.script_pubkey,
+        bip44_info.address.script_pubkey(),
+        coinjoin_used.address.script_pubkey(),
         "BIP44[0] and CoinJoin[0] must derive distinct scripts"
     );
 
@@ -681,12 +708,17 @@ fn rehydration_routes_used_addresses_to_owning_account() {
                 account_address_pools: vec![
                     pool_entry(
                         AccountType::Standard {
-                            index: 0,
+                            index: ChildIndex::ZERO,
                             standard_account_type: StandardAccountType::BIP44Account,
                         },
                         &bip44_info,
                     ),
-                    pool_entry(AccountType::CoinJoin { index: 0 }, &coinjoin_used),
+                    pool_entry(
+                        AccountType::CoinJoin {
+                            index: ChildIndex::ZERO,
+                        },
+                        &coinjoin_used,
+                    ),
                 ],
                 ..Default::default()
             },
@@ -752,12 +784,16 @@ fn rehydration_routes_used_addresses_to_owning_account() {
     .expect("apply must not error");
 
     // The used address is marked used on the CoinJoin pool specifically.
-    let coinjoin = managed.accounts.coinjoin_accounts.get(&0).unwrap();
+    let coinjoin = managed
+        .accounts
+        .coinjoin_accounts
+        .get(&ChildIndex::ZERO)
+        .unwrap();
     let cj_external = coinjoin
         .managed_account_type()
         .address_pools()
         .into_iter()
-        .find(|p| p.pool_type == AddressPoolType::External)
+        .find(|p| p.pool_type() == AddressPoolType::External)
         .expect("CoinJoin External pool");
     assert!(
         cj_external
@@ -768,11 +804,48 @@ fn rehydration_routes_used_addresses_to_owning_account() {
     );
 
     // It must NOT have been (mis)routed onto the first (BIP44) account.
-    let bip44 = managed.accounts.standard_bip44_accounts.get(&0).unwrap();
+    let bip44 = managed
+        .accounts
+        .standard_bip44_accounts
+        .get(&ChildIndex::ZERO)
+        .unwrap();
     for pool in bip44.managed_account_type().address_pools() {
         assert!(
             pool.address_info(&coinjoin_used.address).is_none(),
             "the CoinJoin used address must not appear in any BIP44 pool"
         );
     }
+}
+
+/// Sync heights only move forward, except for a rewind stored on purpose.
+#[test]
+fn should_lower_the_synced_height_only_for_a_rewind() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xB6);
+    ensure_wallet_meta(&persister, &w);
+    let store = |height, is_rewind| {
+        let changeset = PlatformWalletChangeSet {
+            core: Some(CoreChangeSet {
+                synced_height: Some(height),
+                synced_height_is_rewind: is_rewind,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        persister.store(w, changeset).expect("store");
+        PlatformWalletPersistence::flush(&persister, w).expect("flush");
+        rusqlite::Connection::open(&path)
+            .expect("open")
+            .query_row(
+                "SELECT synced_height FROM core_sync_state WHERE wallet_id = ?1",
+                [w.as_slice()],
+                |row| row.get::<_, u32>(0),
+            )
+            .expect("synced_height")
+    };
+
+    assert_eq!(store(500, false), 500);
+    assert_eq!(store(400, false), 500);
+    assert_eq!(store(99, true), 99);
+    assert_eq!(store(120, false), 120);
 }

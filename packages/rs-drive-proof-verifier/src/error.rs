@@ -1,5 +1,6 @@
 use crate::block_proof::BlockProofError;
 use dapi_grpc::platform::v0::{Proof, ResponseMetadata};
+use dpp::prelude::Identifier;
 use dpp::ProtocolError;
 use drive::error::proof::ProofError;
 use drive::grovedb::Error as GroveError;
@@ -85,6 +86,21 @@ pub enum Error {
     #[error("unusable verified result: {reason}")]
     UnusableVerifiedResult { reason: String },
 
+    /// The proof and its signature verified, but a document it proves holds properties that the
+    /// contract it is verified with does not know: the client's contract is out of date.
+    ///
+    /// Every honest node proves the same document, so asking another node cannot help; the
+    /// contract has to be fetched again. Raise it only after the proof and signature
+    /// verified: a document from a root no quorum signed may be made up.
+    #[error(
+        "data contract {contract_id} is out of date: a verified document holds properties that \
+         the version of the contract it is verified with does not know"
+    )]
+    StaleDataContract {
+        /// The contract to fetch again.
+        contract_id: Identifier,
+    },
+
     /// Cannot generate signature digest for data
     #[error("cannot generate signature digest for data: {error}")]
     SignDigestFailed { error: String },
@@ -160,6 +176,23 @@ pub enum Error {
     InvalidBlockProof(#[from] BlockProofError),
 }
 
+/// How the error of a GroveDB proof envelope that could not be decoded starts.
+pub(crate) const UNDECODABLE_GROVEDB_PROOF_ENVELOPE: &str = "invalid GroveDB proof envelope";
+
+impl Error {
+    /// Whether the GroveDB proof of an answer came in an envelope this build could not
+    /// decode, as the envelope of a GroveDB version newer than the build knows does. Every
+    /// other [`Error::ResponseDecodeError`] concerns the response around the proof, such as
+    /// a field it lacks or a quorum hash of the wrong length.
+    pub fn is_undecodable_grovedb_proof_envelope(&self) -> bool {
+        matches!(
+            self,
+            Error::ResponseDecodeError { error }
+                if error.starts_with(UNDECODABLE_GROVEDB_PROOF_ENVELOPE)
+        )
+    }
+}
+
 impl From<drive::error::Error> for Error {
     fn from(error: drive::error::Error) -> Self {
         match error {
@@ -220,6 +253,25 @@ impl<O> MapGroveDbError<O> for Result<O, drive::error::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::verify::require_supported_grovedb_proof_bytes;
+
+    /// An envelope this build cannot decode is told apart from the other response decode
+    /// errors, which concern the response around the proof.
+    #[test]
+    fn should_tell_an_undecodable_grovedb_proof_envelope_from_other_decode_errors() {
+        let envelope = require_supported_grovedb_proof_bytes(&[0xff; 16])
+            .expect_err("these bytes are no GroveDB proof envelope");
+        assert!(
+            envelope.is_undecodable_grovedb_proof_envelope(),
+            "{envelope:?}"
+        );
+
+        let around_the_proof = Error::ResponseDecodeError {
+            error: "invalid quorum hash length".to_string(),
+        };
+        assert!(!around_the_proof.is_undecodable_grovedb_proof_envelope());
+        assert!(!Error::NoProofInResult.is_undecodable_grovedb_proof_envelope());
+    }
     use drive::grovedb::{Error as GroveError, Query, SizedQuery};
 
     /// Helper: build a minimal `Proof` with the given grovedb_proof bytes.

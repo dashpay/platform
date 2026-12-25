@@ -4,6 +4,7 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use crate::execution::validation::state_transition::address_credit_withdrawal::StateTransitionAddressCreditWithdrawalTransitionActionTransformer;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::address_funds_transfer::StateTransitionAddressFundsTransferTransitionActionTransformer;
+use crate::execution::validation::state_transition::common::validate_large_withdrawal_total_credits::validate_large_withdrawal_total_credits;
 use crate::execution::validation::state_transition::identity_create::StateTransitionActionTransformerForIdentityCreateTransitionV0;
 use crate::execution::validation::state_transition::identity_create_from_addresses::StateTransitionActionTransformerForIdentityCreateFromAddressesTransitionV0;
 use crate::execution::validation::state_transition::identity_create_from_shielded_pool::StateTransitionIdentityCreateFromShieldedPoolTransitionActionTransformer;
@@ -20,6 +21,7 @@ use crate::execution::validation::state_transition::token_unshield_with_shielded
 use crate::execution::validation::state_transition::unshield::StateTransitionUnshieldTransitionActionTransformer;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
+use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
@@ -137,6 +139,8 @@ impl StateTransitionSignerAwareActionTransformer for StateTransition {
 }
 
 impl StateTransitionActionTransformer for StateTransition {
+    /// The transition is in the legacy form and carries its asset lock signature, so a kind
+    /// funded by an asset lock is its own authorization.
     fn transform_into_action<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
@@ -170,6 +174,7 @@ impl StateTransitionActionTransformer for StateTransition {
                 st.transform_into_action_for_identity_create_transition(
                     platform,
                     signable_bytes,
+                    st,
                     validation_mode,
                     execution_context,
                     tx,
@@ -212,19 +217,24 @@ impl StateTransitionActionTransformer for StateTransition {
                 st.transform_into_action_for_identity_top_up_transition(
                     platform,
                     signable_bytes,
+                    st,
                     validation_mode,
                     execution_context,
                     tx,
                 )
             }
-            StateTransition::IdentityCreditWithdrawal(st) => st.transform_into_action(
-                platform,
-                block_info,
-                remaining_address_input_balances,
-                validation_mode,
-                execution_context,
-                tx,
-            ),
+            StateTransition::IdentityCreditWithdrawal(st) => st
+                .transform_into_action(
+                    platform,
+                    block_info,
+                    remaining_address_input_balances,
+                    validation_mode,
+                    execution_context,
+                    tx,
+                )
+                .and_then(|action_result| {
+                    validate_large_withdrawal_total_credits_of(action_result, platform, tx)
+                }),
             StateTransition::Batch(st) => st.transform_into_action(
                 platform,
                 block_info,
@@ -308,6 +318,7 @@ impl StateTransitionActionTransformer for StateTransition {
                     platform,
                     signable_bytes,
                     remaining_address_input_balances.clone(),
+                    st,
                     validation_mode,
                     execution_context,
                     tx,
@@ -325,6 +336,9 @@ impl StateTransitionActionTransformer for StateTransition {
                     block_info,
                     remaining_address_input_balances.clone(),
                 )
+                .and_then(|action_result| {
+                    validate_large_withdrawal_total_credits_of(action_result, platform, tx)
+                })
             }
             StateTransition::Shield(st) => {
                 let Some(remaining_address_input_balances) = remaining_address_input_balances
@@ -353,11 +367,13 @@ impl StateTransitionActionTransformer for StateTransition {
                 tx,
             ),
             StateTransition::Unshield(st) => {
-                st.transform_into_action_for_unshield_transition(platform, tx)
+                st.transform_into_action_for_unshield_transition(platform, execution_context, tx)
             }
             StateTransition::IdentityTopUpFromShieldedPool(st) => st
                 .transform_into_action_for_identity_top_up_from_shielded_pool_transition(
-                    platform, tx,
+                    platform,
+                    execution_context,
+                    tx,
                 ),
             StateTransition::TokenShieldedTransferWithShieldedFee(st) => st
                 .transform_into_action_for_token_shielded_transfer_with_shielded_fee_transition(
@@ -388,7 +404,15 @@ impl StateTransitionActionTransformer for StateTransition {
                 )
             }
             StateTransition::ShieldedWithdrawal(st) => st
-                .transform_into_action_for_shielded_withdrawal_transition(platform, block_info, tx),
+                .transform_into_action_for_shielded_withdrawal_transition(
+                    platform,
+                    block_info,
+                    execution_context,
+                    tx,
+                )
+                .and_then(|action_result| {
+                    validate_large_withdrawal_total_credits_of(action_result, platform, tx)
+                }),
             StateTransition::IdentityCreateFromShieldedPool(st) => {
                 // Key structure + per-key proof-of-possession are *verified* earlier (in
                 // `validate_shielded_proof`, ahead of Halo 2); the transformer does the stateful
@@ -401,4 +425,20 @@ impl StateTransitionActionTransformer for StateTransition {
             }
         }
     }
+}
+
+/// Holds the action a withdrawal was transformed into to the total credits Platform must hold
+/// for a withdrawal of its amount, at the platform version of the state
+/// (`validate_large_withdrawal_total_credits`).
+fn validate_large_withdrawal_total_credits_of<C: CoreRPCLike>(
+    action_result: ConsensusValidationResult<StateTransitionAction>,
+    platform: &PlatformRef<C>,
+    tx: TransactionArg,
+) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+    validate_large_withdrawal_total_credits(
+        action_result,
+        platform.drive,
+        tx,
+        platform.state.current_platform_version()?,
+    )
 }

@@ -1,0 +1,7 @@
+pub mod emergency_switch_already_off_error;
+pub mod emergency_switch_does_not_exist_error;
+pub mod emergency_switch_flip_change_limit_reached_error;
+pub mod emergency_switch_flip_unchanged_error;
+pub mod emergency_switch_flip_withdrawal_while_paused_error;
+pub mod emergency_switch_voter_not_evonode_error;
+pub mod state_transition_refused_by_emergency_switch_error;

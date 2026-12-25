@@ -122,6 +122,12 @@ fallbackfee=0.00001
 regtest=1
 [regtest]
 testactivationheight=mn_rr@1000
+# A local network is stopped and started again at any time (CI restores one from
+# a cache), and the seed node can hold blocks the other nodes do not have yet.
+# With a best block older than Core's default tip age of 6 hours a node asks
+# only one peer for headers, and when that peer is not the seed it never
+# catches up. 10 years: a local chain is never too old to sync from every peer.
+maxtipage=315360000
 {{? it.core.spork.address}}sporkaddr={{=it.core.spork.address}}{{?}}
 {{? it.core.spork.privateKey}}sporkkey={{=it.core.spork.privateKey}}{{?}}
 llmqtestinstantsenddip0024=llmq_test_instantsend

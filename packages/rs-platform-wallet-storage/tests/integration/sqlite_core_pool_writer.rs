@@ -9,10 +9,12 @@ use crate::common;
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, PublicKeyType};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::Seed;
 use key_wallet::{AddressInfo, Network, Utxo};
 use platform_wallet::changeset::{
     AccountAddressPoolEntry, CoreChangeSet, PersistenceError, PlatformWalletChangeSet,
@@ -26,8 +28,8 @@ use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig, WalletStor
 /// Real external-pool `AddressInfo`s for a wallet's Standard BIP44 account 0,
 /// sorted by derivation index — genuine scripts that round-trip.
 fn external_infos(seed_byte: u8) -> Vec<AddressInfo> {
-    let wallet = Wallet::from_seed_bytes(
-        [seed_byte; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([seed_byte; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -36,15 +38,18 @@ fn external_infos(seed_byte: u8) -> Vec<AddressInfo> {
     for managed in info.all_managed_accounts() {
         if !matches!(
             managed.managed_account_type().to_account_type(),
-            AccountType::Standard { index: 0, .. }
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                ..
+            }
         ) {
             continue;
         }
         for pool in managed.managed_account_type().address_pools() {
-            if pool.pool_type != AddressPoolType::External || pool.addresses.is_empty() {
+            if pool.pool_type() != AddressPoolType::External || pool.addresses().is_empty() {
                 continue;
             }
-            let mut infos: Vec<AddressInfo> = pool.addresses.values().cloned().collect();
+            let mut infos: Vec<AddressInfo> = pool.addresses().values().cloned().collect();
             infos.sort_by_key(|a| a.index);
             return infos;
         }
@@ -60,7 +65,7 @@ fn utxo_on(info: &AddressInfo, value: u64) -> Utxo {
         },
         txout: dashcore::TxOut {
             value,
-            script_pubkey: info.script_pubkey.clone(),
+            script_pubkey: info.address.script_pubkey(),
         },
         address: info.address.clone(),
         height: 10,
@@ -146,9 +151,9 @@ fn loaded_provider_platform_infos(
         .managed_account_type()
         .address_pools()
         .into_iter()
-        .find(|pool| pool.pool_type == AddressPoolType::AbsentHardened)
+        .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
         .expect("restored platform-node hardened pool")
-        .addresses
+        .addresses()
         .values()
         .cloned()
         .collect()
@@ -174,7 +179,7 @@ fn pool_rows_with_used_flags() {
     }
     let entry = pool_entry(
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         AddressPoolType::External,
@@ -231,7 +236,7 @@ fn reserved_address_persists_reservation_timestamp() {
             PlatformWalletChangeSet {
                 account_address_pools: vec![pool_entry(
                     AccountType::Standard {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
                     AddressPoolType::External,
@@ -270,7 +275,7 @@ fn available_and_used_addresses_persist_without_reservation_timestamp() {
             PlatformWalletChangeSet {
                 account_address_pools: vec![pool_entry(
                     AccountType::Standard {
-                        index: 0,
+                        index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
                     AddressPoolType::External,
@@ -306,7 +311,7 @@ fn used_address_cannot_regain_reservation_from_stale_snapshot() {
 
     let mut info = external_infos(0xB2).remove(0);
     let account_type = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
     info.state = AddressState::Used;
@@ -361,7 +366,7 @@ fn should_release_a_reservation_or_promote_it_to_used() {
     let w: WalletId = wid(0xB3);
     ensure_wallet_meta(&persister, &w);
     let account_type = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
     let mut infos = external_infos(0xB3);
@@ -446,7 +451,7 @@ fn account_index_is_resolved_from_pool() {
     let pools = vec![
         pool_entry(
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             AddressPoolType::External,
@@ -454,7 +459,7 @@ fn account_index_is_resolved_from_pool() {
         ),
         pool_entry(
             AccountType::Standard {
-                index: 1,
+                index: ChildIndex::new_const(1),
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             AddressPoolType::External,
@@ -528,7 +533,7 @@ fn pool_state_idempotent_and_monotonic() {
     let mk = |infos: &[AddressInfo]| {
         pool_entry(
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             AddressPoolType::External,
@@ -601,8 +606,8 @@ fn key_class_survives() {
     let infos = external_infos(0x55);
     let entry = pool_entry(
         AccountType::PlatformPayment {
-            account: 2,
-            key_class: 1,
+            account: ChildIndex::new_const(2),
+            key_class: ChildIndex::new_const(1),
         },
         AddressPoolType::External,
         vec![infos[0].clone()],
@@ -679,7 +684,8 @@ fn distinct_account_types_sharing_index_zero_do_not_collide() {
     let id_reg = index_zero_info(0x61, true);
     let prov = index_zero_info(0x62, false);
     assert_ne!(
-        id_reg[0].script_pubkey, prov[0].script_pubkey,
+        id_reg[0].address.script_pubkey(),
+        prov[0].address.script_pubkey(),
         "the two account types must carry distinct scripts to prove no overwrite"
     );
 
@@ -708,14 +714,14 @@ fn distinct_account_types_sharing_index_zero_do_not_collide() {
         &persister,
         &w,
         "identity_registration",
-        id_reg[0].script_pubkey.as_bytes(),
+        id_reg[0].address.script_pubkey().as_bytes(),
         1,
     );
     assert_pool_row(
         &persister,
         &w,
         "provider_voting",
-        prov[0].script_pubkey.as_bytes(),
+        prov[0].address.script_pubkey().as_bytes(),
         0,
     );
     let conn = persister.lock_conn_for_test();
@@ -742,7 +748,8 @@ fn standard_and_coinjoin_index_zero_do_not_collide() {
     let std0 = index_zero_info(0x71, true);
     let cj0 = index_zero_info(0x72, false);
     assert_ne!(
-        std0[0].script_pubkey, cj0[0].script_pubkey,
+        std0[0].address.script_pubkey(),
+        cj0[0].address.script_pubkey(),
         "the two account types must carry distinct scripts to prove no overwrite"
     );
 
@@ -753,14 +760,16 @@ fn standard_and_coinjoin_index_zero_do_not_collide() {
                 account_address_pools: vec![
                     pool_entry(
                         AccountType::Standard {
-                            index: 0,
+                            index: ChildIndex::ZERO,
                             standard_account_type: StandardAccountType::BIP44Account,
                         },
                         AddressPoolType::External,
                         std0.clone(),
                     ),
                     pool_entry(
-                        AccountType::CoinJoin { index: 0 },
+                        AccountType::CoinJoin {
+                            index: ChildIndex::ZERO,
+                        },
                         AddressPoolType::External,
                         cj0.clone(),
                     ),
@@ -774,14 +783,14 @@ fn standard_and_coinjoin_index_zero_do_not_collide() {
         &persister,
         &w,
         "standard_bip44",
-        std0[0].script_pubkey.as_bytes(),
+        std0[0].address.script_pubkey().as_bytes(),
         1,
     );
     assert_pool_row(
         &persister,
         &w,
         "coinjoin",
-        cj0[0].script_pubkey.as_bytes(),
+        cj0[0].address.script_pubkey().as_bytes(),
         0,
     );
 }
@@ -801,12 +810,13 @@ fn distinct_dashpay_friends_do_not_collide_in_pool() {
     let friend_a = index_zero_info(0x81, true);
     let friend_b = index_zero_info(0x82, false);
     assert_ne!(
-        friend_a[0].script_pubkey, friend_b[0].script_pubkey,
+        friend_a[0].address.script_pubkey(),
+        friend_b[0].address.script_pubkey(),
         "the two contacts must carry distinct scripts to prove no overwrite"
     );
 
     let dashpay_account = |friend_identity_id: [u8; 32]| AccountType::DashpayReceivingFunds {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id,
         friend_identity_id,
     };
@@ -851,8 +861,16 @@ fn distinct_dashpay_friends_do_not_collide_in_pool() {
         );
         assert_eq!(used, want_used, "contact's used flag must survive");
     };
-    assert_friend_row([0x01; 32], friend_a[0].script_pubkey.as_bytes(), 1);
-    assert_friend_row([0x02; 32], friend_b[0].script_pubkey.as_bytes(), 0);
+    assert_friend_row(
+        [0x01; 32],
+        friend_a[0].address.script_pubkey().as_bytes(),
+        1,
+    );
+    assert_friend_row(
+        [0x02; 32],
+        friend_b[0].address.script_pubkey().as_bytes(),
+        0,
+    );
 
     let total: i64 = conn
         .query_row(
@@ -871,8 +889,8 @@ fn distinct_dashpay_friends_do_not_collide_in_pool() {
 /// Reference: dashpay/platform#4113.
 #[test]
 fn platform_node_key_public_keys_survive_sqlite_store_and_load() {
-    let wallet = Wallet::from_seed_bytes(
-        [0x33u8; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0x33u8; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -902,10 +920,10 @@ fn platform_node_key_public_keys_survive_sqlite_store_and_load() {
         .managed_account_type()
         .address_pools()
         .into_iter()
-        .find(|pool| pool.pool_type == AddressPoolType::AbsentHardened)
+        .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
         .expect("platform-node hardened pool");
     let addresses = platform_node_pool
-        .addresses
+        .addresses()
         .values()
         .cloned()
         .collect::<Vec<AddressInfo>>();
@@ -973,17 +991,17 @@ fn platform_node_key_public_keys_survive_sqlite_store_and_load() {
         .managed_account_type()
         .address_pools()
         .into_iter()
-        .find(|pool| pool.pool_type == AddressPoolType::AbsentHardened)
+        .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
         .expect("restored platform-node hardened pool");
 
     assert_eq!(
-        restored_platform_node_pool.addresses.len(),
+        restored_platform_node_pool.addresses().len(),
         3,
         "all three platform-node indices must survive SQLite store()->load()"
     );
     for key in &keys {
         let restored_info = restored_platform_node_pool
-            .addresses
+            .addresses()
             .get(&key.index)
             .unwrap_or_else(|| panic!("platform-node index {} did not survive SQLite", key.index));
         let expected = Some(PublicKeyType::EdDSA(key.public_key.to_vec()));
@@ -998,8 +1016,8 @@ fn platform_node_key_public_keys_survive_sqlite_store_and_load() {
 
 #[test]
 fn conflicting_typed_pool_key_is_rejected_and_original_survives_load() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xA1; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xA1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1051,8 +1069,8 @@ fn conflicting_typed_pool_key_is_rejected_and_original_survives_load() {
 
 #[test]
 fn untyped_pool_key_cannot_overwrite_persisted_typed_key() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xA3; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xA3; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1130,7 +1148,7 @@ fn malformed_typed_pool_key_widths_are_rejected_before_insert() {
                 PlatformWalletChangeSet {
                     account_address_pools: vec![pool_entry(
                         AccountType::Standard {
-                            index: 0,
+                            index: ChildIndex::ZERO,
                             standard_account_type: StandardAccountType::BIP44Account,
                         },
                         AddressPoolType::External,
@@ -1161,7 +1179,7 @@ fn typed_pool_loader_rejects_mismatched_key_nullability() {
         let w: WalletId = wid(0xB0 + case as u8);
         ensure_wallet_meta(&persister, &w);
         let account_type = AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let mut info = external_infos(0xB5 + case as u8)
@@ -1198,8 +1216,8 @@ fn typed_pool_loader_rejects_mismatched_key_nullability() {
 
 #[test]
 fn identical_typed_pool_key_is_idempotent() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xB1; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xB1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -1239,8 +1257,8 @@ fn identical_typed_pool_key_is_idempotent() {
 
 #[test]
 fn typed_pool_key_at_fresh_index_succeeds() {
-    let wallet = Wallet::from_seed_bytes(
-        [0xC1; 64],
+    let wallet = Wallet::from_seed(
+        Seed::new([0xC1; 64]),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

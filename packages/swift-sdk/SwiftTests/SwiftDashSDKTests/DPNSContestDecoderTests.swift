@@ -377,4 +377,68 @@ final class DPNSContestDecoderTests: XCTestCase {
       DPNSVotePoll.indexValues(normalizedLabel: "alice"),
       ["dash", "alice"])
   }
+
+  func testIndexValuesSendALabelStartingWith0xAsText() {
+    // `oxford` normalizes to `0xf0rd`; sent raw, the FFI would read it as
+    // hex bytes. One leading backslash marks it as text.
+    XCTAssertEqual(
+      DPNSVotePoll.indexValues(normalizedLabel: "0xf0rd"),
+      ["dash", "\\0xf0rd"])
+  }
+
+  // MARK: - Contested index value encoding
+
+  func testTextPrefixesABackslashToAValueStartingWith0x() {
+    XCTAssertEqual(ContestedIndexValue.text("0xf0rd"), "\\0xf0rd")
+    XCTAssertEqual(ContestedIndexValue.text("0x"), "\\0x")
+  }
+
+  func testTextPrefixesABackslashToAValueStartingWithABackslash() {
+    XCTAssertEqual(ContestedIndexValue.text("\\a11ce"), "\\\\a11ce")
+    XCTAssertEqual(ContestedIndexValue.text("\\0xf0rd"), "\\\\0xf0rd")
+  }
+
+  func testTextComparesPrefixesAsUTF8BytesNotGraphemes() {
+    // A combining mark after the prefix merges it into one grapheme, so
+    // `hasPrefix` would miss it; Rust still sees the `0x` or `\` bytes.
+    XCTAssertEqual(ContestedIndexValue.text("0x\u{301}"), "\\0x\u{301}")
+    XCTAssertEqual(ContestedIndexValue.text("\\\u{301}a"), "\\\\\u{301}a")
+  }
+
+  func testTextLeavesOtherValuesUnchanged() {
+    XCTAssertEqual(ContestedIndexValue.text("a11ce"), "a11ce")
+    XCTAssertEqual(ContestedIndexValue.text("dash"), "dash")
+    XCTAssertEqual(ContestedIndexValue.text(""), "")
+    // Only the exact lowercase `0x` prefix is hex to the FFI.
+    XCTAssertEqual(ContestedIndexValue.text("0Xf0rd"), "0Xf0rd")
+    XCTAssertEqual(ContestedIndexValue.text("a\\b"), "a\\b")
+  }
+
+  func testBytesAreLowercaseHexWith0xPrefix() {
+    XCTAssertEqual(ContestedIndexValue.bytes(Data([0xFA, 0xCE, 0x00, 0x01])), "0xface0001")
+    XCTAssertEqual(ContestedIndexValue.bytes(Data()), "0x")
+  }
+
+  // MARK: - Contest fund to join
+
+  /// The payloads `rs-sdk-ffi`'s `dpns/queries/contest_fund.rs` emits.
+  func testShouldDecodeTheContestFundToJoinInCredits() throws {
+    XCTAssertEqual(
+      try SDK.decodeContestFundToJoin(json: #"{"contestFund":10000000000}"#),
+      10_000_000_000)
+    // Credits are a u64: a doubled fund must not pass through a Double.
+    XCTAssertEqual(
+      try SDK.decodeContestFundToJoin(json: #"{"contestFund":18446744073709551615}"#),
+      UInt64.max)
+  }
+
+  func testShouldDecodeANullContestFundAsNoContest() throws {
+    XCTAssertNil(try SDK.decodeContestFundToJoin(json: #"{"contestFund":null}"#))
+  }
+
+  func testShouldRefuseAContestFundPayloadThatIsNotTheExpectedObject() {
+    for json in ["{}", "not json", #"{"contestFund":"10"}"#, #"{"contestFund":-1}"#] {
+      XCTAssertThrowsError(try SDK.decodeContestFundToJoin(json: json), json)
+    }
+  }
 }

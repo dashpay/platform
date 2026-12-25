@@ -20,7 +20,16 @@ export declare class Wallet {
 
     createAccount(accOptions: Account.Options): Promise<Account>;
     disconnect(): void;
-    exportWallet():Mnemonic["toString"];
+    /**
+     * Exports the wallet: by default its mnemonic, or what it was made from; a wallet with a 64
+     * byte BIP39 seed but no mnemonic has no default and throws, to be called with `'seed'` or
+     * `'HDPrivateKey'` (a wallet made from a shorter BIP32 seed keeps the `'HDPrivateKey'`
+     * default, and has no `'seed'`). `'seed'` gives the
+     * 64 byte BIP39 seed of a wallet made from a mnemonic or a seed, as hex, which restores its
+     * post-quantum identity keys with `new Wallet({ seed, network })`; the seed carries no network,
+     * so keep the original network with it.
+     */
+    exportWallet(outputType?: Wallet.ExportOutputType): string;
     fromHDPrivateKey(privateKey: HDPrivateKey):void;
     fromHDPublicKey(HDPublicKey:HDPublicKey):void;
     fromMnemonic(mnemonic: Mnemonic):void;
@@ -57,6 +66,8 @@ declare interface StorageOptions {
 }
 
 export declare namespace Wallet {
+    type ExportOutputType = 'mnemonic' | 'seed' | 'HDPrivateKey' | 'HDPublicKey' | 'privateKey' | 'publicKey' | 'address';
+
     interface IWalletOptions {
         offlineMode?: boolean;
         debug?: boolean;

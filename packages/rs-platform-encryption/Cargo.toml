@@ -20,6 +20,8 @@ chacha20poly1305 = { version = "0.10", default-features = false, features = ["al
 hmac = "0.12"
 sha2 = "0.10"
 thiserror = "2.0"
+# Wipes the copies of key exchange secrets the envelope decrypts.
+zeroize = "1.8"
 
 [dev-dependencies]
 # Tests generate keypairs via secp256k1's RNG helpers (`generate_keypair`,

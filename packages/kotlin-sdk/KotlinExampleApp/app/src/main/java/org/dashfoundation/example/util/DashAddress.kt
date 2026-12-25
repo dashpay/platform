@@ -1,6 +1,10 @@
 package org.dashfoundation.example.util
 
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.keywallet.Address
+import org.dashfoundation.dashsdk.queries.PlatformAddressText
+import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
 
 /**
  * Recipient-address family detection + Orchard display encoding — port of
@@ -8,18 +12,21 @@ import org.dashfoundation.dashsdk.Network
  * screen's flow routing (Core / Platform / Shielded recipient) and the
  * Receive sheet's shielded tab.
  *
- * Detection only: a matched address is re-validated authoritatively on the
- * Rust side when the transition is built (`PlatformAddress::from_bech32m_string`,
- * `OrchardAddress::from_raw_bytes`, Core Base58Check parsing). The Core arm
- * mirrors the send screen's original light check (Base58 payload length)
- * because the network-aware `Address.validate` FFI isn't bridged on Android.
+ * Rust reads a Platform address here ([PlatformAddressText.storageBytes]) and
+ * validates a Core one (Base58Check and network, `Address.validate`), as in
+ * Swift. Orchard is detection only: a matched address is re-validated on the
+ * Rust side when the transition is built (`OrchardAddress::from_raw_bytes`).
  */
 sealed interface DashAddressType {
     /** Base58Check Core L1 address (25-byte decoded payload). */
     data class Core(val address: String) : DashAddressType
 
-    /** 21-byte bech32m Platform payload: type byte (0xb0/0x80) + 20-byte hash. */
-    data class Platform(val payload21: ByteArray) : DashAddressType
+    /**
+     * A Platform address of any type (P2PKH, P2SH, P2PQKH, P2PQSH), in the
+     * form the calls that pay one take it. Which types the network credits is
+     * Rust's decision, made when the payment is submitted.
+     */
+    data class Platform(val destination: PlatformAddressDestination) : DashAddressType
 
     /** 43-byte raw Orchard payment address (11-byte diversifier + 32-byte pk_d). */
     data class Orchard(val raw43: ByteArray) : DashAddressType
@@ -32,10 +39,6 @@ object DashAddress {
     /** Bech32m type byte marking an Orchard payload (← DashAddress.swift:41). */
     private const val ORCHARD_TYPE_BYTE = 0x10
 
-    /** Bech32m type bytes marking a Platform payload (← DashAddress.swift:34). */
-    private const val PLATFORM_P2PKH_TYPE_BYTE = 0xb0
-    private const val PLATFORM_P2SH_TYPE_BYTE = 0x80
-
     /** DIP-0018 HRP: `dash` on mainnet, `tdash` everywhere else. */
     fun hrp(network: Network): String =
         if (network == Network.MAINNET) "dash" else "tdash"
@@ -43,37 +46,58 @@ object DashAddress {
     /**
      * Parse any address string and detect its family — port of
      * `DashAddress.parse(_:network:)`. Platform and Orchard share the
-     * dash/tdash HRP and are distinguished by the payload's leading type
-     * byte (0xb0/0x80 = platform, 0x10 = orchard).
+     * dash/tdash HRP; the payload's leading type byte 0x10 marks Orchard, and
+     * anything else is a Platform address when [platformStorageBytes] reads
+     * one: its checksum, type byte and hash length are Rust's to judge. Rust
+     * accepts either HRP, so the network is matched here.
+     *
+     * Text that is not a Platform or Orchard address is a Core address when
+     * [isValidCoreAddress] accepts it for [network], which by default is
+     * Rust's `Address.validate`: Rust owns the Base58Check, payload and
+     * network-prefix rules. JVM tests, which do not load the native library,
+     * pass their own checks.
      */
-    fun parse(input: String, network: Network): DashAddressType {
+    fun parse(
+        input: String,
+        network: Network,
+        isValidCoreAddress: (String, Network) -> Boolean = Address::validate,
+        platformStorageBytes: (String) -> ByteArray = PlatformAddressText::storageBytes,
+    ): DashAddressType {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return DashAddressType.Unknown
 
         // 1. bech32m (Platform / Orchard).
         val decoded = Bech32m.decode(trimmed)
         if (decoded != null && decoded.hrp == hrp(network)) {
-            val data = decoded.data
-            if (data.size == 21) {
-                val typeByte = data[0].toInt() and 0xff
-                if (typeByte == PLATFORM_P2PKH_TYPE_BYTE || typeByte == PLATFORM_P2SH_TYPE_BYTE) {
-                    return DashAddressType.Platform(data)
-                }
+            if (isOrchard(decoded)) {
+                return orchardRaw43(decoded)?.let(DashAddressType::Orchard) ?: DashAddressType.Unknown
             }
-            if (data.size == 44 && (data[0].toInt() and 0xff) == ORCHARD_TYPE_BYTE) {
-                return DashAddressType.Orchard(data.copyOfRange(1, 44))
+            return try {
+                DashAddressType.Platform(PlatformAddressDestination(platformStorageBytes(trimmed)))
+            } catch (_: DashSdkError) {
+                DashAddressType.Unknown
             }
-            return DashAddressType.Unknown
         }
 
-        // 2. Core Base58Check — light check (version + hash160 + checksum
-        //    = 25 bytes), same validation SendTransactionScreen shipped with.
-        if (Base58.decode(trimmed)?.size == 25) {
+        // 2. Core: Rust decides (← DashAddress.swift `Address.validate`).
+        if (isValidCoreAddress(trimmed, network)) {
             return DashAddressType.Core(trimmed)
         }
 
         return DashAddressType.Unknown
     }
+
+    /** The 43 raw bytes of [input] when it is an Orchard address on [network], or null. */
+    fun parseOrchard(input: String, network: Network): ByteArray? =
+        Bech32m.decode(input.trim())
+            ?.takeIf { it.hrp == hrp(network) && isOrchard(it) }
+            ?.let(::orchardRaw43)
+
+    private fun isOrchard(decoded: Bech32m.Decoded): Boolean =
+        decoded.data.isNotEmpty() && (decoded.data[0].toInt() and 0xff) == ORCHARD_TYPE_BYTE
+
+    private fun orchardRaw43(decoded: Bech32m.Decoded): ByteArray? =
+        decoded.data.takeIf { it.size == 44 }?.copyOfRange(1, 44)
 
     /**
      * Encode a raw 43-byte Orchard address as its bech32m display string —

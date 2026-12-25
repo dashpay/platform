@@ -94,13 +94,16 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
             prove_elements: 0,
             prove_multiple_state_transition_results: 0,
             prove_state_transition: 1, // changed in v9: a document batch proof carries the owner's balance (verify v1)
+            prove_batch_state_transition: None,
         },
         balances: DriveBalancesMethodVersions {
+            prove_total_credits_in_platform: 0,
             add_to_system_credits: 0,
             add_to_system_credits_operations: 0,
             remove_from_system_credits: 0,
             remove_from_system_credits_operations: 0,
             calculate_total_credits_balance: 2, // ShieldedBalances root tree adds a fifth term to the equation
+            fetch_total_system_credits: 0,
         },
         document: DRIVE_DOCUMENT_METHOD_VERSIONS_V4, // changed in v9: v2 index walkers + v1 update walker (shared-prefix aggregate indexes become insertable) and the detect_ranked_mode slot
         vote: DRIVE_VOTE_METHOD_VERSIONS_V3, // changed in v9: the end-date cleanup of ended contested vote polls removes an end date only once none of its polls remain
@@ -116,6 +119,7 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
             add_asset_lock_outpoint: 0,
             add_estimation_costs_for_adding_asset_lock: 0,
             fetch_asset_lock_outpoint_info: 0,
+            prove_asset_lock_outpoint_info: 0,
         },
         verify: DRIVE_VERIFY_METHOD_VERSIONS_V3, // changed in v9: a document batch proof carries the owner's balance (verify state transition v1); the six range-total verifiers 1 (a proof that the range holds nothing verifies to zero) and the composite documents verifier 1 (sum-bearing items are documents)
         identity: DRIVE_IDENTITY_METHOD_VERSIONS_V2, // changed in v9: v1 withdrawal-by-transaction-index query builder (structural, identical lowering)
@@ -149,6 +153,8 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
             fetch_platform_state_entries_bytes: 0,
             store_platform_state_entry_bytes: 0,
             delete_platform_state_entry: 0,
+            store_consensus_params_bytes: 0,
+            fetch_consensus_params_bytes: 0,
         },
         fetch: DriveFetchMethodVersions { fetch_elements: 0 },
         prefunded_specialized_balances: DrivePrefundedSpecializedMethodVersions {
@@ -174,6 +180,15 @@ pub const DRIVE_VERSION_V9: DriveVersion = DriveVersion {
             has_nullifier: 0,
             read_total_balance: 0,
             notes_count: 0,
+            read_latest_recorded_anchor: 0,
+            read_anchors: 0,
+            read_encrypted_notes: 0,
+            prove_notes_count: 0,
+            prove_pool_state: 0,
+            prove_nullifiers: 0,
+            prove_anchors: 0,
+            prove_latest_recorded_anchor: 0,
+            prove_encrypted_notes: 0,
         },
         saved_block_transactions: DriveSavedBlockTransactionsMethodVersions {
             store_address_balances: 0,

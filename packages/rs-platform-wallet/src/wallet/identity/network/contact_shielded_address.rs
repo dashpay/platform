@@ -1,0 +1,364 @@
+//! The shielded payment address a contact request carries.
+
+use super::contact_requests::ContactCryptoProvider;
+use super::identity_handle::IdentityWallet;
+use crate::broadcaster::TransactionBroadcaster;
+#[cfg(feature = "shielded")]
+use crate::error::PlatformWalletError;
+#[cfg(feature = "shielded")]
+use crate::wallet::identity::ManagedIdentity;
+#[cfg(feature = "shielded")]
+use crate::wallet::platform_wallet::PlatformWalletInfo;
+#[cfg(feature = "shielded")]
+use crate::wallet::shielded::shielded_identity_account_index;
+use crate::WalletResult;
+#[cfg(feature = "shielded")]
+use dash_sdk::platform::dashpay::dashpay_contact_requests_carry_shielded_address;
+#[cfg(feature = "shielded")]
+use dash_sdk::platform::identity_keys::{carries_master_key, master_key_types_of, MasterKeyHash};
+#[cfg(feature = "shielded")]
+use dash_sdk::platform::Fetch;
+#[cfg(feature = "shielded")]
+use dpp::data_contracts::SystemDataContract;
+#[cfg(feature = "shielded")]
+use dpp::identity::KeyType;
+#[cfg(feature = "shielded")]
+use dpp::prelude::DataContract;
+use dpp::prelude::Identifier;
+
+#[cfg(feature = "shielded")]
+fn without_address(owner_id: &Identifier, reason: &str) {
+    tracing::debug!(
+        identity = %owner_id,
+        reason,
+        "contact request sent without a shielded address"
+    );
+}
+
+/// The slot (identity index) an identity is recorded at and the shielded account that
+/// slot selects (`shielded_identity_account_index`), named so the two are not swapped.
+#[cfg(feature = "shielded")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IdentityShieldedAccount {
+    slot: u32,
+    account: u32,
+}
+
+/// The shielded address a contact request carries, with the viewing key it was derived
+/// from, which the send checks is still the account's bound key right before the
+/// request leaves the wallet ([`IdentityWallet::check_contact_shielded_address`]).
+pub(crate) struct ContactShieldedAddress {
+    pub(crate) address: [u8; 43],
+    #[cfg(feature = "shielded")]
+    derived_from: Option<ContactAddressKey>,
+}
+
+/// The shielded account a contact request's address was derived from and that account's full
+/// viewing key, in its 96-byte encoding. The address is a function of that key alone, so comparing
+/// the encoding tells exactly whether the key bound now derives the same address; the encoding is a
+/// copy of bytes the key already holds, so taking it costs no derivation.
+#[cfg(feature = "shielded")]
+struct ContactAddressKey {
+    account: u32,
+    full_viewing_key: [u8; 96],
+}
+
+impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
+    pub(crate) async fn contact_shielded_address<C>(
+        &self,
+        owner_id: &Identifier,
+        to_user_id: &Identifier,
+        account_reference: u32,
+        crypto: &C,
+    ) -> WalletResult<Option<ContactShieldedAddress>>
+    where
+        C: ContactCryptoProvider + Sync,
+    {
+        #[cfg(test)]
+        if let Some(address) = test_hooks::given() {
+            return Ok(Some(ContactShieldedAddress {
+                address,
+                #[cfg(feature = "shielded")]
+                derived_from: None,
+            }));
+        }
+        #[cfg(not(feature = "shielded"))]
+        {
+            let _ = (owner_id, to_user_id, account_reference, crypto);
+            Ok(None)
+        }
+        #[cfg(feature = "shielded")]
+        {
+            let (held, key_types) = {
+                let state = self.core.ledger().read().await;
+                let Some((held, managed)) =
+                    self.held_identity_account(state.as_deref().ok(), owner_id)
+                else {
+                    return Ok(None);
+                };
+                match master_key_types_of(&managed.identity) {
+                    Ok(key_types) => (held, key_types),
+                    Err(error) => {
+                        without_address(
+                            owner_id,
+                            &format!("the identity's master key types are unknown: {error}"),
+                        );
+                        return Ok(None);
+                    }
+                }
+            };
+            if self
+                .operations
+                .contact_shielded_addresses
+                .account_keys(held.account)
+                .await
+                .is_none()
+            {
+                without_address(owner_id, "the identity's shielded account is not bound");
+                return Ok(None);
+            }
+            let master_keys = self
+                .seed_master_key_hashes(owner_id, held.slot, &key_types, crypto)
+                .await;
+            if master_keys.is_empty() {
+                return Ok(None);
+            }
+            {
+                let state = self.core.ledger().read().await;
+                if self
+                    .proved_identity(state.as_deref().ok(), owner_id, held, &master_keys)
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+            }
+            if !self.contact_requests_carry_shielded_address().await? {
+                without_address(
+                    owner_id,
+                    "the network's contact requests do not carry a shielded address yet",
+                );
+                return Ok(None);
+            }
+
+            // The waits released both locks. Check the identity and slot again, then return the
+            // derivation key for a final binding check before dispatch. Do not hold a read lock
+            // across another read: a queued writer can deadlock it.
+            let Some(keys) = self
+                .operations
+                .contact_shielded_addresses
+                .account_keys(held.account)
+                .await
+            else {
+                without_address(
+                    owner_id,
+                    "the identity's shielded account is no longer bound",
+                );
+                return Ok(None);
+            };
+            let others = {
+                let state = self.core.ledger().read().await;
+                let Some(managed) =
+                    self.proved_identity(state.as_deref().ok(), owner_id, held, &master_keys)
+                else {
+                    return Ok(None);
+                };
+                managed.other_sent_account_references(to_user_id)
+            };
+
+            let owner = owner_id.as_bytes();
+            let reference = u64::from(account_reference);
+            let index = keys.contact_index(owner, to_user_id.as_bytes(), reference);
+            let taken = others.iter().any(|(other, other_reference)| {
+                keys.contact_index(owner, other.as_bytes(), u64::from(*other_reference)) == index
+            });
+            if taken {
+                return Err(PlatformWalletError::InvalidIdentityData(
+                    "The shielded address of this contact request is one already given to \
+                     another contact; send the request under another account reference"
+                        .to_string(),
+                ));
+            }
+            Ok(Some(ContactShieldedAddress {
+                address: keys
+                    .contact_address(owner, to_user_id.as_bytes(), reference)
+                    .to_raw_address_bytes(),
+                derived_from: Some(ContactAddressKey {
+                    account: held.account,
+                    full_viewing_key: keys.to_fvk_bytes(),
+                }),
+            }))
+        }
+    }
+
+    pub(crate) async fn check_contact_shielded_address(
+        &self,
+        address: &ContactShieldedAddress,
+    ) -> WalletResult<()> {
+        #[cfg(not(feature = "shielded"))]
+        {
+            let _ = address;
+            Ok(())
+        }
+        #[cfg(feature = "shielded")]
+        {
+            let Some(derived_from) = &address.derived_from else {
+                return Ok(());
+            };
+            let still_bound = self
+                .operations
+                .contact_shielded_addresses
+                .account_keys(derived_from.account)
+                .await
+                .is_some_and(|keys| keys.to_fvk_bytes() == derived_from.full_viewing_key);
+            if still_bound {
+                Ok(())
+            } else {
+                Err(PlatformWalletError::InvalidIdentityData(
+                    "The shielded account the contact request's address was derived from is \
+                     no longer bound to that key; nothing was sent, send the contact request \
+                     again"
+                        .to_string(),
+                ))
+            }
+        }
+    }
+
+    #[cfg(feature = "shielded")]
+    fn held_identity_account<'a>(
+        &self,
+        info: Option<&'a PlatformWalletInfo>,
+        owner_id: &Identifier,
+    ) -> Option<(IdentityShieldedAccount, &'a ManagedIdentity)> {
+        let Some(managed) = info
+            .and_then(|info| info.identity_manager.managed_identity(owner_id))
+            .filter(|identity| identity.wallet_id == Some(self.core.wallet_id))
+        else {
+            without_address(owner_id, "the wallet does not hold the identity");
+            return None;
+        };
+        let Some(held) = managed.identity_index.and_then(|slot| {
+            shielded_identity_account_index(slot)
+                .ok()
+                .map(|account| IdentityShieldedAccount { slot, account })
+        }) else {
+            without_address(owner_id, "the identity has no shielded account");
+            return None;
+        };
+        Some((held, managed))
+    }
+
+    #[cfg(feature = "shielded")]
+    fn proved_identity<'a>(
+        &self,
+        info: Option<&'a PlatformWalletInfo>,
+        owner_id: &Identifier,
+        proved: IdentityShieldedAccount,
+        master_keys: &[MasterKeyHash],
+    ) -> Option<&'a ManagedIdentity> {
+        let (held, managed) = self.held_identity_account(info, owner_id)?;
+        if held != proved {
+            without_address(
+                owner_id,
+                "the identity moved to another slot while the address was derived",
+            );
+            return None;
+        }
+        if !master_keys
+            .iter()
+            .any(|master_key| carries_master_key(&managed.identity, master_key))
+        {
+            without_address(
+                owner_id,
+                "the identity does not carry the master key the wallet's seed derives \
+                 at its slot",
+            );
+            return None;
+        }
+        Some(managed)
+    }
+
+    /// The MASTER keys of `key_types`, the types the identity carries at MASTER, that the
+    /// wallet's seed derives at `slot`, through the crypto provider
+    /// ([`ContactCryptoProvider::master_key_hash`]): secp256k1 for an identity registered before
+    /// protocol version 16, a post-quantum type after. Each one the provider cannot derive is
+    /// left out; empty, with the reason logged, when it derives none. Called with no lock held:
+    /// the provider can wait on the host's key store.
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn seed_master_key_hashes<C>(
+        &self,
+        owner_id: &Identifier,
+        slot: u32,
+        key_types: &[KeyType],
+        crypto: &C,
+    ) -> Vec<MasterKeyHash>
+    where
+        C: ContactCryptoProvider + Sync,
+    {
+        let mut derived = Vec::with_capacity(key_types.len());
+        let mut failure = None;
+        for &key_type in key_types {
+            match crypto
+                .master_key_hash(self.core.sdk.network, key_type, slot)
+                .await
+            {
+                Ok(hash) => derived.push(MasterKeyHash { key_type, hash }),
+                Err(error) => failure = Some(error),
+            }
+        }
+        if derived.is_empty() {
+            match failure {
+                Some(error) => without_address(
+                    owner_id,
+                    &format!(
+                        "the crypto provider did not derive the identity's master key: {error}"
+                    ),
+                ),
+                None => without_address(
+                    owner_id,
+                    "the identity carries no master key a wallet's seed derives",
+                ),
+            }
+        }
+        derived
+    }
+
+    #[cfg(feature = "shielded")]
+    async fn contact_requests_carry_shielded_address(&self) -> WalletResult<bool> {
+        let contract = DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
+            .await?
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidIdentityData(
+                    "DashPay contract is not available".to_string(),
+                )
+            })?;
+        Ok(dashpay_contact_requests_carry_shielded_address(&contract))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        static GIVEN: Cell<Option<[u8; 43]>> = const { Cell::new(None) };
+    }
+
+    /// While it lives, every contact request sent from this thread carries the address.
+    /// Dropped, it puts back what the thread's requests carried before it.
+    #[must_use = "the address is given only while the guard lives"]
+    pub(crate) struct GivenAddress(Option<[u8; 43]>);
+
+    pub(crate) fn give_every_contact(address: [u8; 43]) -> GivenAddress {
+        GivenAddress(GIVEN.replace(Some(address)))
+    }
+
+    impl Drop for GivenAddress {
+        fn drop(&mut self) {
+            GIVEN.set(self.0);
+        }
+    }
+
+    pub(super) fn given() -> Option<[u8; 43]> {
+        GIVEN.get()
+    }
+}

@@ -51,10 +51,10 @@ impl<'a> DocumentVersion<'a> {
 /// A document version as a total reads it: its id, its properties as one map value, and its
 /// owner.
 #[derive(Clone, Copy)]
-struct VersionData<'a> {
-    id: Identifier,
-    data: &'a Value,
-    owner_id: Identifier,
+pub(crate) struct VersionData<'a> {
+    pub(crate) id: Identifier,
+    pub(crate) data: &'a Value,
+    pub(crate) owner_id: Identifier,
 }
 
 /// Reads the `countOf` and `sumOf` totals the rules judging the write in `result`
@@ -73,7 +73,7 @@ struct VersionData<'a> {
 /// before v3 refuse a condition), so nothing reads the stored version and none is
 /// attached.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn attach_property_constraint_reads(
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) fn attach_property_constraint_reads(
     drive: &Drive,
     contract: &DataContract,
     result: &mut ConsensusValidationResult<BatchedTransitionAction>,
@@ -110,6 +110,7 @@ pub(super) fn attach_property_constraint_reads(
             stored,
             change,
             change.is_none(),
+            true,
             block_info,
             execution_context,
             transaction,
@@ -236,6 +237,9 @@ pub(crate) fn read_property_constraint_aggregates_for_moderator_change(
         Some(DocumentVersion::of(stored)),
         None,
         false,
+        // A moderator's change and a restore are decided by moderation: no rule reading the
+        // actor is judged on them, and none parses before protocol version 16
+        false,
         block_info,
         execution_context,
         transaction,
@@ -264,6 +268,9 @@ pub(crate) fn read_property_constraint_aggregates_for_restore(
         None,
         None,
         false,
+        // A moderator's change and a restore are decided by moderation: no rule reading the
+        // actor is judged on them, and none parses before protocol version 16
+        false,
         block_info,
         execution_context,
         transaction,
@@ -278,7 +285,9 @@ pub(crate) fn read_property_constraint_aggregates_for_restore(
 /// a transfer, a purchase or a price update (`change`), only the rules the change can break
 /// are judged, so only their totals are read, and a rule reading a referenced document only
 /// where `referencing_rules_judged`: a create or a replace judges it, a moderator's change
-/// or restore and the system changes do not. The reads are billed to `execution_context`.
+/// or restore and the system changes do not. A rule reading the actor only where
+/// `actor_rules_judged`: every document write judges it, a moderator's change or restore,
+/// which moderation decides, does not. The reads are billed to `execution_context`.
 ///
 /// Consensus reads them when it builds the action, before judging the rules
 /// ([`DocumentSystemValues::aggregates`]), so that the rules stay a structure check. Added
@@ -301,6 +310,7 @@ fn read_property_constraint_aggregates(
     stored: Option<DocumentVersion>,
     change: Option<SystemChange>,
     referencing_rules_judged: bool,
+    actor_rules_judged: bool,
     block_info: &BlockInfo,
     execution_context: &mut StateTransitionExecutionContext,
     transaction: TransactionArg,
@@ -315,6 +325,7 @@ fn read_property_constraint_aggregates(
         .values()
         .filter(|rule| change.is_none_or(|change| rule.reads_change(change)))
         .filter(|rule| referencing_rules_judged || !rule.reads_referenced())
+        .filter(|rule| actor_rules_judged || !rule.reads_actor())
         .flat_map(|rule| rule.aggregate_reads())
         .collect::<BTreeSet<_>>();
     if reads.is_empty() {
@@ -325,6 +336,7 @@ fn read_property_constraint_aggregates(
     read_aggregates(
         drive,
         contract,
+        document_type,
         reads,
         Some(VersionData {
             id: written.id,
@@ -344,14 +356,16 @@ fn read_property_constraint_aggregates(
 }
 
 /// Reads from state the `countOf` and `sumOf` totals the `deleteConstraints` rules of the
-/// document type `document_type_name` read, for its owner's delete of `stored`, whose
+/// document type `document_type_name` read, for a delete of `stored`, whose
 /// properties are `stored_data` (one map value, which the caller judges the rules on too), each
 /// as it will be once the document is gone: the total the count or sum tree keeps now, less
 /// what `stored` adds to it. A filter reads its values (its id, its owner, its properties) from
 /// `stored`. The reads are billed to `execution_context`.
 ///
-/// Only document delete state validation 1 calls it (protocol version 14), after the stored
-/// document is fetched and its owner checked; a type without delete rules reads nothing.
+/// Delete state validation calls it once the stored document is fetched and the delete is
+/// allowed: by the owner check (generation 1, protocol version 14), or by the type's permissions
+/// for whoever deletes (generation 2, protocol version 16). A type without delete rules reads
+/// nothing.
 ///
 /// Delete state validation reads committed state, and the batch's transitions are all
 /// validated before any is applied, so these totals leave out the batch's own earlier writes.
@@ -383,6 +397,7 @@ pub(crate) fn read_delete_constraint_aggregates(
     read_aggregates(
         drive,
         contract,
+        document_type,
         reads,
         None,
         Some(VersionData {
@@ -401,11 +416,13 @@ pub(crate) fn read_delete_constraint_aggregates(
 /// of `stored` is done (`stored` `None` for a create, `written` `None` for a delete): the total
 /// the count or sum tree keeps now, less what `stored` adds to it, plus what `written` adds. A
 /// filter reads its values from the document the write leaves, `written`, or from `stored` for a
-/// delete. The reads are billed to `execution_context`.
+/// delete. `document_type` is the type declaring the rules. The reads are billed to
+/// `execution_context`.
 #[allow(clippy::too_many_arguments)]
-fn read_aggregates(
+pub(crate) fn read_aggregates(
     drive: &Drive,
     contract: &DataContract,
+    document_type: DocumentTypeRef,
     reads: BTreeSet<&AggregateRead>,
     written: Option<VersionData>,
     stored: Option<VersionData>,
@@ -429,44 +446,53 @@ fn read_aggregates(
                  contract lacks, which registration refuses",
             )));
         };
-        let total = match read.filter_values(
+        // One total kept in state per set of values the filter's keys take: a single
+        // set, or none when no document can match a value its key cannot hold (the total
+        // is then 0), for every filter a contract of protocol version 14 can declare, so
+        // this loop reads there exactly what it read before; from protocol version 15 a
+        // filter may match a key by any element of an array of the document
+        // (`AggregateBinding::Elements`, which `parse_property_constraints` 0 never
+        // parses), and then one set per distinct element, added up, and none for a list
+        // longer than the array's `maxItems`, which `document_type` holds: the document
+        // is refused when its schema is validated, after this
+        let mut total = 0i128;
+        for filter_values in read.filter_value_sets(
+            document_type,
             counted,
             bound.id,
             bound.data,
             bound.owner_id,
             platform_version,
         )? {
-            // No document can match a value its key cannot hold
-            None => 0,
-            Some(filter_values) => {
-                let kept = drive.fetch_property_constraint_aggregate(
-                    contract.id().to_buffer(),
+            let kept = drive.fetch_property_constraint_aggregate(
+                contract.id().to_buffer(),
+                counted,
+                read,
+                &filter_values,
+                transaction,
+                &mut drive_operations,
+                platform_version,
+            )?;
+            let contribution = |version: Option<VersionData>| match version {
+                Some(version) => read.contribution(
                     counted,
-                    read,
                     &filter_values,
-                    transaction,
-                    &mut drive_operations,
+                    version.data,
+                    version.owner_id,
                     platform_version,
-                )?;
-                let contribution = |version: Option<VersionData>| match version {
-                    Some(version) => read.contribution(
-                        counted,
-                        &filter_values,
-                        version.data,
-                        version.owner_id,
-                        platform_version,
-                    ),
-                    None => Ok(0),
-                };
-                let removed = contribution(stored)?;
-                let added = contribution(written)?;
-                kept.checked_sub(removed)
-                    .and_then(|total| total.checked_add(added))
-                    .ok_or(Error::Execution(ExecutionError::Overflow(
-                        "a propertyConstraints or deleteConstraints total overflowed an i128",
-                    )))?
-            }
-        };
+                ),
+                None => Ok(0),
+            };
+            let removed = contribution(stored)?;
+            let added = contribution(written)?;
+            total = kept
+                .checked_sub(removed)
+                .and_then(|kept| kept.checked_add(added))
+                .and_then(|kept| total.checked_add(kept))
+                .ok_or(Error::Execution(ExecutionError::Overflow(
+                    "a propertyConstraints or deleteConstraints total overflowed an i128",
+                )))?;
+        }
         aggregates.insert(read.clone(), total);
     }
 

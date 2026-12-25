@@ -102,7 +102,10 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
       const newPrivateKey = sdk.PrivateKey.fromHex(newKeyPair.privateKeyHex, 'testnet');
       signer.addKey(newPrivateKey);
 
-      // Create a new public key to add
+      // Create a new public key to add. From protocol version 16 a secp256k1
+      // AUTHENTICATION key may be added only as a temporary key: one that expires
+      // within 14 days of the block that adds it and has a budget of at most
+      // 10 Dash. So the key expires in a week and may spend 1 Dash.
       const newPublicKeyInCreation = new sdk.IdentityPublicKeyInCreation({
         keyId: 0, // will be overwritten by SDK to next available
         purpose: 'AUTHENTICATION',
@@ -110,6 +113,8 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
         keyType: 'ECDSA_SECP256K1',
         isReadOnly: false,
         data: newPublicKeyData,
+        totalBudget: BigInt(100_000_000_000),
+        expiresAt: BigInt(Date.now() + 7 * 24 * 60 * 60 * 1000),
       });
 
       await client.identityUpdate({
@@ -186,6 +191,8 @@ describe('Identity State Transitions', function describeIdentityStateTransitions
       // Since protocol v14 the minimum is 1000000 credits plus the Core fee of the
       // asset unlock transaction (190000 credits at 1 duff per byte), because that
       // fee is carved out of the withdrawn amount; maximum is 50000000000000
+      // (500 Dash) up to protocol version 15, and from 16 400000000000000 (4000 Dash)
+      // plus that Core fee, so the output can be 4000 Dash exactly
       const remainingBalance = await client.identityCreditWithdrawal({
         identity,
         amount: 2000000n, // Must be >= 1000000 + Core fee

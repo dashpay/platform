@@ -39,6 +39,8 @@ describe('IdentitiesFacade', () => {
   let getIdentityTokenBalancesStub: SinonStub;
   let getIdentityTokenBalancesWithProofInfoStub: SinonStub;
   let identityCreateStub: SinonStub;
+  let checkIdentityCreateKeysStub: SinonStub;
+  let findIdentitiesFromSeedStub: SinonStub;
   let identityTopUpStub: SinonStub;
   let identityCreditTransferStub: SinonStub;
   let identityCreditWithdrawalStub: SinonStub;
@@ -147,6 +149,8 @@ describe('IdentitiesFacade', () => {
 
     // Stub transition methods
     identityCreateStub = this.sinon.stub(wasmSdk, 'identityCreate').resolves();
+    checkIdentityCreateKeysStub = this.sinon.stub(wasmSdk, 'checkIdentityCreateKeys').resolves();
+    findIdentitiesFromSeedStub = this.sinon.stub(wasmSdk, 'findIdentitiesFromSeed').resolves([]);
     identityTopUpStub = this.sinon.stub(wasmSdk, 'identityTopUp').resolves(BigInt(200000000));
     identityCreditTransferStub = this.sinon.stub(wasmSdk, 'identityCreditTransfer').resolves({
       senderBalance: BigInt(50000000),
@@ -436,6 +440,27 @@ describe('IdentitiesFacade', () => {
 
       expect(getIdentityTokenBalancesWithProofInfoStub)
         .to.be.calledOnceWithExactly(identityId, tokenIds);
+    });
+  });
+
+  describe('checkCreateKeys()', () => {
+    it('should check the keys of a new identity', async () => {
+      const publicKeys = [Object.create(wasmSDKPackage.IdentityPublicKey.prototype)];
+
+      await client.identities.checkCreateKeys(publicKeys);
+
+      expect(checkIdentityCreateKeysStub).to.be.calledOnceWithExactly(publicKeys);
+    });
+  });
+
+  describe('findFromSeed()', () => {
+    it('should find the identities a seed registered', async () => {
+      const options = { seed: new Uint8Array(64), gapLimit: 3 };
+
+      const found = await client.identities.findFromSeed(options);
+
+      expect(findIdentitiesFromSeedStub).to.be.calledOnceWithExactly(options);
+      expect(found).to.deep.equal([]);
     });
   });
 

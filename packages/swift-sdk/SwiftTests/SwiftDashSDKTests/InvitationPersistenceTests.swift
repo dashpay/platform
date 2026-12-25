@@ -78,6 +78,13 @@ final class InvitationPersistenceTests: XCTestCase {
             // Locked outpoints: the handler wires the persist/load/free trio
             // onto `PersistentLockedOutpoint`, so locks survive a restart.
             | PlatformWalletPersistenceCapabilities.outpointLocks
+            // Identity recipients: the handler wires both recipient slots and
+            // lands the bytes on `PersistentAssetLock.identityRecipient`.
+            | PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients
+            // Platform-address recipients: the handler wires both recipient
+            // slots and lands the bytes on
+            // `PersistentAssetLock.platformAddressRecipients`.
+            | PlatformWalletPersistenceCapabilities.assetLockPlatformAddressRecipients
 
         XCTAssertEqual(
             capabilities.version,
@@ -195,7 +202,6 @@ final class InvitationPersistenceTests: XCTestCase {
             poolTypeTag: 0,
             addressIndex: 0,
             isUsed: false,
-            balance: 0,
             derivationPath: "m/9'/1'/5'/3'/0'"
         )
     }

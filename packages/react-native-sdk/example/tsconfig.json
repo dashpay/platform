@@ -1,0 +1,15 @@
+{
+  "extends": "@react-native/typescript-config",
+  "compilerOptions": {
+    "types": ["jest"],
+    // The package is checked from its sources, as Metro bundles it (its
+    // `react-native` field): `lib/` exists only once it is built for packing.
+    // Its own `react-native` import takes this app's copy, as in Metro.
+    "paths": {
+      "@dashevo/react-native-sdk": ["../src/index.ts"],
+      "react-native": ["./node_modules/react-native"]
+    }
+  },
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["**/node_modules", "**/Pods", "android", "ios"]
+}

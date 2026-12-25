@@ -32,7 +32,7 @@ describe('Platform', () => {
     let contractId;
 
     before(async () => {
-      dashClient = await createClientWithFundedWallet(1000000);
+      dashClient = await createClientWithFundedWallet(4000000);
 
       await dashClient.platform.initialize();
 
@@ -134,11 +134,11 @@ describe('Platform', () => {
           let identity8PublicKeyHash;
 
           before(async () => {
-            identityAtKey5 = await dashClient.platform.identities.register(230000);
+            identityAtKey5 = await dashClient.platform.identities.register(1000000);
 
-            identityAtKey6 = await dashClient.platform.identities.register(230000);
+            identityAtKey6 = await dashClient.platform.identities.register(1000000);
 
-            identityAtKey8 = await dashClient.platform.identities.register(230000);
+            identityAtKey8 = await dashClient.platform.identities.register(1000000);
 
             // await waitForBalanceToChange(walletAccount);
 

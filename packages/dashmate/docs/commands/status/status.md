@@ -30,10 +30,15 @@ It displays information such as:
 - Masternode payment information
 - Platform status (if enabled)
 - Platform block height and peers
+- Emergency switches: which Platform features the evonodes have paused or turned off, and
+  until when (see [status platform](./platform.md#emergency-switches))
+- Automatic update policy, last check and any newer release outside the policy
 
 The information displayed is useful for quickly checking if your node is operating correctly and for troubleshooting issues.
 
 You can choose to output the status in different formats using the `--format` option, which is particularly useful when integrating with scripts or other tools.
+
+JSON output includes the automatic update details in `autoUpdate`. Check `isDefault` for a network-derived mode, `inactive` for the reason the timer cannot act, and `lockIn` for the last local Drive observation. Follow any interrupted restart instructions first. See the [automatic update guide](../../update.md#automatic-updates-on-linux) to enroll or opt out.
 
 ## Examples
 

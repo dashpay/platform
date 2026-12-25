@@ -1,7 +1,8 @@
 use crate::types::SDKHandle;
 use crate::{DashSDKError, DashSDKErrorCode, DashSDKResult, DashSDKResultDataType};
+use dash_sdk::dpp::block::epoch::EpochIndex;
 use dash_sdk::dpp::dashcore::ProTxHash;
-use dash_sdk::platform::FetchMany;
+use dash_sdk::platform::{FetchMany, ProposerBlockCountByIdsQuery};
 use dash_sdk::query_types::ProposerBlockCountById;
 use std::ffi::{c_char, c_void, CStr, CString};
 
@@ -9,7 +10,8 @@ use std::ffi::{c_char, c_void, CStr, CString};
 ///
 /// # Parameters
 /// * `sdk_handle` - Handle to the SDK instance
-/// * `epoch` - Epoch number (optional, 0 for current epoch)
+/// * `epoch` - Epoch index; 0 is the first epoch. There is no value for "the current epoch":
+///   take its index from `dash_sdk_system_get_current_epoch`
 /// * `ids_json` - JSON array of hex-encoded evonode pro_tx_hash IDs
 ///
 /// # Returns
@@ -87,6 +89,9 @@ fn get_evonodes_proposed_epoch_blocks_by_ids(
     let wrapper = unsafe { &*(sdk_handle as *const crate::sdk::SDKWrapper) };
     let sdk = wrapper.sdk.clone();
 
+    let epoch = EpochIndex::try_from(epoch)
+        .map_err(|_| format!("Epoch must be in 0..={}, got {epoch}", EpochIndex::MAX))?;
+
     rt.block_on(async move {
         // Parse IDs JSON array
         let ids_array: Vec<String> = serde_json::from_str(ids_str)
@@ -106,9 +111,8 @@ fn get_evonodes_proposed_epoch_blocks_by_ids(
 
         let pro_tx_hashes = pro_tx_hashes?;
 
-        // Create a query with the epoch and pro_tx_hashes
-        let query = EvonodesProposedEpochBlocksByIdsQuery {
-            epoch: if epoch > 0 { Some(epoch) } else { None },
+        let query = ProposerBlockCountByIdsQuery {
+            epoch: Some(epoch),
             pro_tx_hashes,
         };
 
@@ -140,52 +144,12 @@ fn get_evonodes_proposed_epoch_blocks_by_ids(
     })
 }
 
-// Helper struct for the query
-#[derive(Debug, Clone)]
-struct EvonodesProposedEpochBlocksByIdsQuery {
-    pub epoch: Option<u32>,
-    pub pro_tx_hashes: Vec<ProTxHash>,
-}
-
-impl
-    dash_sdk::platform::Query<
-        dash_sdk::dapi_grpc::platform::v0::GetEvonodesProposedEpochBlocksByIdsRequest,
-    > for EvonodesProposedEpochBlocksByIdsQuery
-{
-    fn query(
-        &self,
-        settings: &dash_sdk::platform::QuerySettings<'_>,
-    ) -> Result<
-        dash_sdk::dapi_grpc::platform::v0::GetEvonodesProposedEpochBlocksByIdsRequest,
-        dash_sdk::Error,
-    > {
-        use dash_sdk::dapi_grpc::platform::v0::{
-            get_evonodes_proposed_epoch_blocks_by_ids_request::{
-                GetEvonodesProposedEpochBlocksByIdsRequestV0, Version,
-            },
-        };
-
-        let request =
-            dash_sdk::dapi_grpc::platform::v0::GetEvonodesProposedEpochBlocksByIdsRequest {
-                version: Some(Version::V0(GetEvonodesProposedEpochBlocksByIdsRequestV0 {
-                    epoch: self.epoch,
-                    ids: self
-                        .pro_tx_hashes
-                        .iter()
-                        .map(|hash| AsRef::<[u8]>::as_ref(hash).to_vec())
-                        .collect(),
-                    prove: settings.prove,
-                })),
-            };
-
-        Ok(request)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sdk::SDKWrapper;
     use crate::test_utils::test_utils::create_mock_sdk_handle;
+    use dash_sdk::query_types::ProposerBlockCounts;
 
     #[test]
     fn test_get_evonodes_proposed_epoch_blocks_by_ids_null_handle() {
@@ -212,5 +176,35 @@ mod tests {
             assert!(!result.error.is_null());
             crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
         }
+    }
+
+    #[test]
+    fn should_ask_for_epoch_zero_as_the_first_epoch() {
+        let node = ProTxHash::from([0xab; 32]);
+        let mut wrapper = Box::new(SDKWrapper::new_mock());
+        tokio::runtime::Runtime::new()
+            .expect("create setup runtime")
+            .block_on(async {
+                wrapper
+                    .sdk
+                    .mock()
+                    .expect_fetch_many::<_, ProposerBlockCountById, _, _>(
+                        (0, vec![node]),
+                        Some(ProposerBlockCounts::from_iter([(
+                            node,
+                            Some(ProposerBlockCountById(7)),
+                        )])),
+                    )
+                    .await
+                    .expect("register the counts of epoch 0");
+            });
+        let handle = Box::into_raw(wrapper) as *mut SDKHandle;
+        let ids = CString::new(format!(r#"["{}"]"#, "ab".repeat(32))).expect("no NUL");
+        let json = get_evonodes_proposed_epoch_blocks_by_ids(handle, 0, ids.as_ptr());
+        crate::test_utils::test_utils::destroy_mock_sdk_handle(handle);
+        assert_eq!(
+            json.expect("answered").expect("some counts"),
+            format!(r#"[{{"pro_tx_hash":"{}","count":7}}]"#, "ab".repeat(32))
+        );
     }
 }

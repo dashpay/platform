@@ -501,6 +501,7 @@ mod contract_owner_requirement_tests {
             contract_gas_fees_paid_by: GasFeesPaidBy::default(),
             declared_action_fee: None,
             shielded_token_payment: None,
+            external_token_payment: None,
         });
         let platform_state = platform.state.load();
         let platform_ref = PlatformStateRef {
@@ -519,6 +520,7 @@ mod contract_owner_requirement_tests {
             .validate_document_references(
                 data,
                 writer,
+                writer,
                 // Neither fixture declares a creator reference
                 None,
                 &DocumentSystemValues::default(),
@@ -526,6 +528,7 @@ mod contract_owner_requirement_tests {
                 // Nor a changed typed array, whose stored list this would
                 // hold
                 None,
+                false,
                 &platform_ref,
                 &BlockInfo::default(),
                 &mut Vec::new(),

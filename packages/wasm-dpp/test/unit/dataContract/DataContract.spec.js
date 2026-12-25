@@ -16,10 +16,11 @@ describe('DataContract', () => {
 
   let DataContract;
   let Identifier;
+  let getLatestProtocolVersion;
 
   before(async () => {
     ({
-      DataContract, Identifier,
+      DataContract, Identifier, getLatestProtocolVersion,
     } = await loadWasmDpp());
   });
 
@@ -306,6 +307,34 @@ describe('DataContract', () => {
       //
       // expect(wasmResult).to.deep.equal(jsResult);
       expect(wasmResult).to.be.instanceOf(Uint8Array);
+    });
+  });
+
+  describe('#rebuildAt', () => {
+    it('should take a contract built at protocol version 1 to the latest protocol version', () => {
+      // `new DataContract` builds at protocol version 1: a config whose `$formatVersion`
+      // is "0", which a network from protocol version 12 does not register
+      expect(dataContract.getConfig().$formatVersion).to.equal('0');
+      const configBefore = dataContract.getConfig();
+      const schemasBefore = dataContract.getDocumentSchemas();
+
+      dataContract.rebuildAt(getLatestProtocolVersion());
+
+      const { $formatVersion, sizedIntegerTypes, ...values } = dataContract.getConfig();
+      const { $formatVersion: formatBefore, ...valuesBefore } = configBefore;
+      expect(formatBefore).to.equal('0');
+      expect($formatVersion).to.equal('1');
+      expect(sizedIntegerTypes).to.equal(false);
+      expect(values).to.deep.equal(valuesBefore);
+      expect(dataContract.getDocumentSchemas()).to.deep.equal(schemasBefore);
+    });
+
+    it('should throw an Error for an unknown protocol version and leave the contract as it was', () => {
+      const configBefore = dataContract.getConfig();
+
+      expect(() => dataContract.rebuildAt(9999)).to.throw(Error);
+
+      expect(dataContract.getConfig()).to.deep.equal(configBefore);
     });
   });
 

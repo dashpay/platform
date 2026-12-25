@@ -5,15 +5,15 @@ use dash_sdk::dapi_client::mock::MockResult;
 use dash_sdk::dapi_client::transport::{TransportError, TransportRequest};
 use dash_sdk::dapi_client::{DapiClientError, DumpData, ExecutionError, ExecutionResponse};
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-    wait_for_state_transition_result_response_v0::Result as WaitResult, Version as WaitVersion,
-    WaitForStateTransitionResultResponseV0,
+    wait_for_state_transition_result_response_v1::{Error as WaitError, Result as WaitResult},
+    Version as WaitVersion, WaitForStateTransitionResultResponseV1,
 };
 use dash_sdk::dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof, ResponseMetadata,
-    StateTransitionBroadcastError, WaitForStateTransitionResultRequest,
-    WaitForStateTransitionResultResponse,
+    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
 };
 use dash_sdk::dapi_grpc::tonic::Status;
+use dash_sdk::platform::transition::broadcast::default_wait_request;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
@@ -21,6 +21,7 @@ use dash_sdk::{RequestSettings, Sdk, SdkBuilder};
 use dpp::address_funds::{AddressWitness, PlatformAddress};
 use dpp::consensus::state::address_funds::AddressInvalidNonceError;
 use dpp::consensus::ConsensusError;
+use dpp::dashcore::signer;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityV0;
@@ -29,6 +30,7 @@ use dpp::prelude::{Identifier, Identity};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
+use dpp::state_transition::split_form::sign::AddressInput;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -40,7 +42,12 @@ use std::ffi::CStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
+// The hash of the compressed public key for the test signer.
+const SECRET: [u8; 32] = [1; 32];
+const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([
+    0x79, 0xb0, 0x00, 0x88, 0x76, 0x26, 0xb2, 0x94, 0xa9, 0x14, 0x50, 0x1a, 0x4c, 0xd2, 0x26, 0xb5,
+    0x8b, 0x23, 0x59, 0x83,
+]);
 const AMOUNT: u64 = 100_000_000;
 const OLD_BALANCE: u64 = 123_000;
 
@@ -49,9 +56,9 @@ struct AddressSigner(AtomicUsize);
 
 #[async_trait::async_trait]
 impl Signer<PlatformAddress> for AddressSigner {
-    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+    async fn sign(&self, _: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![7; 65].into())
+        Ok(signer::sign(data, &SECRET)?.to_vec().into())
     }
 
     async fn sign_create_witness(
@@ -79,14 +86,16 @@ fn nonce_error_bytes() -> Vec<u8> {
         .unwrap()
 }
 
+/// A version 1 answer, which a wait from protocol version 16 gets.
 fn wait_response(result: WaitResult) -> WaitForStateTransitionResultResponse {
     WaitForStateTransitionResultResponse {
-        version: Some(WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
+        version: Some(WaitVersion::V1(WaitForStateTransitionResultResponseV1 {
             result: Some(result),
             metadata: Some(ResponseMetadata {
                 protocol_version: PlatformVersion::latest().protocol_version,
                 ..Default::default()
             }),
+            ..Default::default()
         })),
     }
 }
@@ -157,11 +166,16 @@ impl Fixture {
             None,
         )
         .await
+        .unwrap()
+        .sign_address_inputs_split(
+            &BTreeMap::from([(ADDRESS, AddressInput::P2pkh(SECRET.as_slice()))]),
+            sdk.version(),
+        )
+        .unwrap()
+        .into_raw(sdk.version())
         .unwrap();
         let broadcast_request = transition.broadcast_request_for_state_transition().unwrap();
-        let wait_request = transition
-            .wait_for_state_transition_result_request()
-            .unwrap();
+        let wait_request = default_wait_request(transition.id(), sdk.version());
         let directory = tempfile::tempdir().unwrap();
         save(
             &directory,
@@ -348,13 +362,12 @@ async fn should_keep_unsigned_wait_nonce_verdict_out_of_replacement_recovery() {
     ] {
         let message = Fixture::new(
             broadcast,
-            Ok(wait_response(WaitResult::Error(
-                StateTransitionBroadcastError {
-                    code: 40603,
-                    message: "address nonce mismatch".into(),
-                    data: nonce_error_bytes(),
-                },
-            ))),
+            Ok(wait_response(WaitResult::Error(WaitError {
+                code: 40603,
+                message: "address nonce mismatch".into(),
+                data: nonce_error_bytes(),
+                item_index: None,
+            }))),
             true,
         )
         .await

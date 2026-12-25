@@ -1183,6 +1183,7 @@ fn proved_counts(
         document_type.indexes(),
         &keyed,
         &[],
+        platform_version,
     )
     .expect("byHashtag counts the elements");
     let (root_hash, entries) = DriveDocumentCountQuery {
@@ -1572,7 +1573,7 @@ fn element_totals(
     drive: &Drive,
     contract: &DataContract,
     elements: &[&str],
-) -> BTreeMap<String, (u64, i64)> {
+) -> BTreeMap<String, (u64, i128)> {
     let platform_version = PlatformVersion::latest();
     let document_type = contract.document_type_for_name("post").expect("post");
     let drive_config = DriveConfig::default();
@@ -1625,7 +1626,7 @@ fn element_totals(
         drive_config: &drive_config,
     };
 
-    let sums = |entries: Vec<SumEntry>| -> BTreeMap<String, i64> {
+    let sums = |entries: Vec<SumEntry>| -> BTreeMap<String, i128> {
         entries
             .into_iter()
             .map(|entry| {
@@ -1648,9 +1649,14 @@ fn element_totals(
     else {
         panic!("expected a sum proof");
     };
-    let index =
-        find_summable_index_for_where_clauses(document_type.indexes(), &keyed, "amount", &[])
-            .expect("byHashtag sums the elements");
+    let index = find_summable_index_for_where_clauses(
+        document_type.indexes(),
+        &keyed,
+        "amount",
+        &[],
+        platform_version,
+    )
+    .expect("byHashtag sums the elements");
     let (root_hash, proved) = sum_query(index)
         .verify_point_lookup_sum_proof(&proof, platform_version)
         .expect("the sum proof verifies");
@@ -1662,7 +1668,7 @@ fn element_totals(
         "proved and unproved sums agree"
     );
 
-    let totals = |entries: Vec<AverageEntry>| -> BTreeMap<String, (u64, i64)> {
+    let totals = |entries: Vec<AverageEntry>| -> BTreeMap<String, (u64, i128)> {
         entries
             .into_iter()
             .map(|entry| {
@@ -1693,6 +1699,7 @@ fn element_totals(
         &keyed,
         "amount",
         &[],
+        platform_version,
     )
     .expect("byHashtag counts and sums the elements");
     let (root_hash, proved) = sum_query(index)
@@ -1746,7 +1753,7 @@ fn should_sum_and_average_each_element_through_updates() {
         document
     };
     let all = ["crypto", "dash", "news"];
-    let totals = |expected: [(&str, (u64, i64)); 3]| {
+    let totals = |expected: [(&str, (u64, i128)); 3]| {
         BTreeMap::from(expected.map(|(element, total)| (element.to_string(), total)))
     };
 

@@ -247,6 +247,7 @@ mod tests {
             .dequeue_and_build_unsigned_withdrawal_transactions(
                 quorum_hash,
                 &block_info,
+                &platform.state.load(),
                 transaction,
                 platform_version,
             )

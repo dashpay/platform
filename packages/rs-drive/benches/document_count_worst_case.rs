@@ -279,6 +279,7 @@ fn insert_widget_document(
         creator_id: None,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     }
     .into();
 
@@ -1805,6 +1806,7 @@ fn display_proofs(fixture: &CountBenchFixture, platform_version: &PlatformVersio
                     document_type.indexes(),
                     &case.structured,
                     &[],
+                    platform_version,
                 )
                 .expect("countable picker must find a covering index for the display case");
                 let query = DriveDocumentCountQuery {
@@ -1823,6 +1825,7 @@ fn display_proofs(fixture: &CountBenchFixture, platform_version: &PlatformVersio
                     document_type.indexes(),
                     &case.structured,
                     &[],
+                    platform_version,
                 )
                 .expect("range_countable picker must find a covering index");
                 let query = DriveDocumentCountQuery {

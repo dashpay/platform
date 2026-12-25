@@ -6,10 +6,72 @@ import contractFixtureV1 from './fixtures/data-contract-v1-with-docs-tokens-grou
 // Platform version constants
 const PLATFORM_VERSION_CONTRACT_V0 = 1;
 const PLATFORM_VERSION_CONTRACT_V1 = 9; // V1 contracts introduced in Platform v9
+// The first protocol version whose full validation of a contract this bundle makes. Through
+// protocol version 14 full validation holds a document type's schema to JSON Schema, which
+// only a node is built with (dpp's `legacy-schema-validation`): the fixtures below, contracts
+// of protocol versions 1 and 9, are loaded without it, to be read.
+const FIRST_VALIDATED_PLATFORM_VERSION = 15;
+
+const validationOwnerId = '11111111111111111111111111111111';
+
+/** One document type, valid at every protocol version, with `extra` among its keywords. */
+function noteSchemas(extra: Record<string, unknown> = {}) {
+  return {
+    note: {
+      type: 'object',
+      properties: { message: { type: 'string', maxLength: 16, position: 0 } },
+      required: ['message'],
+      additionalProperties: false,
+      ...extra,
+    },
+  };
+}
+
+function noteContract(platformVersion: number, fullValidation: boolean, extra = {}) {
+  return new sdk.DataContract({
+    ownerId: validationOwnerId,
+    identityNonce: BigInt(1),
+    schemas: noteSchemas(extra),
+    fullValidation,
+    platformVersion: new sdk.PlatformVersion(platformVersion),
+  });
+}
 
 describe('DataContract', () => {
   before(async () => {
     await init();
+  });
+
+  describe('full validation', () => {
+    it('should refuse to validate a contract through protocol version 14', () => {
+      expect(() => noteContract(14, true)).to.throw(/legacy-schema-validation/);
+      expect(() => sdk.DataContract.fromJSON(
+        contractFixtureV0,
+        true,
+        PLATFORM_VERSION_CONTRACT_V0,
+      )).to.throw(/legacy-schema-validation/);
+      expect(() => sdk.DataContract.fromJSON(
+        contractFixtureV1,
+        true,
+        PLATFORM_VERSION_CONTRACT_V1,
+      )).to.throw(/legacy-schema-validation/);
+    });
+
+    it('should build a contract through protocol version 14 without validating it', () => {
+      const contract = noteContract(14, false);
+      expect(contract.id).to.be.ok();
+      contract.free();
+    });
+
+    it('should validate a contract from protocol version 15', () => {
+      const contract = noteContract(FIRST_VALIDATED_PLATFORM_VERSION, true);
+      expect(contract.id).to.be.ok();
+      contract.free();
+
+      // A bound that is no number, which the parser reads past and full validation refuses
+      expect(() => noteContract(FIRST_VALIDATED_PLATFORM_VERSION, true, { minProperties: 'one' }))
+        .to.throw();
+    });
   });
 
   describe('fromJSON()', () => {
@@ -17,7 +79,7 @@ describe('DataContract', () => {
       it('should create a V0 contract and expose id', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
 
@@ -29,7 +91,7 @@ describe('DataContract', () => {
       it('should create a V0 contract with correct ownerId', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V0);
@@ -40,7 +102,7 @@ describe('DataContract', () => {
       it('should create a V0 contract with correct version', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V0);
@@ -51,7 +113,7 @@ describe('DataContract', () => {
       it('should create a V0 contract with correct format version', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V0);
@@ -62,7 +124,7 @@ describe('DataContract', () => {
       it('should create a V0 contract with correct config', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V0);
@@ -73,7 +135,7 @@ describe('DataContract', () => {
       it('should create a V0 contract with correct document schemas', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V0);
@@ -84,7 +146,7 @@ describe('DataContract', () => {
       it('should create a V0 contract with card document schema', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V0);
@@ -96,7 +158,7 @@ describe('DataContract', () => {
       it('should create a V0 contract with correct rarity enum', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V0);
@@ -108,7 +170,7 @@ describe('DataContract', () => {
       it('should create a V0 contract with correct indices', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V0);
@@ -121,7 +183,7 @@ describe('DataContract', () => {
       it('should create a V1 contract and expose id', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
 
@@ -133,7 +195,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with correct ownerId', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -144,7 +206,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with correct version', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -155,7 +217,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with correct format version', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -166,7 +228,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with sizedIntegerTypes enabled', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -177,7 +239,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with correct document schemas', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -188,7 +250,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with tokens', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -200,7 +262,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with correct token baseSupply', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -211,7 +273,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with correct token decimals', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -222,7 +284,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with groups', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -234,7 +296,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with correct group requiredPower', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -245,7 +307,7 @@ describe('DataContract', () => {
       it('should create a V1 contract with correct keywords', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -258,7 +320,7 @@ describe('DataContract', () => {
       it('should create a contract with only document schemas (no tokens)', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V0);
@@ -295,7 +357,7 @@ describe('DataContract', () => {
         expect(() => {
           sdk.DataContract.fromJSON(
             contractFixtureV1,
-            true,
+            false,
             PLATFORM_VERSION_CONTRACT_V0,
           );
         }).to.throw(/dpp unknown version.*known versions.*\[0\].*received.*1/);
@@ -305,19 +367,19 @@ describe('DataContract', () => {
     describe('input validation', () => {
       it('should throw for null input', () => {
         expect(() => {
-          sdk.DataContract.fromJSON(null, true, PLATFORM_VERSION_CONTRACT_V0);
+          sdk.DataContract.fromJSON(null, false, PLATFORM_VERSION_CONTRACT_V0);
         }).to.throw();
       });
 
       it('should throw for empty object input', () => {
         expect(() => {
-          sdk.DataContract.fromJSON({}, true, PLATFORM_VERSION_CONTRACT_V0);
+          sdk.DataContract.fromJSON({}, false, PLATFORM_VERSION_CONTRACT_V0);
         }).to.throw();
       });
 
       it('should throw for object with only invalid id', () => {
         expect(() => {
-          sdk.DataContract.fromJSON({ id: 'invalid' }, true, PLATFORM_VERSION_CONTRACT_V0);
+          sdk.DataContract.fromJSON({ id: 'invalid' }, false, PLATFORM_VERSION_CONTRACT_V0);
         }).to.throw();
       });
     });
@@ -330,7 +392,7 @@ describe('DataContract', () => {
           sdk.DataContract.fromValue({
             ...contractFixtureV0,
             id: 'invalid-not-base58!',
-          }, true, PLATFORM_VERSION_CONTRACT_V0);
+          }, false, PLATFORM_VERSION_CONTRACT_V0);
         }).to.throw();
       });
 
@@ -339,7 +401,7 @@ describe('DataContract', () => {
           sdk.DataContract.fromValue({
             ...contractFixtureV0,
             version: -1,
-          }, true, PLATFORM_VERSION_CONTRACT_V0);
+          }, false, PLATFORM_VERSION_CONTRACT_V0);
         }).to.throw();
       });
 
@@ -348,7 +410,7 @@ describe('DataContract', () => {
           sdk.DataContract.fromValue({
             ...contractFixtureV0,
             ownerId: 'not-a-valid-id',
-          }, true, PLATFORM_VERSION_CONTRACT_V0);
+          }, false, PLATFORM_VERSION_CONTRACT_V0);
         }).to.throw();
       });
 
@@ -378,14 +440,14 @@ describe('DataContract', () => {
       it('should preserve all data through JSON round-trip', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V0);
 
         const contract2 = sdk.DataContract.fromJSON(
           roundTripped,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const roundTripped2 = contract2.toJSON(PLATFORM_VERSION_CONTRACT_V0);
@@ -401,14 +463,14 @@ describe('DataContract', () => {
       it('should preserve all data through JSON round-trip', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped = contract.toJSON(PLATFORM_VERSION_CONTRACT_V1);
 
         const contract2 = sdk.DataContract.fromJSON(
           roundTripped,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const roundTripped2 = contract2.toJSON(PLATFORM_VERSION_CONTRACT_V1);
@@ -426,7 +488,7 @@ describe('DataContract', () => {
       it('should serialize with Identifier objects for id and ownerId', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const obj = contract.toObject(PLATFORM_VERSION_CONTRACT_V0);
@@ -444,13 +506,13 @@ describe('DataContract', () => {
       it('should round-trip through toObject/fromObject', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV0,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
         const obj = contract.toObject(PLATFORM_VERSION_CONTRACT_V0);
         const restored = sdk.DataContract.fromObject(
           obj,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V0,
         );
 
@@ -469,13 +531,13 @@ describe('DataContract', () => {
       it('should round-trip V1 contract through toObject/fromObject', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const obj = contract.toObject(PLATFORM_VERSION_CONTRACT_V1);
         const restored = sdk.DataContract.fromObject(
           obj,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
 
@@ -492,13 +554,13 @@ describe('DataContract', () => {
       it('should preserve tokens through Object round-trip', () => {
         const contract = sdk.DataContract.fromJSON(
           contractFixtureV1,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
         const obj = contract.toObject(PLATFORM_VERSION_CONTRACT_V1);
         const restored = sdk.DataContract.fromObject(
           obj,
-          true,
+          false,
           PLATFORM_VERSION_CONTRACT_V1,
         );
 
@@ -516,12 +578,12 @@ describe('DataContract', () => {
     it('should handle memory management properly with multiple contracts', () => {
       const contract1 = sdk.DataContract.fromJSON(
         contractFixtureV0,
-        true,
+        false,
         PLATFORM_VERSION_CONTRACT_V0,
       );
       const contract2 = sdk.DataContract.fromJSON(
         contractFixtureV1,
-        true,
+        false,
         PLATFORM_VERSION_CONTRACT_V1,
       );
 
@@ -543,7 +605,7 @@ describe('DataContract', () => {
     it('should expose the refersTo accessors on DataContract', () => {
       const contract = sdk.DataContract.fromJSON(
         contractFixtureV1,
-        true,
+        false,
         PLATFORM_VERSION_CONTRACT_V1,
       );
 
@@ -568,7 +630,7 @@ describe('DataContract', () => {
     it('should expose the immutability accessors on DataContract', () => {
       const contract = sdk.DataContract.fromJSON(
         contractFixtureV1,
-        true,
+        false,
         PLATFORM_VERSION_CONTRACT_V1,
       );
 

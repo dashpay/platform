@@ -66,8 +66,16 @@ interface AssetLockDao {
      *
      * The recoverable set is `[1, 3] ∪ {5}` — Broadcast, InstantSendLocked,
      * ChainLocked, and RecoveredFromChain. `0` (Built) is excluded because
-     * the funding transaction has not been broadcast; `4` (Consumed) is the
-     * terminal tombstone that Rust's `resume_asset_lock` rejects outright.
+     * the funding transaction has not been broadcast; `4` (Consumed), `6`
+     * (DrainCompleted) and `7` (Refunded) are terminal, and Rust's
+     * `resume_asset_lock` rejects them outright.
+     *
+     * A lock that records the Platform addresses it pays
+     * ([AssetLockEntity.platformAddressRecipients]) is listed at Built too:
+     * its row is stored before it is sent, so a payment interrupted there
+     * has no later status to surface it, and the resume to its recorded
+     * recipients sends the same transaction. Such a row is a payment to
+     * someone else, not a top-up of this wallet.
      *
      * `5` (RecoveredFromChain) is not a gap in the ordering — it is a
      * distinct status written by the restore scan and by the chainlock
@@ -79,7 +87,8 @@ interface AssetLockDao {
     @Query(
         "SELECT * FROM asset_locks WHERE walletId = :walletId " +
             "AND fundingTypeRaw = 4 " +
-            "AND ((statusRaw >= 1 AND statusRaw <= 3) OR statusRaw = 5)"
+            "AND ((statusRaw >= 1 AND statusRaw <= 3) OR statusRaw = 5 " +
+            "OR (statusRaw = 0 AND platformAddressRecipients IS NOT NULL))"
     )
     fun observeResumableAddressTopUps(walletId: ByteArray): Flow<List<AssetLockEntity>>
 
@@ -100,7 +109,8 @@ interface AssetLockDao {
     @Query(
         "SELECT * FROM asset_locks WHERE walletId = :walletId " +
             "AND fundingTypeRaw = :fundingTypeRaw " +
-            "AND ((statusRaw >= 1 AND statusRaw <= 3) OR statusRaw = 5)"
+            "AND ((statusRaw >= 1 AND statusRaw <= 3) OR statusRaw = 5 " +
+            "OR (statusRaw = 0 AND platformAddressRecipients IS NOT NULL))"
     )
     fun observeResumableTopUpsByFundingType(
         walletId: ByteArray,
@@ -166,6 +176,62 @@ interface AssetLockDao {
     )
     suspend fun fundingTypeForTxid(txidHex: String): Int?
 
+    /**
+     * How many OTHER locks of [walletId] already carry [operationId]. An
+     * operation id names one lock, so anything above zero refuses the write
+     * (`onPersistAssetLockOperationId`).
+     */
+    @Query(
+        "SELECT COUNT(*) FROM asset_locks WHERE walletId = :walletId " +
+            "AND operationId = :operationId AND outPointHex != :outPointHex"
+    )
+    suspend fun countOtherLocksWithOperationId(
+        walletId: ByteArray,
+        operationId: ByteArray,
+        outPointHex: String,
+    ): Int
+
+    /**
+     * Associate [operationId] with the lock at [outPointHex]
+     * (`onPersistAssetLockOperationId`). Returns the number of rows changed.
+     */
+    @Query("UPDATE asset_locks SET operationId = :operationId WHERE outPointHex = :outPointHex")
+    suspend fun setOperationId(outPointHex: String, operationId: ByteArray): Int
+
+    /**
+     * Associate the shielded [recipientRaw43] with the lock at [outPointHex]
+     * (`onPersistAssetLockShieldedRecipient`). Returns the number of rows
+     * changed.
+     */
+    @Query(
+        "UPDATE asset_locks SET shieldedRecipientRaw43 = :recipientRaw43 " +
+            "WHERE outPointHex = :outPointHex"
+    )
+    suspend fun setShieldedRecipient(outPointHex: String, recipientRaw43: ByteArray): Int
+
+    /**
+     * Associate the 32-byte [identityId] an unbound identity top-up pays with
+     * the lock at [outPointHex] (`onPersistAssetLockIdentityRecipient`).
+     * Returns the number of rows changed.
+     */
+    @Query(
+        "UPDATE asset_locks SET identityRecipientId = :identityId " +
+            "WHERE outPointHex = :outPointHex"
+    )
+    suspend fun setIdentityRecipient(outPointHex: String, identityId: ByteArray): Int
+
+    /**
+     * Associate the opaque Platform-address [recipients] of an external
+     * funding with the lock at [outPointHex]
+     * (`onPersistAssetLockPlatformAddressRecipients`). Returns the number of
+     * rows changed.
+     */
+    @Query(
+        "UPDATE asset_locks SET platformAddressRecipients = :recipients " +
+            "WHERE outPointHex = :outPointHex"
+    )
+    suspend fun setPlatformAddressRecipients(outPointHex: String, recipients: ByteArray): Int
+
     @Upsert
     suspend fun upsert(assetLock: AssetLockEntity)
 
@@ -174,16 +240,19 @@ interface AssetLockDao {
 
     /**
      * Asset-lock removal path (`onPersistAssetLockRemoval`). The
-     * `statusRaw != 4` guard is the same terminal rule SQLite's DELETE
-     * (`status != 'consumed'`) and Swift's `statusRaw == 4` skip apply: a
-     * Consumed row is deliberately retained for historical lookup, and
+     * `statusRaw NOT IN (4, 6, 7)` guard is the same terminal rule SQLite's
+     * DELETE (`status != 'consumed'`, to which DrainCompleted and Refunded
+     * also project) and Swift's skip apply: a
+     * Consumed row is deliberately retained for historical lookup, a
+     * DrainCompleted row is the receipt that reports its drain as finished,
+     * and a Refunded one says that its recorded payees were not paid;
      * neither removal producer can legitimately name one — a Built row
      * rejected at broadcast never got that far, and a sweep of the funding
      * transaction only tombstones entries still tracked, which a consumed
      * lock no longer is — so a removal reaching a consumed row is by
      * construction a stale write.
      */
-    @Query("DELETE FROM asset_locks WHERE outPointHex = :outPointHex AND statusRaw != 4")
+    @Query("DELETE FROM asset_locks WHERE outPointHex = :outPointHex AND statusRaw NOT IN (4, 6, 7)")
     suspend fun deleteByOutPointHex(outPointHex: String)
 
     /** Wallet teardown mirror of `deleteWalletData`'s asset-lock pass. */

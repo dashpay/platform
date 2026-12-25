@@ -11,7 +11,7 @@ use crate::block_proof::{
     verify_transaction_proof, BlockProofError,
 };
 use crate::types::blocks::{Block, BlockTransaction, Blocks, OwnerTransactionsInBlock};
-use crate::{ContextProvider, Error};
+use crate::{ContextProvider, Error, VerifiedTransactionReceipt};
 use dapi_grpc::platform::v0::get_blocks_response::get_blocks_response_v0::{
     Block as BlockProto, Transaction as TransactionProto,
 };
@@ -123,13 +123,13 @@ impl AnsweredTransaction<'_> {
     }
 
     /// Decode the transaction as Drive decoded it, under `platform_version`. `hash` is
-    /// what [`Self::hash`] returned. Only what the result keeps is copied.
+    /// what [`Self::hash`] returned. The hash always covers the original transaction bytes.
     fn decode(
         &self,
         hash: [u8; 32],
         platform_version: &PlatformVersion,
     ) -> Result<BlockTransaction, ProtocolError> {
-        let state_transition = StateTransition::deserialize_from_bytes_untrusted_in_version(
+        let state_transition = StateTransition::deserialize_committed_in_version(
             self.state_transition,
             platform_version,
         )?;
@@ -324,11 +324,11 @@ fn wrong_block(requested: u64, proved: u64) -> Error {
 }
 
 /// Verify one block of a proved answer, which must be the block at `height`.
-fn proved_block(
+fn verify_block<'a>(
     height: u64,
-    block: &BlockProto,
+    block: &'a BlockProto,
     provider: &dyn ContextProvider,
-) -> Result<Block, Error> {
+) -> Result<(&'a Header, Vec<[u8; 32]>), Error> {
     let proof = block.proof.as_ref().ok_or(Error::NoProofInResult)?;
     let header = verify_block_proof(proof, provider)?;
     if header.height != height {
@@ -354,10 +354,20 @@ fn proved_block(
         .map(AnsweredTransaction::result_leaf)
         .collect::<Vec<_>>();
     check_block_contents(header, &hashes, &result_leaves)?;
+    Ok((header, hashes))
+}
 
+fn proved_block(
+    height: u64,
+    block: &BlockProto,
+    provider: &dyn ContextProvider,
+) -> Result<Block, Error> {
+    let (header, hashes) = verify_block(height, block, provider)?;
     let platform_version = block_platform_version(header)?;
-    let transactions = transactions
+    let transactions = block
+        .transactions
         .iter()
+        .map(AnsweredTransaction::from)
         .zip(hashes)
         .enumerate()
         .map(|(position, (transaction, hash))| {
@@ -388,6 +398,47 @@ fn block_summary(
 }
 
 impl Blocks {
+    /// Recover a receipt for the exact submitted bytes from a single proved block.
+    /// Both roots must hold for the entire block. No transaction needs to be
+    /// decoded, so a split envelope can be matched after its witness is pruned.
+    pub fn transaction_receipt(
+        request: &GetBlocksRequest,
+        response: &GetBlocksResponse,
+        tx_bytes: &[u8],
+        provider: &dyn ContextProvider,
+    ) -> Result<Option<VerifiedTransactionReceipt>, Error> {
+        let (height, count, blocks) = blocks_of_response(request, response)?;
+        if count != 1 {
+            return Err(Error::RequestError {
+                error: "a receipt needs a single block request".into(),
+            });
+        }
+        let block = match blocks {
+            [] => return Ok(None),
+            [block] => block,
+            _ => {
+                return Err(BlockProofError::TooManyBlocks {
+                    requested: count,
+                    returned: blocks.len(),
+                }
+                .into())
+            }
+        };
+        let (header, _) = verify_block(height, block, provider)?;
+        Ok(block
+            .transactions
+            .iter()
+            .find(|tx| tx.state_transition == tx_bytes)
+            .map(|tx| VerifiedTransactionReceipt {
+                chain_id: header.chain_id.clone(),
+                height,
+                block_time_ms: block.time_ms,
+                code: tx.code,
+                result_data: tx.result_data.clone(),
+                gas_used: tx.gas_used,
+            }))
+    }
+
     /// Verify the answer to a `request` that asked to prove.
     ///
     /// The blocks must be consecutive from the requested start height and no more than
@@ -496,6 +547,8 @@ mod tests {
     use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
     use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
+    use dpp::state_transition::split_form::RawStateTransition;
+    use dpp::version::FeatureVersionBounds;
     use std::collections::BTreeMap;
 
     const ALICE: Identifier = Identifier::new([1; 32]);
@@ -892,6 +945,34 @@ mod tests {
     }
 
     #[test]
+    fn should_bind_a_receipt_to_exact_bytes_and_verify_the_whole_block() {
+        let mut transactions = block_transactions();
+        let bytes = vec![0xff, 1, 2, 3];
+        transactions[1].0 = bytes.clone();
+        let mut block = block_answer(HEIGHT, &transactions);
+        let verify = |block: BlockProto, tx: &[u8]| {
+            Blocks::transaction_receipt(
+                &blocks_request(HEIGHT, 1),
+                &GetBlocksResponse {
+                    version: Some(get_blocks_response::Version::V0(GetBlocksResponseV0 {
+                        blocks: vec![block],
+                    })),
+                },
+                tx,
+                &TestQuorum::new(),
+            )
+        };
+        let receipt = verify(block.clone(), &bytes).unwrap().unwrap();
+        assert_eq!(
+            (receipt.height, receipt.code, receipt.gas_used),
+            (HEIGHT, 100, 2)
+        );
+        assert!(verify(block.clone(), &bytes[1..]).unwrap().is_none());
+        block.transactions[0].gas_used += 1;
+        block_proof_error(verify(block, &bytes));
+    }
+
+    #[test]
     fn should_return_proved_blocks_with_their_transactions() {
         let quorum = TestQuorum::new();
         let answered = two_blocks();
@@ -1126,6 +1207,56 @@ mod tests {
             ..Default::default()
         }));
         (transition.serialize_to_bytes().unwrap(), 0, Vec::new(), 1)
+    }
+
+    #[test]
+    fn should_decode_committed_split_transactions_only_in_active_blocks() {
+        let mut version = PlatformVersion::latest().clone();
+        version.consensus.segregated_witness_active = true;
+        let serialization = &mut version.dpp.state_transition_serialization_versions;
+        serialization.split_form = Some(FeatureVersionBounds {
+            min_version: 0,
+            max_version: 0,
+            default_current_version: 0,
+        });
+        let mut signed = transfer(ALICE, 11);
+        signed.set_signature(vec![7; 65].into());
+        let raw = RawStateTransition::split(&signed, None, &version).unwrap();
+        let hash = raw.id();
+        let mut transactions = block_transactions();
+        transactions[1].0 = raw.transaction;
+        assert!(matches!(
+            verify_block_under(15, &transactions),
+            Err(Error::UnusableVerifiedResult { .. })
+        ));
+        assert!(matches!(
+            verify_owner_under(15, &transactions, &[1]),
+            Err(Error::UnusableVerifiedResult { .. })
+        ));
+
+        // Full-block and owner proofs share this decoder. Exercise it with split
+        // enabled independently of the network version selected by the header.
+        let app = u64::from(version.protocol_version);
+        let block = block_answer_of(QUORUM_HASH, header_under(app, &transactions), &transactions);
+        let (_, hashes) = verify_block(HEIGHT, &block, &TestQuorum::new()).unwrap();
+        let decoded = AnsweredTransaction::from(&block.transactions[1])
+            .decode(hashes[1], &version)
+            .unwrap();
+        assert_eq!(decoded.hash, hash);
+        assert_eq!(decoded.state_transition, transfer(ALICE, 11));
+        if PlatformVersion::latest()
+            .consensus
+            .segregated_witness_active
+        {
+            let Blocks(blocks) = verify_block_under(app, &transactions).unwrap();
+            assert_eq!(blocks[0].transactions[1], decoded);
+            assert_eq!(
+                verify_owner_under(app, &transactions, &[1])
+                    .unwrap()
+                    .transactions,
+                vec![decoded]
+            );
+        }
     }
 
     /// The header is signed, so the version its transactions decode under is too.

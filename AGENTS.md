@@ -22,7 +22,7 @@ Guidance for AI coding agents (Claude Code, Codex, etc.) working in this reposit
 - **DAPI** (`packages/dapi`): Decentralized API server that provides a unified interface for interacting with the Dash network and Platform.
 - **DPP** (`packages/rs-dpp`, `packages/wasm-dpp`): Dash Platform Protocol implementation that defines data structures and validation rules.
 - **SDK** (`packages/js-evo-sdk`, `packages/rs-sdk`): Client libraries providing high-level interfaces for building applications on Dash Platform. `js-evo-sdk` is the recommended JavaScript SDK, built on the Rust/WASM layer with proof verification support. `packages/js-dash-sdk` is a legacy SDK used internally by the platform test suite and is not recommended for new projects. See [packages/rs-sdk/README.md](packages/rs-sdk/README.md) for the Rust SDK checklist for implementing new `Fetch`/`FetchMany` queries.
-- **WASM SDK** (`packages/wasm-sdk`): WebAssembly bindings for browser-based applications. See [AI_REFERENCE.md](packages/wasm-sdk/AI_REFERENCE.md) for comprehensive API documentation.
+- **WASM SDK** (`packages/wasm-sdk`): WebAssembly bindings for browser-based applications.
 - **Dashmate** (`packages/dashmate`): Node management tool for setting up and managing Dash Platform nodes.
 
 ### Data Contracts
@@ -37,10 +37,7 @@ Platform uses data contracts to define application data schemas:
 2. **Cross-language Integration**: WASM bindings connect Rust and JavaScript code
 3. **Local Development**: Docker Compose environment managed by dashmate
 4. **Testing**: Comprehensive test suites at unit, integration, and e2e levels
-5. **WASM SDK Development**:
-   - Build with `./build.sh` in `packages/wasm-sdk`
-   - Test with web interface at `index.html`
-   - Keep docs in sync: `python3 generate_docs.py`
+5. **WASM SDK Development**: `yarn workspace @dashevo/wasm-sdk build` and `yarn workspace @dashevo/wasm-sdk test`
 
 ### Important Patterns
 - **Platform Versioning**: Uses `rs-platform-version` for protocol versioning
@@ -84,7 +81,8 @@ Platform uses data contracts to define application data schemas:
   Use LF, UTF‑8, and a final newline.
 - JS/TS: ESLint (Airbnb/TypeScript rules via package configs). Use camelCase for variables/functions, PascalCase for classes; prefer kebab-case filenames within JS packages.
 - Rust: Follow rustfmt defaults; keep code clippy-clean. Modules `snake_case`, types `PascalCase`, constants `SCREAMING_SNAKE_CASE`.
-- Architecture rules for Rust and its consumers (FFI, WASM, Swift and Kotlin SDKs) live in The Dash Platform Book (`book/`). Read [book/src/contributing/coding-conventions.md](book/src/contributing/coding-conventions.md) before changing Rust, FFI, WASM, Swift or Kotlin code, and check the change against it before finishing; it states each rule, why it exists, and links to the chapter with the mechanics. Key rules: new behaviour is a new `vN` selected only by the unreleased protocol version's tables, and a shipped `vN` is edited in place only when the edit provably cannot modify consensus there, with the reason in the PR description's "In-place changes to shipped generations" section; numbers go in `SystemLimits`, fees in named `FEE_VERSION*` schedules; `platform_version` is the last parameter; no `unwrap`/`expect` on block-execution paths (a panic halts the chain); imports at the top, no inline `crate::` paths; no `#[non_exhaustive]` on the workspace's own error enums, and per-variant matches over them list every variant instead of `_` (a new variant must break the build); latest-generation tests use `PlatformVersion::latest()`; FFI, WASM, Swift and Kotlin wrappers marshal rather than decide; validation lives once in its owner and is not duplicated outside it.
+- Architecture rules for Rust and its consumers (FFI, WASM, Swift and Kotlin SDKs) live in The Dash Platform Book (`book/`). Read [book/src/contributing/coding-conventions.md](book/src/contributing/coding-conventions.md) before changing Rust, FFI, WASM, Swift or Kotlin code, and check the change against it before finishing; it states each rule, why it exists, and links to the chapter with the mechanics. Key rules: new behaviour is a new `vN` selected only by the unreleased protocol version's tables, and a shipped `vN` is edited in place only when the edit provably cannot modify consensus there, with the reason in the PR description's "In-place changes to shipped generations" section; numbers go in `SystemLimits`, fees in named `FEE_VERSION*` schedules; `platform_version` is the last parameter; no `unwrap`/`expect` on block-execution paths (a panic halts the chain); imports at the top, no inline `crate::` paths; latest-generation tests use `PlatformVersion::latest()`; FFI, WASM, Swift and Kotlin wrappers marshal rather than decide; validation lives once in its owner and is not duplicated outside it; a write Drive cannot apply stays an internal error and is never rolled back and re-run as a paid refusal (the check goes in validation).
+- When a protocol version counts as shipped: once it is released as a **stable** version or activated on **testnet or mainnet**, whichever comes first. Alpha, beta and RC releases alone do not ship it. Until then, the generations that only the unreleased protocol version selects, and its version tables, may be changed in place; a prerelease that contains the previous behaviour is not by itself a reason for a new protocol number or a new `vN`. A generation that a shipped protocol version also selects is a shipped `vN`, and the rule above still decides whether it may be edited in place. Check the actual release and activation status instead of assuming it. Allowing in-place changes does not make different development binaries compatible with each other, so do not promise that compatibility. The book states this in [book/src/contributing/coding-conventions.md](book/src/contributing/coding-conventions.md#when-a-protocol-version-counts-as-shipped).
 
 ## Testing Guidelines
 - Unit/integration tests live alongside each package (e.g., `packages/<name>/tests`). E2E lives in `packages/platform-test-suite`.
@@ -97,66 +95,27 @@ Platform uses data contracts to define application data schemas:
 - Keep PRs focused, link issues, include tests, and fill the PR template (`.github/PULL_REQUEST_TEMPLATE.md`).
 - Branching: bugfixes and new features to the current `vX-dev` branch.
 
-## Specs are working artifacts — never commit them
-A design doc / spec / plan written to drive a change (the problem, chosen approach, alternatives rejected, failure modes, test plan) exists to guide the work, not to ship. It goes stale the moment the code lands.
-- Keep it in the working tree but **never stage or commit it**. Enforce this by discipline, not git plumbing: stage with explicit paths (`git add <file> …`), never a blind `git add -A`/`git add .`. Do NOT edit `.git/info/exclude`, add a `.gitignore` entry, or use any other git trick to hide it — just don't add it.
-- Delete it once the task ships. If a branch already committed one, `git rm --cached <path>` before merge; the file stays on disk for the life of the task.
-- Only commit documentation the project keeps long-term: user/developer guides, architecture references, runbooks, API docs. A fact worth keeping after merge goes in a code comment, a test name, the commit message, or the PR description — not a design doc.
+## Specs are working artifacts — never commit them here
+A design doc / spec / plan written to drive a change (the problem, chosen approach, alternatives rejected, failure modes, test plan) exists to guide the work, not to ship in this repository. It goes stale the moment the code lands.
+- Keep it in the working tree but **never stage or commit it to this repository**. Enforce this by discipline, not git plumbing: stage with explicit paths (`git add <file> …`), never a blind `git add -A`/`git add .`. Do NOT edit `.git/info/exclude`, add a `.gitignore` entry, or use any other git trick to hide it — just don't add it.
+- When the task ships, a spec with lasting value (why it is built this way, alternatives rejected, failure modes, review findings) goes to the private repository [`dashpay/design-specs`](https://github.com/dashpay/design-specs), under `platform/<topic>/` (for example `platform/document-permissions/`), with a row in that repository's README topic table. It is private because specs hold cost analysis, attack paths and review logs. Ask a maintainer for access if you cannot push there. Then delete the spec from the working tree. A spec with no lasting value is just deleted.
+- If a branch already committed one, `git rm --cached <path>` before merge; the file stays on disk for the life of the task.
+- Only commit documentation the project keeps long-term: user/developer guides, architecture references, runbooks, API docs. A fact worth keeping after merge goes in a code comment, a test name, the commit message, the PR description, or a GitHub issue for public-safe decisions and deferred work — not a design doc.
 
-## Agent-Specific Instructions
+## AI Skills
+Project skills live in `.claude/skills/` (`.agents/skills`, where Codex looks, and `.codex/skills` link to the same folder). [book/src/contributing/ai-skills.md](book/src/contributing/ai-skills.md) lists them, with what each does and when to use it.
+- When you add, rename or remove a skill, update that page's table in the same change; a test in `.github/scripts/tests` checks that the two agree.
+- A pull request that has gone through about four review rounds or more usually has a design problem, not a reviewer problem. Run the `review-rounds` skill on it before pushing another round of fixes. To judge someone else's pull request, run the skill from a clean checkout of a long-lived branch (`master` or a `vX-dev` branch), not of the pull request: it reads the pull request by number, and a pull request must not supply the instructions it is judged by.
 
-**Always use the `swift-rust-ffi-engineer` agent for:**
-- Any Swift/Rust FFI integration work
-- Swift wrapper implementations over FFI functions
-- Debugging Swift/FFI type compatibility issues
-- iOS SDK and SwiftExampleApp development
-- Memory management across Swift/Rust boundaries
-- Refactoring Swift code to properly wrap FFI functions
+## iOS and Android Development
 
-## iOS Development
+The wallet logic is in Rust and the mobile SDKs only bridge to it:
 
-iOS/FFI artifacts live in `packages/rs-sdk-ffi` (Rust FFI layer) and the Swift app in `packages/swift-sdk`.
-
-See [packages/swift-sdk/BUILD_GUIDE_FOR_AI.md](packages/swift-sdk/BUILD_GUIDE_FOR_AI.md) for detailed instructions on building the iOS components. For SwiftExampleApp-specific guidance including token querying and data models, see [packages/swift-sdk/SwiftExampleApp/CLAUDE.md](packages/swift-sdk/SwiftExampleApp/CLAUDE.md).
-
-iOS Simulator MCP server: see [packages/swift-sdk/IOS_SIMULATOR_MCP.md](packages/swift-sdk/IOS_SIMULATOR_MCP.md) for Codex config, tools, and usage. Default output dir set via `IOS_SIMULATOR_MCP_DEFAULT_OUTPUT_DIR`.
-
-Quick build commands:
-```bash
-# Build unified iOS framework (includes Core + Platform)
-cd packages/swift-sdk
-./build_ios.sh --target sim                  # release profile (the default)
-./build_ios.sh --target sim --profile dev    # local iteration ONLY — debug
-                                             # assertions abort the host app
-
-# Build SwiftExampleApp
-cd packages/swift-sdk
-xcodebuild -project SwiftExampleApp/SwiftExampleApp.xcodeproj \
-  -scheme SwiftExampleApp \
-  -sdk iphonesimulator \
-  -destination 'platform=iOS Simulator,name=iPhone 16,arch=arm64' \
-  -quiet clean build
-```
-
-### iOS Architecture
-
-**Unified SDK**: The iOS SDK combines both Core (SPV wallet) and Platform (identity/documents) functionality:
-- Core SDK functions: `dash_core_sdk_*` prefix
-- Platform SDK functions: `dash_sdk_*` prefix
-- Unified SDK functions: `dash_unified_sdk_*` prefix
-
-**SwiftExampleApp**: Demonstrates integration of both layers:
-- Uses SwiftUI for UI and SwiftData for persistence
-- `UnifiedAppState` coordinates Core and Platform features
-- `WalletService` manages SPV wallet operations
-- `PlatformService` handles identity and document operations
-
-**Common iOS Build Issues**:
-- Missing xcframework: Create symlink or update Package.swift
-- Type visibility: Make DPP types public in Swift
-- C header issues: Use pointers for opaque FFI types
-- After merges: Always clean and rebuild from scratch
+- `packages/rs-platform-wallet`: Core and Platform wallet logic. Its README lists the rules that span types.
+- `packages/rs-platform-wallet-ffi` and `packages/rs-sdk-ffi`: the C ABI. How to add a result code is documented on `PlatformWalletFFIResultCode`.
+- `packages/swift-sdk` and `packages/kotlin-sdk`: read the `CLAUDE.md` in each before changing them or the FFI crates. The build and test commands are in their READMEs.
 
 ## Security & Configuration Tips
 - Do not commit secrets; prefer local env setup via `scripts/configure_dotenv.sh`.
+- Run gitleaks on the staged changes before every commit: the `gitleaks` hook from `.pre-commit-config.yaml` (`pre-commit install`), or `gitleaks git --pre-commit --staged`. Never bypass it (`--no-verify`, `SKIP=gitleaks` or similar). A false positive on a public test fixture gets an exact-match allowlist entry in `.gitleaks.toml`, not a bypass.
 - When resetting local data, use `yarn reset` or `yarn run dashmate group reset --hard` cautiously.

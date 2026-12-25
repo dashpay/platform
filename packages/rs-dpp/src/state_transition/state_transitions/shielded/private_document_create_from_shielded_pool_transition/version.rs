@@ -6,6 +6,7 @@ impl FeatureVersioned for PrivateDocumentCreateFromShieldedPoolTransition {
     fn feature_version(&self) -> FeatureVersion {
         match self {
             PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => v0.feature_version(),
+            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => v1.feature_version(),
         }
     }
 }

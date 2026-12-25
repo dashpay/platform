@@ -26,7 +26,6 @@ use crate::sdk::WasmSdk;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::platform_value::string_encoding::Encoding;
 use dash_sdk::dpp::prelude::Identifier;
-use dash_sdk::dpp::ProtocolError;
 use dash_sdk::platform::documents::composite_document_query::{
     CompositeBindingSource, CompositeSubQuery,
 };
@@ -92,7 +91,11 @@ export interface CompositeSubQuery {
    * Ordering (documents only), same shape as a documents query's `orderBy`.
    * Every component walks in the page's direction: leave the bound field
    * unordered and it inherits that direction; an ordering that disagrees
-   * with the page's direction is refused.
+   * with the page's direction is refused. That direction is not always the
+   * page's `orderBy`: a page with equality clauses only counts as ascending
+   * (unless its type is `indexOnly` and ordered by the index's terminal, which
+   * it then follows), and a page with an `in` or range clause as that clause's
+   * field is ordered.
    */
   orderBy?: any[];
   /**
@@ -402,6 +405,13 @@ fn composite_result_to_js(
         &query.document_type_name,
     );
 
+    let decoded_removal_groups = composite.decode_sub_result_removal_kept_values(|index| {
+        let sub_query = &query.sub_queries[index];
+        sub_query
+            .data_contract
+            .document_type_for_name(&sub_query.document_type_name)
+    })?;
+
     let sub_results = Array::new();
     for (index, (sub_query, result)) in query
         .sub_queries
@@ -429,16 +439,14 @@ fn composite_result_to_js(
                     .get(index)
                     .map(|removals| removals.as_slice())
                     .unwrap_or_default();
-                if !removals.is_empty() {
-                    let removed_type = sub_query
-                        .data_contract
-                        .document_type_for_name(&sub_query.document_type_name)
-                        .map_err(ProtocolError::from)?;
-                    for removal in removals {
-                        removed.push(&removal_entry_to_js(removal, removed_type, |id| {
-                            IdentifierWasm::from(id).into()
-                        })?);
-                    }
+                let kept_values_list = decoded_removal_groups
+                    .get(index)
+                    .map(|values| values.as_slice())
+                    .unwrap_or_default();
+                for (removal, kept_values) in removals.iter().zip(kept_values_list.iter()) {
+                    removed.push(&removal_entry_to_js(removal, kept_values, |id| {
+                        IdentifierWasm::from(id).into()
+                    })?);
                 }
                 set_field(&entry, "removed", &removed)?;
                 set_field(

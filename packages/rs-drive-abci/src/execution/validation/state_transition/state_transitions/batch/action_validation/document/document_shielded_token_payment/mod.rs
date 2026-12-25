@@ -9,6 +9,8 @@
 //! unspent, the pool must hold the amount, and the spend bundle must verify with the token id,
 //! the batch owner, the document's contract and id and the amount bound into its sighash.
 
+pub(in crate::execution::validation::state_transition::state_transitions::batch) mod state_v1;
+
 use drive::util::grove_operations::DirectQueryType;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;

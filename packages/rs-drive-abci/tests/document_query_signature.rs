@@ -9,9 +9,12 @@ use dapi_grpc::platform::v0::{GetDocumentsResponse, ResponseMetadata};
 use dapi_grpc::Message;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
-use dpp::document::{Document, DocumentV0Getters};
+use dpp::data_contract::schema::DataContractSchemaMethodsV0;
+use dpp::document::{Document, DocumentV0Getters, DocumentV0Setters};
+use dpp::platform_value::{platform_value, Value};
 use dpp::prelude::{DataContract, Identifier};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
 use dpp::tests::fixtures::get_dpns_data_contract_fixture;
@@ -21,7 +24,7 @@ use drive::util::object_size_info::DocumentInfo::DocumentRefInfo;
 use drive::util::object_size_info::{DocumentAndContractInfo, OwnedDocumentInfo};
 use drive::util::test_helpers::setup::setup_drive_with_initial_state_structure;
 use drive_proof_verifier::types::Documents;
-use drive_proof_verifier::{Error, FromProof};
+use drive_proof_verifier::{DocumentCount, Error, FromProof};
 use signed_response::{signed, Provider, NEWER_PROTOCOL_VERSION};
 
 const DOCUMENT_TYPE: &str = "preorder";
@@ -55,13 +58,58 @@ fn signed_answer_over(
     producer: &PlatformVersion,
     seeds: &[u64],
 ) -> (DataContract, Vec<Document>, GetDocumentsResponse) {
+    signed_answer_over_contract(producer, contract(producer), seeds)
+}
+
+/// The contract the answers are over, as registered.
+fn contract(producer: &PlatformVersion) -> DataContract {
+    get_dpns_data_contract_fixture(Some(Identifier::new([4; 32])), 0, producer.protocol_version)
+        .data_contract_owned()
+}
+
+/// [`contract`] after an update that gives [`DOCUMENT_TYPE`] a new required property.
+fn updated_contract(producer: &PlatformVersion) -> DataContract {
+    let mut contract = contract(producer);
+    let version = contract.version() + 1;
+    let mut schema = contract
+        .document_type_for_name(DOCUMENT_TYPE)
+        .unwrap()
+        .schema()
+        .clone();
+    let properties = schema.get_value_mut("properties").unwrap();
+    let position = properties.as_map().unwrap().len() as u32;
+    properties
+        .insert(
+            "note".to_string(),
+            platform_value!({
+                "type": "string",
+                "minLength": 1_u32,
+                "maxLength": 20_u32,
+                "position": position,
+                "requiredSince": version,
+            }),
+        )
+        .unwrap();
+    schema
+        .get_value_mut("required")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(Value::from("note"));
+    contract.set_version(version);
+    contract
+        .set_document_schema(DOCUMENT_TYPE, schema, true, &mut Vec::new(), producer)
+        .unwrap();
+    contract
+}
+
+/// [`signed_answer_over`], over documents written under `contract`.
+fn signed_answer_over_contract(
+    producer: &PlatformVersion,
+    contract: DataContract,
+    seeds: &[u64],
+) -> (DataContract, Vec<Document>, GetDocumentsResponse) {
     let drive = setup_drive_with_initial_state_structure(Some(producer));
-    let contract = get_dpns_data_contract_fixture(
-        Some(Identifier::new([4; 32])),
-        0,
-        producer.protocol_version,
-    )
-    .data_contract_owned();
     drive
         .insert_contract(&contract, BlockInfo::default(), true, None, producer)
         .unwrap();
@@ -69,9 +117,16 @@ fn signed_answer_over(
     let documents: Vec<Document> = seeds
         .iter()
         .map(|seed| {
-            document_type
+            let mut document = document_type
                 .random_document(Some(*seed), producer)
-                .unwrap()
+                .unwrap();
+            // As block execution writes a document: stamped with its contract's version, from
+            // the protocol version that stamps documents, and with every required property.
+            if contract.version() > 1 {
+                document.set_contract_version(Some(contract.version()));
+                document.set("note", Value::from("after the update"));
+            }
+            document
         })
         .collect();
     for document in &documents {
@@ -192,10 +247,74 @@ fn should_bind_the_protocol_version_of_a_document_answer_to_its_signature() {
     );
 }
 
+/// A document written after its contract gained a required property reads with the updated
+/// contract. With the contract from before the update, a genuine answer says that the
+/// contract is out of date, and an answer the quorum did not sign is refused for its
+/// signature, so a node cannot pass a document it made up for a newer one.
+#[test]
+fn should_tell_an_outdated_contract_from_a_forged_document() {
+    let producer = latest();
+    let updated = updated_contract(producer);
+    let (updated, documents, response) = signed_answer_over_contract(producer, updated, &[99]);
+    let read = verify(&updated, response.clone(), producer)
+        .expect("the updated contract reads the document")
+        .expect("the proved page");
+    assert_eq!(
+        read.get(&documents[0].id()),
+        Some(&Some(documents[0].clone()))
+    );
+
+    let outdated = contract(producer);
+    let error = verify(&outdated, response.clone(), producer).unwrap_err();
+    assert!(
+        matches!(*error, Error::StaleDataContract { contract_id } if contract_id == outdated.id()),
+        "{error:?}"
+    );
+
+    // A count read from the same page is refused alike
+    let count = |response| {
+        <DocumentCount as FromProof<DriveDocumentQuery>>::maybe_from_proof_with_metadata(
+            query(&outdated),
+            response,
+            Network::Testnet,
+            producer,
+            &Provider,
+        )
+        .map(|(count, _, _)| count)
+        .map_err(Box::new)
+    };
+    let error = count(response.clone()).unwrap_err();
+    assert!(
+        matches!(*error, Error::StaleDataContract { contract_id } if contract_id == outdated.id()),
+        "{error:?}"
+    );
+
+    let mut forged = response;
+    let Some(Version::V0(v0)) = forged.version.as_mut() else {
+        panic!("v0 response")
+    };
+    let Some(get_documents_response_v0::Result::Proof(proof)) = v0.result.as_mut() else {
+        panic!("proof")
+    };
+    // A signature of the same quorum, over another root
+    proof.signature = signed(Vec::new(), v0.metadata.as_ref().unwrap(), [7; 32]).signature;
+    for error in [
+        verify(&outdated, forged.clone(), producer).unwrap_err(),
+        count(forged).unwrap_err(),
+    ] {
+        assert!(
+            matches!(*error, Error::InvalidSignature { .. }),
+            "{error:?}"
+        );
+    }
+}
+
 /// Writes the signed answers the SDK tests replay as a node answering at the SDK's protocol
 /// version: all `preorder` documents, limit 10, of `pv14-contract.bin`, signed at protocol
 /// 14, over a state holding one document (`pv14-documents-response.bin`) and two
-/// (`pv14-two-documents-response.bin`).
+/// (`pv14-two-documents-response.bin`), and one document written after an update of the
+/// contract gave `preorder` a required property (`pv14-updated-contract-documents-response.bin`,
+/// which `pv14-contract.bin` is too old to read).
 #[test]
 #[ignore = "regenerates the signed document query answers the SDK tests replay"]
 fn should_export_document_answer_sdk_fixture() {
@@ -229,4 +348,12 @@ fn should_export_document_answer_sdk_fixture() {
         );
         std::fs::write(directory.join(file), response.encode_to_vec()).expect("write the fixture");
     }
+    let (updated, _, response) =
+        signed_answer_over_contract(producer, updated_contract(producer), &[99]);
+    verify(&updated, response.clone(), producer).expect("the updated contract reads the answer");
+    std::fs::write(
+        directory.join("pv14-updated-contract-documents-response.bin"),
+        response.encode_to_vec(),
+    )
+    .expect("write the fixture");
 }

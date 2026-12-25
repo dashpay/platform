@@ -93,6 +93,34 @@ describe('PartialIdentity', () => {
       expect(json.revision).to.equal(5);
       expect(json.notFoundPublicKeys).to.deep.equal([10, 20]);
     });
+
+    it('should write balance and revision past Number.MAX_SAFE_INTEGER as strings that fromJSON reads back', () => {
+      for (const [balance, revision] of [[2n ** 60n, 2n ** 53n], [2n ** 64n - 1n, 2n ** 64n - 1n]]) {
+        const json = new wasm.PartialIdentity({
+          id: identifier,
+          loadedPublicKeys: {},
+          balance,
+          revision,
+        }).toJSON();
+
+        expect(json.balance).to.equal(balance.toString());
+        expect(json.revision).to.equal(revision.toString());
+
+        const restored = wasm.PartialIdentity.fromJSON(JSON.parse(JSON.stringify(json)), 1);
+        expect(restored.balance).to.equal(balance);
+        expect(restored.revision).to.equal(revision);
+      }
+    });
+
+    it('should keep Number.MAX_SAFE_INTEGER a number', () => {
+      const json = new wasm.PartialIdentity({
+        id: identifier,
+        loadedPublicKeys: {},
+        balance: BigInt(Number.MAX_SAFE_INTEGER),
+      }).toJSON();
+
+      expect(json.balance).to.equal(Number.MAX_SAFE_INTEGER);
+    });
   });
 
   describe('toObject()', () => {

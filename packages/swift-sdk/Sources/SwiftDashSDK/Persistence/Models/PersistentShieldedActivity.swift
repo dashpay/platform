@@ -47,7 +47,20 @@ public final class PersistentShieldedActivity {
     /// Kind discriminant (`ShieldedActivityKind::tag`): 0 Shield,
     /// 1 ShieldFromAssetLock, 2 Received, 3 Sent, 4 Unshield,
     /// 5 Withdrawal, 6 IdentityCreate, 7 ShieldedSpend,
-    /// 8 ShieldFromIdentity, 9 IdentityTopUp (from the pool).
+    /// 8 ShieldFromIdentity, 9 IdentityTopUp (from the pool),
+    /// 10 TokenPurchase (from the pool; `counterparty` is the token id),
+    /// 11 TokenShieldedTransfer (`counterparty` is the token id and
+    /// `amount` the tokens sent, in the token's smallest unit),
+    /// 12 TokenUnshield (`counterparty` is the token id, `identityId` the
+    /// credited identity and `amount` the tokens moved, in the token's
+    /// smallest unit),
+    /// 13 PrivateDocumentCreate (an entry appended to a private document
+    /// type's store, paid from the shielded pool; `counterparty` is the
+    /// 32-byte data contract id),
+    /// 14 PrivateContactRequest (a DashPay private contact request, or the
+    /// private request sent back to accept one; `counterparty` is the
+    /// 32-byte id of the identity the request is to).
+    /// 13 and 14 are outgoing, carry a fee and no `identityId`.
     public var kindTag: Int
     /// Direction: 0 In, 1 Out, 2 Self.
     public var direction: Int
@@ -55,13 +68,21 @@ public final class PersistentShieldedActivity {
     public var status: Int
 
     /// Display amount in credits (principal; excludes self-change /
-    /// zero-value fillers).
+    /// zero-value fillers). For `kindTag` 11 (TokenShieldedTransfer) and 12
+    /// (TokenUnshield) it is the tokens moved, in the token's smallest unit,
+    /// not credits. For `kindTag` 13 (PrivateDocumentCreate) and 14
+    /// (PrivateContactRequest) it is the fee, the same number as `fee` and
+    /// not a second charge: nothing but the fee leaves the pool.
     public var amount: UInt64
     /// Exact fee in credits when `hasFee == true`; otherwise unknown.
     public var fee: UInt64
     public var hasFee: Bool
-    /// Block height when `hasBlockHeight == true`. Absent while pending
-    /// — and **permanently absent on scan-derived (restored) entries**:
+    /// Block height when `hasBlockHeight == true`. For an entry a later
+    /// sync found and dated, it is the batch's observed upper bound, not
+    /// the inclusion height: use it to order rows, not to display.
+    /// Absent while pending
+    /// — and **permanently absent on undated scan-derived entries (a first
+    /// scan or a restore)**:
     /// the note-fetch proof carries no per-note inclusion height, so
     /// the SDK models the height as unknown rather than stamping the
     /// scan-tip height (which differed between devices restoring the
@@ -69,10 +90,11 @@ public final class PersistentShieldedActivity {
     public var blockHeight: UInt64
     public var hasBlockHeight: Bool
     /// Record time in ms since the Unix epoch (display-only / sort
-    /// tiebreak). **`0` = unknown**: scan-derived (restored) entries
-    /// have no wall-clock provenance, so the SDK writes the sentinel
-    /// instead of the scan moment. Render `0` as an unknown date, never
-    /// as the epoch and never as "now".
+    /// tiebreak). **`0` = unknown**: scan-derived entries from a first
+    /// scan or a restore have no wall-clock provenance, so the SDK
+    /// writes the sentinel instead of the scan moment. A payment that a
+    /// later sync finds carries the time that sync first saw it. Render
+    /// `0` as an unknown date, never as the epoch and never as "now".
     public var createdAtMs: UInt64
 
     /// Chain-order key when `hasMinNotePosition == true`: the smallest
@@ -82,6 +104,7 @@ public final class PersistentShieldedActivity {
     /// unknown — `createdAtMs == 0`, no block height) in their true
     /// on-chain sequence, identically on every device. Absent on
     /// live-recorded entries (which order by their real `createdAtMs`).
+    /// A payment dated by the sync that first saw it keeps it too.
     /// Defaults cover rows persisted before this field existed.
     public var minNotePosition: UInt64 = 0
     public var hasMinNotePosition: Bool = false
@@ -89,10 +112,14 @@ public final class PersistentShieldedActivity {
     /// Identity id (32 bytes) when the kind carries one: the created
     /// identity for `kindTag == 6` (IdentityCreate), the debited identity
     /// for `kindTag == 8` (ShieldFromIdentity), the credited identity for
-    /// `kindTag == 9` (IdentityTopUp from the pool). Empty otherwise.
+    /// `kindTag == 9` (IdentityTopUp from the pool), the identity whose
+    /// token balance was credited for `kindTag == 12` (TokenUnshield).
+    /// Empty otherwise.
     public var identityId: Data
     /// Counterparty bytes (43B Orchard / 21B PlatformAddress / Core
-    /// script) when present; empty otherwise.
+    /// script, the 32-byte token id for `kindTag` 10 to 12, the 32-byte
+    /// data contract id for `kindTag` 13, or the 32-byte recipient
+    /// identity id for `kindTag` 14) when present; empty otherwise.
     public var counterparty: Data
     /// 36-byte memo when present and non-zero; empty otherwise.
     public var memo: Data

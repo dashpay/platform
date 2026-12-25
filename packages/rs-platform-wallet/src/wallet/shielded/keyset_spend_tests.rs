@@ -14,15 +14,30 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
+use dash_sdk::dapi_client::mock::MockResult;
+use dash_sdk::dapi_client::{DumpData, ExecutionResponse};
+use dash_sdk::dapi_grpc::platform::v0::{
+    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse,
+};
 use dash_sdk::platform::shielded::try_decrypt_note_with_memo;
+use dash_sdk::query_types::{NoParamQuery, ShieldedAnchors};
+use dash_sdk::SdkBuilder;
+use dashcore::Network;
 use dpp::address_funds::{AddressWitness, PlatformAddress};
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformDeserializableTrusted;
+use dpp::shielded::{
+    compute_shielded_identity_top_up_fee, compute_shielded_unshield_fee,
+    compute_shielded_withdrawal_fee,
+};
 use dpp::state_transition::identity_create_from_shielded_pool_transition::{
     derive_identity_id_from_actions, IdentityCreateFromShieldedPoolTransition,
 };
@@ -33,6 +48,8 @@ use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransit
 use dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition;
 use dpp::state_transition::unshield_transition::UnshieldTransition;
 use dpp::state_transition::StateTransition;
+use dpp::util::ml_dsa_65;
+use dpp::version::{PlatformVersion, LATEST_VERSION};
 use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
 use drive_proof_verifier::types::ShieldedEncryptedNote;
@@ -44,15 +61,21 @@ use super::dispatch::{
     ShieldedDispatchPayload,
 };
 use super::keys::OrchardKeySet;
+use super::operations::expect_epoch_refresh;
 use super::store::ShieldedStore;
 use super::viewing_key_bind_tests::{coordinator_at, platform_wallet_on, CapturingPersistence};
 use super::{CachedOrchardProver, NetworkShieldedCoordinator, ShieldedNote, SubwalletId};
 use crate::error::PlatformWalletError;
+use crate::test_support::mock_testnet;
 use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
 
 const SEED: [u8; 64] = [0x42; 64];
 const OTHER_SEED: [u8; 64] = [0x43; 64];
 const ACCOUNT: u32 = 0;
+/// The network of the fixtures' coordinator and wallet.
+const NETWORK: Network = Network::Testnet;
+/// The one node of the mock SDK.
+const NODE: &str = "http://127.0.0.1:3010";
 const NOTE_VALUE: u64 = 1_000_000_000_000;
 const AMOUNT: u64 = 100_000_000;
 /// A text memo (kind 1, little-endian, then a zero-padded UTF-8 payload).
@@ -100,14 +123,14 @@ const KINDS: [Kind; 5] = [
 #[derive(Debug)]
 struct FixedSigner;
 
-#[async_trait::async_trait]
+#[async_trait]
 impl Signer<IdentityPublicKey> for FixedSigner {
     async fn sign(
         &self,
         _key: &IdentityPublicKey,
         _data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
-        Ok(BinaryData::new(vec![0x5A; 65]))
+        Ok(BinaryData::new(vec![0x5A; ml_dsa_65::SIGNATURE_SIZE]))
     }
 
     async fn sign_create_witness(
@@ -132,9 +155,9 @@ fn identity_keys() -> Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)> {
         purpose: Purpose::AUTHENTICATION,
         security_level: SecurityLevel::MASTER,
         contract_bounds: None,
-        key_type: KeyType::ECDSA_SECP256K1,
+        key_type: KeyType::ML_DSA_65,
         read_only: false,
-        data: BinaryData::new(vec![0x02; 33]),
+        data: ml_dsa_65::public_key_from_seed(&[3; 32]).into(),
         disabled_at: None,
     });
     let in_creation = IdentityPublicKeyInCreation::from(&public);
@@ -142,16 +165,16 @@ fn identity_keys() -> Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)> {
 }
 
 fn platform_recipient() -> PlatformAddress {
-    PlatformAddress::P2pkh([0x11; 20])
+    PlatformAddress::P2pqkh([0x11; 32])
 }
 
 fn platform_recipient_bech32m() -> String {
-    platform_recipient().to_bech32m_string(dash_sdk::Sdk::new_mock().network)
+    platform_recipient().to_bech32m_string(NETWORK)
 }
 
 /// Where a failed identity creation credits the denomination.
 fn creation_failure_address() -> PlatformAddress {
-    PlatformAddress::P2pkh([0x22; 20])
+    PlatformAddress::P2pqkh([0x22; 32])
 }
 
 /// What the hook saw at one `dispatch`.
@@ -167,6 +190,9 @@ struct TestHook {
     db_path: PathBuf,
     accept: bool,
     seen: Mutex<Vec<Seen>>,
+    /// The mock SDK whose node takes each transition the hook accepted, and
+    /// no other. Unset, it answers no broadcast.
+    node: Mutex<Option<dash_sdk::Sdk>>,
     /// The store's directory, removed when the coordinator that holds the
     /// hook is dropped.
     _dir: tempfile::TempDir,
@@ -178,12 +204,15 @@ impl TestHook {
     }
 }
 
-#[async_trait::async_trait]
+#[async_trait]
 impl ShieldedDispatch for TestHook {
     async fn dispatch(&self, payload: ShieldedDispatchPayload) -> Result<(), DispatchRefused> {
         let id = SubwalletId::new(payload.wallet_id, payload.account_index);
         let durable_record =
             durable_record(&self.db_path, id, &payload.activity_id, &payload.st_bytes);
+        if let Some(sdk) = self.node.lock().unwrap().as_mut() {
+            admit_broadcast(sdk, &payload.st_bytes);
+        }
         self.seen.lock().unwrap().push(Seen {
             payload,
             durable_record,
@@ -204,6 +233,26 @@ impl ShieldedDispatch for TestHook {
     ) -> Result<(), DispatchRefused> {
         Err(DispatchRefused::new("no rebroadcast in these tests"))
     }
+}
+
+/// Have `sdk`'s node take a broadcast of exactly `st_bytes`.
+fn admit_broadcast(sdk: &mut dash_sdk::Sdk, st_bytes: &[u8]) {
+    let request = BroadcastStateTransitionRequest {
+        state_transition: st_bytes.to_vec(),
+        witness: Vec::new(),
+    };
+    let answer: MockResult<BroadcastStateTransitionRequest> = Ok(ExecutionResponse {
+        inner: BroadcastStateTransitionResponse {},
+        retries: 0,
+        address: NODE.parse().expect("an address"),
+    });
+    let dump = DumpData::new(&request, &answer);
+    let directory = tempfile::tempdir().expect("a directory");
+    dump.save(&directory.path().join(dump.filename().expect("a name")))
+        .expect("the answer");
+    sdk.mock()
+        .load_expectations_sync(directory.path())
+        .expect("the expectation");
 }
 
 /// Whether `id`'s recovery record for `activity_id` is on disk holding
@@ -284,7 +333,7 @@ impl WriteCounter {
     }
 }
 
-/// Run `spend` while holding `wallet`'s shield lock and a shared guard on
+/// Run `spend` while holding `wallet`'s funding lock and a shared guard on
 /// `coordinator`'s store, counting writes to its database. Every change to
 /// the store, the in-memory note reservation included, needs its write
 /// lock, so a call that would change it can't finish on its first poll; it
@@ -303,7 +352,7 @@ where
     without_writes_holding(wallet, coordinator, spend, context, true).await
 }
 
-/// [`without_writes`], holding `wallet`'s shield lock only if `shield`.
+/// [`without_writes`], holding `wallet`'s funding lock only if `shield`.
 async fn without_writes_holding<F>(
     wallet: &PlatformWallet,
     coordinator: &NetworkShieldedCoordinator,
@@ -317,7 +366,7 @@ where
     let writes = WriteCounter::install(coordinator.db_path());
     let result = {
         let _shield = if shield {
-            Some(wallet.shield_guard.lock().await)
+            Some(wallet.shielded().funding.lock().await)
         } else {
             None
         };
@@ -325,7 +374,7 @@ where
         tokio::task::unconstrained(spend).now_or_never()
     };
     let result = result.unwrap_or_else(|| {
-        panic!("{context}: the call waited for the shield lock or the store's write lock")
+        panic!("{context}: the call waited for the funding lock or the store's write lock")
     });
     assert_eq!(
         writes.count(),
@@ -336,8 +385,7 @@ where
 }
 
 fn keyset(seed: &[u8], account: u32) -> OrchardKeySet {
-    OrchardKeySet::from_seed(seed, dash_sdk::Sdk::new_mock().network, account)
-        .expect("ZIP-32 derivation from a fixed seed")
+    OrchardKeySet::from_seed(seed, NETWORK, account).expect("ZIP-32 derivation from a fixed seed")
 }
 
 /// One real, spendable Orchard note of `keys`' default address, as the
@@ -416,6 +464,7 @@ async fn hooked_coordinator_holding(
         db_path: coordinator.db_path().to_path_buf(),
         accept: hook_accepts,
         seen: Mutex::new(Vec::new()),
+        node: Mutex::new(None),
         _dir: dir,
     });
     coordinator
@@ -425,21 +474,13 @@ async fn hooked_coordinator_holding(
 }
 
 /// A wallet bound to `SEED`'s `ACCOUNT` on `coordinator`, whose SDK reports
-/// `anchor` as recorded, holding `note` in each of `stores`.
+/// `anchor` as recorded, holding `note` in the coordinator's store.
 async fn bound_wallet(
     coordinator: &Arc<NetworkShieldedCoordinator>,
     anchor: [u8; 32],
     note: &ShieldedNote,
-    stores: &[&Arc<NetworkShieldedCoordinator>],
 ) -> (PlatformWallet, Arc<CapturingPersistence>) {
-    bound_wallet_holding(
-        coordinator,
-        anchor,
-        std::slice::from_ref(note),
-        stores,
-        None,
-    )
-    .await
+    bound_wallet_holding(coordinator, anchor, std::slice::from_ref(note), None).await
 }
 
 /// [`bound_wallet`] holding `notes`, whose SDK also serves `identity` when
@@ -448,17 +489,21 @@ async fn bound_wallet_holding(
     coordinator: &Arc<NetworkShieldedCoordinator>,
     anchor: [u8; 32],
     notes: &[ShieldedNote],
-    stores: &[&Arc<NetworkShieldedCoordinator>],
-    identity: Option<dpp::identity::Identity>,
+    identity: Option<Identity>,
 ) -> (PlatformWallet, Arc<CapturingPersistence>) {
-    use dash_sdk::query_types::{NoParamQuery, ShieldedAnchors};
-    use dpp::identity::accessors::IdentityGettersV0;
     // Pinned, so the anchor response can't move the protocol version between
     // the fee the spend reserves and the fee its builder applies.
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(dpp::version::PlatformVersion::latest())
+    let mut sdk = SdkBuilder::new_mock()
+        .with_network(NETWORK)
+        .with_version(PlatformVersion::latest())
         .build()
         .expect("mock sdk");
+    // The node an identity create is read back at.
+    let mut addresses = sdk.address_list().clone();
+    addresses.add(NODE.parse().expect("an address"));
+    sdk.mock_verified_protocol_version(LATEST_VERSION)
+        .expect("the network's version");
+    expect_epoch_refresh(&mut sdk).await;
     sdk.mock()
         .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![anchor])))
         .await
@@ -476,12 +521,11 @@ async fn bound_wallet_holding(
         .await
         .expect("seed bind");
     let id = SubwalletId::new(wallet.wallet_id(), ACCOUNT);
-    for holder in stores {
-        let mut store = holder.store().write().await;
-        for note in notes {
-            store.save_note(id, note).expect("save the note");
-        }
+    let mut store = coordinator.store().write().await;
+    for note in notes {
+        store.save_note(id, note).expect("save the note");
     }
+    drop(store);
     (wallet, persister)
 }
 
@@ -496,7 +540,7 @@ fn core_address() -> String {
         "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
             .parse()
             .expect("a valid public key");
-    dashcore::Address::p2pkh(&key, dash_sdk::Sdk::new_mock().network).to_string()
+    dashcore::Address::p2pkh(&key, NETWORK).to_string()
 }
 
 async fn spend_with_keyset(
@@ -741,15 +785,14 @@ fn mismatched_keysets() -> Vec<(&'static str, OrchardKeySet)> {
 /// field the spend reads, is refused with the typed mismatch on every kind,
 /// before anything is reserved, recorded, stored or handed to the hook.
 #[tokio::test]
-async fn a_mismatched_keyset_is_refused_and_writes_nothing() {
+async fn should_refuse_a_mismatched_keyset_and_write_nothing() {
     for kind in KINDS {
         for (what, wrong) in mismatched_keysets() {
             let own = keyset(&SEED, ACCOUNT);
             let note = owned_note(&own);
             let (coordinator, hook, anchor) =
                 hooked_coordinator(&format!("mismatch_{kind:?}"), &note, true).await;
-            let (wallet, persister) =
-                bound_wallet(&coordinator, anchor, &note, &[&coordinator]).await;
+            let (wallet, persister) = bound_wallet(&coordinator, anchor, &note).await;
             let stored_before = persister.stored_count();
 
             let result = without_writes(
@@ -780,20 +823,20 @@ async fn a_mismatched_keyset_is_refused_and_writes_nothing() {
     }
 }
 
-/// A top-up waiting for the shield lock behind a bind that re-binds its
+/// A top-up waiting for the funding lock behind a bind that re-binds its
 /// account away is refused as an unbound account once it holds the lock,
 /// on both entry points, with nothing written.
 #[tokio::test]
-async fn a_top_up_rechecks_the_keyset_once_it_holds_the_shield_lock() {
+async fn should_check_a_top_up_s_keyset_again_once_it_holds_the_funding_lock() {
     for by_seed in [false, true] {
         let context = if by_seed { "seed" } else { "keyset" };
         let own = keyset(&SEED, ACCOUNT);
         let note = owned_note(&own);
         let (coordinator, hook, anchor) =
             hooked_coordinator(&format!("top_up_rebind_{context}"), &note, true).await;
-        let (wallet, _persister) = bound_wallet(&coordinator, anchor, &note, &[&coordinator]).await;
+        let (wallet, _persister) = bound_wallet(&coordinator, anchor, &note).await;
 
-        let shield = wallet.shield_guard.lock().await;
+        let shield = wallet.shielded().funding.lock().await;
         let mut rebind = std::pin::pin!(tokio::task::unconstrained(wallet.bind_shielded(
             &SEED,
             &[ACCOUNT + 1],
@@ -801,7 +844,7 @@ async fn a_top_up_rechecks_the_keyset_once_it_holds_the_shield_lock() {
         )));
         assert!(
             rebind.as_mut().now_or_never().is_none(),
-            "{context}: the re-bind waits for the shield lock"
+            "{context}: the re-bind waits for the funding lock"
         );
         let top_up = async {
             if by_seed {
@@ -813,7 +856,7 @@ async fn a_top_up_rechecks_the_keyset_once_it_holds_the_shield_lock() {
         let mut top_up = std::pin::pin!(tokio::task::unconstrained(top_up));
         assert!(
             top_up.as_mut().now_or_never().is_none(),
-            "{context}: the top-up passes its first check and waits for the shield lock"
+            "{context}: the top-up passes its first check and waits for the funding lock"
         );
         drop(shield);
         rebind.await.expect("the re-bind");
@@ -825,7 +868,7 @@ async fn a_top_up_rechecks_the_keyset_once_it_holds_the_shield_lock() {
                 Err(PlatformWalletError::ShieldedKeyDerivation(ref message))
                     if message == "shielded account 0 not bound"
             ),
-            "{context}: refused as unbound once the shield lock is held, got {result:?}"
+            "{context}: refused as unbound once the funding lock is held, got {result:?}"
         );
         assert!(hook.seen().is_empty(), "{context}: dispatch never called");
         assert_eq!(
@@ -840,11 +883,11 @@ async fn a_top_up_rechecks_the_keyset_once_it_holds_the_shield_lock() {
 /// keyset with an unparsable recipient, or an identity create with no key,
 /// is still refused as a mismatch.
 #[tokio::test]
-async fn a_mismatched_keyset_is_refused_before_the_recipient_is_parsed() {
+async fn should_refuse_a_mismatched_keyset_before_the_recipient_is_parsed() {
     let own = keyset(&SEED, ACCOUNT);
     let note = owned_note(&own);
     let (coordinator, hook, anchor) = hooked_coordinator("mismatch_parse", &note, true).await;
-    let (wallet, persister) = bound_wallet(&coordinator, anchor, &note, &[&coordinator]).await;
+    let (wallet, persister) = bound_wallet(&coordinator, anchor, &note).await;
     let stored_before = persister.stored_count();
     let other = keyset(&OTHER_SEED, ACCOUNT);
     let prover = CachedOrchardProver::new();
@@ -981,7 +1024,12 @@ async fn a_mismatched_keyset_is_refused_before_the_recipient_is_parsed() {
         .map(drop);
     for result in [transfer, withdraw, unshield, create] {
         assert!(
-            matches!(result, Err(PlatformWalletError::ShieldedBuildError(_))),
+            matches!(
+                result
+                    .as_ref()
+                    .map_err(PlatformWalletError::dispatched_source),
+                Err(PlatformWalletError::ShieldedBuildError(_))
+            ),
             "an unparsable request fails to parse, got {result:?}"
         );
     }
@@ -989,16 +1037,16 @@ async fn a_mismatched_keyset_is_refused_before_the_recipient_is_parsed() {
 
 /// A wrong seed on the seed wrapper keeps its own error, not the keyset
 /// path's mismatch, and writes nothing. A seed top-up derives its keyset
-/// once it holds the shield lock, as before the keyset path existed, so its
+/// once it holds the funding lock, as before the keyset path existed, so its
 /// case runs without that lock held.
 #[tokio::test]
-async fn a_wrong_seed_keeps_its_error_on_the_seed_path() {
+async fn should_keep_a_wrong_seed_s_error_on_the_seed_path() {
     for kind in KINDS {
         let own = keyset(&SEED, ACCOUNT);
         let note = owned_note(&own);
         let (coordinator, hook, anchor) =
             hooked_coordinator(&format!("wrong_seed_{kind:?}"), &note, true).await;
-        let (wallet, persister) = bound_wallet(&coordinator, anchor, &note, &[&coordinator]).await;
+        let (wallet, persister) = bound_wallet(&coordinator, anchor, &note).await;
         let stored_before = persister.stored_count();
 
         let context = format!("{kind:?} wrong seed");
@@ -1033,13 +1081,13 @@ async fn a_wrong_seed_keeps_its_error_on_the_seed_path() {
 /// An unbound account, or a wallet with no shielded sub-wallet, is refused
 /// on the keyset path with the seed path's errors.
 #[tokio::test]
-async fn an_unbound_account_is_refused_on_the_keyset_path() {
+async fn should_refuse_an_unbound_account_on_the_keyset_path() {
     for kind in KINDS {
         let own = keyset(&SEED, ACCOUNT);
         let note = owned_note(&own);
         let (coordinator, hook, anchor) =
             hooked_coordinator(&format!("unbound_{kind:?}"), &note, true).await;
-        let (wallet, persister) = bound_wallet(&coordinator, anchor, &note, &[&coordinator]).await;
+        let (wallet, persister) = bound_wallet(&coordinator, anchor, &note).await;
         let stored_before = persister.stored_count();
 
         let result = without_writes(
@@ -1068,11 +1116,8 @@ async fn an_unbound_account_is_refused_on_the_keyset_path() {
         .await;
 
         let unbound_persister = Arc::new(CapturingPersistence::default());
-        let unbound = platform_wallet_on(
-            Arc::clone(&unbound_persister),
-            Arc::new(dash_sdk::Sdk::new_mock()),
-        )
-        .await;
+        let unbound =
+            platform_wallet_on(Arc::clone(&unbound_persister), Arc::new(mock_testnet())).await;
         let unbound_stored_before = unbound_persister.stored_count();
         let result = without_writes(
             &unbound,
@@ -1156,13 +1201,13 @@ fn assert_artifact(
 /// spend while its recovery record is durable, and only once it returns
 /// `Ok` is the transition sent; the unconfirmed send keeps the record.
 #[tokio::test]
-async fn a_matching_keyset_reaches_the_hook_before_the_send() {
+async fn should_put_a_matching_keyset_s_spend_to_the_hook_before_the_send() {
     for kind in KINDS {
         let own = keyset(&SEED, ACCOUNT);
         let note = owned_note(&own);
         let (coordinator, hook, anchor) =
             hooked_coordinator(&format!("match_{kind:?}"), &note, true).await;
-        let (wallet, _persister) = bound_wallet(&coordinator, anchor, &note, &[&coordinator]).await;
+        let (wallet, _persister) = bound_wallet(&coordinator, anchor, &note).await;
 
         // Controls for `without_writes`: a spend that gets past the check
         // waits for the store's write lock, and its rows are counted.
@@ -1199,19 +1244,13 @@ async fn a_matching_keyset_reaches_the_hook_before_the_send() {
             ),
             "{kind:?}: the unconfirmed send keeps its recovery record"
         );
-        // The mock SDK has no broadcast expectation, so the send itself is
-        // what fails, and it fails as an unconfirmed send.
+        // The mock SDK answers no broadcast, so the send itself is what
+        // fails, and it fails as an unconfirmed send.
         let unconfirmed = match &result {
-            Err(PlatformWalletError::ShieldedSpendUnconfirmed { reason, .. }) => {
-                kind != Kind::Create && reason.contains("mock expectation not found")
-            }
-            Err(PlatformWalletError::ShieldedBroadcastUnconfirmed {
-                identity_id,
-                reason,
-            }) => {
+            Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. }) => kind != Kind::Create,
+            Err(PlatformWalletError::ShieldedBroadcastUnconfirmed { identity_id, .. }) => {
                 kind == Kind::Create
                     && identity_id.to_buffer() == created_identity_id(&seen[0].payload.st_bytes)
-                    && reason.contains("mock expectation not found")
             }
             _ => false,
         };
@@ -1358,6 +1397,15 @@ fn decrypted_outputs(
         .collect()
 }
 
+/// The archive fee of a transition of `st_bytes`.
+fn archived(st_bytes: &[u8]) -> u64 {
+    archive_fee(
+        ArchiveBytes::legacy(st_bytes.len() as u64),
+        PlatformVersion::latest(),
+    )
+    .expect("archive fee")
+}
+
 /// `st_bytes` pays exactly what was asked: a transfer's one output to the
 /// recipient carries `AMOUNT` and `MEMO`; a withdrawal, an unshield and a
 /// top-up take exactly `AMOUNT` plus their fee for the action count out of
@@ -1387,11 +1435,9 @@ fn assert_outputs(kind: Kind, st_bytes: &[u8], path: &str) {
                 "{kind:?} {path}: no shielded output to anyone else"
             );
             assert_withdrawal_request(st_bytes, path);
-            let fee = dpp::shielded::compute_shielded_withdrawal_fee(
-                actions.len(),
-                dpp::version::PlatformVersion::latest(),
-            )
-            .expect("withdrawal fee");
+            let fee = compute_shielded_withdrawal_fee(actions.len(), PlatformVersion::latest())
+                .expect("withdrawal fee")
+                + archived(st_bytes);
             assert_eq!(
                 outflow,
                 AMOUNT + fee,
@@ -1431,7 +1477,7 @@ fn assert_outputs(kind: Kind, st_bytes: &[u8], path: &str) {
 /// take out of the pool: `AMOUNT` plus the fee for `action_count` actions,
 /// or the requested denomination.
 fn assert_pool_exit_request(kind: Kind, st_bytes: &[u8], action_count: usize, path: &str) -> u64 {
-    let version = dpp::version::PlatformVersion::latest();
+    let version = PlatformVersion::latest();
     let st = StateTransition::deserialize_from_bytes_trusted(st_bytes).expect("decode transition");
     match (kind, st) {
         (Kind::Unshield, StateTransition::Unshield(UnshieldTransition::V0(v0))) => {
@@ -1441,8 +1487,8 @@ fn assert_pool_exit_request(kind: Kind, st_bytes: &[u8], action_count: usize, pa
                 "Unshield {path}: pays the requested Platform address"
             );
             AMOUNT
-                + dpp::shielded::compute_shielded_unshield_fee(action_count, version)
-                    .expect("unshield fee")
+                + compute_shielded_unshield_fee(action_count, version).expect("unshield fee")
+                + archived(st_bytes)
         }
         (
             Kind::TopUp,
@@ -1456,8 +1502,8 @@ fn assert_pool_exit_request(kind: Kind, st_bytes: &[u8], action_count: usize, pa
                 "TopUp {path}: credits the requested identity"
             );
             AMOUNT
-                + dpp::shielded::compute_shielded_identity_top_up_fee(action_count, version)
-                    .expect("top-up fee")
+                + compute_shielded_identity_top_up_fee(action_count, version).expect("top-up fee")
+                + archived(st_bytes)
         }
         (
             Kind::Create,
@@ -1497,7 +1543,7 @@ fn assert_withdrawal_request(st_bytes: &[u8], path: &str) {
     let requested = core_address()
         .parse::<dashcore::Address<dashcore::address::NetworkUnchecked>>()
         .expect("the requested core address parses")
-        .require_network(dash_sdk::Sdk::new_mock().network)
+        .require_network(NETWORK)
         .expect("the requested core address is on the mock network");
     assert_eq!(
         v0.output_script,
@@ -1523,7 +1569,7 @@ fn assert_withdrawal_request(st_bytes: &[u8], path: &str) {
 /// deterministic transition field match, and the outputs of both decrypt to
 /// the same payment and change.
 #[tokio::test]
-async fn the_seed_and_keyset_paths_hand_the_hook_the_same_artifact() {
+async fn should_hand_the_hook_the_same_artifact_on_the_seed_and_keyset_paths() {
     for kind in KINDS {
         let own = keyset(&SEED, ACCOUNT);
         let note = owned_note(&own);
@@ -1532,11 +1578,13 @@ async fn the_seed_and_keyset_paths_hand_the_hook_the_same_artifact() {
         let (by_keyset, keyset_hook, keyset_anchor) =
             hooked_coordinator(&format!("same_keyset_{kind:?}"), &note, false).await;
         assert_eq!(anchor, keyset_anchor, "the same tree");
-        let (wallet, _persister) =
-            bound_wallet(&by_seed, anchor, &note, &[&by_seed, &by_keyset]).await;
+        let (wallet, _persister) = bound_wallet(&by_seed, anchor, &note).await;
+        let (keyset_wallet, _persister) = bound_wallet(&by_keyset, anchor, &note).await;
+        assert_eq!(wallet.wallet_id(), keyset_wallet.wallet_id());
 
         let seed_result = spend_with_seed(&wallet, &by_seed, &SEED, kind).await;
-        let keyset_result = spend_with_keyset(&wallet, &by_keyset, &own, ACCOUNT, kind).await;
+        let keyset_result =
+            spend_with_keyset(&keyset_wallet, &by_keyset, &own, ACCOUNT, kind).await;
 
         for (path, result) in [("seed", &seed_result), ("keyset", &keyset_result)] {
             assert!(
@@ -1590,20 +1638,21 @@ async fn the_seed_and_keyset_paths_hand_the_hook_the_same_artifact() {
 }
 
 /// A create on the keyset path that Platform confirms registers the new
-/// identity locally, at the requested slot. The mock can't answer the
-/// broadcast or its result wait, so the confirmation is the create's own
-/// fallback: the identity is found by the id its nullifiers derive. Two
-/// notes that each fall short of the denomination are both spent, so the
-/// bundle has no padding action and that id is known before the call.
-#[tokio::test]
-async fn a_confirmed_keyset_create_registers_the_identity_at_its_slot() {
+/// identity locally, at the requested slot. The mock's node takes the
+/// broadcast but can't answer its result wait, so the confirmation is the
+/// create's own fallback: the identity is read, at that node, by the id its
+/// nullifiers derive. Two notes that each fall short of the denomination are
+/// both spent, so the bundle has no padding action and that id is known
+/// before the call.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_register_a_confirmed_keyset_create_at_its_slot() {
     a_confirmed_create_registers_the_identity_at_its_slot(false).await;
 }
 
-/// [`a_confirmed_keyset_create_registers_the_identity_at_its_slot`] on the
+/// [`should_register_a_confirmed_keyset_create_at_its_slot`] on the
 /// seed wrapper, which registers the identity itself.
-#[tokio::test]
-async fn a_confirmed_seed_create_registers_the_identity_at_its_slot() {
+#[tokio::test(flavor = "multi_thread")]
+async fn should_register_a_confirmed_seed_create_at_its_slot() {
     a_confirmed_create_registers_the_identity_at_its_slot(true).await;
 }
 
@@ -1617,19 +1666,20 @@ async fn a_confirmed_create_registers_the_identity_at_its_slot(by_seed: bool) {
         owned_note_at(&own, DENOMINATION * 3 / 5, 1),
     ];
     let expected_id = identity_id_from_nullifiers(&[notes[0].nullifier, notes[1].nullifier]);
-    let created = dpp::identity::Identity::new_with_id_and_keys(
+    let created = Identity::new_with_id_and_keys(
         expected_id,
         identity_keys()
             .into_iter()
             .map(|(key, _)| (key.id(), key))
             .collect(),
-        dpp::version::PlatformVersion::latest(),
+        PlatformVersion::latest(),
     )
     .expect("the created identity");
     let (coordinator, hook, anchor) =
         hooked_coordinator_holding(&format!("create_registers_{by_seed}"), &notes, true).await;
     let (wallet, _persister) =
-        bound_wallet_holding(&coordinator, anchor, &notes, &[&coordinator], Some(created)).await;
+        bound_wallet_holding(&coordinator, anchor, &notes, Some(created)).await;
+    *hook.node.lock().unwrap() = Some((*wallet.sdk_arc()).clone());
     let wallet_id = wallet.wallet_id();
     {
         let manager = wallet.wallet_manager().read().await;

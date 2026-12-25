@@ -109,6 +109,7 @@ fn contact_request(sender: Identifier, recipient: Identifier) -> ContactRequest 
         auto_accept_proof: None,
         core_height_created_at: 42,
         created_at: 7,
+        encrypted_shielded_address: None,
     }
 }
 
@@ -124,6 +125,7 @@ fn established(owner: Identifier, contact: Identifier) -> EstablishedContact {
         payment_channel_broken: false,
         contact_account_label: None,
         external_account_reference: None,
+        contact_shielded_address: None,
     }
 }
 
@@ -236,6 +238,150 @@ fn tc3_established_contact_restores_onto_identity() {
     );
     assert!(managed.dashpay().sent_contact_requests().is_empty());
     assert!(managed.dashpay().incoming_contact_requests().is_empty());
+}
+
+/// The outbound-account marker survives a reopen, so a contact whose
+/// outbound account was already built for its current account reference is
+/// not torn down and rebuilt on every cold start.
+#[test]
+fn tc3b_established_contact_restores_its_outbound_account_marker() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xCB);
+    ensure_wallet_meta(&persister, &w);
+    let owner = Identifier::from([0x11; 32]);
+    let contact = Identifier::from([0x22; 32]);
+    let contact_state = EstablishedContact {
+        external_account_reference: Some(3),
+        ..established(owner, contact)
+    };
+    let mut established_map = BTreeMap::new();
+    established_map.insert(
+        SentContactRequestKey {
+            owner_id: owner,
+            recipient_id: contact,
+        },
+        contact_state.clone(),
+    );
+    persister
+        .store(
+            w,
+            PlatformWalletChangeSet {
+                identities: Some(id_changeset([wallet_identity_entry(owner, w, 0)])),
+                contacts: Some(ContactChangeSet {
+                    established: established_map,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    drop(persister);
+
+    let state = reopen(&path).load().expect("load");
+    let managed = &state.wallets[&w].identity_manager.wallet_identities[&w][&0];
+    assert_eq!(
+        managed
+            .dashpay()
+            .established_contacts()
+            .get(&contact)
+            .and_then(|c| c.external_account_reference),
+        Some(3)
+    );
+}
+
+/// The contact's shielded address survives a reopen beside the marker. A
+/// restored marker spares the rebuild of the outbound account, which is the
+/// only step that reads the address from the incoming request, so without
+/// the column a reloaded contact would report no shielded address until it
+/// rotated. A later write without one (a rotation clears it) clears the row.
+#[test]
+fn tc3c_established_contact_restores_its_shielded_address_beside_the_marker() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0xCC);
+    ensure_wallet_meta(&persister, &w);
+    let owner = Identifier::from([0x11; 32]);
+    let contact = Identifier::from([0x22; 32]);
+    let key = SentContactRequestKey {
+        owner_id: owner,
+        recipient_id: contact,
+    };
+    let contact_state = EstablishedContact {
+        external_account_reference: Some(3),
+        contact_shielded_address: Some([0x5A; 43]),
+        ..established(owner, contact)
+    };
+    let store_contact = |persister: &platform_wallet_storage::SqlitePersister,
+                         state: EstablishedContact| {
+        persister
+            .store(
+                w,
+                PlatformWalletChangeSet {
+                    identities: Some(id_changeset([wallet_identity_entry(owner, w, 0)])),
+                    contacts: Some(ContactChangeSet {
+                        established: BTreeMap::from([(key, state)]),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    store_contact(&persister, contact_state.clone());
+    drop(persister);
+
+    let persister = reopen(&path);
+    let state = persister.load().expect("load");
+    let managed = &state.wallets[&w].identity_manager.wallet_identities[&w][&0];
+    let restored = managed
+        .dashpay()
+        .established_contacts()
+        .get(&contact)
+        .expect("contact restored");
+    assert_eq!(restored.external_account_reference, Some(3));
+    assert_eq!(restored.contact_shielded_address, Some([0x5A; 43]));
+
+    store_contact(
+        &persister,
+        EstablishedContact {
+            external_account_reference: None,
+            contact_shielded_address: None,
+            ..contact_state
+        },
+    );
+    drop(persister);
+
+    let state = reopen(&path).load().expect("load");
+    let managed = &state.wallets[&w].identity_manager.wallet_identities[&w][&0];
+    assert_eq!(
+        managed
+            .dashpay()
+            .established_contacts()
+            .get(&contact)
+            .and_then(|c| c.contact_shielded_address),
+        None
+    );
+}
+
+/// The shielded address is a 43-byte BLOB or nothing. A TEXT of 43 characters
+/// has the right length, so the CHECK names the storage class too.
+#[test]
+fn should_refuse_a_shielded_address_stored_as_text() {
+    let (persister, _tmp, _path) = fresh_persister();
+    let w = wid(0xC9);
+    ensure_wallet_meta(&persister, &w);
+    let conn = persister.lock_conn_for_test();
+    let insert = |address: rusqlite::types::Value| {
+        conn.execute(
+            "INSERT OR REPLACE INTO contacts \
+                (wallet_id, owner_id, contact_id, state, contact_shielded_address) \
+             VALUES (?1, ?2, ?3, 'established', ?4)",
+            rusqlite::params![w.as_slice(), [0x01u8; 32], [0x02u8; 32], address],
+        )
+    };
+
+    insert(vec![0x5A; 43].into()).expect("43 bytes are an address");
+    insert("a".repeat(43).into()).expect_err("43 characters are not");
+    insert(vec![0x5A; 42].into()).expect_err("42 bytes are not");
 }
 
 /// Pending sent and incoming requests restore with correct

@@ -1,12 +1,9 @@
+use crate::utils::contract::data_contract_from_caller_bytes;
 use crate::utils::getters::VecU8ToUint8Array;
 use crate::utils::proof::supported_grovedb_proof;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::DataContract;
 use dpp::identifier::Identifier;
-use dpp::serialization::{
-    PlatformDeserializableUntrusted,
-    PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
-};
+use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::version::PlatformVersion;
 use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
 use drive::query::vote_poll_vote_state_query::{
@@ -56,9 +53,8 @@ pub fn verify_vote_poll_vote_state_proof(
     let platform_version = PlatformVersion::get(platform_version_number)
         .map_err(|e| JsValue::from_str(&format!("Invalid platform version: {:?}", e)))?;
 
-    let contract =
-        DataContract::versioned_deserialize_untrusted(&contract_bytes, true, platform_version)
-            .map_err(|e| JsValue::from_str(&format!("Failed to deserialize contract: {:?}", e)))?;
+    let contract = data_contract_from_caller_bytes(&contract_bytes, platform_version)
+        .map_err(|e| JsValue::from_str(&format!("Failed to deserialize contract: {:?}", e)))?;
     let contract_arc = Arc::new(contract);
 
     // A poll identifier alone cannot reconstruct its authenticated storage

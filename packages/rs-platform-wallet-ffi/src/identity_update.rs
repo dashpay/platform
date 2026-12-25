@@ -26,11 +26,13 @@ use dpp::state_transition::{StateTransition, StateTransitionType};
 use platform_wallet::wallet::identity::network::{
     check_document_type_name, decode_state_transition,
 };
-use rs_sdk_ffi::{SignerHandle, VTableSigner};
+use platform_wallet::IdentityKeySeedResolver;
+use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
+use crate::identity_keys_from_mnemonic::resolve_identity_key_seed;
 use crate::identity_registration_with_signer::{
     decode_contract_bounds, key_with_row_limits, IdentityPubkeyFFI,
 };
@@ -116,7 +118,7 @@ fn parse_identity_update_transition_bytes(
 /// that cannot be shown as is is an error rather than a fallback to the
 /// contract-only bound. The name is the approval sheet's own field, so it must
 /// pass the same consensus-pattern check the state transition summary applies.
-fn encode_contract_bounds(
+pub(crate) fn encode_contract_bounds(
     bounds: Option<&ContractBounds>,
 ) -> Result<(u8, [u8; 32], *mut c_char), PlatformWalletFFIResult> {
     match bounds {
@@ -301,6 +303,30 @@ pub unsafe extern "C" fn platform_wallet_parse_identity_update_transition_free(
 /// Update an identity by adding new public keys and/or disabling
 /// existing key IDs, signing the resulting `IdentityUpdateTransition`
 /// with the supplied `signer_handle`.
+///
+/// `external_key_ids` names the added keys that are not the key the wallet
+/// derives at the identity's index and the key's id: a key generated or
+/// received outside the wallet, or derived at another path. They are stored
+/// without derivation coordinates, so the host shows no path for them and
+/// does not take them for keys it can derive. Name every such key: an
+/// `ECDSA_SECP256K1`, `ECDSA_HASH160` or `EDDSA_25519_HASH160` key left out is
+/// stored with the coordinates of its slot unchecked. An id that names no
+/// added key is refused with `ErrorInvalidParameter` before anything is read
+/// from the network or signed.
+///
+/// `mnemonic_resolver_handle` reads the wallet's seed, once and only after
+/// Platform accepted an update that added a key of another type the wallet
+/// derives (the post-quantum types and `ECDSA_P384` among them). Such a key is
+/// stored with the coordinates of its slot when the seed derives that very key
+/// there. With null, or a seed that cannot be read, the update succeeds and
+/// those keys are stored without coordinates.
+///
+/// # Safety
+/// `mnemonic_resolver_handle` must be null or a valid, non-destroyed
+/// `*mut MnemonicResolverHandle` that outlives the call.
+/// `external_key_ids` must point at `external_key_ids_count` readable
+/// `u32`s when the count is not 0; null is then refused with
+/// `ErrorNullPointer`, not read as none.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
@@ -308,11 +334,20 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
     identity_id: *const u8,
     add_public_keys: *const IdentityPubkeyFFI,
     add_public_keys_count: usize,
+    external_key_ids: *const u32,
+    external_key_ids_count: usize,
     disable_public_key_ids: *const u32,
     disable_public_key_ids_count: usize,
     signer_handle: *mut SignerHandle,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
 ) -> PlatformWalletFFIResult {
     check_ptr!(signer_handle);
+    let external_ids: Vec<KeyID> = if external_key_ids_count == 0 {
+        Vec::new()
+    } else {
+        check_ptr!(external_key_ids);
+        slice::from_raw_parts(external_key_ids, external_key_ids_count).to_vec()
+    };
 
     let id = unwrap_result_or_return!(read_identifier(identity_id));
 
@@ -369,13 +404,30 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
         };
 
     let signer_addr = signer_handle as usize;
+    let resolver_addr = mnemonic_resolver_handle as usize;
 
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
         let identity_wallet = wallet.identity().clone();
+        let wallet_id = wallet.wallet_id();
         block_on_worker(async move {
             let signer: &VTableSigner = &*(signer_addr as *const VTableSigner);
+            // SAFETY: called only when not null, and then pinned alive for this call.
+            let resolve = move || unsafe { resolve_identity_key_seed(resolver_addr, &wallet_id) };
+            let key_seed: Option<IdentityKeySeedResolver<'_>> = if resolver_addr == 0 {
+                None
+            } else {
+                Some(&resolve)
+            };
             identity_wallet
-                .update_identity_with_external_signer(&id, add_keys, disable_ids, signer, None)
+                .update_identity_with_external_signer(
+                    &id,
+                    add_keys,
+                    &external_ids,
+                    disable_ids,
+                    signer,
+                    key_seed,
+                    None,
+                )
                 .await
         })
     });
@@ -387,12 +439,15 @@ pub unsafe extern "C" fn platform_wallet_update_identity_with_signer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::runtime;
+    use crate::test_fixtures::{message, mock_manager, refusing_signer};
     use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
     use dpp::platform_value::BinaryData;
     use dpp::prelude::Identifier;
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
     use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
     const YAPPR_TAGLESS_IDENTITY_UPDATE_FIXTURE_HEX: &str = concat!(
         "0089fd6ddba75136a4fea02dc7d89ef0ca5bcc32ccf12fb8da6a1a03740567ae72",
@@ -720,5 +775,95 @@ mod tests {
         assert!(out.disable_public_key_ids.is_null());
         assert_eq!(out.add_public_keys_count, 0);
         assert_eq!(out.disable_public_key_ids_count, 0);
+    }
+
+    /// Calls the update on `wallet_handle` to add key 1, naming the external ids given.
+    fn add_key_1(
+        wallet_handle: Handle,
+        external_key_ids: *const u32,
+        external_key_ids_count: usize,
+    ) -> PlatformWalletFFIResult {
+        let identity_id = [0x11u8; 32];
+        let pubkey = [0x07u8; 20];
+        let row = IdentityPubkeyFFI {
+            key_id: 1,
+            key_type: KeyType::ECDSA_HASH160 as u8,
+            purpose: Purpose::AUTHENTICATION as u8,
+            security_level: SecurityLevel::HIGH as u8,
+            pubkey_bytes: pubkey.as_ptr(),
+            pubkey_len: pubkey.len(),
+            read_only: false,
+            contract_bounds_kind: 0,
+            contract_bounds_id: ptr::null(),
+            contract_bounds_document_type: ptr::null(),
+            has_total_budget: false,
+            total_budget: 0,
+            has_expires_at: false,
+            expires_at: 0,
+        };
+        let signer = refusing_signer();
+        let result = unsafe {
+            platform_wallet_update_identity_with_signer(
+                wallet_handle,
+                identity_id.as_ptr(),
+                &row,
+                1,
+                external_key_ids,
+                external_key_ids_count,
+                ptr::null(),
+                0,
+                signer,
+                ptr::null_mut(),
+            )
+        };
+        unsafe { rs_sdk_ffi::dash_sdk_signer_destroy(signer) };
+        result
+    }
+
+    /// Read as none, a null array with a count would store the caller's external keys as ones
+    /// the wallet derives.
+    #[test]
+    fn should_refuse_null_external_key_ids_with_a_count() {
+        let refused = add_key_1(Handle::MAX, ptr::null(), 1);
+        assert_eq!(refused.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert_eq!(message(&refused), "external_key_ids ptr is null");
+
+        // With no count it is none, and the call goes on to look up the wallet.
+        let looked_up = add_key_1(Handle::MAX, ptr::null(), 0);
+        assert_eq!(looked_up.code, PlatformWalletFFIResultCode::NotFound);
+    }
+
+    /// The wallet, which refuses an external id naming no key the update adds, gets the ids the
+    /// caller passed.
+    #[test]
+    fn should_hand_the_external_key_ids_to_the_wallet() {
+        let manager = mock_manager();
+        let wallet = runtime()
+            .block_on(manager.create_wallet_from_seed_bytes(
+                dashcore::Network::Testnet,
+                &[7; 64],
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            ))
+            .expect("create wallet");
+        let handle = PLATFORM_WALLET_STORAGE.insert(wallet);
+
+        let unknown = [1, 9];
+        let refused = add_key_1(handle, unknown.as_ptr(), unknown.len());
+        assert_eq!(
+            refused.code,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter
+        );
+        assert!(
+            message(&refused).contains("external key id 9 names no key this update adds"),
+            "{}",
+            message(&refused)
+        );
+
+        // Named rightly, the update goes on and stops at the identity the wallet does not hold.
+        let named = [1];
+        let went_on = add_key_1(handle, named.as_ptr(), named.len());
+        assert!(!message(&went_on).contains("external key id"));
+        PLATFORM_WALLET_STORAGE.remove(handle);
     }
 }

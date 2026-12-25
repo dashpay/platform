@@ -26,6 +26,8 @@ const {
           v0: {
             BroadcastStateTransitionRequest: PBJSBroadcastStateTransitionRequest,
             BroadcastStateTransitionResponse: PBJSBroadcastStateTransitionResponse,
+            GetAssetLockOutpointInfoRequest: PBJSGetAssetLockOutpointInfoRequest,
+            GetAssetLockOutpointInfoResponse: PBJSGetAssetLockOutpointInfoResponse,
             GetIdentityRequest: PBJSGetIdentityRequest,
             GetIdentityResponse: PBJSGetIdentityResponse,
             GetIdentitiesContractKeysRequest: PBJSGetIdentitiesContractKeysRequest,
@@ -68,6 +70,12 @@ const {
             GetYesNoVotePollStateResponse: PBJSGetYesNoVotePollStateResponse,
             GetMasternodeYesNoVoteRequest: PBJSGetMasternodeYesNoVoteRequest,
             GetMasternodeYesNoVoteResponse: PBJSGetMasternodeYesNoVoteResponse,
+            GetEmergencySwitchesRequest: PBJSGetEmergencySwitchesRequest,
+            GetEmergencySwitchesResponse: PBJSGetEmergencySwitchesResponse,
+            GetEmergencySwitchFlipsRequest: PBJSGetEmergencySwitchFlipsRequest,
+            GetEmergencySwitchFlipsResponse: PBJSGetEmergencySwitchFlipsResponse,
+            GetAddressesPublicKeysRequest: PBJSGetAddressesPublicKeysRequest,
+            GetAddressesPublicKeysResponse: PBJSGetAddressesPublicKeysResponse,
             GetPrivateDocumentEntriesRequest: PBJSGetPrivateDocumentEntriesRequest,
             GetPrivateDocumentEntriesResponse: PBJSGetPrivateDocumentEntriesResponse,
             GetRecentStateTransitionStatusRequest: PBJSGetRecentStateTransitionStatusRequest,
@@ -76,6 +84,8 @@ const {
             GetOwnerTransactionsInBlockResponse: PBJSGetOwnerTransactionsInBlockResponse,
             GetBlocksRequest: PBJSGetBlocksRequest,
             GetBlocksResponse: PBJSGetBlocksResponse,
+            SubscribeToEventsRequest: PBJSSubscribeToEventsRequest,
+            SubscribeToEventsResponse: PBJSSubscribeToEventsResponse,
           },
         },
       },
@@ -85,6 +95,7 @@ const {
 
 const {
   BroadcastStateTransitionResponse: ProtocBroadcastStateTransitionResponse,
+  GetAssetLockOutpointInfoResponse: ProtocGetAssetLockOutpointInfoResponse,
   GetIdentityResponse: ProtocGetIdentityResponse,
   GetIdentitiesContractKeysResponse: ProtocGetIdentitiesContractKeysResponse,
   GetDataContractResponse: ProtocGetDataContractResponse,
@@ -105,10 +116,14 @@ const {
   GetIdentityBalanceResponse: ProtocGetIdentityBalanceResponse,
   GetYesNoVotePollStateResponse: ProtocGetYesNoVotePollStateResponse,
   GetMasternodeYesNoVoteResponse: ProtocGetMasternodeYesNoVoteResponse,
+  GetEmergencySwitchesResponse: ProtocGetEmergencySwitchesResponse,
+  GetEmergencySwitchFlipsResponse: ProtocGetEmergencySwitchFlipsResponse,
+  GetAddressesPublicKeysResponse: ProtocGetAddressesPublicKeysResponse,
   GetPrivateDocumentEntriesResponse: ProtocGetPrivateDocumentEntriesResponse,
   GetRecentStateTransitionStatusResponse: ProtocGetRecentStateTransitionStatusResponse,
   GetOwnerTransactionsInBlockResponse: ProtocGetOwnerTransactionsInBlockResponse,
   GetBlocksResponse: ProtocGetBlocksResponse,
+  SubscribeToEventsResponse: ProtocSubscribeToEventsResponse,
 } = require('./platform_protoc');
 
 const getPlatformDefinition = require('../../../../lib/getPlatformDefinition');
@@ -137,6 +152,10 @@ class PlatformPromiseClient {
 
     this.client.broadcastStateTransition = promisify(
       this.client.broadcastStateTransition.bind(this.client),
+    );
+
+    this.client.getAssetLockOutpointInfo = promisify(
+      this.client.getAssetLockOutpointInfo.bind(this.client),
     );
 
     this.client.getIdentity = promisify(
@@ -219,6 +238,18 @@ class PlatformPromiseClient {
       this.client.getMasternodeYesNoVote.bind(this.client),
     );
 
+    this.client.getEmergencySwitches = promisify(
+      this.client.getEmergencySwitches.bind(this.client),
+    );
+
+    this.client.getEmergencySwitchFlips = promisify(
+      this.client.getEmergencySwitchFlips.bind(this.client),
+    );
+
+    this.client.getAddressesPublicKeys = promisify(
+      this.client.getAddressesPublicKeys.bind(this.client),
+    );
+
     this.client.getPrivateDocumentEntries = promisify(
       this.client.getPrivateDocumentEntries.bind(this.client),
     );
@@ -265,6 +296,46 @@ class PlatformPromiseClient {
           ),
         ],
         ...options,
+      },
+    );
+  }
+
+  /**
+   * @param {!GetAssetLockOutpointInfoRequest} getAssetLockOutpointInfoRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetAssetLockOutpointInfoResponse>}
+   */
+  getAssetLockOutpointInfo(
+    getAssetLockOutpointInfoRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    // Preserve the conversion interceptor when callers add authentication, tracing, or
+    // other interceptors of their own.
+    const { interceptors: callerInterceptors = [], ...callOptions } = options;
+
+    return this.client.getAssetLockOutpointInfo(
+      getAssetLockOutpointInfoRequest,
+      convertObjectToMetadata(metadata),
+      {
+        ...callOptions,
+        interceptors: [
+          ...callerInterceptors,
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetAssetLockOutpointInfoResponse,
+              PBJSGetAssetLockOutpointInfoResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetAssetLockOutpointInfoRequest,
+            ),
+          ),
+        ],
       },
     );
   }
@@ -911,6 +982,118 @@ class PlatformPromiseClient {
   }
 
   /**
+   * @param {!GetEmergencySwitchesRequest} getEmergencySwitchesRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetEmergencySwitchesResponse>}
+   */
+  getEmergencySwitches(
+    getEmergencySwitchesRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    return this.client.getEmergencySwitches(
+      getEmergencySwitchesRequest,
+      convertObjectToMetadata(metadata),
+      {
+        interceptors: [
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetEmergencySwitchesResponse,
+              PBJSGetEmergencySwitchesResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetEmergencySwitchesRequest,
+            ),
+          ),
+        ],
+        ...options,
+      },
+    );
+  }
+
+  /**
+   * @param {!GetEmergencySwitchFlipsRequest} getEmergencySwitchFlipsRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetEmergencySwitchFlipsResponse>}
+   */
+  getEmergencySwitchFlips(
+    getEmergencySwitchFlipsRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    return this.client.getEmergencySwitchFlips(
+      getEmergencySwitchFlipsRequest,
+      convertObjectToMetadata(metadata),
+      {
+        interceptors: [
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetEmergencySwitchFlipsResponse,
+              PBJSGetEmergencySwitchFlipsResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetEmergencySwitchFlipsRequest,
+            ),
+          ),
+        ],
+        ...options,
+      },
+    );
+  }
+
+  /**
+   * The public keys platform addresses have stored (protocol version 16)
+   *
+   * @param {!GetAddressesPublicKeysRequest} getAddressesPublicKeysRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {Promise<!GetAddressesPublicKeysResponse>}
+   */
+  getAddressesPublicKeys(
+    getAddressesPublicKeysRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    // A caller's interceptors run outside the conversion between protobuf messages and the
+    // plain objects the service sends, so they see the messages and the conversion still runs.
+    const { interceptors: callerInterceptors = [], ...callOptions } = options;
+
+    return this.client.getAddressesPublicKeys(
+      getAddressesPublicKeysRequest,
+      convertObjectToMetadata(metadata),
+      {
+        ...callOptions,
+        interceptors: [
+          ...callerInterceptors,
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocGetAddressesPublicKeysResponse,
+              PBJSGetAddressesPublicKeysResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSGetAddressesPublicKeysRequest,
+            ),
+          ),
+        ],
+      },
+    );
+  }
+
+  /**
    * @param {!GetPrivateDocumentEntriesRequest} getPrivateDocumentEntriesRequest
    * @param {?Object<string, string>} metadata
    * @param {CallOptions} [options={}]
@@ -1067,6 +1250,49 @@ class PlatformPromiseClient {
             ),
             protobufToJsonFactory(
               PBJSGetBlocksRequest,
+            ),
+          ),
+        ],
+      },
+    );
+  }
+
+  /**
+   * Committed state transitions matching the request's filters, block by block, with
+   * checkpoints to resume from. The node asserts what it sends and does not prove it.
+   *
+   * @param {!SubscribeToEventsRequest} subscribeToEventsRequest
+   * @param {?Object<string, string>} metadata
+   * @param {CallOptions} [options={}]
+   * @return {!grpc.web.ClientReadableStream<!SubscribeToEventsResponse>|undefined}
+   */
+  subscribeToEvents(
+    subscribeToEventsRequest,
+    metadata = {},
+    options = {},
+  ) {
+    if (!isObject(metadata)) {
+      throw new Error('metadata must be an object');
+    }
+
+    // A caller's interceptors run outside the conversion between protobuf messages and the
+    // plain objects the service sends, so they see the messages and the conversion still runs.
+    const { interceptors: callerInterceptors = [], ...callOptions } = options;
+
+    return this.client.subscribeToEvents(
+      subscribeToEventsRequest,
+      convertObjectToMetadata(metadata),
+      {
+        ...callOptions,
+        interceptors: [
+          ...callerInterceptors,
+          jsonToProtobufInterceptorFactory(
+            jsonToProtobufFactory(
+              ProtocSubscribeToEventsResponse,
+              PBJSSubscribeToEventsResponse,
+            ),
+            protobufToJsonFactory(
+              PBJSSubscribeToEventsRequest,
             ),
           ),
         ],

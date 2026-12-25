@@ -7,15 +7,20 @@
 //! Tenderdash's definition of it, so the verifier is checked against that definition and
 //! not against itself.
 
-use super::header::{header_hash, header_time_ms, state_id_hash};
+use super::header::{block_id_hash, header_hash, header_time_ms, state_id_hash};
 use super::merkle::{merkle_root, MerkleTree};
 use super::transaction::{result_leaf, transaction_hash};
 use crate::{ContextProvider, ContextProviderError};
 use dapi_grpc::platform::v0::get_blocks_response::get_blocks_response_v0::{Block, Transaction};
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::get_owner_transactions_in_block_response_v0::OwnerTransaction;
 use dapi_grpc::platform::v0::get_owner_transactions_in_block_response::GetOwnerTransactionsInBlockResponseV0;
+use dapi_grpc::platform::v0::subscribe_to_events_response::subscribe_to_events_response_v0::{
+    Checkpoint, StateTransitionMatch,
+};
 use dapi_grpc::platform::v0::tenderdash_block_proof::{BlockId, Header};
-use dapi_grpc::platform::v0::{TenderdashBlockProof, TenderdashTransactionProof};
+#[cfg(test)]
+use dapi_grpc::platform::v0::ResponseMetadata;
+use dapi_grpc::platform::v0::{Proof, TenderdashBlockProof, TenderdashTransactionProof};
 use dapi_grpc::Message;
 use dpp::bls::SecretKey;
 use dpp::data_contract::TokenConfiguration;
@@ -24,6 +29,11 @@ use dpp::version::PlatformVersion;
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 use tenderdash_abci::proto::types::{CanonicalBlockId, CanonicalPartSetHeader};
+#[cfg(test)]
+use tenderdash_abci::{
+    proto::types::{CanonicalVote, SignedMsgType, StateId},
+    signatures::{Hashable, Signable},
+};
 
 /// The LLMQ type of the test quorums.
 pub const QUORUM_TYPE: u32 = 106;
@@ -42,6 +52,58 @@ fn secret_key(quorum_hash: &[u8]) -> SecretKey {
     // Kept in 1..=0x73, so the repeated byte is a scalar below the order of the curve
     let seed = quorum_hash.first().copied().unwrap_or_default() % 0x73 + 1;
     SecretKey::from_be_bytes(&[seed; 32]).expect("a scalar below the curve order is a key")
+}
+
+/// The synthetic signing key of the default test quorum.
+#[cfg(test)]
+pub(crate) fn signing_key() -> SecretKey {
+    secret_key(&QUORUM_HASH)
+}
+
+/// Sign a state-proof envelope over an independently supplied app hash.
+#[cfg(test)]
+pub(crate) fn sign_state_proof(
+    key: &SecretKey,
+    metadata: &ResponseMetadata,
+    root: [u8; 32],
+    proof: &mut Proof,
+) {
+    let state_id = StateId {
+        app_version: metadata.protocol_version as u64,
+        core_chain_locked_height: metadata.core_chain_locked_height,
+        time: metadata.time_ms,
+        app_hash: root.to_vec(),
+        height: metadata.height,
+    };
+    let vote = CanonicalVote {
+        r#type: SignedMsgType::Precommit.into(),
+        block_id: proof.block_id_hash.clone(),
+        chain_id: metadata.chain_id.clone(),
+        height: metadata.height as i64,
+        round: proof.round as i64,
+        state_id: state_id
+            .calculate_msg_hash(
+                &metadata.chain_id,
+                metadata.height as i64,
+                proof.round as i32,
+            )
+            .expect("hash signed state"),
+    };
+    let quorum_hash: [u8; 32] = proof
+        .quorum_hash
+        .as_slice()
+        .try_into()
+        .expect("test quorum hash");
+    let digest = vote
+        .calculate_sign_hash(
+            &metadata.chain_id,
+            proof.quorum_type.try_into().expect("test quorum type"),
+            &quorum_hash,
+            metadata.height as i64,
+            proof.round as i32,
+        )
+        .expect("hash vote");
+    proof.signature = key.sign(&digest).expect("sign vote").to_bytes().to_vec();
 }
 
 /// The public key of the test quorum `quorum_hash`.
@@ -188,6 +250,27 @@ pub fn block_id_of(header: &Header) -> BlockId {
             .expect("a test header has a time a state id can carry")
             .to_vec(),
     }
+}
+
+/// The block ids an honest node's two state proofs around the block of `block` name: the
+/// proof of the state before the block first, then the proof of the state the block left.
+/// Each is otherwise empty: fill in what a test verifies of them.
+pub fn state_proofs_around(block: &TenderdashBlockProof) -> (Proof, Proof) {
+    let naming = |block_id: &BlockId| Proof {
+        block_id_hash: block_id_hash(block_id)
+            .expect("a test block id is hashed")
+            .to_vec(),
+        ..Default::default()
+    };
+    let previous = block
+        .header
+        .as_ref()
+        .and_then(|header| header.last_block_id.clone())
+        .unwrap_or_default();
+    (
+        naming(&previous),
+        naming(&block.block_id.clone().unwrap_or_default()),
+    )
 }
 
 /// The proof of the block of `header`, signed by the test quorum `quorum_hash`.
@@ -346,4 +429,49 @@ pub fn owner_answer(
     indexes: &[usize],
 ) -> GetOwnerTransactionsInBlockResponseV0 {
     owner_answer_of(header_of(height, transactions), transactions, indexes)
+}
+
+/// What an honest node sends a state transition subscription for the transaction at `index`
+/// of the block of `header`, which holds `transactions`, signed by the test quorum
+/// [`QUORUM_HASH`]. It matched no filter yet: set `matched_filters` to the ones it matched.
+pub fn subscription_match(
+    header: Header,
+    transactions: &[TestTransaction],
+    index: usize,
+) -> StateTransitionMatch {
+    let (bytes, _, result_data, gas_used) = transactions[index].clone();
+    let time_ms = header_time_ms(&header).expect("a test header has a time in milliseconds");
+    StateTransitionMatch {
+        block_height: header.height,
+        block_time_ms: time_ms,
+        protocol_version: u32::try_from(header.app_version)
+            .expect("a test header names a protocol version"),
+        state_transition_hash: transaction_hash(&bytes).to_vec(),
+        state_transition: bytes.into(),
+        matched_filters: Vec::new(),
+        matched_batch_positions: Vec::new(),
+        result_data,
+        gas_used,
+        transaction_proof: Some(TenderdashTransactionProof {
+            index: index as u32,
+            total: transactions.len() as u32,
+            transaction_path: MerkleTree::new(&transaction_hashes(transactions), &[index])
+                .paths
+                .remove(0),
+            result_path: MerkleTree::new(&result_leaves(transactions), &[index])
+                .paths
+                .remove(0),
+        }),
+        block_proof: Some(signed_proof(header)),
+    }
+}
+
+/// What an honest node sends a state transition subscription for a checkpoint at `height`:
+/// the proof of the block there, an empty one under the latest protocol version, signed by
+/// the test quorum [`QUORUM_HASH`].
+pub fn subscription_checkpoint(height: u64) -> Checkpoint {
+    Checkpoint {
+        block_height: height,
+        block_proof: Some(signed_proof(header_of(height, &[]))),
+    }
 }

@@ -44,6 +44,7 @@ import kotlinx.coroutines.launch
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.SectionHeader
+import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 
@@ -74,7 +75,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
 
     val identity by remember(idBytes) {
         container.database.identityDao().observeByIdentityId(idBytes)
-    }.collectAsStateWithLifecycle(initialValue = null)
+    }.collectEachAsStateWithLifecycle(initialValue = null)
     val walletId = identity?.walletId
     val wallet = remember(manager, walletId) {
         walletId?.let { manager?.wallet(forWalletId = it) }
@@ -110,7 +111,8 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
     // The automatic refreshes made since the wallet's private payments were
     // last read restored (`PrivatePaymentsRecovery.recheckDelayMs`).
     var readinessRechecks by remember { mutableStateOf(0) }
-    // What the last private-store refresh has to tell the user, if anything.
+    // What the last refresh of the requests that come privately has to tell the
+    // user, if anything.
     var privateRefreshNotice by remember { mutableStateOf<String?>(null) }
 
     // Prune the optimistic-removal overlay against the backing query: keep a
@@ -312,7 +314,12 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                         // The DashPay sync settles a public request awaiting
                         // its outcome first, so the reload reads what it decided.
                         attachOrStartSync(m)
-                        wallet?.let { privateRefreshNotice = syncPrivateContactRequests(it, m) }
+                        wallet?.let { w ->
+                            privateRefreshNotice = listOfNotNull(
+                                syncPrivateContactRequests(w, m),
+                                syncKeyExchangeContactRequests(w, m),
+                            ).joinToString("\n").ifEmpty { null }
+                        }
                         pendingReadVersion++
                     }
                     isRefreshing = false
@@ -321,7 +328,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().testTag("dashpay.requests.list"),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -414,7 +421,10 @@ private fun IncomingRequestRow(
         }
         if (isInFlight) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp).testTag("dashpay.request.busy"),
+                    strokeWidth = 2.dp,
+                )
             }
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -434,6 +444,7 @@ private fun IncomingRequestRow(
                 errorMessage,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("dashpay.request.message"),
             )
         }
     }
@@ -460,6 +471,7 @@ private fun OutgoingRequestRow(item: RequestRowItem) {
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.testTag("dashpay.request.outgoingPending"),
         )
     }
 }

@@ -11,4 +11,5 @@ pub const FEE_PROCESSING_VERSION1: FeeProcessingVersion = FeeProcessingVersion {
     fetch_single_identity_key_processing_cost: 10000,
     perform_network_threshold_signing: 100000000, // 1mDash (2.5 cents at 25$/Dash)
     validate_key_structure: 50,
+    fetch_address_public_key_processing_cost: 10000,
 };

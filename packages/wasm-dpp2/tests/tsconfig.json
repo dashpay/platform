@@ -8,6 +8,7 @@
     "skipLibCheck": true,
     "declaration": false,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "allowSyntheticDefaultImports": true,
     "types": ["mocha", "chai", "node"],

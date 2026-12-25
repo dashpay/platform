@@ -492,7 +492,7 @@ Extend the widget contract with a numeric `price` property and promote both inde
       "brand":  { "type": "string",  "position": 0, "maxLength": 32 },
       "color":  { "type": "string",  "position": 1, "maxLength": 32 },
       "shape":  { "type": "string",  "position": 2, "maxLength": 32 },
-      "price":  { "type": "integer", "position": 3, "minimum": 0 } // ← new, summable target
+      "price":  { "type": "u64", "position": 3, "minimum": 0 } // ← new, summable target
     },
     "required": ["brand", "color", "shape", "price"],
     "indices": [

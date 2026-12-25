@@ -46,8 +46,9 @@ const READ_ONLY_PREPARE_ALLOWED: &[(&str, &str)] = &[
         "SELECT length(outpoint), outpoint, account_index, length(lifecycle_blob), lifecycle_blob, status",
     ),
     ("platform_addrs.rs", "SELECT account_index, address_index"),
-    // Grouped bulk readers driving `load()` — fixed scans over the whole
-    // table, not per-wallet fan-out.
+    // Grouped bulk readers of `platform_addrs::load_all` — fixed scans over
+    // the whole table, not per-wallet fan-out; the `P2pqkh` one also reads a
+    // single wallet for `load()`.
     (
         "platform_addrs.rs",
         "SELECT wallet_id, sync_height, sync_timestamp, last_known_recent_block",
@@ -55,6 +56,10 @@ const READ_ONLY_PREPARE_ALLOWED: &[(&str, &str)] = &[
     (
         "platform_addrs.rs",
         "SELECT wallet_id, account_index, address_index, length(address), address, balance, nonce",
+    ),
+    (
+        "platform_addrs.rs",
+        "SELECT wallet_id, account_index, key_class, key_type, address_index, length(address)",
     ),
     // Pre-read `length()` gates added by PR #3968 review — substrings updated
     // to reflect the new `length(<col>)` column in each SELECT.

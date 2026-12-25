@@ -1,47 +1,75 @@
 name: Build and test Kotlin SDK
 
+# A pull request builds for the Kotlin sources and the JNI crate, and also when
+# it sets a new platform version or carries the full-ci label;
+# .github/scripts/ci-tier.py decides. Like the Tests workflow, it skips drafts and
+# pull requests into feature branches.
 on:
+  # full-ci.yml, when a pull request gets the full-ci label.
   workflow_call:
   workflow_dispatch:
+  schedule:
+    # 02:15 UTC daily, before the testnet tests (kotlin-sdk-nightly.yml, 03:15).
+    - cron: '15 2 * * *'
   pull_request:
-    paths:
-      - 'packages/kotlin-sdk/**'
-      - 'packages/swift-sdk/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'packages/rs-*/**'
-      - 'packages/rs-unified-sdk-jni/**'
-      - 'packages/rs-sdk-ffi/**'
-      - 'packages/rs-platform-wallet-ffi/**'
-      - 'packages/dapi-grpc/**'
-      - 'packages/data-contracts/**'
-      - 'packages/*-contract/**'
-      - 'packages/simple-signer/**'
-      - 'docs/sdk/sdk-parity-manifest.json'
-      - 'packages/kotlin-sdk/PARITY_SUMMARY.md'
-      - 'scripts/check_sdk_parity_manifest.py'
-      - 'scripts/tests/**'
-      - '.github/workflows/kotlin-sdk-build.yml'
-      - '.github/scripts/kotlin-instrumented-tests.sh'
-      - '.github/actions/rust/**'
-      - '.github/runner-requirements.json'
-      - '.github/scripts/runner-image.py'
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches:
+      - master
+      - 'v*-dev'
+      - 'ci/*'
 
 permissions:
   contents: read
 
+# Not named after the calling workflow, so that the build full-ci.yml starts
+# replaces the one already running for the pull request. The ref, not the branch
+# name, which forks and pull requests into other bases share.
 concurrency:
-  group: kotlin-sdk-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  group: kotlin-sdk-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  select-runner:
-    name: Select compatible runner image
+  changes:
+    name: Decide whether to build
     if: >-
       github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
-      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'
-    runs-on: ubuntu-24.04
+      || (!github.event.pull_request.draft
+      && (github.event.pull_request.head.repo.full_name == github.repository
+      || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'))
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # A pull request is compared with its base; see `changes` in tests.yml.
+          fetch-depth: 0
+          filter: blob:none
+      - name: Decide whether to build
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: python3 .github/scripts/ci-tier.py kotlin
+
+  select-runner:
+    name: Select compatible runner image
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    # The Kotlin build cannot start until this job finishes, so the first attempt
+    # runs on the light pool, which does not queue for a GitHub-hosted slot. It
+    # never waits there: a pull request that changes runner-requirements.json
+    # needs a candidate image, which can take longer than a light-pool job may
+    # run. Its first attempt fails at once, and a re-run waits on a hosted runner.
+    runs-on: ${{ github.run_attempt == 1 && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     # Allow the separate 90-minute build and publication/queue window to finish.
     timeout-minutes: 135
     permissions:
@@ -59,7 +87,14 @@ jobs:
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/runner-image.py select --kind kotlin
+          WAIT_SECONDS: ${{ runner.environment == 'self-hosted' && '0' || '7200' }}
+        run: |
+          if ! python3 .github/scripts/runner-image.py select --kind kotlin --wait-seconds "$WAIT_SECONDS"; then
+            if [ "$WAIT_SECONDS" = 0 ]; then
+              echo "::error::If this pull request changes .github/runner-requirements.json, re-run the failed jobs: a re-run waits for the candidate image on a GitHub-hosted runner."
+            fi
+            exit 1
+          fi
 
   kotlin-sdk-build:
     name: Kotlin SDK build + tests (x86_64 emulator)
@@ -103,11 +138,6 @@ jobs:
             echo "::error::Provision these in the pinned runner image; CI jobs must not install host packages."
             exit 1
           fi
-
-      - name: Validate executable SDK parity manifest
-        run: |
-          python3 scripts/check_sdk_parity_manifest.py
-          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 
       - name: Verify repository-pinned JDK
         run: |
@@ -162,9 +192,11 @@ jobs:
           test -w /dev/kvm
           ls -l /dev/kvm
 
-      - name: Build native library (x86_64, dev profile)
+      # Includes the test-only JNI hooks the instrumented suite needs. This
+      # library is never published: release-kotlin-sdk.yml builds its own.
+      - name: Build native library (x86_64, dev profile, test hooks)
         working-directory: packages/kotlin-sdk
-        run: ./build_android.sh --abi x86_64 --profile dev --verify
+        run: ./build_android.sh --abi x86_64 --profile dev --verify --test-hooks
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -177,13 +209,17 @@ jobs:
         working-directory: packages/kotlin-sdk
         run: ./gradlew :app:assembleDebug :app:testDebugUnitTest --stacktrace
 
+      # The app's instrumented tests (KotlinExampleApp androidTest) run on a
+      # device only, so compiling them here is what keeps them building.
       - name: Compile instrumented test sources (incl. testnet-tagged)
         working-directory: packages/kotlin-sdk
-        run: ./gradlew :sdk:compileDebugAndroidTestKotlin --stacktrace
+        run: ./gradlew :sdk:compileDebugAndroidTestKotlin :app:compileDebugAndroidTestKotlin --stacktrace
 
       - name: Run instrumented FFI smoke test (prebaked emulator)
         working-directory: packages/kotlin-sdk
-        run: ci-android-emulator bash ../../.github/scripts/kotlin-instrumented-tests.sh
+        # -PrequireTestHooks=true fails (not skips) the hook tests if the
+        # library above was built without --test-hooks.
+        run: ci-android-emulator bash ../../.github/scripts/kotlin-instrumented-tests.sh -PrequireTestHooks=true
 
       - name: Upload test reports on failure
         if: failure()
@@ -194,3 +230,49 @@ jobs:
             packages/kotlin-sdk/sdk/build/reports
             packages/kotlin-sdk/sdk/build/outputs/androidTest-results
             packages/kotlin-sdk/KotlinExampleApp/app/build/reports
+
+  # The evidence release.yml asks for; see `record-full-ci` in tests.yml.
+  record-full-ci:
+    name: Record a full Kotlin SDK pass
+    needs:
+      - changes
+      - select-runner
+      - kotlin-sdk-build
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Name the record after the tested tree
+        id: record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/check-release-full-ci.py record --kind kotlin --needs "$NEEDS"
+
+      - name: Keep the record
+        if: steps.record.outputs.name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.record.outputs.name }}
+          path: ${{ steps.record.outputs.path }}
+          if-no-files-found: error
+          retention-days: 90
+
+  report-nightly-failure:
+    name: Report a failed nightly run
+    needs:
+      - changes
+      - select-runner
+      - kotlin-sdk-build
+      - record-full-ci
+    if: ${{ failure() }}
+    secrets: inherit
+    uses: ./.github/workflows/report-nightly-failure.yml
+    with:
+      results: ${{ toJSON(needs) }}

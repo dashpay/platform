@@ -184,34 +184,33 @@ impl TokenTransferTransitionBuilder {
             self.token_position,
         ));
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(
-                self.issuer_id,
-                self.data_contract.id(),
-                true,
-                self.settings,
-            )
-            .await?;
-
-        let state_transition = BatchTransition::new_token_transfer_transition(
-            token_id,
-            self.issuer_id,
-            self.data_contract.id(),
-            self.token_position,
-            self.amount,
-            self.recipient_id,
-            self.public_note,
-            self.shared_encrypted_note,
-            self.private_encrypted_note,
-            identity_public_key,
-            identity_contract_nonce,
-            self.user_fee_increase.unwrap_or_default(),
-            signer,
-            platform_version,
-            self.state_transition_creation_options,
+        let (owner_id, contract_id, settings) =
+            (self.issuer_id, self.data_contract.id(), self.settings);
+        sdk.sign_with_identity_contract_nonce(
+            owner_id,
+            contract_id,
+            settings,
+            |identity_contract_nonce| async move {
+                Ok(BatchTransition::new_token_transfer_transition(
+                    token_id,
+                    self.issuer_id,
+                    self.data_contract.id(),
+                    self.token_position,
+                    self.amount,
+                    self.recipient_id,
+                    self.public_note,
+                    self.shared_encrypted_note,
+                    self.private_encrypted_note,
+                    identity_public_key,
+                    identity_contract_nonce,
+                    self.user_fee_increase.unwrap_or_default(),
+                    signer,
+                    platform_version,
+                    self.state_transition_creation_options,
+                )
+                .await?)
+            },
         )
-        .await?;
-
-        Ok(state_transition)
+        .await
     }
 }

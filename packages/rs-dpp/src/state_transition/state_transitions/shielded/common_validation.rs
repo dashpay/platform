@@ -16,14 +16,23 @@ pub fn validate_actions_count(
     actions: &[SerializedAction],
     max_actions: u16,
 ) -> SimpleConsensusValidationResult {
-    if actions.is_empty() {
+    validate_action_count(actions.len(), max_actions)
+}
+
+/// Validate a number of actions: at least one, and at most `max_actions`. The check of
+/// [`validate_actions_count`], for a bundle whose actions are counted before they are serialized.
+pub fn validate_action_count(
+    action_count: usize,
+    max_actions: u16,
+) -> SimpleConsensusValidationResult {
+    if action_count == 0 {
         SimpleConsensusValidationResult::new_with_error(
             BasicError::ShieldedNoActionsError(ShieldedNoActionsError::new()).into(),
         )
-    } else if actions.len() > max_actions as usize {
+    } else if action_count > max_actions as usize {
         SimpleConsensusValidationResult::new_with_error(
             BasicError::ShieldedTooManyActionsError(ShieldedTooManyActionsError::new(
-                actions.len().min(u16::MAX as usize) as u16,
+                action_count.min(u16::MAX as usize) as u16,
                 max_actions,
             ))
             .into(),

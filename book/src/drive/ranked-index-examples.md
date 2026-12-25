@@ -82,7 +82,7 @@ Four document types, one per ranking shape. They all group by the same property 
           "position": 0
         },
         "grade": {
-          "type": "integer",
+          "type": "u8",
           "minimum": 0,
           "maximum": 100,
           "position": 1
@@ -117,7 +117,7 @@ Four document types, one per ranking shape. They all group by the same property 
           "position": 0
         },
         "guests": {
-          "type": "integer",
+          "type": "u8",
           "minimum": 1,
           "maximum": 100,
           "position": 1
@@ -152,7 +152,7 @@ Four document types, one per ranking shape. They all group by the same property 
           "position": 0
         },
         "amount": {
-          "type": "integer",
+          "type": "u32",
           "minimum": 0,
           "maximum": 1000000,
           "position": 1
@@ -191,7 +191,7 @@ Four document types, one per ranking shape. They all group by the same property 
           "position": 0
         },
         "delta": {
-          "type": "integer",
+          "type": "i16",
           "minimum": -1000,
           "maximum": 1000,
           "position": 1

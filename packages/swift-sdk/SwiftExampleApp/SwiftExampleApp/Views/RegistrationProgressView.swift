@@ -7,7 +7,7 @@ import SwiftDashSDK
 /// render cleanly. For the standalone navigation destination see
 /// `RegistrationProgressView` below.
 ///
-/// Renders one of two step sets keyed off `controller.fundingKind`:
+/// Renders one of three step sets keyed off `controller.fundingKind`:
 ///
 /// Asset-lock funding (5 steps, `statusRaw`-driven from the live
 /// `PersistentAssetLock` row):
@@ -36,7 +36,11 @@ import SwiftDashSDK
 ///   3. Broadcasting transition       4. Waiting for platform confirmation
 ///   5. Registering identity
 ///
-/// Step 4 ("Waiting for platform confirmation") exists so a
+/// Platform-address funding (1 step, phase driven): registering the
+/// identity. There is no asset lock, and the wallet call reports nothing
+/// before it returns.
+///
+/// The shielded step 4 ("Waiting for platform confirmation") exists so a
 /// post-broadcast confirmation failure is attributed there — NOT to the
 /// Halo 2 proof step — and so the `.unconfirmed` terminal state (the
 /// transition may have reached a node but its result is not proved) has a step to
@@ -90,11 +94,13 @@ struct RegistrationProgressSection: View {
     /// Number of visual steps for the active funding source. The
     /// asset-lock path has 5 (build → broadcast → IS → CL → register);
     /// the shielded-pool path has 5 (select notes → Halo 2 proof →
-    /// broadcast → wait for confirmation → register).
-    private var stepCount: Int {
-        switch controller.fundingKind {
+    /// broadcast → wait for confirmation → register); the
+    /// Platform-address path has 1 (register).
+    static func stepCount(for fundingKind: IdentityRegistrationController.FundingKind) -> Int {
+        switch fundingKind {
         case .assetLock: return 5
         case .shieldedPool: return 5
+        case .platformAddresses: return 1
         }
     }
 
@@ -106,7 +112,7 @@ struct RegistrationProgressSection: View {
         // `updatedAt`; the shielded anchor is `controller.lastSubmittedAt`.
         TimelineView(.periodic(from: .now, by: 1.0)) { timeline in
             let now = timeline.date
-            let count = stepCount
+            let count = Self.stepCount(for: controller.fundingKind)
             let step = currentStep(now: now)
             let isFailed = isFailed
             let isUnconfirmed = isUnconfirmed
@@ -137,7 +143,7 @@ struct RegistrationProgressSection: View {
             } header: {
                 Text("Registration Progress")
             } footer: {
-                Text(footerText(step: step, isFailed: isFailed, isUnconfirmed: isUnconfirmed))
+                Text(footerText(step: step, isUnconfirmed: isUnconfirmed))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -154,8 +160,14 @@ struct RegistrationProgressSection: View {
     /// Broadcasting → Waiting-IS → Waiting-CL transition within
     /// `statusRaw == 1`.
     private func currentStep(now: Date) -> Int {
-        if controller.fundingKind == .shieldedPool {
+        switch controller.fundingKind {
+        case .shieldedPool:
             return shieldedCurrentStep(now: now)
+        case .platformAddresses:
+            if case .completed = controller.phase { return 2 }
+            return 1
+        case .assetLock:
+            break
         }
         switch controller.phase {
         case .idle, .preparingKeys:
@@ -355,11 +367,14 @@ struct RegistrationProgressSection: View {
     }
 
     private var failureMessage: String? {
-        if case .failed(let msg) = controller.phase { return msg }
+        if case .failed(let failure) = controller.phase { return failure.message }
         return nil
     }
 
     private func stepTitle(_ idx: Int) -> String {
+        if controller.fundingKind == .platformAddresses {
+            return "Registering identity"
+        }
         if controller.fundingKind == .shieldedPool {
             switch idx {
             case 1: return "Selecting shielded notes"
@@ -502,15 +517,21 @@ struct RegistrationProgressSection: View {
         }
     }
 
-    private func footerText(step: Int, isFailed: Bool, isUnconfirmed: Bool) -> String {
+    private func footerText(step: Int, isUnconfirmed: Bool) -> String {
         if isUnconfirmed {
-            return "The transition was broadcast, but confirmation of its "
-                + "result proof failed. The identity may already exist on "
-                + "chain and will appear after the next sync — do not "
-                + "re-submit."
+            return "The transition may have reached the network, but its result is not confirmed. "
+                + "If it went through, the identity may appear after a later sync. "
+                + "Not seeing it does not prove registration failed — do not re-submit."
         }
-        if isFailed {
-            return "Tap Dismiss in Pending Registrations to clear this entry."
+        if case .failed(let failure) = controller.phase {
+            return failure.progressFooter(
+                dismissText: "Tap Dismiss in Pending Registrations to clear this entry."
+            )
+        }
+        if controller.fundingKind == .platformAddresses {
+            return controller.phase.isActive
+                ? "Paying from the wallet's Platform addresses and waiting for Platform to confirm the identity."
+                : ""
         }
         if controller.fundingKind == .shieldedPool {
             switch step {
@@ -591,13 +612,13 @@ struct RegistrationProgressView: View {
                     .padding(.top, 4)
                 }
             }
-        case .failed(let message):
+        case .failed(let failure):
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Registration failed", systemImage: "xmark.octagon.fill")
+                    Label(failure.title, systemImage: "xmark.octagon.fill")
                         .foregroundColor(.red)
                         .font(.headline)
-                    Text(message)
+                    Text(failure.message)
                         .font(.callout)
                         .foregroundColor(.primary)
                         .textSelection(.enabled)

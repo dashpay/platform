@@ -104,6 +104,10 @@ impl<E: CanRetry> CanRetry for ExecutionError<E> {
     fn is_node_busy(&self) -> bool {
         self.inner.is_node_busy()
     }
+
+    fn is_unanswered(&self) -> bool {
+        self.inner.is_unanswered()
+    }
 }
 
 /// Request execution response.

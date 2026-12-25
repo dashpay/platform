@@ -13,8 +13,7 @@
 //! moderated types not yet usable, or usable and unmoderated meanwhile.
 
 use crate::data_contract::config::moderation::{
-    document_schema_lets_moderators_change_fields, document_schema_lets_moderators_delete,
-    document_schema_lets_moderators_delete_settled, ContractModerationConfig,
+    ContractModerationConfig, DocumentTypeModeratorAbilities,
 };
 use crate::data_contract::DocumentName;
 use crate::prelude::TimestampMillis;
@@ -22,7 +21,7 @@ use crate::prelude::TimestampMillis;
 use crate::serialization::JsonSafeFields;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use dashcore::Network;
-use platform_value::{Identifier, Value};
+use platform_value::Identifier;
 use platform_version::version::PlatformVersion;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -434,6 +433,24 @@ impl ElectedModerators {
             .any(|abilities| abilities.contains(&ability))
     }
 
+    /// The declaration's side of whether a value of a document of the document type may take
+    /// `SystemLimits::max_elected_moderated_field_value_size` bytes rather than
+    /// `max_field_value_size` (`validate_document` 3, protocol version 16): the team deletes
+    /// the type's documents (`DeleteDocuments`), somebody moderates the type whenever it can
+    /// be used, the interim moderators until a team is seated, and the contract owner's
+    /// documents are not protected from the team (`owner_protected` false), so no document
+    /// of the type is beyond the team's reach for who wrote it. An interim of `NoModeration`
+    /// leaves the type used and unmoderated until then, so it does not qualify; one of
+    /// `NotYetUsable` blocks the type until a team is seated, so it does. The document type
+    /// has a say too (`validate_document` 3 reads its deletion window and the fields a
+    /// deletion keeps). The declaration is fixed at the contract's creation, and so is this
+    /// answer.
+    pub fn moderates_large_document_values(&self, document_type_name: &str) -> bool {
+        !matches!(self.interim, InterimModerators::NoModeration)
+            && !self.owner_protected
+            && self.allows(document_type_name, ModerationAbility::DeleteDocuments)
+    }
+
     /// Whether the interim refuses every document transition of the document type: the
     /// interim names nobody and the type is moderated. This is the declaration's side only:
     /// the block ends once a charter is seated on the contract, which only state says, so the
@@ -451,10 +468,10 @@ impl ElectedModerators {
     ///
     /// The windows have a floor on mainnet only: any other network takes a window of 0, so
     /// an election there can be run through in a block or two.
-    pub(super) fn validation_error(
+    pub(super) fn validation_error<T: DocumentTypeModeratorAbilities>(
         &self,
         config: &ContractModerationConfig,
-        document_schemas: &BTreeMap<DocumentName, Value>,
+        document_schemas: &BTreeMap<DocumentName, T>,
         network: Network,
         platform_version: &PlatformVersion,
     ) -> Option<String> {
@@ -520,13 +537,11 @@ impl ElectedModerators {
                     ModerationAbility::Warn if !config.warnings => {
                         Some("warnings, but the contract keeps no warning list")
                     }
-                    ModerationAbility::DeleteDocuments
-                        if !document_schema_lets_moderators_delete(schema) =>
-                    {
+                    ModerationAbility::DeleteDocuments if !schema.lets_moderators_delete() => {
                         Some("document deletions, but the type can not be deleted by moderators")
                     }
                     ModerationAbility::ChangeDocumentFields
-                        if !document_schema_lets_moderators_change_fields(schema) =>
+                        if !schema.lets_moderators_change_fields() =>
                     {
                         Some(
                             "document field changes, but the type lists no field moderators \
@@ -548,7 +563,7 @@ impl ElectedModerators {
         // them again, and the declaration can not change.
         if let Some(document_type_name) = document_schemas
             .iter()
-            .filter(|(_, schema)| document_schema_lets_moderators_change_fields(schema))
+            .filter(|(_, schema)| schema.lets_moderators_change_fields())
             .map(|(name, _)| name)
             .find(|name| !self.allows(name, ModerationAbility::ChangeDocumentFields))
         {
@@ -564,7 +579,7 @@ impl ElectedModerators {
         // be used.
         if let Some(document_type_name) = document_schemas
             .iter()
-            .filter(|(_, schema)| document_schema_lets_moderators_delete_settled(schema))
+            .filter(|(_, schema)| schema.lets_moderators_delete_settled())
             .map(|(name, _)| name)
             .find(|name| !self.allows(name, ModerationAbility::DeleteDocuments))
         {
@@ -623,6 +638,7 @@ mod tests {
     use crate::consensus::ConsensusError;
     use crate::data_contract::config::moderation::ContractModerators;
     use platform_value::platform_value;
+    use platform_value::Value;
 
     fn set(ids: &[u8]) -> BTreeSet<Identifier> {
         ids.iter().map(|b| Identifier::from([*b; 32])).collect()

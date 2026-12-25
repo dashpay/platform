@@ -221,8 +221,12 @@ fn expand_shorthand(
 }
 
 /// The `size` of a `bytes` shorthand: an integer from 1 to
-/// `max_field_value_size`, the most bytes any document field may hold, so a
-/// larger size could never be filled. The upper bound is read from the tables
+/// `max_field_value_size`, the most bytes a value may hold on any document
+/// type, so the property can be filled whatever type declares it. It is the
+/// shorthand's own bound: from protocol version 16 a type an elected
+/// moderation team can clear holds larger values
+/// (`max_elected_moderated_field_value_size`), and declares a larger fixed
+/// size in the long form. The upper bound is read from the tables
 /// and, like every such bound, checked under full validation only, so a
 /// contract already stored keeps parsing whatever a later table says; without
 /// full validation the size only has to fit a byte array's length (65535), and
