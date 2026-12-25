@@ -26,7 +26,7 @@ use dash_sdk::platform::{
 };
 use dpp::{
     consensus::{state::state_error::StateError, ConsensusError},
-    dashcore::{transaction::TransactionPayload, InstantLock},
+    dashcore::{transaction::TransactionPayload, InstantLock, ProTxHash},
     identifier::MasternodeIdentifiers,
     identity::{
         accessors::{IdentityGettersV0, IdentitySettersV0},
@@ -62,12 +62,7 @@ use dpp::{
     },
 };
 use rand::{rngs::StdRng, SeedableRng};
-use std::{
-    collections::BTreeMap,
-    future::Future,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
 const LATER_BALANCE_TIMEOUT: Duration = Duration::from_secs(240);
 const THREE_LOCK_TIMEOUT: Duration = Duration::from_secs(420);
@@ -606,7 +601,7 @@ async fn update(
     user: &TestIdentity,
     add: Vec<IdentityPublicKey>,
     disable: Vec<u32>,
-) -> Result<Identity> {
+) -> Result<(Identity, u64)> {
     let sdk = &ctx.e2e().sdk;
     let mut next = user.identity.clone();
     next.increment_revision()?;
@@ -627,18 +622,19 @@ async fn update(
         .broadcast_and_wait_with_wait_result::<StateTransitionProofResult>(sdk, None)
         .await?;
     ctx.accept(&waited, WriteKind::IdentityUpdate)?;
-    let stored = ctx
+    let (stored, block_time) = ctx
         .eventually("updated identity revision", || async {
-            Ok(Identity::fetch(sdk, next.id())
-                .await?
-                .filter(|i| i.revision() >= next.revision()))
+            let (identity, meta) = Identity::fetch_with_metadata(sdk, next.id(), None).await?;
+            Ok(identity
+                .filter(|i| i.revision() >= next.revision())
+                .map(|i| (i, meta.time_ms)))
         })
         .await?;
     ensure!(
         stored.revision() == user.identity.revision() + 1,
         "Unexpected revision after identity update"
     );
-    Ok(stored)
+    Ok((stored, block_time))
 }
 
 async fn update_keys(ctx: Arc<CaseContext>) -> Result<()> {
@@ -652,7 +648,8 @@ async fn update_keys(ctx: Arc<CaseContext>) -> Result<()> {
         ctx.e2e().sdk.version(),
     )?;
     user.signer.add_identity_public_key(key.clone(), private);
-    user.identity = update(&ctx, &user, vec![key.clone()], vec![]).await?;
+    let (stored, before_disable) = update(&ctx, &user, vec![key.clone()], vec![]).await?;
+    user.identity = stored;
     ensure!(
         user.identity.get_public_key_by_id(id) == Some(&key),
         "Stored key differs from the added key"
@@ -664,15 +661,14 @@ async fn update_keys(ctx: Arc<CaseContext>) -> Result<()> {
         "Key 2 missing or disabled before update"
     );
     ctx.step("disable")?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
-    let stored = update(&ctx, &user, vec![], vec![2]).await?;
+    let (stored, _) = update(&ctx, &user, vec![], vec![2]).await?;
     let disabled_at = stored
         .get_public_key_by_id(2)
         .and_then(|k| k.disabled_at())
         .context("Key 2 missing or still enabled")?;
     ensure!(
-        disabled_at >= now,
-        "Key disabled at {disabled_at}, before update at {now}"
+        disabled_at >= before_disable,
+        "Key disabled at {disabled_at}, before the preceding proved read at {before_disable}"
     );
     ensure!(
         stored
@@ -681,6 +677,19 @@ async fn update_keys(ctx: Arc<CaseContext>) -> Result<()> {
         "Master key missing or disabled"
     );
     Ok(())
+}
+
+// Core can announce a masternode before Platform has created its identities.
+async fn require_masternode_identity(
+    ctx: &CaseContext,
+    hash: ProTxHash,
+    role: &str,
+    id: Identifier,
+) -> Result<()> {
+    ctx.eventually(&format!("{role} identity {id} for {hash}"), || async {
+        Ok(Identity::fetch(&ctx.e2e().sdk, id).await?.map(|_| ()))
+    })
+    .await
 }
 
 async fn masternode_identities(ctx: Arc<CaseContext>) -> Result<()> {
@@ -692,10 +701,7 @@ async fn masternode_identities(ctx: Arc<CaseContext>) -> Result<()> {
     for entry in sample {
         let hash = entry.pro_tx_hash;
         let owner = Identifier::from(hash.to_byte_array());
-        ensure!(
-            Identity::fetch(sdk, owner).await?.is_some(),
-            "Missing masternode identity for {hash}"
-        );
+        require_masternode_identity(&ctx, hash, "owner", owner).await?;
         let tx = sdk
             .get_transaction(&hash.to_string())
             .await?
@@ -713,17 +719,11 @@ async fn masternode_identities(ctx: Arc<CaseContext>) -> Result<()> {
                 &hash.to_byte_array(),
                 &entry.operator_public_key,
             );
-            ensure!(
-                Identity::fetch(sdk, operator).await?.is_some(),
-                "Missing operator identity for {hash}"
-            );
+            require_masternode_identity(&ctx, hash, "operator", operator).await?;
         }
         if payload.voting_key_hash != payload.owner_key_hash {
             let voter = voter_identity_id(hash, &payload.voting_key_hash.to_byte_array());
-            ensure!(
-                Identity::fetch(sdk, voter).await?.is_some(),
-                "Missing voter identity for {hash}"
-            );
+            require_masternode_identity(&ctx, hash, "voter", voter).await?;
         }
     }
     Ok(())

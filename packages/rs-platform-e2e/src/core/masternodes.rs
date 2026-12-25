@@ -136,7 +136,7 @@ mod tests {
             "blockHash": hex::encode([block;32]),
             "deletedMNs": [],
             "mnList": [
-                {"proRegTxHash": "01".repeat(32), "pubKeyOperator": "ab".repeat(48), "isValid": valid},
+                {"proRegTxHash": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "pubKeyOperator": "ab".repeat(48), "isValid": valid},
                 {"proRegTxHash": "02".repeat(32), "pubKeyOperator": "cd".repeat(48), "isValid": false}
             ]
         });
@@ -154,7 +154,10 @@ mod tests {
         assert_eq!(list.entries.len(), 1);
         let entry = &list.entries[0];
         assert!(entry.is_valid);
-        assert_eq!(entry.pro_tx_hash.to_string(), "01".repeat(32));
+        assert_eq!(
+            entry.pro_tx_hash.to_byte_array(),
+            std::array::from_fn(|i| i as u8)
+        );
         assert_eq!(entry.operator_public_key, [0xab; 48]);
     }
 
