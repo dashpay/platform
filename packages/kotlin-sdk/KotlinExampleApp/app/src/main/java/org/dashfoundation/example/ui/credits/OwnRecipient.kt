@@ -83,7 +83,7 @@ class OwnRecipientState internal constructor(
  * Ask Rust which address of [walletId] in [accountIndex] can be credited,
  * while [enabled]. Asked anew once the wallet is loaded, and when one of its
  * post-quantum addresses was derived or used: Rust then offers the next one.
- * The last answer stays on screen meanwhile. A null [accountIndex] is Rust's default account.
+ * An address still unused stays on screen meanwhile. A null [accountIndex] is Rust's default account.
  */
 @Composable
 fun rememberOwnRecipient(
@@ -106,14 +106,15 @@ fun rememberOwnRecipient(
             wallet.deriveP2pqkhAddresses(manager.mnemonicResolverHandle)
         }
     }
-    val storedAndUsed by remember(walletId?.toHex()) {
+    // How many post-quantum addresses are stored, and the hashes of the used ones.
+    val stored by remember(walletId?.toHex()) {
         container.database.platformP2pqkhAddressDao().observeByWallet(walletId ?: ByteArray(0))
-            .map { rows -> rows.size to rows.count { it.isUsed } }
+            .map { rows -> rows.size to rows.filter { it.isUsed }.map { it.addressHash.toHex() }.toSet() }
             .distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = null)
-    LaunchedEffect(state, state.epoch, enabled, storedAndUsed) {
+    }.collectAsStateWithLifecycle(initialValue = 0 to emptySet())
+    LaunchedEffect(state, state.epoch, enabled, stored) {
         if (!enabled || wallet == null) return@LaunchedEffect
-        if (state.recipient is OwnFundingRecipient.Unavailable) state.recipient = OwnFundingRecipient.Asking
+        if (!state.recipient.staysShownWhileAsking(stored.second)) state.recipient = OwnFundingRecipient.Asking
         state.recipient = if (accountIndex == null) {
             OwnFundingRecipient.ask(wallet)
         } else {
@@ -124,6 +125,13 @@ fun rememberOwnRecipient(
 }
 
 private const val WALLET_NOT_LOADED = "The wallet isn't loaded."
+
+/** Whether an answer may stay on screen while Rust is asked again: not an address that was used meanwhile. */
+internal fun OwnFundingRecipient.staysShownWhileAsking(usedHashesHex: Set<String>): Boolean = when (this) {
+    is OwnFundingRecipient.PostQuantum -> address.hash.toHex() !in usedHashesHex
+    OwnFundingRecipient.Classical, OwnFundingRecipient.Asking -> true
+    is OwnFundingRecipient.Unavailable -> false
+}
 
 /** Shown while Rust is being asked. [tagPrefix] names the screen in the test tags. */
 @Composable

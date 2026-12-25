@@ -1,5 +1,6 @@
 package org.dashfoundation.example.ui.credits
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,7 +28,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,7 +37,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
-import kotlinx.coroutines.launch
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationCredit
 import org.dashfoundation.dashsdk.wallet.transferWithP2pqkh
@@ -47,7 +46,6 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.PaymentHoldSection
 import org.dashfoundation.example.ui.components.SubmitButton
-import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 
@@ -73,7 +71,6 @@ fun TransferPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
     val container = LocalAppContainer.current
     val manager by container.walletManagerStore.activeManager.collectAsStateWithLifecycle()
     val wallet = rememberManagedWalletFor(walletId)
-    val scope = rememberCoroutineScope()
 
     // Version-locked floors (resolved once on appear; null = gate closed).
     var minAmounts by remember { mutableStateOf<ManagedPlatformWallet.MinAmounts?>(null) }
@@ -95,27 +92,24 @@ fun TransferPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
 
     val destinationForm = rememberPlatformDestinationForm(walletId, sourceAccountIndex)
     var amountText by rememberSaveable { mutableStateOf("") }
-    var isSubmitting by remember { mutableStateOf(false) }
-    var submitGeneration by remember { mutableStateOf(0) }
-    var error by remember { mutableStateOf<String?>(null) }
-    // The last failed transfer as Rust classed it. While it may have gone
-    // through, the form offers no second one.
-    var failure by remember { mutableStateOf<PaymentFailure?>(null) }
-    var done by remember { mutableStateOf(false) }
+    val payment = paymentFormViewModel()
 
     val amount = amountText.toLongOrNull()
     val destination = destinationForm.destination
     val amountOk = amount != null && amount > 0 &&
         minOutput != null && amount >= minOutput && amount <= spendable
-    val canSubmit = PaymentFailure.permitsFreshPayment(failure) && wallet != null && manager != null && sourceAccountIndex != null &&
+    val canSubmit = payment.permitsPayment && wallet != null && manager != null && sourceAccountIndex != null &&
         destination != null && amountOk && minInput != null
+
+    // Leaving would drop the outcome of a running payment.
+    BackHandler(enabled = payment.isSubmitting) {}
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Transfer Platform Credits") },
                 navigationIcon = {
-                    IconButton(onClick = { navController.popBackStack() }, enabled = !isSubmitting) {
+                    IconButton(onClick = { navController.popBackStack() }, enabled = !payment.isSubmitting) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
@@ -184,7 +178,7 @@ fun TransferPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 LabeledContent("Spendable", formatCredits(spendable))
             }
 
-            if (done) {
+            if (payment.isDone) {
                 Text(
                     "Transfer submitted.",
                     color = MaterialTheme.colorScheme.primary,
@@ -192,46 +186,33 @@ fun TransferPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
                 )
             }
 
-            failure?.takeIf { it.holdsSlot }?.let {
-                PaymentHoldSection("Transfer on hold", it, testTagPrefix = "transferPlatform") { failure = null }
+            payment.failure?.takeIf { it.holdsSlot }?.let {
+                PaymentHoldSection("Transfer on hold", it, testTagPrefix = "transferPlatform", onRelease = payment::release)
             }
 
             SubmitButton(
                 text = "Transfer Credits",
-                isLoading = isSubmitting,
+                isLoading = payment.isSubmitting,
                 enabled = canSubmit,
                 modifier = Modifier.fillMaxWidth().testTag("transferPlatform.submit"),
             ) {
-                if (!PaymentFailure.permitsFreshPayment(failure)) return@SubmitButton
                 val mgr = manager ?: return@SubmitButton
                 val w = wallet ?: return@SubmitButton
                 val acct = sourceAccountIndex ?: return@SubmitButton
                 val to = destination ?: return@SubmitButton
                 val amt = amount ?: return@SubmitButton
-                isSubmitting = true
-                val generation = ++submitGeneration
-                scope.launch {
-                    try {
-                        w.transferWithP2pqkh(
-                            accountIndex = acct,
-                            inputs = null,
-                            destinations = listOf(PlatformAddressDestinationCredit(to, amt)),
-                            signerHandle = mgr.signerHandle,
-                            resolverHandle = mgr.mnemonicResolverHandle,
-                        )
-                        if (generation == submitGeneration) done = true
-                    } catch (e: Exception) {
-                        if (generation == submitGeneration) {
-                            failure = PaymentFailure.keptAfter(failure, e)
-                            error = PaymentFailure.ofPayment(e)?.message ?: e.message ?: "Transfer failed"
-                        }
-                    } finally {
-                        if (generation == submitGeneration) isSubmitting = false
-                    }
+                payment.submit {
+                    w.transferWithP2pqkh(
+                        accountIndex = acct,
+                        inputs = null,
+                        destinations = listOf(PlatformAddressDestinationCredit(to, amt)),
+                        signerHandle = mgr.signerHandle,
+                        resolverHandle = mgr.mnemonicResolverHandle,
+                    )
                 }
             }
         }
     }
 
-    ErrorAlertDialog(message = error, onDismiss = { error = null })
+    ErrorAlertDialog(message = payment.error, onDismiss = payment::dismissError)
 }
