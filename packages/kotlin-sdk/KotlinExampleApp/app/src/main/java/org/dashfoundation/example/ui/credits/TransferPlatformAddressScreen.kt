@@ -180,7 +180,7 @@ fun TransferPlatformAddressScreen(walletIdHex: String, navController: NavHostCon
 
             if (payment.isDone) {
                 Text(
-                    "Transfer submitted.",
+                    "Transfer submitted. Go back to make another one.",
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("transferPlatform.done"),
                 )

@@ -23,12 +23,12 @@ import org.dashfoundation.example.util.PaymentRecovery
  * tab switch neither drops the outcome of a running payment nor forgets one
  * that may have gone through. A payment the process died in is kept too, as
  * one whose outcome is not known, because the form's fields are restored then.
- * Leaving the form ends it.
+ * One form pays once: after a success another payment needs a new form.
  */
 class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
     var isSubmitting by mutableStateOf(false)
         private set
-    var isDone by mutableStateOf(false)
+    var isDone by mutableStateOf(saved.get<String>(STATE) == DONE)
         private set
 
     /** The text to show in the form's alert. */
@@ -40,7 +40,7 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
      * slot ([PaymentFailure.holdsSlot]) the form offers no other payment.
      */
     var failure by mutableStateOf(
-        if (saved.get<Boolean>(OUTSTANDING) == true) {
+        if (saved.get<String>(STATE) == OUTSTANDING) {
             PaymentFailure(PaymentRecovery.Unconfirmed, "The app was closed before the outcome was known.")
         } else {
             null
@@ -53,28 +53,32 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
         private set
 
     val permitsPayment: Boolean
-        get() = !isSubmitting && PaymentFailure.permitsFreshPayment(failure)
+        get() = !isSubmitting && !isDone && PaymentFailure.permitsFreshPayment(failure)
 
     /**
-     * Run [pay] unless a payment runs or is held. [check] comes first and
-     * sends nothing: its text, when it gives one, is shown and nothing is paid.
+     * Run [pay] unless a payment runs, is held or went through. [check] comes
+     * first and sends nothing: its text, when it gives one, is shown and
+     * nothing is paid.
      */
     fun submit(check: suspend () -> String? = { null }, pay: suspend () -> Unit) {
         if (!permitsPayment) return
         isSubmitting = true
-        isDone = false
+        // Before the first suspension: Android may save the state while [check]
+        // runs, and that snapshot must already know of a payment sent after it.
+        saved[STATE] = OUTSTANDING
         viewModelScope.launch {
             try {
                 val refusal = check()
                 if (refusal != null) {
                     error = refusal
+                    saved.remove<String>(STATE)
                     return@launch
                 }
-                saved[OUTSTANDING] = true
                 try {
                     pay()
                     isDone = true
                     failure = null
+                    saved[STATE] = DONE
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -83,8 +87,8 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
                         ?: PaymentFailure.ofPayment(e)?.message
                         ?: e.message
                         ?: "The payment failed"
+                    if (failure?.holdsSlot != true) saved.remove<String>(STATE)
                 }
-                saved[OUTSTANDING] = failure?.holdsSlot == true
             } finally {
                 isSubmitting = false
                 attempts++
@@ -99,11 +103,13 @@ class PaymentFormViewModel(private val saved: SavedStateHandle) : ViewModel() {
     /** The user checked the original payment and lets the form pay again. */
     fun release() {
         failure = null
-        saved[OUTSTANDING] = false
+        saved.remove<String>(STATE)
     }
 
     private companion object {
-        const val OUTSTANDING = "paymentOutstanding"
+        const val STATE = "paymentState"
+        const val OUTSTANDING = "outstanding"
+        const val DONE = "done"
     }
 }
 

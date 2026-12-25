@@ -91,7 +91,7 @@ fun TransferIdentityToAddressScreen(identityIdHex: String, navController: NavHos
     val amountOk = amount != null && amount > 0 &&
         minOutput != null && amount >= minOutput!! && amount <= balance
     val canSubmit = payment.permitsPayment && wallet != null && manager != null && destination != null &&
-        amountOk && !payment.isDone
+        amountOk
 
     // Leaving would drop the outcome of a running payment.
     BackHandler(enabled = payment.isSubmitting) {}
@@ -139,7 +139,7 @@ fun TransferIdentityToAddressScreen(identityIdHex: String, navController: NavHos
 
             if (payment.isDone) {
                 Text(
-                    "Transfer submitted.",
+                    "Transfer submitted. Go back to make another one.",
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.testTag("transferToAddress.done"),
                 )
