@@ -86,7 +86,7 @@ Once that job is green, check that the release carries the dashmate packages and
 gh release view v<version> --repo dashpay/platform --json assets --jq '.assets[].name'
 ```
 
-Expect two debs, `dashmate_5.1.0-1_amd64.deb` and `_arm64.deb` (for a prerelease the `-` before its id becomes `.`: `dashmate_5.1.0.beta.1-1_amd64.deb`), `dashmate-v<version>-<sha>-linux-x64.tar.gz` and `-linux-arm64.tar.gz`, `-x64.exe`, `-x64.pkg` and `-arm64.pkg`, and `SHA256SUMS`. For a stable release, check which release is now Latest: `gh api repos/dashpay/platform/releases/latest --jq .tag_name`. A failed job is re-run only with the user's go.
+Expect two debs, `dashmate_5.1.0-1_amd64.deb` and `_arm64.deb` (for a prerelease the `-` before its id becomes `.`: `dashmate_5.1.0.beta.1-1_amd64.deb`), `dashmate-v<version>-<sha>-linux-x64.tar.gz` and `-linux-arm64.tar.gz`, `-x64.exe`, `-x64.pkg` and `-arm64.pkg`, `dashmate-release.json`, and `SHA256SUMS`. For a stable release, check which release is now Latest: `gh api repos/dashpay/platform/releases/latest --jq .tag_name`. A failed job is re-run only with the user's go.
 
 **The apt publish is off until infra confirms the digest check.** The `Publish Dashmate debs to apt` job runs only when the repository variable `DASHMATE_APT_PUBLISH` is `true`; it is unset, so instead the `Dashmate apt publish is off` job says so in a notice, and infra publishes the release by hand. Turn it on, with the user's go, only once infra confirms the publisher refuses a request whose `SHA256SUMS` does not have the sha256 the job sends as `sha256sums_sha256` (requested on #4246).
 
@@ -170,7 +170,13 @@ The Kotlin and Swift SDK jobs fill the release page in as they finish. The Maven
 
 ### 5. Sign `SHA256SUMS`
 
-`SHA256SUMS` lists the dashmate packages only, not the SDK assets. The apt repository's `stable` suite takes a release only with a maintainer's detached signature of it, `SHA256SUMS.asc`.
+Before tagging, list any version or whole minor requiring operator intervention in `scripts/release/attended_releases.json`. An entry blocks automatic installation and restart onto that release only. A node can skip a marked version, so mark later releases too while older nodes still need manual work. Confirm with infra that the apt publisher accepts the extra `dashmate-release.json` checksum line before its first use.
+
+A final tag needs two enrolled maintainers. Check the signing script's version, protocol and unattended permission against the release plan before entering a passphrase. It derives them again from the approved local commit. Manual updates and apt still require one hybrid approval. Timers need two, followed by a 72-hour wait across minors. On mainnet aim for the second approval within 135 hours of lock-in to leave time for discovery and restart before activation. This margin assumes successful ticks. Late approval can leave default nodes halted until the wait ends. On testnet the one-hour epoch is already shorter than a tick.
+
+To stop subsequent timer installs while retaining manual updates, remove both `SHA256SUMS.<id>.asc` and `SHA256SUMS.<id>.slhdsa` for the maintainer whose signature was **not** copied to `SHA256SUMS.asc`, with maintainer authorization. A tick already holding evidence can finish. An immutable mirror needs an equivalent stop mechanism.
+
+`SHA256SUMS` lists the Dashmate packages and `dashmate-release.json`. SDK assets are separate. The apt repository's `stable` suite takes a release only with a maintainer's detached signature of it, `SHA256SUMS.asc`.
 
 - **Stable:** signing is required.
 - **Prerelease:** ask the maintainer whether to sign it.
