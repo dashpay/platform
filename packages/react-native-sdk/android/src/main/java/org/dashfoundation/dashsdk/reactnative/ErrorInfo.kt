@@ -32,6 +32,12 @@ internal data class ErrorInfo(
     val batchIntent: Map<String, Any?>? = null,
     /** A batch error's `mayStillExecute`, `null` for any other error. */
     val batchMayStillExecute: Boolean? = null,
+    /**
+     * Whether to show the rejection as Platform's refusal:
+     * [DashSdkError.isPlatformRefusal], Rust's marker. `false` for every
+     * error that is not a [DashSdkError].
+     */
+    val platformRefusal: Boolean = false,
 ) {
     /** The fields as the map the promise rejects with. */
     fun toMap(): Map<String, Any?> = mapOf(
@@ -42,6 +48,7 @@ internal data class ErrorInfo(
         "delivery" to delivery,
         "heldAssetLock" to heldAssetLock,
         "retryable" to retryable,
+        "platformRefusal" to platformRefusal,
         "message" to message,
         "batchIntent" to batchIntent,
         "batchMayStillExecute" to batchMayStillExecute,
@@ -60,8 +67,8 @@ internal data class ErrorInfo(
          *   [DashSdkError.PlatformWallet] and `sdk` for any other, with no
          *   code. Its consensus rejection ([DashSdkError.consensusError]),
          *   [DashSdkError.delivery] with [DashSdkError.heldAssetLock],
-         *   [DashSdkError.isRetryable], and its
-         *   [DashSdkError.userMessage], the SDK's text for people;
+         *   [DashSdkError.isRetryable], [DashSdkError.isPlatformRefusal], and
+         *   its [DashSdkError.userMessage], the SDK's text for people;
          * - a [DashSDKException] that escaped the SDK's mapping: the same,
          *   after the SDK's own [DashSdkError.fromNative];
          * - a failure of the platform's secret store: any
@@ -150,6 +157,7 @@ internal data class ErrorInfo(
                 retryable = error.isRetryable,
                 message = error.userMessage.ifEmpty { messageOf(error) },
                 heldAssetLock = error.heldAssetLock?.let(::heldAssetLock),
+                platformRefusal = error.isPlatformRefusal,
             )
         }
 

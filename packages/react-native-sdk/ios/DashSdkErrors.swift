@@ -15,9 +15,9 @@ struct DashSdkWalletRemovalFailed: Error {
 ///
 /// The fields are read off the SDK error unchanged: the Rust result code from
 /// the error's `resultCode`, the consensus verdict from its `consensusError`,
-/// the delivery (with the outpoint of a `lockHeld` one) and the retry from
-/// its own classification, and the message from its description. Nothing is
-/// mapped or defaulted here.
+/// the delivery (with the outpoint of a `lockHeld` one), the retry and the
+/// Platform refusal marker from its own classification, and the message from
+/// its description. Nothing is mapped or defaulted here.
 enum DashSdkErrors {
     /// `NATIVE_ERROR_CODE` in `src/errors.ts`.
     static let rejectionCode = "DASH_SDK_ERROR"
@@ -51,6 +51,7 @@ enum DashSdkErrors {
                 delivery: delivery(error.delivery),
                 heldAssetLock: heldAssetLock(error.delivery),
                 retryable: error.isRetryable,
+                platformRefusal: error.isPlatformRefusal,
                 message: error.localizedDescription
             )
         case let error as SDKError:
@@ -153,6 +154,7 @@ enum DashSdkErrors {
         delivery: String?,
         heldAssetLock: [String: Any]? = nil,
         retryable: Bool,
+        platformRefusal: Bool = false,
         message: String
     ) -> [String: Any] {
         [
@@ -163,6 +165,7 @@ enum DashSdkErrors {
             "delivery": delivery ?? NSNull(),
             "heldAssetLock": DashSdkMarshal.orNull(heldAssetLock),
             "retryable": retryable,
+            "platformRefusal": platformRefusal,
             "message": message,
             "batchIntent": NSNull(),
             "batchMayStillExecute": NSNull(),

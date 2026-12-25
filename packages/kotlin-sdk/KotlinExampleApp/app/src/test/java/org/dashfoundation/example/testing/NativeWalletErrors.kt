@@ -18,6 +18,7 @@ internal fun nativeWalletError(
     delivery: PaymentDelivery?,
     retryable: Boolean = false,
     consensusError: PlatformConsensusError? = null,
+    platformRefusal: Boolean = false,
 ): DashSdkError = DashSdkError.fromNative(
     DashSDKException(
         code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code,
@@ -25,16 +26,26 @@ internal fun nativeWalletError(
         consensusError = consensusError,
         paymentDelivery = delivery,
         retryable = retryable,
+        platformRefusal = platformRefusal,
     ),
 )
 
-/** A refusal that carries Platform's consensus [code], under the class Rust gave it. */
-internal fun consensusRefusal(message: String, code: Int, delivery: PaymentDelivery?): DashSdkError =
+/**
+ * A refusal that carries Platform's consensus [code], under the class Rust gave it, and Rust's
+ * Platform refusal marker when [platformRefusal] (Rust sets it only beside MAYBE_SENT).
+ */
+internal fun consensusRefusal(
+    message: String,
+    code: Int,
+    delivery: PaymentDelivery?,
+    platformRefusal: Boolean = false,
+): DashSdkError =
     nativeWalletError(
         99,
         message,
         delivery,
         consensusError = PlatformConsensusError(code, ConsensusErrorKind.BASIC),
+        platformRefusal = platformRefusal,
     )
 
 /** `ErrorShieldedSpendUnconfirmed` (18): a shielded spend that may have left. */

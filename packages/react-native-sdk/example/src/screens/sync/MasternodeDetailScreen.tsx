@@ -31,6 +31,7 @@ import type {
 } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { ChoiceField, Section, TextField } from '../../components/fields';
+import { platformRefusalNote } from '../../format';
 import { numberArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useScoped } from '../../scoped';
@@ -69,6 +70,10 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
   const [signingKey, setSigningKey] = useState<SigningKeyChoice>('omitted');
   const [destination, setDestination] = useState('');
   const [unconfirmed, setUnconfirmed] = useState(false);
+  // `platformRefusalNote` of the last not-confirmed withdrawal: shown instead
+  // of "may have gone through" when the package marked it as Platform's
+  // refusal. The warning is held the same way either way.
+  const [unconfirmedRefusal, setUnconfirmedRefusal] = useState<string | null>(null);
   // Counts the not-confirmed withdrawals, so a balance read ends the warning
   // only of one that came before the read began.
   const unconfirmedCount = useRef(0);
@@ -341,6 +346,7 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
               currentSelection.current === sentFor
             ) {
               unconfirmedCount.current += 1;
+              setUnconfirmedRefusal(platformRefusalNote(error));
               setUnconfirmed(true);
             }
             throw error;
@@ -372,7 +378,10 @@ export function MasternodeDetailScreen({ params }: ScreenProps) {
         <Section
           title="Withdrawal not confirmed"
           testID="masternodeDetail-unconfirmed"
-          note="The last withdrawal may have reached the network and may have gone through. Read the identity's balance again before withdrawing again."
+          note={
+            unconfirmedRefusal ??
+            "The last withdrawal may have reached the network and may have gone through. Read the identity's balance again before withdrawing again."
+          }
         />
       ) : null}
     </>

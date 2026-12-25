@@ -270,7 +270,8 @@ final class ErrorHandlingTests: XCTestCase {
                 consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE,
                 payment_delivery: PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
                 held_asset_lock: OutPointFFI(),
-                retryable: false
+                retryable: false,
+                platform_refusal: false
             )
         )
         XCTAssertEqual(
@@ -301,19 +302,63 @@ final class ErrorHandlingTests: XCTestCase {
         _ code: PlatformWalletFFIResultCode,
         _ delivery: PlatformWalletFFIPaymentDelivery,
         held: OutPointFFI = OutPointFFI(),
-        retryable: Bool = false
+        retryable: Bool = false,
+        consensusCode: UInt32 = 0,
+        platformRefusal: Bool = false
     ) -> PlatformWalletResult {
         PlatformWalletResult(
             PlatformWalletFFIResult(
                 code: code,
                 message: nil,
-                consensus_code: 0,
-                consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE,
+                consensus_code: consensusCode,
+                consensus_kind: consensusCode == 0
+                    ? PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE
+                    : PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_STATE,
                 payment_delivery: delivery,
                 held_asset_lock: held,
-                retryable: retryable
+                retryable: retryable,
+                platform_refusal: platformRefusal
             )
         )
+    }
+
+    /// Whether a failure reads as Platform's refusal is the result's own
+    /// marker, read as it is: Swift derives nothing from the consensus code
+    /// or the class, and the class stays `.maybeSent` beside it.
+    func testShouldReadThePlatformRefusalMarkerFromTheResult() {
+        let refused = PlatformWalletError(
+            result: Self.result(
+                PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN,
+                PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
+                consensusCode: 40706,
+                platformRefusal: true
+            )
+        )
+        XCTAssertTrue(refused.isPlatformRefusal)
+        XCTAssertEqual(refused.delivery, .maybeSent)
+        XCTAssertFalse(refused.isRetryable)
+        XCTAssertEqual(refused.consensusError?.code, 40706)
+        XCTAssertEqual(
+            refused.payment,
+            PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        )
+
+        // The same code and class without Rust's marker are not a refusal.
+        let unmarked = PlatformWalletError(
+            result: Self.result(
+                PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN,
+                PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_MAYBE_SENT,
+                consensusCode: 40706
+            )
+        )
+        XCTAssertFalse(unmarked.isPlatformRefusal)
+
+        // A failure no wallet error classified, and one Swift threw itself,
+        // carry no marker.
+        XCTAssertFalse(PlatformWalletError(
+            result: Self.result(PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_UNKNOWN, PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN)
+        ).isPlatformRefusal)
+        XCTAssertFalse(PlatformWalletError.invalidParameter("raised by Swift").isPlatformRefusal)
     }
 
     private static var expectedHeldLock: PlatformPaymentDelivery {
@@ -534,7 +579,8 @@ final class ErrorHandlingTests: XCTestCase {
                 consensus_kind: PLATFORM_WALLET_FFI_CONSENSUS_ERROR_KIND_NONE,
                 payment_delivery: delivery,
                 held_asset_lock: OutPointFFI(),
-                retryable: false
+                retryable: false,
+                platform_refusal: false
             ))
         }
 
