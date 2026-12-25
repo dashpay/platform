@@ -1160,3 +1160,34 @@ async fn should_release_profile_wallet_lock_before_signer_callback() {
         .unwrap_err();
     assert!(error.to_string().contains("available to signer"), "{error}");
 }
+
+#[tokio::test]
+async fn should_read_a_failure_as_not_sent_only_while_nothing_was_signed() {
+    use crate::test_support::signing::CancelledPrompt;
+    use crate::PaymentDelivery;
+
+    let identity = two_authentication_keys();
+    let failure = || PlatformWalletError::InvalidIdentityData("the write failed".to_string());
+
+    let host = CancelledPrompt::default();
+    let attempts = SigningAttempts::new(&host);
+    let delivery = |error: PlatformWalletError| error.payment_delivery();
+    assert_eq!(
+        delivery(attempts.before_dispatch_unless_signed(failure())),
+        PaymentDelivery::NotSent
+    );
+    attempts.sign(key(&identity, 1), b"data").await.unwrap_err();
+    assert_eq!(
+        delivery(attempts.before_dispatch_unless_signed(failure())),
+        PaymentDelivery::NotSent
+    );
+
+    let host = MismatchedStoredKeys::new(&[1]);
+    let attempts = SigningAttempts::new(&host);
+    attempts.sign(key(&identity, 1), b"data").await.unwrap_err();
+    attempts.sign(key(&identity, 2), b"data").await.unwrap();
+    assert_eq!(
+        delivery(attempts.before_dispatch_unless_signed(failure())),
+        PaymentDelivery::MaybeSent
+    );
+}

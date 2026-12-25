@@ -2806,6 +2806,10 @@ async fn should_broadcast_an_unconfirmed_public_request_again_as_its_own_bytes()
         .await;
     assert_matches!(&sent, Err(PlatformWalletError::Sdk(error))
             if error.is_state_transition_result_unconfirmed());
+    assert_eq!(
+        sent.as_ref().unwrap_err().payment_delivery(),
+        crate::PaymentDelivery::MaybeSent
+    );
     let signatures = signed.load(Ordering::SeqCst);
     let (transition, reference) = unconfirmed_to(&alice_wallet, ALICE, &bob).await.unwrap();
     expect_sent_request(&alice_wallet, &alice, &bob, reference, None).await;
@@ -5332,7 +5336,7 @@ impl Signer<IdentityPublicKey> for RekeyingSigner {
 
 #[cfg(feature = "shielded")]
 fn refused_for_rekeyed_address(error: &PlatformWalletError) -> bool {
-    matches!(error, PlatformWalletError::InvalidIdentityData(message)
+    matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
         if message.contains("no longer bound to that key"))
 }
 
@@ -9426,7 +9430,7 @@ async fn should_send_publicly_on_a_network_below_protocol_version_15() {
         .test_dashpay()
         .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
-    assert_matches!(&sent, Err(PlatformWalletError::Sdk(error))
+    assert_matches!(source_of(&sent), Err(PlatformWalletError::Sdk(error))
             if error.to_string().contains("GetIdentityContractNonceRequest"));
     assert!(!store_read(&bob_wallet, BOB).await);
 }
@@ -10898,4 +10902,127 @@ async fn should_read_the_closed_type_from_the_network_and_not_from_a_provider_le
         .await;
     assert_closed_to_new_documents(&private, PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME);
     assert_eq!(signed.load(Ordering::SeqCst), 0);
+}
+
+/// `identity` as protocol version 16 registers one: without the classical encryption and
+/// decryption keys a contact request needs.
+fn without_classical_dashpay_keys(mut identity: Identity) -> Identity {
+    identity
+        .public_keys_mut()
+        .retain(|_, key| key.purpose() == Purpose::AUTHENTICATION);
+    identity
+}
+
+/// Where DashPay closes `contactRequest`, that is the reason a request is refused for, also
+/// when the sender or the recipient holds only the keys protocol version 16 gives an identity:
+/// a missing classical key is nothing a user could add there.
+#[tokio::test]
+async fn should_name_the_closed_type_when_a_side_has_no_classical_encryption_key() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (new_alice, new_bob) = (
+        without_classical_dashpay_keys(alice.clone()),
+        without_classical_dashpay_keys(bob.clone()),
+    );
+    for (from, to) in [
+        (&new_alice, &bob),
+        (&alice, &new_bob),
+        (&new_alice, &new_bob),
+    ] {
+        let (signer, signed) = counting_signer(ALICE_PHRASE, from);
+        let (_manager, alice_wallet) =
+            alice_on_dashpay_of(from, to, PlatformVersion::latest()).await;
+
+        for _ in 0..2 {
+            let sent = alice_wallet
+                .test_dashpay()
+                .send_public(from, to, &signer, &alice_crypto)
+                .await;
+            assert_closed_to_new_documents(&sent, "contactRequest");
+        }
+
+        assert_eq!(signed.load(Ordering::SeqCst), 0);
+        assert!(unconfirmed_to(&alice_wallet, ALICE, to).await.is_none());
+    }
+}
+
+/// Below protocol version 16 the type is open, so the missing key is the reason, and nothing
+/// was sent.
+#[tokio::test]
+async fn should_name_the_missing_key_as_not_sent_where_dashpay_takes_the_request() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let new_alice = without_classical_dashpay_keys(alice.clone());
+    let new_bob = without_classical_dashpay_keys(bob.clone());
+    for (from, to, missing) in [
+        (&new_alice, &bob, "Identity has no enabled"),
+        (&alice, &new_bob, "Recipient identity has no enabled"),
+    ] {
+        let (signer, signed) = counting_signer(ALICE_PHRASE, from);
+        let (_manager, alice_wallet) = alice_with(from, to).await;
+
+        let error = alice_wallet
+            .test_dashpay()
+            .send_public(from, to, &signer, &alice_crypto)
+            .await
+            .unwrap_err();
+
+        assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+            if message.starts_with(missing));
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert_eq!(signed.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn should_adopt_a_request_already_on_platform_where_dashpay_closes_the_type() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let reference = {
+        let (_manager, earlier) = alice_with(&alice, &bob).await;
+        expect_dashpay_nonce(&earlier, &alice, 3).await;
+        let _ = earlier
+            .test_dashpay()
+            .send_public(&alice, &bob, &signer, &alice_crypto)
+            .await;
+        unconfirmed_to(&earlier, ALICE, &bob).await.unwrap().1
+    };
+    let signatures = signed.load(Ordering::SeqCst);
+
+    let (_manager, upgraded) = alice_on_dashpay_of(&alice, &bob, PlatformVersion::latest()).await;
+    expect_sent_request(
+        &upgraded,
+        &alice,
+        &bob,
+        reference,
+        Some(sent_request_document(&alice, &bob, reference)),
+    )
+    .await;
+    let adopted = upgraded
+        .test_dashpay()
+        .send_public(&alice, &bob, &signer, &alice_crypto)
+        .await
+        .unwrap();
+
+    assert_eq!(adopted.account_reference, reference);
+    assert_eq!(signed.load(Ordering::SeqCst), signatures);
+}
+
+#[tokio::test]
+async fn should_report_a_contact_request_whose_signature_was_cancelled_as_not_sent() {
+    let (alice, bob) = participants();
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
+    expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+    let signer = crate::test_support::signing::CancelledPrompt::default();
+
+    let error = alice_wallet
+        .test_dashpay()
+        .send_public(&alice, &bob, &signer, &crypto_for(ALICE_PHRASE))
+        .await
+        .unwrap_err();
+
+    assert_eq!(signer.times_asked(), 1, "{error:?}");
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+    assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
 }

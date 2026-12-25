@@ -1161,6 +1161,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .prepare_contact_request(
                 sender_identity_id,
                 recipient_identity_id,
+                PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
                 auto_accept_proof,
                 crypto,
                 Some(PRIVATE_RECIPIENT_LOOKUP),

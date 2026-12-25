@@ -1,9 +1,9 @@
 use super::*;
 use crate::test_support::signing::{
     assert_sent_once_with_the_next_key, available, identity, lock_checking_signer,
-    wallet_with_signing_keys_on, MismatchedStoredKeys,
+    wallet_with_signing_keys_on, CancelledPrompt, MismatchedStoredKeys,
 };
-use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*};
+use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, PaymentDelivery};
 use async_trait::async_trait;
 use dash_sdk::{
     dapi_grpc::platform::v0::GetDocumentsRequest,
@@ -17,6 +17,7 @@ use dash_sdk::{
 use dpp::{
     address_funds::AddressWitness,
     consensus::{
+        basic::BasicError,
         state::{
             document::invalid_document_revision_error::InvalidDocumentRevisionError,
             state_error::StateError,
@@ -422,4 +423,89 @@ fn should_keep_platforms_refusal_of_a_stale_revision() {
             error.consensus_error(),
             Some(ConsensusError::StateError(StateError::InvalidDocumentRevisionError(refused)))
                 if refused.previous_revision() == &Some(2) && refused.desired_revision() == &2);
+}
+
+async fn wallet_creating_proposals() -> Arc<PlatformWallet> {
+    let mut sdk = proposals_sdk();
+    sdk.mock()
+        .expect_fetch(
+            (owner(), DECISION_PROPOSALS_CONTRACT_ID),
+            Some(IdentityContractNonceFetcher(STORED_NONCE)),
+        )
+        .await
+        .unwrap();
+    wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
+}
+
+#[tokio::test]
+async fn should_refuse_a_proposal_outside_the_contracts_limits_before_signing() {
+    let wallet = wallet_creating_proposals().await;
+    for outside in [
+        DecisionProposalInput {
+            pass_percent: 49,
+            ..input()
+        },
+        DecisionProposalInput {
+            pass_percent: 81,
+            ..input()
+        },
+        DecisionProposalInput {
+            minimum_turnout_percent: 51,
+            ..input()
+        },
+        DecisionProposalInput {
+            title: String::new(),
+            ..input()
+        },
+    ] {
+        let signer = MismatchedStoredKeys::holding_every_key();
+        let error = wallet
+            .identity()
+            .create_decision_proposal_with_signer(&owner(), &outside, &signer)
+            .await
+            .unwrap_err();
+        assert_matches!(
+            error.consensus_error(),
+            Some(ConsensusError::BasicError(BasicError::JsonSchemaError(_))),
+            "{outside:?}: {error:?}"
+        );
+        assert!(signer.asked().is_empty(), "{outside:?}");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[tokio::test]
+async fn should_send_a_proposal_at_the_contracts_limits() {
+    let wallet = wallet_creating_proposals().await;
+    for (pass_percent, minimum_turnout_percent) in [(50, 0), (80, 50)] {
+        let signer = MismatchedStoredKeys::holding_every_key();
+        let error = wallet
+            .identity()
+            .create_decision_proposal_with_signer(
+                &owner(),
+                &DecisionProposalInput {
+                    pass_percent,
+                    minimum_turnout_percent,
+                    ..input()
+                },
+                &signer,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert_sent_once_with_the_next_key(&signer, &[], 1, &error);
+    }
+}
+
+#[tokio::test]
+async fn should_report_a_proposal_whose_signature_was_cancelled_as_not_sent() {
+    let wallet = wallet_creating_proposals().await;
+    let signer = CancelledPrompt::default();
+    let error = wallet
+        .identity()
+        .create_decision_proposal_with_signer(&owner(), &input(), &signer)
+        .await
+        .unwrap_err();
+    assert_eq!(signer.times_asked(), 1, "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
