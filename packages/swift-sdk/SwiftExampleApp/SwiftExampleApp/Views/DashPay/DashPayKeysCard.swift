@@ -25,7 +25,7 @@ enum DashPayKeysKind: CaseIterable {
     var message: String {
         switch self {
         case .classical:
-            return "This identity needs two more keys to send and receive contact requests. "
+            return "This identity lacks keys it needs to send and receive contact requests. "
                 + "Adding them is paid from the identity's credits."
         case .keyExchange:
             return "This identity needs new keys to receive contact requests through a key exchange. "
@@ -44,23 +44,19 @@ enum DashPayKeysKind: CaseIterable {
 
 /// What the wallet last answered on the keys one identity lacks.
 struct DashPayKeysAnswers: Equatable {
-    private var missing: [DashPayKeysKind: Bool] = [:]
+    private var answers: [DashPayKeysKind: Bool] = [:]
 
     /// Keeps the wallet's answer for `kind`. `nil` is a read that failed, which
     /// leaves the last answer.
     mutating func record(_ isMissing: Bool?, for kind: DashPayKeysKind) {
         guard let isMissing else { return }
-        missing[kind] = isMissing
+        answers[kind] = isMissing
     }
 
-    /// The one kind to offer now. The wallet gives an identity that lacks both
-    /// kinds the same key ids for each until one update has landed, so only one
-    /// is offered: the classical keys first, and the keys for key exchanges
-    /// once the wallet said the classical ones are not missing.
-    var offered: DashPayKeysKind? {
-        guard let classicalMissing = missing[.classical] else { return nil }
-        if classicalMissing { return .classical }
-        return missing[.keyExchange] == true ? .keyExchange : nil
+    /// The kinds the wallet said the identity lacks, each offered on its own
+    /// card: neither needs the other.
+    var missing: [DashPayKeysKind] {
+        DashPayKeysKind.allCases.filter { answers[$0] == true }
     }
 }
 
@@ -83,17 +79,20 @@ enum DashPayKeysSetup {
 }
 
 /// Offers to add the keys of `kind` the identity lacks. Shown only once the
-/// wallet said it lacks one (`DashPayKeysAnswers.offered`).
+/// wallet said it lacks one (`DashPayKeysAnswers.missing`).
 struct DashPayKeysCard: View {
     let kind: DashPayKeysKind
     let identity: PersistentIdentity
+    /// The kind being added to the identity now, on this card or another. One
+    /// update runs at a time: the wallet picks both kinds' key ids after the
+    /// identity's highest, so two at once would take the same ones.
+    @Binding var adding: DashPayKeysKind?
     /// Called once the identity holds the keys.
     let onAdded: () -> Void
 
     @EnvironmentObject private var walletManager: PlatformWalletManager
     @Environment(\.modelContext) private var modelContext
 
-    @State private var isAdding = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -112,13 +111,14 @@ struct DashPayKeysCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("\(kind.identifierPrefix).error")
             }
-            if isAdding {
+            if adding == kind {
                 ProgressView()
                     .accessibilityIdentifier("\(kind.identifierPrefix).busy")
             } else {
                 Button("Add Keys", action: add)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .disabled(adding != nil)
                     .accessibilityIdentifier("\(kind.identifierPrefix).add")
             }
         }
@@ -130,6 +130,7 @@ struct DashPayKeysCard: View {
     }
 
     private func add() {
+        guard adding == nil else { return }
         guard let walletId = identity.wallet?.walletId,
               let wallet = walletManager.wallet(for: walletId) else {
             errorMessage = "No wallet loaded for this identity."
@@ -137,10 +138,10 @@ struct DashPayKeysCard: View {
         }
         let identityId = identity.identityId
         let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-        isAdding = true
+        adding = kind
         errorMessage = nil
         Task { @MainActor in
-            defer { isAdding = false }
+            defer { adding = nil }
             do {
                 try await DashPayKeysSetup.add(
                     prePersist: {
