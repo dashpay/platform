@@ -2734,6 +2734,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::FinalityTimeout(..)
             | PlatformWalletError::SpvAlreadyRunning
             | PlatformWalletError::SpvError(..)
+            | PlatformWalletError::QuorumHistoryNotCovered(_)
             | PlatformWalletError::QuorumNotVerified { .. }
             // Platform addresses.
             | PlatformWalletError::AddressSync(..)

@@ -286,6 +286,7 @@ impl PlatformWalletError {
             | Self::AddressOperation(_)
             | Self::KeyDerivation(_)
             | Self::SpvError(_)
+            | Self::QuorumHistoryNotCovered(_)
             | Self::QuorumNotVerified { .. }
             | Self::TokenError(_)
             | Self::AssetLockExpired(_)

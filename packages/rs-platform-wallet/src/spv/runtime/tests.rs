@@ -1,4 +1,6 @@
 use crate::test_support::prelude::*;
+use dash_sdk::error::ContextProviderError;
+use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
 use dashcore::sml::quorum_validation_error::QuorumValidationError;
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -376,7 +378,12 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     let missing = runtime
         .get_quorum_public_key(6, unknown_hash, QUORUM_FIXTURE_HEIGHT)
         .await;
-    assert_matches!(missing, Err(PlatformWalletError::SpvError(_)));
+    assert_matches!(
+        missing,
+        Err(PlatformWalletError::QuorumHistoryNotCovered(
+            QUORUM_FIXTURE_HEIGHT
+        ))
+    );
 
     hold_quorum(
         &runtime,
@@ -386,7 +393,27 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     let invalid = runtime
         .get_quorum_public_key(6, QUORUM_FIXTURE_PLATFORM_HASH, QUORUM_FIXTURE_HEIGHT)
         .await;
-    assert_matches!(invalid, Err(PlatformWalletError::SpvError(_)));
+    assert_matches!(
+        invalid,
+        Err(PlatformWalletError::QuorumHistoryNotCovered(
+            QUORUM_FIXTURE_HEIGHT
+        ))
+    );
+}
+
+#[tokio::test]
+async fn should_keep_uncovered_quorum_history_typed() {
+    let (runtime, _storage) = offline_runtime().await;
+    hold_quorum(&runtime, LLMQEntryVerificationStatus::Verified).await;
+    let error = runtime
+        .get_quorum_public_key(6, [0xee; 32], QUORUM_FIXTURE_HEIGHT)
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::QuorumHistoryNotCovered(1_000));
+    assert_matches!(
+        error.quorum_lookup_context_error(),
+        ContextProviderError::QuorumHistoryNotCovered(1_000)
+    );
 }
 
 #[tokio::test]

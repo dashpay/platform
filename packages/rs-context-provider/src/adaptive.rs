@@ -64,7 +64,10 @@ const MAX_MODE_CHANGES: u64 = u64::MAX >> 8;
 
 /// A stale client can authenticate a key it holds, but cannot judge an absent key.
 fn is_spv_miss(error: &ContextProviderError) -> bool {
-    matches!(error, ContextProviderError::Generic(_))
+    matches!(
+        error,
+        ContextProviderError::Generic(_) | ContextProviderError::QuorumHistoryNotCovered(_)
+    )
 }
 
 impl AdaptiveContextProvider {
@@ -249,6 +252,7 @@ impl ContextProvider for AdaptiveContextProvider {
                     }
                     match spv_error {
                         ContextProviderError::Generic(_)
+                        | ContextProviderError::QuorumHistoryNotCovered(_)
                         | ContextProviderError::InvalidQuorum(_) => {
                             tracing::warn!(
                                 quorum_type,
@@ -414,6 +418,10 @@ mod tests {
         (adaptive, lease)
     }
 
+    fn spv_uncovered() -> ContextProviderError {
+        ContextProviderError::QuorumHistoryNotCovered(3)
+    }
+
     fn with_stale_tip(
         trusted: Arc<dyn ContextProvider>,
         spv: Arc<TestSpv>,
@@ -446,35 +454,37 @@ mod tests {
 
     #[tokio::test]
     async fn should_leave_the_verdict_to_trusted_when_the_tip_is_stale() {
-        let spv = TestSpv::new(SpvAnswer::Fails(spv_miss));
-        let trusted = TestSpv::new(SpvAnswer::Fails(spv_wrong_type));
-        let (adaptive, _lease) = with_stale_tip(trusted.clone(), spv.clone());
-        assert!(matches!(
-            quorum_key(&adaptive),
-            Err(ContextProviderError::InvalidQuorum(_))
-        ));
-        assert!(fetch(&adaptive).is_none());
-        trusted.answer(SpvAnswer::Fails(spv_unverified));
-        assert!(is_unavailable(quorum_key(&adaptive)));
-        assert!(fetch(&adaptive).is_none());
-
-        for answer in [TrustedFetch::Unlisted, TrustedFetch::Unreachable] {
-            let trusted = TestTrusted::new(false, answer);
-            let (adaptive, _lease) = with_stale_tip(trusted, spv.clone());
-            let result = fetch(&adaptive).unwrap().await;
+        for miss in [spv_miss as fn() -> ContextProviderError, spv_uncovered] {
+            let spv = TestSpv::new(SpvAnswer::Fails(miss));
+            let trusted = TestSpv::new(SpvAnswer::Fails(spv_wrong_type));
+            let (adaptive, _lease) = with_stale_tip(trusted.clone(), spv.clone());
             assert!(matches!(
-                (answer, result),
-                (TrustedFetch::Unlisted, Ok(None))
-                    | (
-                        TrustedFetch::Unreachable,
-                        Err(ContextProviderError::QuorumSourceUnavailable(_))
-                    )
+                quorum_key(&adaptive),
+                Err(ContextProviderError::InvalidQuorum(_))
             ));
+            assert!(fetch(&adaptive).is_none());
+            trusted.answer(SpvAnswer::Fails(spv_unverified));
+            assert!(is_unavailable(quorum_key(&adaptive)));
+            assert!(fetch(&adaptive).is_none());
+
+            for answer in [TrustedFetch::Unlisted, TrustedFetch::Unreachable] {
+                let trusted = TestTrusted::new(false, answer);
+                let (adaptive, _lease) = with_stale_tip(trusted, spv.clone());
+                let result = fetch(&adaptive).unwrap().await;
+                assert!(matches!(
+                    (answer, result),
+                    (TrustedFetch::Unlisted, Ok(None))
+                        | (
+                            TrustedFetch::Unreachable,
+                            Err(ContextProviderError::QuorumSourceUnavailable(_))
+                        )
+                ));
+            }
         }
 
+        let spv = TestSpv::new(SpvAnswer::Fails(spv_unverified));
         let trusted = TestTrusted::new(false, TrustedFetch::Unlisted);
         let (adaptive, _lease) = with_stale_tip(trusted.clone(), spv.clone());
-        spv.answer(SpvAnswer::Fails(spv_unverified));
         assert!(is_unavailable(quorum_key(&adaptive)));
         assert!(matches!(
             fetch(&adaptive).unwrap().await,
@@ -687,8 +697,8 @@ mod tests {
     /// Auto asks first.
     #[test]
     fn should_answer_from_trusted_when_a_ready_spv_source_cannot_serve_the_key() {
-        let spv_errors: [fn() -> ContextProviderError; 3] =
-            [spv_miss, spv_unverified, spv_misconfigured];
+        let spv_errors: [fn() -> ContextProviderError; 4] =
+            [spv_miss, spv_uncovered, spv_unverified, spv_misconfigured];
         for spv_error in spv_errors {
             let trusted = TestTrusted::new(true, TrustedFetch::Cannot);
             let spv = TestSpv::new(SpvAnswer::Fails(spv_error));
@@ -712,8 +722,8 @@ mod tests {
     /// service is down, and one SPV cannot judge is still spared.
     #[test]
     fn should_report_spvs_error_when_trusted_cannot_serve_the_key_either() {
-        let spv_errors: [fn() -> ContextProviderError; 3] =
-            [spv_miss, spv_unverified, spv_misconfigured];
+        let spv_errors: [fn() -> ContextProviderError; 4] =
+            [spv_miss, spv_uncovered, spv_unverified, spv_misconfigured];
         for spv_error in spv_errors {
             let trusted = TestTrusted::new(false, TrustedFetch::Cannot);
             let spv = TestSpv::new(SpvAnswer::Fails(spv_error));
@@ -795,18 +805,19 @@ mod tests {
     /// service.
     #[test]
     fn should_not_ask_trusted_in_spv_mode_when_spv_cannot_serve_the_key() {
-        let trusted = TestTrusted::new(true, TrustedFetch::Key);
-        let spv = TestSpv::new(SpvAnswer::Fails(spv_miss));
-        let (adaptive, _lease) = auto_over(&trusted, &spv, &Arc::new(AtomicBool::new(true)));
-        adaptive.set_quorum_mode(ContextProviderMode::Spv).unwrap();
+        for miss in [spv_miss as fn() -> ContextProviderError, spv_uncovered] {
+            let trusted = TestTrusted::new(true, TrustedFetch::Key);
+            let spv = TestSpv::new(SpvAnswer::Fails(miss));
+            let (adaptive, _lease) = auto_over(&trusted, &spv, &Arc::new(AtomicBool::new(true)));
+            adaptive.set_quorum_mode(ContextProviderMode::Spv).unwrap();
 
-        let lookup = quorum_key(&adaptive);
-        assert!(
-            matches!(lookup, Err(ContextProviderError::Generic(_))),
-            "{lookup:?}"
-        );
-        assert!(fetch(&adaptive).is_none());
-        assert_eq!(trusted.lookups(), 0);
+            assert_eq!(
+                quorum_key(&adaptive).unwrap_err().to_string(),
+                miss().to_string()
+            );
+            assert!(fetch(&adaptive).is_none());
+            assert_eq!(trusted.lookups(), 0);
+        }
     }
 
     /// The SDK fetches a quorum key no lookup could serve through
@@ -849,7 +860,17 @@ mod tests {
     #[tokio::test]
     async fn should_let_spv_decide_the_verdict_when_the_trusted_fetch_cannot_help() {
         type Verdict = fn(&Result<Option<[u8; 48]>, ContextProviderError>) -> bool;
-        let cases: [(TrustedFetch, SpvAnswer, Verdict); 8] = [
+        let cases: [(TrustedFetch, SpvAnswer, Verdict); 10] = [
+            (
+                TrustedFetch::Unlisted,
+                SpvAnswer::Fails(spv_uncovered),
+                |fetched| matches!(fetched, Ok(None)),
+            ),
+            (
+                TrustedFetch::Unreachable,
+                SpvAnswer::Fails(spv_uncovered),
+                |fetched| matches!(fetched, Ok(None)),
+            ),
             (
                 TrustedFetch::Key,
                 SpvAnswer::Fails(spv_miss),

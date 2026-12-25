@@ -18,7 +18,7 @@ use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::masternode_list_entry::MasternodeListEntry;
 use dashcore::{PubkeyHash, QuorumHash, Transaction};
 
-use dash_spv::error::MasternodeListResult;
+use dash_spv::error::{MasternodeListResult, SpvError};
 use dash_spv::network::PeerNetworkManager;
 use dash_spv::{
     BroadcastResult, ClientConfig, DashSpvClient, EventHandler, MasternodeListNotCurrentError,
@@ -95,7 +95,7 @@ pub struct SpvRuntime {
 }
 
 fn classify_spv_send_error(error: dash_spv::error::SpvError) -> BroadcastError {
-    use dash_spv::error::{NetworkError, SpvError};
+    use dash_spv::error::NetworkError;
 
     match error {
         SpvError::Network(NetworkError::NotConnected) => BroadcastError::Rejected {
@@ -449,7 +449,12 @@ impl SpvRuntime {
         let quorum = client
             .get_quorum_at_height(height, llmq_type, qh)
             .await
-            .map_err(|e| PlatformWalletError::SpvError(e.to_string()))?;
+            .map_err(|error| match error {
+                SpvError::QuorumHistoryNotCovered(height) => {
+                    PlatformWalletError::QuorumHistoryNotCovered(height)
+                }
+                other => PlatformWalletError::SpvError(other.to_string()),
+            })?;
 
         Ok(SpvQuorumPublicKey {
             public_key: *quorum.quorum_entry.quorum_public_key.as_ref(),
