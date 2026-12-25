@@ -7,21 +7,28 @@ use crate::witness_blocks::{create, finalize, proposal, top_up, VERSION};
 use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0Getters;
 use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::Txid;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::util::hash::hash_single;
+use drive_abci::abci::app::shadow::testing::{shadow_for_the_chains_of_this_thread, ForATest};
+use drive_abci::abci::app::shadow::ShadowEngine;
 use drive_abci::abci::app::FullAbciApplication;
 use drive_abci::config::{PlatformConfig, PlatformTestConfig};
-use drive_abci::execution::types::block_execution_context::v0::BlockExecutionContextV0MutableGetters;
+use drive_abci::execution::types::block_execution_context::v0::{
+    BlockExecutionContextV0Getters, BlockExecutionContextV0MutableGetters,
+};
 use drive_abci::platform_types::platform_state::PlatformStateV0Methods;
 use drive_abci::rpc::core::MockCoreRPCLike;
 use drive_abci::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use prost::Message;
 use tenderdash_abci::proto::abci::{
     response_process_proposal::ProposalStatus, response_verify_vote_extension::VerifyStatus,
-    RequestExtendVote, RequestProcessProposal, RequestVerifyVoteExtension, ResponseExtendVote,
-    ResponseFinalizeBlock, ResponseProcessProposal, ResponseVerifyVoteExtension,
+    tx_record::TxAction, RequestExtendVote, RequestPrepareProposal, RequestProcessProposal,
+    RequestVerifyVoteExtension, ResponseExtendVote, ResponseFinalizeBlock, ResponseProcessProposal,
+    ResponseVerifyVoteExtension,
 };
 use tenderdash_abci::proto::types::VoteExtension;
+use tenderdash_abci::proto::version::Consensus;
 use tenderdash_abci::Application;
 
 type App<'a> = FullAbciApplication<'a, MockCoreRPCLike>;
@@ -362,4 +369,107 @@ async fn should_detect_an_injected_witness_dependency_in_each_output() {
     });
     check("FinalizeBlock", |o| o.finalize.retain_height += 1);
     check("committed GroveDB root", |o| o.root[0] ^= 1);
+}
+
+/// [`start`] with a shadow on the other storage engine.
+async fn start_with_a_shadow(p: &mut TempPlatform<MockCoreRPCLike>) -> ChainExecutionOutcome<'_> {
+    shadow_for_the_chains_of_this_thread(Some(ForATest::on(ShadowEngine::Other)));
+    let chain = start(p).await;
+    shadow_for_the_chains_of_this_thread(None);
+    chain
+}
+
+/// Every block up to `height` was compared with the shadow and none differs, and the fee
+/// calculations of the last one were held against the shadow's.
+fn assert_compared_with_its_fees(app: &App, height: u64) {
+    let report = app.shadow.as_ref().unwrap().report();
+    let counts = report.counts();
+    assert!(
+        counts.divergences.is_empty(),
+        "{:?} at {:?}: {}",
+        counts.divergences,
+        counts.divergence_heights,
+        std::fs::read_to_string(
+            report
+                .directory()
+                .join(format!("divergences/{height}/differs.txt"))
+        )
+        .unwrap_or_default()
+    );
+    assert_eq!(counts.blocks_compared, height);
+    assert_eq!(counts.shadow_stopped, None);
+    let lines = std::fs::read_to_string(report.directory().join("blocks-000000000.jsonl")).unwrap();
+    let line: serde_json::Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+    assert_eq!(line["height"].as_u64(), Some(height));
+    assert!(
+        line["fee_calcs"].as_u64().is_some_and(|count| count > 0),
+        "the fee calculations of the primary are not known: {line}"
+    );
+}
+
+/// A proposer calculates the fee of a transaction before it finds that nobody can pay it,
+/// and leaves the transaction out. The calculations of that transaction are no part of the
+/// block, which the shadow executes without it.
+#[tokio::test]
+async fn should_not_compare_the_fees_of_a_transaction_the_proposer_left_out() {
+    let mut p = platform();
+    let chain = start_with_a_shadow(&mut p).await;
+    let app = &chain.abci_app;
+    let (owner, signer, creation) = create(33).await;
+    let (poor, poor_signer, second_creation) = create(34).await;
+    execute(app, &next_block(&chain, vec![creation, second_creation]));
+
+    // Enough for the amount and for the least a transfer costs, and not for its fee.
+    let balance = app
+        .platform
+        .drive
+        .fetch_identity_balance(poor.id().to_buffer(), None, VERSION)
+        .unwrap()
+        .unwrap();
+    let left_out =
+        transitions::split_transfer(&poor, &owner, &poor_signer, balance - 200_000, 1).await;
+    let kept = transitions::split_transfer(&owner, &poor, &signer, 1_000_000, 1).await;
+    let offered = next_block(&chain, vec![left_out, kept.clone()]);
+    let prepared = app
+        .prepare_proposal(RequestPrepareProposal {
+            txs: offered.txs.clone(),
+            witnesses: offered.witnesses.clone(),
+            max_witness_bytes: 1_000_000,
+            max_tx_bytes: 1_000_000,
+            height: offered.height,
+            time: offered.time,
+            core_chain_locked_height: offered.core_chain_locked_height,
+            proposer_pro_tx_hash: offered.proposer_pro_tx_hash.clone(),
+            quorum_hash: offered.quorum_hash.clone(),
+            proposed_app_version: offered.proposed_app_version,
+            version: Some(Consensus::default()),
+            ..Default::default()
+        })
+        .unwrap();
+    let actions: Vec<_> = prepared.tx_records.iter().map(|r| r.action()).collect();
+    assert_eq!(actions, [TxAction::Removed, TxAction::Unmodified]);
+
+    let mut r = next_block(&chain, vec![kept]);
+    if let Some(update) = prepared.core_chain_lock_update.clone() {
+        r.core_chain_locked_height = update.core_block_height;
+        r.core_chain_lock_update = Some(update);
+    }
+    let verdict = app.process_proposal(r.clone()).unwrap();
+    assert_eq!(verdict.app_hash, prepared.app_hash);
+    // The verdict is the preparation's: the record of an execution of the block itself
+    // would not name the transaction that was left out.
+    let records = app
+        .block_execution_context
+        .read()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .proposer_results()
+        .unwrap()
+        .response
+        .tx_records
+        .len();
+    assert_eq!(records, 2);
+    execute(app, &r);
+    assert_compared_with_its_fees(app, r.height as u64);
 }
