@@ -207,11 +207,17 @@ class OwnPlatformAddressesTest {
     fun `should sum both address types per account and offer one holding only post-quantum credits`() {
         val funds = PlatformAccountFunds.of(
             classical = listOf(classicalRow(0, 0, 100), classicalRow(0, 1, 5), classicalRow(2, 0, 0)),
-            postQuantum = listOf(postQuantumRow(0, 0, 30), postQuantumRow(1, 0, 7), postQuantumRow(1, 1, null)),
+            postQuantum = listOf(
+                postQuantumRow(0, 0, 30),
+                postQuantumRow(1, 0, 70),
+                postQuantumRow(1, 1, 7),
+                postQuantumRow(1, 2, null),
+                postQuantumRow(3, 0, 9),
+            ),
             minInput = 10,
         )
-        // The 5 credits below the minimum input are not spendable.
-        assertEquals(listOf(PlatformAccountFunds(0, 100, 30), PlatformAccountFunds(1, 0, 7)), funds)
+        // Rust spends from no address below the minimum input, of either type.
+        assertEquals(listOf(PlatformAccountFunds(0, 100, 30), PlatformAccountFunds(1, 0, 70)), funds)
         assertEquals(130L, funds.first().total)
     }
 

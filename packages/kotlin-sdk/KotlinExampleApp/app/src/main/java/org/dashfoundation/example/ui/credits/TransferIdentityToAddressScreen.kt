@@ -39,8 +39,10 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.ui.components.PaymentHoldSection
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.hexToBytes
 
@@ -88,13 +90,16 @@ fun TransferIdentityToAddressScreen(identityIdHex: String, navController: NavHos
     var isSubmitting by remember { mutableStateOf(false) }
     var submitGeneration by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
+    // The last failed transfer as Rust classed it. While it may have gone
+    // through, the form offers no second one.
+    var failure by remember { mutableStateOf<PaymentFailure?>(null) }
     var done by remember { mutableStateOf(false) }
 
     val amount = amountText.toLongOrNull()
     val destination = destinationForm.destination
     val amountOk = amount != null && amount > 0 &&
         minOutput != null && amount >= minOutput!! && amount <= balance
-    val canSubmit = wallet != null && manager != null && destination != null &&
+    val canSubmit = PaymentFailure.permitsFreshPayment(failure) && wallet != null && manager != null && destination != null &&
         amountOk && !isSubmitting && !done
 
     Scaffold(
@@ -146,12 +151,17 @@ fun TransferIdentityToAddressScreen(identityIdHex: String, navController: NavHos
                 )
             }
 
+            failure?.takeIf { it.holdsSlot }?.let {
+                PaymentHoldSection("Transfer on hold", it, testTagPrefix = "transferToAddress") { failure = null }
+            }
+
             SubmitButton(
                 text = "Transfer Credits",
                 isLoading = isSubmitting,
                 enabled = canSubmit,
                 modifier = Modifier.fillMaxWidth().testTag("transferToAddress.submit"),
             ) {
+                if (!PaymentFailure.permitsFreshPayment(failure)) return@SubmitButton
                 val mgr = manager ?: return@SubmitButton
                 val w = wallet ?: return@SubmitButton
                 val to = destination ?: return@SubmitButton
@@ -168,7 +178,10 @@ fun TransferIdentityToAddressScreen(identityIdHex: String, navController: NavHos
                         )
                         if (generation == submitGeneration) done = true
                     } catch (e: Exception) {
-                        if (generation == submitGeneration) error = e.message ?: "Transfer failed"
+                        if (generation == submitGeneration) {
+                            failure = PaymentFailure.keptAfter(failure, e)
+                            error = PaymentFailure.ofPayment(e)?.message ?: e.message ?: "Transfer failed"
+                        }
                     } finally {
                         if (generation == submitGeneration) isSubmitting = false
                     }

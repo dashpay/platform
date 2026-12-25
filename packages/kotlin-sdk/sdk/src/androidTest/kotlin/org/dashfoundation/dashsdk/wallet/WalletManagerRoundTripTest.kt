@@ -125,6 +125,54 @@ class WalletManagerRoundTripTest {
     }
 
     /**
+     * A [WalletManagerStore] told to store post-quantum addresses: a new
+     * wallet derives them, their rows reach Room, and a store opened over the
+     * same database hands them back to Rust with none left to derive. One
+     * without the option holds none.
+     */
+    @Test
+    fun postQuantumAddressesRoundTripThroughAStoreThatKeepsThem() = runBlocking {
+        val storing = WalletManagerStore(db, walletStorage, biometricGate = null, storesP2pqkhAddresses = true)
+        val walletId: ByteArray
+        val derived: List<P2pqkhAddress>
+        try {
+            val wallet = storing.activate(Network.TESTNET, sdk).createWallet(
+                mnemonic = testMnemonic,
+                name = "post-quantum-round-trip",
+                createDefaultAccounts = true,
+            )
+            walletId = wallet.walletId
+            derived = wallet.p2pqkhAddresses().map { it.address }
+            assertTrue("a new wallet derives its addresses", derived.isNotEmpty())
+            assertEquals(0L, wallet.p2pqkhAddressesToDerive())
+            val stored = db.platformP2pqkhAddressDao().byWallet(walletId).map { it.addressHash.toList() }
+            assertEquals(derived.map { it.hash.toList() }.toSet(), stored.toSet())
+        } finally {
+            storing.closeAll()
+        }
+
+        val reopened = WalletManagerStore(db, walletStorage, biometricGate = null, storesP2pqkhAddresses = true)
+        try {
+            val manager = reopened.activate(Network.TESTNET, sdk)
+            manager.loadPersistedWallets()
+            val restored = manager.wallet(forWalletId = walletId)!!
+            assertEquals(derived.toSet(), restored.p2pqkhAddresses().map { it.address }.toSet())
+            assertEquals(0L, restored.p2pqkhAddressesToDerive())
+        } finally {
+            reopened.closeAll()
+        }
+
+        val plain = WalletManagerStore(db, walletStorage)
+        try {
+            val manager = plain.activate(Network.TESTNET, sdk)
+            manager.loadPersistedWallets()
+            assertTrue(manager.wallet(forWalletId = walletId)!!.p2pqkhAddresses().isEmpty())
+        } finally {
+            plain.closeAll()
+        }
+    }
+
+    /**
      * The asset-lock sidecars through the REAL native load path: a manager
      * over the Room handler attests bits 13, 14 and 18, and a reload hands
      * each stored row's operation UUID and identity recipient to Rust through
