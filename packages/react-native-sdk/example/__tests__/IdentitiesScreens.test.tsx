@@ -801,6 +801,43 @@ test('should show why keys were not added and offer them again', async () => {
   expect(isOff('keyExchangeKeys-add-button')).toBe(false);
 });
 
+test('should send no update from the form while a card or an earlier press updates the same identity', async () => {
+  const landings: (() => void)[] = [];
+  nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(false);
+  nativeModule.identityNeedsKeyExchangeKeys.mockResolvedValueOnce(true).mockResolvedValue(false);
+  nativeModule.prepareKeyExchangeKeys.mockResolvedValue(KEY_EXCHANGE_KEYS);
+  nativeModule.updateIdentity.mockImplementation(
+    () =>
+      new Promise<void>(resolve => {
+        landings.push(resolve);
+      }),
+  );
+  await open('identity-update', { managerId: 'm', walletId: W, identityId: I });
+  await press('missingKeys-check-button');
+  await press('keyExchangeKeys-add-button');
+  await type('updateIdentity-disablePublicKeyIds-input', '1');
+  await press('updateIdentity-button');
+
+  expect(output('updateIdentity')).toMatchObject({
+    ok: false,
+    error: { message: 'Another update of this identity is still running. Try again once it has ended.' },
+  });
+  expect(nativeCalls().updateIdentity).toHaveLength(1);
+
+  // Another identity is not held up by it.
+  await type('updateIdentity-identityId-input', 'cc'.repeat(32));
+  await press('updateIdentity-button');
+  expect(nativeCalls().updateIdentity).toHaveLength(2);
+  await press('updateIdentity-button');
+  expect(nativeCalls().updateIdentity).toHaveLength(2);
+
+  await settle(() => landings.forEach(land => land()));
+  await type('updateIdentity-identityId-input', I);
+  await press('updateIdentity-button');
+  expect(nativeCalls().updateIdentity).toHaveLength(3);
+  await settle(() => landings[2]());
+});
+
 test('should offer no key while an update sent from the form runs', async () => {
   let land: () => void = () => {};
   nativeModule.identityNeedsClassicalDashPayKeys.mockResolvedValue(true);

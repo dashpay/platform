@@ -211,11 +211,20 @@ export const identitiesStore = {
   },
 
   /**
-   * Lists `promise`, an update of the identity's keys, in `runningUpdates`
-   * until it settles, and returns it. Kept here so that a screen opened again
-   * still knows of an update it started before.
+   * Runs `run`, an update of the identity's keys, as the only one of that
+   * identity: rejects without running it while another runs. Every screen that
+   * sends such an update goes through here, as two at once would be given the
+   * same key ids. The update is in `runningUpdates` until it settles, so a
+   * screen opened again still knows of one it started before.
    */
-  trackUpdate<T>(identityId: string, promise: Promise<T>): Promise<T> {
+  runUpdate<T>(identityId: string, run: () => Promise<T>): Promise<T> {
+    if (isUpdating(state.runningUpdates, identityId)) {
+      return Promise.reject(
+        new Error(
+          'Another update of this identity is still running. Try again once it has ended.',
+        ),
+      );
+    }
     const running: RunningUpdate = { identityId };
     const settle = () =>
       update(current => ({
@@ -226,13 +235,9 @@ export const identitiesStore = {
       ...current,
       runningUpdates: [...current.runningUpdates, running],
     }));
+    const promise = (async () => run())();
     promise.then(settle, settle);
     return promise;
-  },
-
-  /** Whether an update of the identity's keys runs now. */
-  isUpdating(identityId: string): boolean {
-    return isUpdating(state.runningUpdates, identityId);
   },
 
   /** Back to the empty state, for tests. */

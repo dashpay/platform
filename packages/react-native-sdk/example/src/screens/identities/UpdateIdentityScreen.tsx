@@ -139,10 +139,9 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
 
       <Action
         call="updateIdentity"
-        note="Uses managerId and walletId. Signed by the identity's MASTER key."
+        note="Uses managerId and walletId. Signed by the identity's MASTER key. Makes no call while another update of this identity runs, from here or from a card above."
         run={() =>
-          identitiesStore.trackUpdate(
-            identityId,
+          identitiesStore.runUpdate(identityId, () =>
             updateIdentity(managerId, walletId, identityId, {
               addPublicKeys: jsonArg(addKeys) as IdentityKey[],
               ...(externalIds === '' ? {} : { externalKeyIds: numberListArg(externalIds) }),

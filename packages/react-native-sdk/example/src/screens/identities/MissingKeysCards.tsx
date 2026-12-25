@@ -9,7 +9,7 @@
  * `Add keys` prepares the keys of one kind and adds them with one identity
  * update. One update runs at a time for an identity: Rust gives both kinds
  * the same next key ids until one update has landed, so while one runs every
- * `Add keys` is off (`identitiesStore.trackUpdate`, also after the screen was
+ * `Add keys` is off (`identitiesStore.runUpdate`, also after the screen was
  * left and opened again).
  *
  * testIDs: `missingKeys-list`, the flow `missingKeys-check`, and per kind
@@ -113,25 +113,17 @@ export function MissingKeysCards({
   };
 
   const add = async ({ kind, prepare }: MissingKeys) => {
-    if (identitiesStore.isUpdating(identityId)) {
-      throw new Error(
-        'Another update of this identity is still running. Add these keys once it has ended.',
-      );
-    }
-    const rows = await identitiesStore.trackUpdate(
-      identityId,
-      (async () => {
-        const prepared = await prepare(managerId, walletId, identityId);
-        // No row means none is needed any more, so there is nothing to update.
-        if (prepared.length > 0) {
-          await updateIdentity(managerId, walletId, identityId, {
-            addPublicKeys: prepared,
-            disablePublicKeyIds: [],
-          });
-        }
-        return prepared;
-      })(),
-    );
+    const rows = await identitiesStore.runUpdate(identityId, async () => {
+      const prepared = await prepare(managerId, walletId, identityId);
+      // No row means none is needed any more, so there is nothing to update.
+      if (prepared.length > 0) {
+        await updateIdentity(managerId, walletId, identityId, {
+          addPublicKeys: prepared,
+          disablePublicKeyIds: [],
+        });
+      }
+      return prepared;
+    });
     const added: Answers = { ...answers, [kind]: false };
     setAnswers(added);
     // As the reference apps do: the other kind is still offered if missing.

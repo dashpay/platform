@@ -114,9 +114,22 @@ describe('errors', () => {
     });
   });
 
-  it.each(Object.entries(api.KEY_EXCHANGE_ERROR_CODES))(
-    'should pass the key exchange refusal %s (wallet code %i) on as not sent',
-    async (_name, code) => {
+  // The retry Rust's wallet classes each refusal with (`PlatformWalletError::class`). `readNotSettled`
+  // has both: it is final only for a recipient with more keys than the wallet reads.
+  it.each<[keyof typeof api.KEY_EXCHANGE_ERROR_CODES, boolean]>([
+    ['noShieldedFunds', false],
+    ['shieldedBalanceNotKnown', true],
+    ['signingKeyMissing', false],
+    ['recipientUnavailable', false],
+    ['pending', false],
+    ['alreadyEstablished', false],
+    ['readNotSettled', true],
+    ['readNotSettled', false],
+    ['signingTurnedOff', false],
+  ])(
+    'should pass the key exchange refusal %s on as not sent, with retryable %s',
+    async (name, retryable) => {
+      const code = api.KEY_EXCHANGE_ERROR_CODES[name];
       nativeModule.syncContactRequests.mockRejectedValueOnce({
         code: api.NATIVE_ERROR_CODE,
         message: 'key exchange refused',
@@ -127,7 +140,7 @@ describe('errors', () => {
           consensusKind: null,
           delivery: 'notSent',
           heldAssetLock: null,
-          retryable: false,
+          retryable,
           message: 'key exchange refused',
         },
       });
@@ -135,7 +148,7 @@ describe('errors', () => {
       const error = await api.syncContactRequests('m', 'aa'.repeat(32)).catch((reason: unknown) => reason);
 
       expect(error).toBeInstanceOf(api.DashSdkError);
-      expect(error).toMatchObject({ domain: 'wallet', code, delivery: 'notSent', retryable: false });
+      expect(error).toMatchObject({ domain: 'wallet', code, delivery: 'notSent', retryable });
     },
   );
 

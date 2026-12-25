@@ -164,10 +164,11 @@ export interface PrivateContactReadiness {
 /**
  * What one read of the contact requests through a key exchange did, as Rust
  * counted it ({@link syncKeyExchangeContactRequests}). It left nothing for a
- * later read when `entriesNotYet`, `entriesNotServed`,
- * `identitiesWaitingCount`, `unpersistedIdentityCount` and
- * `identitiesReplacedCount` are all zero. Swift
- * `KeyExchangeContactRequestsResult`, Kotlin
+ * later read when `wrappingKeyUnavailable` is `false` and `entriesNotYet`,
+ * `entriesNotServed`, `identitiesWaitingCount`, `unpersistedIdentityCount` and
+ * `identitiesReplacedCount` are all zero. The counters alone do not say so: a
+ * key exchange held back because the device's secret store was locked is in
+ * none of them. Swift `KeyExchangeContactRequestsResult`, Kotlin
  * `Dashpay.KeyExchangeContactSyncResult`.
  */
 export interface KeyExchangeContactSyncReport {
@@ -200,7 +201,7 @@ export interface KeyExchangeContactSyncReport {
   /**
    * Whether an entry, or an exchange one may be under, was left for later
    * because the device's secret store was locked. Read again once the device
-   * is unlocked.
+   * is unlocked, whatever the counters say.
    */
   wrappingKeyUnavailable: boolean;
 }

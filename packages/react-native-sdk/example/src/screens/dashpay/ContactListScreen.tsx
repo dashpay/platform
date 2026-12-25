@@ -89,9 +89,12 @@ export function ContactListScreen() {
           title="Refresh"
           run={async () => {
             const refreshed = await refreshContactRequests(managerId, walletId, identityId);
-            setRows(refreshed.rows);
+            // Rows that could not be read leave the ones shown.
+            if (refreshed.rows !== null) {
+              setRows(refreshed.rows);
+            }
             setNotice(refreshed.notice);
-            return refreshed.syncs;
+            return refreshed.calls;
           }}
         />
         {notice === null ? null : (

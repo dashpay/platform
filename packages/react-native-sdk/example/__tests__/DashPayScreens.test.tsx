@@ -333,6 +333,36 @@ test.each([
   expect(keyExchangeContactNotice(outcome)).toBe(notice);
 });
 
+test('should keep what the syncs found, and the rows shown, when the stored rows cannot be read', async () => {
+  nativeModule.dashPaySyncNow.mockResolvedValue({ success: 1, errors: 0, syncUnixSeconds: '1766000000' });
+  nativeModule.syncPrivateContactRequests.mockResolvedValue(PRIVATE_REPORT);
+  nativeModule.syncKeyExchangeContactRequests.mockResolvedValue({
+    ...KEY_EXCHANGE_REPORT,
+    wrappingKeyUnavailable: true,
+  });
+  nativeModule.dashPayContactRequests
+    .mockResolvedValueOnce(RESULTS.dashPayContactRequests)
+    .mockRejectedValueOnce(new Error('the store is closed'));
+  await open('dashpay-contact-list');
+  await press('dashPayContactRequests-button');
+
+  await press('contactRequests-refresh-button');
+
+  expect(text('contactRequests-notice')).toBe(
+    `${SECRET_STORE_LOCKED_MESSAGE}\nThe stored contact requests could not be loaded: the store is closed`,
+  );
+  expect(output('contactRequests-refresh')).toMatchObject({
+    ok: true,
+    value: {
+      dashPaySyncNow: { success: 1 },
+      syncPrivateContactRequests: PRIVATE_REPORT,
+      syncKeyExchangeContactRequests: { wrappingKeyUnavailable: true },
+      dashPayContactRequests: { error: { message: 'the store is closed' } },
+    },
+  });
+  expect(allByTestId('contacts-row-0').length).toBeGreaterThan(0);
+});
+
 test('should drop refreshed rows that arrive after the session names another identity', async () => {
   const rows = deferred<unknown>();
   nativeModule.syncPrivateContactRequests.mockResolvedValue(PRIVATE_REPORT);

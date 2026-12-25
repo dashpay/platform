@@ -216,7 +216,9 @@ resolves `nil`, which reaches JavaScript as `undefined`, so `value` is left
 out; the Android module resolves `null`, so the output shows `"value": null`.
 `call` numbers the presses of that button: every press makes a
 call, also while an earlier one is still running, and the output is that of
-the last call to end. A failure shows every field of the `DashSdkError`:
+the last call to end. `updateIdentity` is the exception: while an update of the
+same identity runs, a press makes no call and its output says so, as two
+updates at once would be given the same key ids. A failure shows every field of the `DashSdkError`:
 
 ```json
 {

@@ -57,9 +57,11 @@ function failureNotice(kind: string, error: unknown): string | null {
       return SDK_PINNED_MESSAGE;
     }
   }
-  return `${kind} could not be read: ${
-    error instanceof Error ? error.message : String(error)
-  }`;
+  return `${kind} could not be read: ${messageOf(error)}`;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** What one of the reads ended with. */
@@ -106,14 +108,19 @@ function shown(outcome: Outcome<unknown>): unknown {
 }
 
 export interface ContactRequestsRefresh {
-  rows: StoredContactRequest[];
+  /** The stored rows, or `null` when they could not be read. */
+  rows: StoredContactRequest[] | null;
   /** What the user should act on, one line each, or `null`. */
   notice: string | null;
-  /** What each sync ended with, by call. */
-  syncs: Record<string, unknown>;
+  /** What each sync ended with, by call, and the read of the rows when it failed. */
+  calls: Record<string, unknown>;
 }
 
-/** Runs the three syncs one after the other, then reads the stored rows of `identityId`. */
+/**
+ * Runs the three syncs one after the other, then reads the stored rows of
+ * `identityId`. Never rejects: what the syncs found is told also when the rows
+ * cannot be read.
+ */
 export async function refreshContactRequests(
   managerId: string,
   walletId: string,
@@ -126,18 +133,24 @@ export async function refreshContactRequests(
   const keyExchange = await outcomeOf(() =>
     syncKeyExchangeContactRequests(managerId, walletId),
   );
-  const rows = await dashPayContactRequests(managerId, identityId);
+  const stored = await outcomeOf(() =>
+    dashPayContactRequests(managerId, identityId),
+  );
   const notices = [
     privateContactNotice(privateStore),
     keyExchangeContactNotice(keyExchange),
+    'error' in stored
+      ? `The stored contact requests could not be loaded: ${messageOf(stored.error)}`
+      : null,
   ].filter(notice => notice !== null);
   return {
-    rows,
+    rows: 'error' in stored ? null : stored.report,
     notice: notices.length === 0 ? null : notices.join('\n'),
-    syncs: {
+    calls: {
       dashPaySyncNow: shown(dashPay),
       syncPrivateContactRequests: shown(privateStore),
       syncKeyExchangeContactRequests: shown(keyExchange),
+      ...('error' in stored ? { dashPayContactRequests: shown(stored) } : {}),
     },
   };
 }
