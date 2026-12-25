@@ -3,10 +3,15 @@ package org.dashfoundation.example.ui.credits
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.example.di.LocalAppContainer
+import org.dashfoundation.example.ui.components.LabeledContent
+import org.dashfoundation.example.util.PlatformAccountFunds
+import org.dashfoundation.example.util.formatCredits
 
 /**
  * Resolve the live [ManagedPlatformWallet] that owns [walletId] from the
@@ -29,4 +34,32 @@ fun rememberManagedWalletFor(walletId: ByteArray?): ManagedPlatformWallet? {
     if (walletId == null) return null
     val hex = remember(walletId) { walletId.joinToString("") { "%02x".format(it) } }
     return walletsMap[hex]
+}
+
+/**
+ * The Platform payment accounts of [walletId] that hold credits, on P2PKH and
+ * post-quantum addresses together, live from Room. Empty while [minInput],
+ * the least an address must hold to be spent from, is not known (null).
+ */
+@Composable
+fun rememberPlatformAccountFunds(walletId: ByteArray, minInput: Long? = 0L): List<PlatformAccountFunds> {
+    val database = LocalAppContainer.current.database
+    val classical by remember(walletId) { database.platformAddressDao().observeByWallet(walletId) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val postQuantum by remember(walletId) { database.platformP2pqkhAddressDao().observeByWallet(walletId) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    return remember(classical, postQuantum, minInput) {
+        minInput?.let { PlatformAccountFunds.of(classical, postQuantum, it) }.orEmpty()
+    }
+}
+
+/** The post-quantum part of the picked account's balance; nothing when it has none. */
+@Composable
+internal fun PostQuantumPart(funds: PlatformAccountFunds?, tagPrefix: String) {
+    if (funds == null || funds.postQuantum <= 0) return
+    LabeledContent(
+        "Post-quantum part",
+        formatCredits(funds.postQuantum),
+        modifier = Modifier.testTag("$tagPrefix.postQuantumCredits"),
+    )
 }

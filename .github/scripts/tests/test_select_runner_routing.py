@@ -3,7 +3,8 @@
 `runner-image.py select` can wait up to two hours for a PR's candidate image,
 longer than a dash-x64-light job may run. A selector job may use the light
 pool only through the `runner-image-changed` guard, which every path that
-might wait turns into a GitHub-hosted runner.
+might wait turns into a GitHub-hosted runner, or on a first attempt that does
+not wait at all on a self-hosted runner.
 """
 import importlib.util
 from pathlib import Path
@@ -18,6 +19,8 @@ runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
 
 GUARDED = "${{ !inputs.runner-image-changed && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}"
+FIRST_ATTEMPT = "${{ github.run_attempt == 1 && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}"
+NO_SELF_HOSTED_WAIT = "${{ runner.environment == 'self-hosted' && '0' || '7200' }}"
 FAIL_SAFE = "${{ needs.changes.outputs.runner-image-changed != 'false' }}"
 
 
@@ -68,10 +71,14 @@ def guarded_workflows():
 
 class SelectRunnerRoutingTests(unittest.TestCase):
     def test_should_keep_every_selector_hosted_unless_guarded(self):
-        """A selector reaches the light pool only through the runner-image guard."""
+        """A selector reaches the light pool only through the guard or without waiting."""
         for path, name, lines in selector_jobs():
             with self.subTest(workflow=path.name, job=name):
                 runs_on = scalar(lines, 4, "runs-on") or ""
+                if runs_on == FIRST_ATTEMPT:
+                    self.assertEqual(scalar(lines, 10, "WAIT_SECONDS"), NO_SELF_HOSTED_WAIT)
+                    self.assertTrue(any('--wait-seconds "$WAIT_SECONDS"' in line for line in lines))
+                    continue
                 self.assertTrue(runs_on == GUARDED or re.fullmatch(r"ubuntu-[\w.]+", runs_on), runs_on)
         self.assertLessEqual({"tests-rs-workspace.yml", "tests-rs-wallet.yml"},
                              {path.name for path in guarded_workflows()})

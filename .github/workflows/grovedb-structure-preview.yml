@@ -27,7 +27,8 @@ env:
 jobs:
   preview:
     name: Link the structure viewer
-    runs-on: ubuntu-24.04
+    # Checks out and runs nothing from the pull request.
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     steps:
       - name: Compare the structure and post the link
         uses: actions/github-script@v7

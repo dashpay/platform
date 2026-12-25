@@ -2,6 +2,7 @@
 
 use super::document::document_signing_key;
 use super::gated_signer::GatedSigner;
+use super::identity_handle::{identity_auth_derivation_path_for_type, MASTER_KEY_INDEX};
 use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
 mod ingest;
@@ -25,6 +26,7 @@ use dpp::identity::IdentityPublicKey;
 use dpp::identity::KeyType;
 use dpp::platform_value::Value;
 use dpp::prelude::Identifier;
+use dpp::util::hash::ripemd160_sha256;
 #[cfg(test)]
 pub(crate) use seed_provider::SeedCryptoProvider;
 
@@ -101,6 +103,37 @@ pub trait ContactCryptoProvider {
             keys.push(self.receiving_xpub(path).await?);
         }
         Ok(keys)
+    }
+
+    /// The hash of the MASTER key of `key_type` that the wallet's seed derives at
+    /// `identity_index` on `network` (`dash_sdk::platform::identity_keys::master_key_hash_of_type`):
+    /// what proves that an identity the wallet holds at that index is its own. The wallet asks
+    /// only for the MASTER key types the identity carries. A post-quantum key comes from the
+    /// seed's hardened trees, which no derivation path of an extended key reaches, so this takes
+    /// the key type and the index where the other methods take a path.
+    ///
+    /// The default derives the secp256k1 key, the one of DIP-9's identity authentication path,
+    /// through [`Self::receiving_xpub`], and refuses every other type. A provider backed by the
+    /// seed derives them all.
+    async fn master_key_hash(
+        &self,
+        network: key_wallet::Network,
+        key_type: KeyType,
+        identity_index: u32,
+    ) -> WalletResult<[u8; 20]> {
+        if key_type != KeyType::ECDSA_SECP256K1 {
+            return Err(PlatformWalletError::KeyDerivation(format!(
+                "this crypto provider derives no {key_type} master key"
+            )));
+        }
+        let path = identity_auth_derivation_path_for_type(
+            network,
+            key_wallet::bip32::KeyDerivationType::ECDSA,
+            identity_index,
+            MASTER_KEY_INDEX,
+        )?;
+        let xpub = self.receiving_xpub(&path).await?;
+        Ok(ripemd160_sha256(&xpub.public_key.to_compressed()))
     }
 
     /// ECDH shared secret between our key at `path` and the contact's `peer`
@@ -563,7 +596,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     self.core.wallet_id,
                 )));
             }
-            let store_read = read?;
+            let store_read = match read {
+                Ok(store_read) => store_read,
+                Err(error) => {
+                    return Err(self
+                        .private_store_read_failure(
+                            sender_identity_id,
+                            recipient_identity_id,
+                            error,
+                        )
+                        .await)
+                }
+            };
             self.release_discharged_private_requests().await?;
             match self
                 .claim_public_pair(
@@ -689,11 +733,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .prepare_contact_request(
                 sender_identity_id,
                 recipient_identity_id,
+                CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
                 auto_accept_proof,
                 crypto,
                 None,
             )
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         match self
             .find_sent_contact_request(sender_identity_id, recipient_identity_id, account_reference)
@@ -743,7 +789,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 account_reference,
                 crypto,
             )
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let prepared = self
             .core
@@ -779,9 +826,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let shared_secret = crypto
             .ecdh_shared_secret(&sender_enc_path, &recipient_enc_pubkey)
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let gated = GatedSigner::new(&attempts, self);
+        // Signs only: the request is dispatched below, once the claim holds it.
         let signed = attempts
             .sign_with_a_usable_key_after(
                 first_signing_key,
@@ -815,14 +864,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     }
                 },
             )
-            .await?;
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let SignedContactRequest {
             state_transition, ..
         } = signed;
         if let Some(shielded_address) = &shielded_address {
             self.check_contact_shielded_address(shielded_address)
-                .await?;
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
         }
         claim.dispatching(
             &state_transition,
@@ -1221,12 +1272,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
+    /// A sender or recipient without the classical key a request of `document_type_name` needs
+    /// is refused for that type being closed, where the network's DashPay closes it: a key
+    /// added there would not let the request through. Where the type is open, as at protocol
+    /// version 16, the missing key is the reason.
+    ///
+    /// Nothing here is signed for Platform or sent.
+    ///
     /// `recipient_lookup` goes over the SDK's settings for the fetch of the recipient: a private
     /// request gives `PRIVATE_RECIPIENT_LOOKUP`, a public one `None`, as it publishes the pair.
     pub(super) async fn prepare_contact_request<C>(
         &self,
         sender_identity_id: &Identifier,
         recipient_identity_id: &Identifier,
+        document_type_name: &str,
         auto_accept_proof: AutoAcceptProofSource,
         crypto: &C,
         recipient_lookup: Option<RequestSettings>,
@@ -1259,10 +1318,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .ok_or_else(|| PlatformWalletError::IdentityNotFound(*recipient_identity_id))?
         };
 
-        let sender_encryption_key = select_own_encryption_key(&sender_identity)?.clone();
+        let keys = select_own_encryption_key(&sender_identity).and_then(|own| {
+            Ok((
+                own.clone(),
+                select_recipient_key_index(&recipient_identity)?,
+            ))
+        });
+        let (sender_encryption_key, recipient_key_index) = match keys {
+            Ok(keys) => keys,
+            Err(missing_key) => {
+                self.refuse_dashpay_type_closed_to_new_documents(document_type_name)
+                    .await?;
+                return Err(missing_key);
+            }
+        };
         let sender_key_index = sender_encryption_key.id();
-
-        let recipient_key_index = select_recipient_key_index(&recipient_identity)?;
 
         let validation = crate::wallet::identity::crypto::validation::validate_contact_request(
             &sender_identity,
@@ -3462,7 +3532,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
     {
-        Box::pin(self.read_private_store_before_deciding(&request.recipient_id, crypto)).await?;
+        if let Err(error) =
+            Box::pin(self.read_private_store_before_deciding(&request.recipient_id, crypto)).await
+        {
+            return Err(self
+                .private_store_read_failure(&request.recipient_id, &request.sender_id, error)
+                .await);
+        }
         if self.needs_private_reply(request).await {
             return Err(PlatformWalletError::PrivateContactRequestNeedsPrivateReply(
                 request.sender_id,

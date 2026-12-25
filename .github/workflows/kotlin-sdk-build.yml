@@ -41,7 +41,12 @@ jobs:
       || (!github.event.pull_request.draft
       && (github.event.pull_request.head.repo.full_name == github.repository
       || github.event.pull_request.head.repo.owner.login == 'thepastaclaw'))
-    runs-on: ubuntu-24.04
+    # The Kotlin build cannot start until this job finishes, so the first attempt
+    # runs on the light pool, which does not queue for a GitHub-hosted slot. It
+    # never waits there: a pull request that changes runner-requirements.json
+    # needs a candidate image, which can take longer than a light-pool job may
+    # run. Its first attempt fails at once, and a re-run waits on a hosted runner.
+    runs-on: ${{ github.run_attempt == 1 && vars.DASH_LIGHT_RUNNER || 'ubuntu-24.04' }}
     # Allow the separate 90-minute build and publication/queue window to finish.
     timeout-minutes: 135
     permissions:
@@ -59,7 +64,14 @@ jobs:
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 .github/scripts/runner-image.py select --kind kotlin
+          WAIT_SECONDS: ${{ runner.environment == 'self-hosted' && '0' || '7200' }}
+        run: |
+          if ! python3 .github/scripts/runner-image.py select --kind kotlin --wait-seconds "$WAIT_SECONDS"; then
+            if [ "$WAIT_SECONDS" = 0 ]; then
+              echo "::error::If this pull request changes .github/runner-requirements.json, re-run the failed jobs: a re-run waits for the candidate image on a GitHub-hosted runner."
+            fi
+            exit 1
+          fi
 
   kotlin-sdk-build:
     name: Kotlin SDK build + tests (x86_64 emulator)

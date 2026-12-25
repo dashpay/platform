@@ -3572,6 +3572,16 @@ class PlatformWalletPersistenceHandler(
                 )
             }
 
+            // The display cache readers fall back to when no main name was
+            // picked: kept while the identity owns that name, else its first
+            // owned name, else null. Mirrors Swift `upsertDPNSNames`.
+            if (row.dpnsName == null || normalizeDpnsLabel(row.dpnsName) !in canonicalLabels) {
+                val fallback = dpnsNames.firstOrNull { it.isNotEmpty() }
+                if (fallback != row.dpnsName) {
+                    db.identityDao().updateDpnsName(identityId, fallback, System.currentTimeMillis())
+                }
+            }
+
             // DashPay profile: present == "update the whole document";
             // absent == "no update" (never a delete). The payment addresses
             // are part of the document: a null one is not published, so it

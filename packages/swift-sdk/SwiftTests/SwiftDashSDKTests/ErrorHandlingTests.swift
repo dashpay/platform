@@ -259,6 +259,29 @@ final class ErrorHandlingTests: XCTestCase {
         XCTAssertNil(dedicated.consensusError)
     }
 
+    /// A shielded payment a node refused keeps its unconfirmed case and
+    /// Rust's class, and gives the refusal as its reason.
+    func testShouldKeepANodesRefusalOfAnUnconfirmedShieldedPayment() {
+        let refusal = PlatformConsensusError(code: 40719, kind: .state)
+        let refused = PlatformWalletError(
+            code: .errorShieldedSpendUnconfirmed,
+            message: "the price is too low",
+            consensus: refusal,
+            payment: .maybeSent
+        )
+        guard case .shieldedSpendUnconfirmed("the price is too low", refusal, .maybeSent) = refused else {
+            return XCTFail("a refused payment must stay unconfirmed, got \(refused)")
+        }
+        XCTAssertEqual(refused.consensusError, refusal)
+        XCTAssertEqual(refused.delivery, .maybeSent)
+        XCTAssertFalse(refused.isRetryable)
+
+        let timedOut = PlatformWalletError(
+            code: .errorShieldedSpendUnconfirmed, message: "timed out", payment: .maybeSent
+        )
+        XCTAssertNil(timedOut.consensusError)
+    }
+
     /// The result wrapper reads the verdict off the C struct's own fields, so
     /// a result with no rejection reports none rather than a zero code.
     func testShouldReadTheConsensusVerdictFromTheFFIResult() {
@@ -510,6 +533,7 @@ final class ErrorHandlingTests: XCTestCase {
         let userFacing = ErrorCategorizer.toUserFacingError(unconfirmed)
         XCTAssertFalse(userFacing.isRetryable)
         XCTAssertNil(userFacing.recoverySuggestion)
+        XCTAssertNil(unconfirmed.consensusError)
 
         let unclassified = ShieldedIdentityCreateUnconfirmedError(
             identityId: Data(repeating: 1, count: 32),
