@@ -2,6 +2,9 @@
 //! consensus: external Orchard addresses remain valid profile values.
 
 use super::NetworkShieldedCoordinator;
+use crate::wallet::identity::network::{
+    derive_identity_auth_key_hash_from_master, MASTER_KEY_INDEX,
+};
 use crate::wallet::identity::types::dashpay::profile::parse_shielded_address;
 use crate::wallet::identity::ManagedIdentity;
 use crate::wallet::mnemonic::root_key_is_of_wallet;
@@ -9,12 +12,13 @@ use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo};
 use crate::PlatformWalletError;
 use crate::WalletResult;
 use dash_sdk::platform::identity_keys::{
-    carries_master_key, master_key_hashes_of_types, master_key_types_of, MasterKeyHash,
+    carries_master_key, master_key_hash_of_type, master_key_types_of, MasterKeyHash,
 };
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::KeyType;
 use dpp::prelude::Identifier;
 use grovedb_commitment_tree::Scope;
+use key_wallet::bip32::ExtendedPrivKey;
 use key_wallet::wallet::root_extended_keys::RootExtendedPrivKey;
 use std::sync::{Arc, PoisonError, Weak};
 
@@ -54,23 +58,43 @@ pub fn is_shielded_identity_account(account: u32) -> bool {
     (SHIELDED_IDENTITY_ACCOUNT_BASE..0x8000_0000).contains(&account)
 }
 
-/// The hashes of the MASTER keys of `key_types` the wallet's seed derives at `identity_index`
-/// (`master_key_hashes_of_types`): the keys discovery finds the identity by and registration gives
-/// it. Each is a key pair of its type, a post-quantum one taking milliseconds, so this runs with no
-/// lock held.
+/// The hashes of the MASTER keys of `key_types` the wallet's seed derives at `identity_index`: the
+/// keys discovery finds the identity by and registration gives it. Each is a key pair of its type,
+/// a post-quantum one taking milliseconds, so this runs with no lock held.
+///
+/// The secp256k1 key is the one of DIP-9's BIP32 path, derived from the seed as BIP32 takes it, of
+/// any length BIP32 accepts, as before protocol version 16. A post-quantum key comes from the
+/// seed's hardened trees ([`master_key_hash_of_type`]), which take the 64-byte BIP39 seed only.
 fn seed_master_key_hashes(
     seed: &[u8],
     network: key_wallet::Network,
     identity_index: u32,
     key_types: &[KeyType],
 ) -> WalletResult<Vec<MasterKeyHash>> {
-    let seed: &[u8; 64] = seed.try_into().map_err(|_| {
-        PlatformWalletError::ShieldedKeyDerivation(
-            "The seed is not a 64-byte BIP39 seed".to_string(),
-        )
-    })?;
-    master_key_hashes_of_types(seed, network, identity_index, key_types)
-        .map_err(|e| PlatformWalletError::ShieldedKeyDerivation(e.to_string()))
+    key_types
+        .iter()
+        .map(|&key_type| {
+            let hash = if key_type == KeyType::ECDSA_SECP256K1 {
+                let master = ExtendedPrivKey::new_master(network, seed)
+                    .map_err(|e| PlatformWalletError::ShieldedKeyDerivation(e.to_string()))?;
+                derive_identity_auth_key_hash_from_master(
+                    &master,
+                    network,
+                    identity_index,
+                    MASTER_KEY_INDEX,
+                )?
+            } else {
+                let seed: &[u8; 64] = seed.try_into().map_err(|_| {
+                    PlatformWalletError::ShieldedKeyDerivation(format!(
+                        "A {key_type} master key derives from a 64-byte BIP39 seed only"
+                    ))
+                })?;
+                master_key_hash_of_type(seed, network, key_type, identity_index)
+                    .map_err(|e| PlatformWalletError::ShieldedKeyDerivation(e.to_string()))?
+            };
+            Ok(MasterKeyHash { key_type, hash })
+        })
+        .collect()
 }
 
 impl PlatformWallet {
@@ -394,6 +418,58 @@ mod tests {
     use super::super::OrchardKeySet;
     use super::*;
     use key_wallet::Network;
+
+    /// A wallet restored from an extended key can hold a BIP32 seed shorter than BIP39's 64
+    /// bytes. Its secp256k1 identities are still proved, from the seed as BIP32 takes it; only a
+    /// post-quantum key needs the 64-byte seed its trees derive from.
+    #[test]
+    fn should_derive_a_secp256k1_master_key_from_a_seed_of_any_bip32_length() {
+        let short = [7u8; 32];
+        let master = ExtendedPrivKey::new_master(Network::Testnet, &short).unwrap();
+        let secp256k1 = MasterKeyHash {
+            key_type: KeyType::ECDSA_SECP256K1,
+            hash: derive_identity_auth_key_hash_from_master(
+                &master,
+                Network::Testnet,
+                2,
+                MASTER_KEY_INDEX,
+            )
+            .unwrap(),
+        };
+        assert_eq!(
+            seed_master_key_hashes(&short, Network::Testnet, 2, &[KeyType::ECDSA_SECP256K1])
+                .unwrap(),
+            vec![secp256k1]
+        );
+        assert!(seed_master_key_hashes(
+            &short,
+            Network::Testnet,
+            2,
+            &[KeyType::ML_DSA_65_ECDSA_P384]
+        )
+        .is_err());
+
+        let bip39 = [7u8; 64];
+        assert_eq!(
+            seed_master_key_hashes(
+                &bip39,
+                Network::Testnet,
+                2,
+                &[KeyType::ML_DSA_65_ECDSA_P384]
+            )
+            .unwrap(),
+            vec![MasterKeyHash {
+                key_type: KeyType::ML_DSA_65_ECDSA_P384,
+                hash: master_key_hash_of_type(
+                    &bip39,
+                    Network::Testnet,
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    2
+                )
+                .unwrap(),
+            }]
+        );
+    }
 
     #[test]
     fn should_derive_distinct_recoverable_tip_accounts() {
