@@ -17,6 +17,7 @@ pub use operation::{
     AssetLockOperationState,
 };
 pub mod lock_notify_handler;
+pub(crate) mod lock_signatures;
 pub mod manager;
 pub mod orchestration;
 pub mod restored_record;

@@ -532,12 +532,60 @@ async fn should_attach_the_upgraded_chain_proof_to_the_row_before_it_is_submitte
 mod chain_lock_fallback_submit {
     use super::*;
     use dash_sdk::platform::transition::put_settings::PutSettings;
+    use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaSecretKey, EcdsaSignature};
     use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
     use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
+    use key_wallet::bip32::DerivationPath;
+    use key_wallet::signer::{Signer, SignerMethod};
     use std::collections::VecDeque;
+
+    use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 
     fn oversized() -> dash_sdk::Error {
         ConsensusError::from(StateTransitionMaxSizeExceededError::new(20_481, 20_480)).into()
+    }
+
+    /// The signer of the lock's key: it always signs.
+    struct LockKey;
+
+    #[async_trait]
+    impl Signer for LockKey {
+        type Error = String;
+
+        fn supported_methods(&self) -> &[SignerMethod] {
+            &[SignerMethod::Digest]
+        }
+
+        async fn sign_ecdsa(
+            &self,
+            _path: &DerivationPath,
+            sighash: [u8; 32],
+        ) -> Result<(EcdsaSignature, EcdsaPublicKey), String> {
+            let key = EcdsaSecretKey::from_bytes(&[1; 32]).unwrap();
+            Ok((
+                key.sign_recoverable(&sighash).signature().unwrap(),
+                key.public_key(),
+            ))
+        }
+
+        async fn public_key(&self, _path: &DerivationPath) -> Result<EcdsaPublicKey, String> {
+            unreachable!("a submission only signs")
+        }
+    }
+
+    const KEY_STORE_LOCKED: &str = "User not authenticated";
+
+    /// A key store that refused a signature without saying that it lacks the key.
+    fn key_store_locked() -> dash_sdk::Error {
+        dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(KEY_STORE_LOCKED.into()))
+    }
+
+    /// Whether the scripted `error` is a host's refusal to sign, so that the lock's key does not
+    /// sign in that attempt.
+    fn refuses_a_signature(error: &dash_sdk::Error) -> bool {
+        let text = error.to_string();
+        text.contains(KEY_STORE_LOCKED)
+            || text.contains(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
     }
 
     type Call = (AssetLockProof, bool);
@@ -575,6 +623,7 @@ mod chain_lock_fallback_submit {
         let calls: Mutex<Vec<Call>> = Mutex::new(Vec::new());
         let out_point = ctx.out_point;
         let first = first(&ctx);
+        let lock_signatures = LockSignatures::new(&LockKey);
         let submit = |proof: AssetLockProof, _settings: Option<PutSettings>| {
             let stored_chain_locked = store
                 .stored
@@ -586,12 +635,27 @@ mod chain_lock_fallback_submit {
                 .any(|entry| entry.status == AssetLockStatus::ChainLocked);
             calls.lock().unwrap().push((proof, stored_chain_locked));
             let result = script.lock().unwrap().pop_front().unwrap();
-            async move { result }
+            let lock_signatures = &lock_signatures;
+            async move {
+                if !result.as_ref().is_err_and(refuses_a_signature) {
+                    lock_signatures
+                        .sign_ecdsa(&DerivationPath::default(), [7; 32])
+                        .await
+                        .unwrap();
+                }
+                result
+            }
         };
         let result = tokio::time::timeout(
             bound,
-            ctx.manager
-                .submit_with_chain_lock_fallback(first, None, None, "test", submit),
+            ctx.manager.submit_with_chain_lock_fallback(
+                first,
+                None,
+                None,
+                "test",
+                &lock_signatures,
+                submit,
+            ),
         )
         .await
         .unwrap();
@@ -704,15 +768,33 @@ mod chain_lock_fallback_submit {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn should_keep_a_never_sent_first_attempt_resumable() {
-        let (_ctx, result, calls) = run(vec![Err(key_unavailable())]).await;
+    async fn should_hold_the_lock_when_no_attempt_was_signed() {
+        for refusal in [key_unavailable(), key_store_locked()] {
+            let (ctx, result, calls) = run(vec![Err(refusal)]).await;
 
-        assert_eq!(calls.len(), 1);
+            assert_eq!(calls.len(), 1);
+            let error = result.unwrap_err();
+            assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+            assert_eq!(
+                crate::wallet::asset_lock::orchestration::hold_resumable_lock(
+                    error,
+                    Some(ctx.out_point)
+                )
+                .held_asset_lock(),
+                Some(ctx.out_point)
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_not_call_a_refused_resubmit_unsent_after_a_signed_attempt() {
+        let (_ctx, result, calls) = run(vec![Err(oversized()), Err(key_store_locked())]).await;
+
+        assert_eq!(calls.len(), 2);
         let error = result.unwrap().0.unwrap_err();
-        assert!(!error.is_state_transition_result_unconfirmed(), "{error:?}");
         assert_eq!(
-            held_lock(error, &calls),
-            Some(crate::wallet::asset_lock::orchestration::out_point_from_proof(&calls[0].0))
+            PlatformWalletError::Sdk(error).payment_delivery(),
+            crate::PaymentDelivery::MaybeSent
         );
     }
 

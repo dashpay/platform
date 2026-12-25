@@ -32,6 +32,7 @@ use dash_sdk::platform::Fetch;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
+use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::sync::tracking::TrackedResumeMetadata;
 use crate::wallet::asset_lock::AssetLockOperationContext;
@@ -665,12 +666,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point))
     }
 
-    pub(crate) async fn submit_with_chain_lock_fallback<F, Fut, R>(
+    /// Submit a transition funded by the lock of `proof`, again with a ChainLock proof when its
+    /// InstantSend proof turns out unusable, and return the outcome with the proof it was submitted
+    /// with.
+    ///
+    /// `submit` signs with `lock_signatures`. When it failed and the lock's key signed in no
+    /// attempt, nothing was sent, whatever the error is, and the failure is returned as a refusal
+    /// before dispatch ([`PlatformWalletError::before_dispatch`]).
+    pub(crate) async fn submit_with_chain_lock_fallback<S, F, Fut, R>(
         &self,
         proof: AssetLockProof,
         settings: Option<PutSettings>,
         cl_wait: Option<Duration>,
         flow: &str,
+        lock_signatures: &LockSignatures<'_, S>,
         submit: F,
     ) -> WalletResult<(Result<R, dash_sdk::Error>, AssetLockProof)>
     where
@@ -724,15 +733,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             self.invalidate_rejected_chain_proof(&out_point, &effective_proof, e)
                 .await;
         }
-        let result = result.map_err(|e| {
-            if maybe_dispatched.load(Ordering::Relaxed)
-                && matches!(sdk_payment_delivery(&e), PaymentDelivery::NotSent)
-            {
-                dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(e))
-            } else {
-                e
+        let result = match result {
+            Err(e) if !lock_signatures.returned_any() => {
+                return Err(PlatformWalletError::Sdk(e).before_dispatch());
             }
-        });
+            Err(e)
+                if maybe_dispatched.load(Ordering::Relaxed)
+                    && matches!(sdk_payment_delivery(&e), PaymentDelivery::NotSent) =>
+            {
+                Err(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                    e,
+                )))
+            }
+            result => result,
+        };
         Ok((result, effective_proof))
     }
 

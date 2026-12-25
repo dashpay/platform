@@ -1,6 +1,7 @@
 //! Orchestrated platform-address funding from a Core asset lock.
 
 use crate::changeset::{AssetLockRecipient, PlatformAddressRecipients};
+use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::orchestration::{
     credits_a_deprecated_address, out_point_from_proof, verified_network_version, AssetLockFunding,
     ExistingLockAuthority, FundingResolution, ResolvedFunding,
@@ -714,6 +715,7 @@ impl PlatformAddressWallet {
                 } else {
                     proof
                 };
+                let lock_signatures = LockSignatures::new(asset_lock_signer);
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
@@ -721,6 +723,7 @@ impl PlatformAddressWallet {
                         settings,
                         None,
                         "platform-address top-up",
+                        &lock_signatures,
                         |proof, s| {
                             addresses.top_up_with_signers_with_wait_result(
                                 &self.sdk,
@@ -728,7 +731,7 @@ impl PlatformAddressWallet {
                                 &path,
                                 fee_strategy.clone(),
                                 address_signer,
-                                asset_lock_signer,
+                                &lock_signatures,
                                 s,
                             )
                         },

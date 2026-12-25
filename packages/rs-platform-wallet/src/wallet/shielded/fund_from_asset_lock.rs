@@ -36,6 +36,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::is_asset_lock_already_consumed;
+use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::orchestration::{
     hold_resumable_lock, out_point_from_proof, verified_network_version, AssetLockFunding,
@@ -488,6 +489,7 @@ impl PlatformWallet {
                 let prove = &spawn_proof;
                 let bundle_state_for_submit = Arc::clone(&bundle_state);
                 let path_for_retry = path.clone();
+                let lock_signatures = &LockSignatures::new(asset_lock_signer);
                 let (submit_result, effective_proof) = self
                     .asset_locks()
                     .submit_with_chain_lock_fallback(
@@ -495,6 +497,7 @@ impl PlatformWallet {
                         settings,
                         cl_wait,
                         "shielded fund-from-asset-lock",
+                        lock_signatures,
                         move |proof, s| {
                             let bundle_state = Arc::clone(&bundle_state_for_submit);
                             let sdk = sdk.clone();
@@ -516,7 +519,7 @@ impl PlatformWallet {
                                         &state.bundle,
                                         proof.clone(),
                                         path.clone(),
-                                        asset_lock_signer,
+                                        lock_signatures,
                                         s,
                                         state.quote,
                                         state.platform_version,
