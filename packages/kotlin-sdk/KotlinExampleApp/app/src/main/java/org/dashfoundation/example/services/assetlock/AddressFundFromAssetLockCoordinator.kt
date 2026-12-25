@@ -18,7 +18,9 @@ import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOut
  * Keyed by `(walletId, platformAccountIndex, recipientHash)` — a wallet can
  * fund many addresses concurrently on the same account, so the slot key is
  * composite. Completing a payment to someone else ([completeRecordedPayment])
- * is keyed by the wallet and its lock instead: it picks no address.
+ * is keyed by the wallet and its lock instead: it picks no address. Taking
+ * that payment back ([refundRecordedPayment]) has the same key, so one lock is
+ * never paid and refunded at the same time.
  * [startFunding] single-flights on the slot key, and
  * [hasInFlightFundings] gates the Settings network picker alongside the
  * registration coordinator.
@@ -41,7 +43,7 @@ class AddressFundFromAssetLockCoordinator(
         val walletIdHex: String,
         val platformAccountIndex: Int?,
         val recipientHashHex: String?,
-        /** The lock whose recorded recipients the slot pays, null for an address of this wallet. */
+        /** The lock whose recorded payment the slot makes or takes back, null for an address of this wallet. */
         val recordedLockOutPointHex: String? = null,
     )
 
@@ -67,7 +69,11 @@ class AddressFundFromAssetLockCoordinator(
     ): AddressFundFromAssetLockController? =
         _controllers.value[key(walletId, platformAccountIndex, recipientHash)]
 
-    /** The controller completing the payment recorded on the lock at [outPointHex], or null. */
+    /**
+     * The controller completing the payment recorded on the lock at
+     * [outPointHex], or taking it back
+     * ([AddressFundFromAssetLockController.purpose]), or null.
+     */
     fun recordedPayment(walletId: ByteArray, outPointHex: String): AddressFundFromAssetLockController? =
         _controllers.value[recordedKey(walletId, outPointHex)]
 
@@ -115,10 +121,37 @@ class AddressFundFromAssetLockCoordinator(
         lock: AssetLockBuiltOutPoint,
         body: suspend () -> Unit,
     ): AddressFundFromAssetLockController {
-        val key = recordedKey(walletId, lock.outPointHex)
         // The result holds this wallet's own remainder, never a payee's
         // balance: report none.
-        return start(key, resuming = lock, body = { body(); null }) {
+        return startRecorded(walletId, lock, FundingPurpose.ExternalPayment, body)
+    }
+
+    /**
+     * Take back the payment to someone else recorded on [lock], in the slot
+     * [completeRecordedPayment] uses: while either runs or once it is done,
+     * its controller is returned and [body] does not run. Unlike the payment,
+     * a refund runs again after any failure
+     * ([AddressFundFromAssetLockController.Phase.permitsSubmit]).
+     */
+    fun refundRecordedPayment(
+        walletId: ByteArray,
+        lock: AssetLockBuiltOutPoint,
+        body: suspend () -> Unit,
+    ): AddressFundFromAssetLockController =
+        startRecorded(walletId, lock, FundingPurpose.Refund, body)
+
+    private fun startRecorded(
+        walletId: ByteArray,
+        lock: AssetLockBuiltOutPoint,
+        purpose: FundingPurpose,
+        body: suspend () -> Unit,
+    ): AddressFundFromAssetLockController =
+        start(
+            recordedKey(walletId, lock.outPointHex),
+            resuming = lock,
+            body = { body(); null },
+            purpose = purpose,
+        ) { previous ->
             AddressFundFromAssetLockController(
                 walletId = walletId,
                 platformAccountIndex = null,
@@ -127,15 +160,18 @@ class AddressFundFromAssetLockCoordinator(
                 scope = scope,
                 now = now,
                 recordedLockOutPointHex = lock.outPointHex,
+                purpose = purpose,
+                heldPayment = (previous?.phase?.value as? AddressFundFromAssetLockController.Phase.Failed)
+                    ?.failure?.takeUnless { it.permitsRestart(lock) },
             )
         }
-    }
 
     private fun start(
         key: SlotKey,
         resuming: AssetLockBuiltOutPoint?,
         body: suspend () -> Long?,
-        create: () -> AddressFundFromAssetLockController,
+        purpose: FundingPurpose = FundingPurpose.OwnAddress,
+        create: (previous: AddressFundFromAssetLockController?) -> AddressFundFromAssetLockController,
     ): AddressFundFromAssetLockController {
         val existing = _controllers.value[key]
         if (existing != null) {
@@ -149,14 +185,19 @@ class AddressFundFromAssetLockCoordinator(
                     // The failure's class forbids this operation (the payment
                     // may have left, or it holds a lock this call does not
                     // resume): keep the failed state instead of paying again.
-                    if (!existing.phase.value.permitsSubmit(resuming)) return existing
-                    existing.submit(body, resuming)
-                    scheduleRetentionSweep(key, existing)
-                    return existing
+                    if (!existing.phase.value.permitsSubmit(resuming, purpose)) return existing
+                    // An attempt of the other kind gets its own controller in
+                    // the slot, so no screen shows a refund as the payment
+                    // before it, or the reverse.
+                    if (existing.purpose == purpose) {
+                        existing.submit(body, resuming)
+                        scheduleRetentionSweep(key, existing)
+                        return existing
+                    }
                 }
             }
         }
-        val controller = create()
+        val controller = create(existing)
         _controllers.update { it + (key to controller) }
         controller.submit(body, resuming)
         scheduleRetentionSweep(key, controller)
@@ -201,14 +242,18 @@ class AddressFundFromAssetLockCoordinator(
     /**
      * [release] for the payment recorded on the lock at [outPointHex]. The
      * lock stays in the pending list and can only be resumed to the same
-     * recipients, so releasing the slot cannot pay twice.
+     * recipients, so releasing the slot cannot pay twice. A failed refund is
+     * not released: it can run again as it is, and its slot is what still
+     * offers it when the refund went through but could not be stored.
      */
     fun releaseRecordedPayment(walletId: ByteArray, outPointHex: String): Boolean =
         release(recordedKey(walletId, outPointHex))
 
     private fun release(key: SlotKey): Boolean {
-        val phase = _controllers.value[key]?.phase?.value
+        val controller = _controllers.value[key]
+        val phase = controller?.phase?.value
         if (phase !is AddressFundFromAssetLockController.Phase.Failed ||
+            controller.purpose == FundingPurpose.Refund ||
             !phase.failure.releasableAfterReconciliation
         ) {
             return false

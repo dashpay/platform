@@ -121,11 +121,15 @@ internal class WalletManagerCache<S, M>(
  * @param database shared Room database handed to every manager.
  * @param walletStorage shared Keystore-wrapped secret store.
  * @param biometricGate optional auth gate forwarded to each manager.
+ * @param storesP2pqkhAddresses whether each manager stores the wallets' own
+ *   post-quantum (P2PQKH) Platform addresses; see [PlatformWalletManager].
+ *   Off by default.
  */
 class WalletManagerStore(
     private val database: DashDatabase,
     private val walletStorage: WalletStorage,
     private val biometricGate: BiometricGate? = null,
+    private val storesP2pqkhAddresses: Boolean = false,
 ) {
     private val cache = WalletManagerCache<Sdk, PlatformWalletManager>(
         isClosedOf = { it.isClosed },
@@ -135,7 +139,14 @@ class WalletManagerStore(
         closeOf = { it.closeSuspending() },
         handleOf = { it.handle },
         factory = { network, sdk ->
-            PlatformWalletManager(sdk, network, database, walletStorage, biometricGate)
+            PlatformWalletManager(
+                sdk,
+                network,
+                database,
+                walletStorage,
+                biometricGate,
+                storesP2pqkhAddresses,
+            )
         },
     )
 

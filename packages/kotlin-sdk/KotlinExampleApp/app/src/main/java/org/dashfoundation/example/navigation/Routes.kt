@@ -204,13 +204,15 @@ import kotlinx.serialization.Serializable
  * [recordedLockOutPointHex] is the `<txid>:<vout>` of the lock whose recorded
  * recipients are being paid, for a payment to someone else: the wallet and
  * the lock then name the controller and the other two are unused. Empty means
- * none, as for [FundFromAssetLock.resumeOutPointHex].
+ * none, as for [FundFromAssetLock.resumeOutPointHex]. [isRefund] says that the
+ * attempt takes that payment back, for when its controller is gone.
  */
 @Serializable data class AddressFundProgress(
     val walletIdHex: String,
     val platformAccountIndex: Int = 0,
     val recipientHashHex: String = "",
     val recordedLockOutPointHex: String = "",
+    val isRefund: Boolean = false,
 )
 
 // ── Shielded funding graph (gated on Sdk.hasShielded) ──────────────────

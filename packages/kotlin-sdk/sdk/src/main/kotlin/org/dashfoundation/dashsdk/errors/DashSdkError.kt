@@ -367,6 +367,10 @@ sealed class DashSdkError(
          * (`PlatformWalletError::AssetLockPlatformAddressRecipientMismatch`,
          * dashpay/platform#5824): this call submitted nothing. Resume it with
          * [org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.resumeFundFromAssetLockToRecordedRecipients].
+         * Its refund
+         * ([org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.refundUnpayableExternalFunding])
+         * is refused with this too while the payment can still be made, or for
+         * other recipients than the lock recorded.
          */
         class AssetLockRecipientMismatch(message: String, cause: Throwable? = null) :
             PlatformWallet(message, cause)

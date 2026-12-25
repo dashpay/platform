@@ -388,6 +388,98 @@ class AddressFundFromAssetLockCoordinatorTest {
         }
     }
 
+    /** One slot per lock: the payment and its refund never run at the same time, in either order. */
+    @Test
+    fun `a payment and its refund share one slot`() = runTest {
+        val coordinator = coordinator()
+        val lock = PaymentFailure.outPoint(ByteArray(32) { 7 }, 0)
+        for ((index, refundFirst) in listOf(true, false).withIndex()) {
+            val wallet = ByteArray(32) { index.toByte() }
+            val gate = CompletableDeferred<Unit>()
+            var second = 0
+            val refund: (suspend () -> Unit) -> AddressFundFromAssetLockController =
+                { coordinator.refundRecordedPayment(wallet, lock, it) }
+            val pay: (suspend () -> Unit) -> AddressFundFromAssetLockController =
+                { coordinator.completeRecordedPayment(wallet, lock, it) }
+            val (first, other) = if (refundFirst) refund to pay else pay to refund
+
+            val running = first { gate.await() }
+            runCurrent()
+            assertSame(running, other { second++ })
+            assertEquals(Phase.InFlight, running.phase.value)
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(Phase.Completed(null), running.phase.value)
+            assertSame("done is done", running, other { second++ })
+            runCurrent()
+
+            assertEquals(0, second)
+            assertEquals(
+                if (refundFirst) FundingPurpose.Refund else FundingPurpose.ExternalPayment,
+                running.purpose,
+            )
+            assertSame(running, coordinator.recordedPayment(wallet, lock.outPointHex))
+        }
+        advanceUntilIdle()
+    }
+
+    /**
+     * After an unknown outcome a refund runs again and a payment does not:
+     * neither the payment itself nor a refund tried in between unlocks it.
+     */
+    @Test
+    fun `an unknown outcome lets a refund run again but never a payment`() = runTest {
+        val coordinator = coordinator()
+        val lock = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
+        val unknown = walletError(delivery = 2, retryable = false)
+        var paid = 0
+        var refunds = 0
+
+        coordinator.completeRecordedPayment(walletA, lock) { paid++; throw unknown }
+        advanceUntilIdle()
+        // A refund refused while the lock is still held would let a payment
+        // run, had the payment before it not been left unknown.
+        val held = walletError(delivery = 3, retryable = false, held = heldRaw)
+        val refund = coordinator.refundRecordedPayment(walletA, lock) { refunds++; throw held }
+        advanceUntilIdle()
+        assertEquals(FundingPurpose.Refund, refund.purpose)
+        assertEquals("Money not returned", (refund.phase.value as Phase.Failed).title)
+        coordinator.completeRecordedPayment(walletA, lock) { paid++ }
+        advanceUntilIdle()
+        assertEquals("the unknown payment is not sent again", 1, paid)
+
+        coordinator.refundRecordedPayment(walletA, lock) { refunds++; throw unknown }
+        advanceUntilIdle()
+        assertFalse("its slot keeps offering it", coordinator.releaseRecordedPayment(walletA, lock.outPointHex))
+        assertSame(refund, coordinator.refundRecordedPayment(walletA, lock) { refunds++ })
+        advanceUntilIdle()
+        assertEquals(3, refunds)
+        assertEquals(1, paid)
+        assertEquals(Phase.Completed(null), refund.phase.value)
+    }
+
+    /** A refund refused because the payment can still be made leaves the payment available. */
+    @Test
+    fun `a payment runs after a refund that sent nothing`() = runTest {
+        val coordinator = coordinator()
+        val lock = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
+        for ((index, error) in listOf(
+            walletError(delivery = 3, retryable = false, held = heldRaw),
+            RefundNotStartedException(IllegalStateException("no mnemonic")),
+        ).withIndex()) {
+            val wallet = ByteArray(32) { index.toByte() }
+            var paid = 0
+            coordinator.refundRecordedPayment(wallet, lock) { throw error }
+            advanceUntilIdle()
+            val payment = coordinator.completeRecordedPayment(wallet, lock) { paid++ }
+            runCurrent()
+            assertEquals(error.toString(), 1, paid)
+            assertEquals(FundingPurpose.ExternalPayment, payment.purpose)
+            assertSame(payment, coordinator.recordedPayment(wallet, lock.outPointHex))
+        }
+        advanceUntilIdle()
+    }
+
     /**
      * A result without an update for the picked address (a sync already
      * applied it) completes without a balance instead of a false 0.
