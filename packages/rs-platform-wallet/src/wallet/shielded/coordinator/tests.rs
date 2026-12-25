@@ -7,7 +7,7 @@ use crate::wallet::shielded::{
     },
     note_selection::compute_token_purchase_from_pool_fee,
     operations::{
-        record_pending_private_document_create, record_pending_token_purchase,
+        record_charged_fee, record_pending_private_document_create, record_pending_token_purchase,
         settle_affected_state_spend, shielded_actions, PrivateDocumentPurpose,
     },
     prover::CachedOrchardProver,
@@ -3367,6 +3367,66 @@ async fn should_not_let_a_pass_revert_a_spend_finalized_after_its_commit() {
     drop(rounds);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pass copies the row it confirms and delivers the copy later. A fee proved in between, or
+/// while the host stores the copy, must be what the host is left with: no later scan finds it.
+#[tokio::test]
+async fn should_not_let_a_pass_erase_a_fee_proved_after_it_copied_the_row() {
+    const FEE: u64 = 247_522_910;
+    for (case, proved_while_stored) in [("before the delivery", false), ("during it", true)] {
+        let dir = temp_dir(&format!("fee_after_copy_{proved_while_stored}"));
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let wallet_id: WalletId = [0x11; 32];
+        let id = SubwalletId::new(wallet_id, 0);
+        let recorder = Arc::new(RecordingPersistence::default());
+        let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
+        let persister = WalletPersister::new(wallet_id, recorder.clone());
+        coordinator
+            .register_wallet(wallet_id, BTreeMap::from([(0, views)]), persister.clone())
+            .await
+            .unwrap();
+        let pending = fixtures::outgoing([0xF1; 32], ShieldedActivityKind::Shield, 1_000);
+        let confirmed = with_status(&pending, ShieldedActivityStatus::Confirmed, Some(2703));
+        coordinator
+            .store()
+            .write()
+            .await
+            .save_activity(id, &confirmed)
+            .unwrap();
+        let epoch = coordinator.store_epoch.watch();
+        let mut pass = ShieldedChangeSet::default();
+        pass.record_activity_entry(id, confirmed.clone());
+
+        let paid = ShieldedActivityEntry {
+            fee: Some(FEE),
+            ..confirmed.clone()
+        };
+        if proved_while_stored {
+            let store = Arc::clone(coordinator.store());
+            let paid = paid.clone();
+            *recorder.1.lock().unwrap() = Some(Box::new(move || {
+                if let Ok(mut store) = store.try_write() {
+                    store.save_activity(id, &paid).unwrap();
+                }
+            }));
+        } else {
+            let store = coordinator.store();
+            record_charged_fee(store, Some(&persister), id, &Some(pending), FEE).await;
+        }
+        coordinator.queue_pass_changeset(&epoch, pass).await;
+
+        let rounds = recorder.0.lock().unwrap();
+        let left = rounds
+            .iter()
+            .rev()
+            .find_map(|round| round.activity_entries.get(&id)?.last())
+            .unwrap();
+        assert_eq!(left, &paid, "proved {case}");
+        drop(rounds);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[tokio::test]

@@ -67,6 +67,7 @@ import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.ui.credits.rememberManagedWalletFor
 import org.dashfoundation.example.util.KeyLimitsFormatting
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.isPlatformRefusal
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 
 /**
@@ -514,6 +515,8 @@ class UpdateKeyLimitsViewModel(private val saved: SavedStateHandle) : ViewModel(
                 val message = e.message ?: e.toString()
                 val consensus = (e as? DashSdkError)?.consensusError
                 val detail = when {
+                    // First: a refusal Rust marked is still classed as possibly sent.
+                    isPlatformRefusal(e) -> "Platform refused this update."
                     paymentMayHaveGoneThrough(e) -> "The update may have landed."
                     consensus != null -> "Platform refused this update."
                     else -> "The wallet could not confirm that this update did not land."
