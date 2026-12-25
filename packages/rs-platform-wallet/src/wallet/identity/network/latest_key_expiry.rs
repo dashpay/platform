@@ -47,10 +47,13 @@ impl IdentityWallet {
     /// block time milliseconds; `None` when the network bounds the expiry of such a key by
     /// nothing. Only a temporary classical key is bounded (protocol version 16), by a lifetime
     /// that counts from the block that takes the update, so the wallet counts it from the last
-    /// block time it proved, as [`Self::preview_identity_key_limits_update`] does: that
-    /// preview takes this expiry and refuses a later one.
+    /// block time it proved, as [`Self::preview_identity_key_limits_update`] does.
     ///
-    /// Asks the network nothing. Fails for an identity or a key the wallet does not hold, and
+    /// It is the bound on the expiry alone. The preview still refuses a key that cannot be
+    /// raised for another reason, such as one without a budget, and gives that reason.
+    ///
+    /// The bound is that of the last protocol version a proof showed the network at, whatever
+    /// version the SDK builds at. Asks the network nothing. Fails for an identity or a key the wallet does not hold, and
     /// for a bounded key while the wallet has proved no block time for the identity.
     pub async fn latest_key_expiry(
         &self,
@@ -61,7 +64,17 @@ impl IdentityWallet {
         let key = identity.public_keys().get(&key_id).ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(format!("the identity holds no key {key_id}"))
         })?;
-        latest_expiry(key, proved_time, self.core.sdk.version())
+        let sdk = &self.core.sdk;
+        let platform_version = match sdk.protocol_version_info().verified_version {
+            Some(network) => PlatformVersion::get(network).map_err(|_| {
+                PlatformWalletError::NetworkProtocolVersionUnsupported {
+                    network,
+                    latest_supported: PlatformVersion::latest().protocol_version,
+                }
+            })?,
+            None => sdk.version(),
+        };
+        latest_expiry(key, proved_time, platform_version)
     }
 }
 
@@ -119,11 +132,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn should_report_exactly_the_latest_expiry_a_preview_takes() {
-        let wallet =
-            wallet_with_signing_keys_on(fixtures::latest_sdk(), Arc::new(NoPlatformPersistence))
-                .await;
+    /// A wallet whose identity holds a temporary classical key, id 3.
+    async fn wallet_with_a_temporary_key(sdk: dash_sdk::Sdk) -> Arc<PlatformWallet> {
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
         let identity_wallet = wallet.identity();
         let identity_id = Identifier::default();
         {
@@ -139,6 +150,14 @@ mod tests {
                 .add_public_key(key(KeyType::ECDSA_SECP256K1, Some(EXPIRES_AT)));
             managed.last_synced_keys_block_time = Some(BlockTime::new(1, 1, PROVED_TIME));
         }
+        wallet
+    }
+
+    #[tokio::test]
+    async fn should_report_exactly_the_latest_expiry_a_preview_takes() {
+        let wallet = wallet_with_a_temporary_key(fixtures::latest_sdk()).await;
+        let identity_wallet = wallet.identity();
+        let identity_id = Identifier::default();
         let signer = MismatchedStoredKeys::new(&[]);
         let preview = |expires_at| {
             identity_wallet.preview_identity_key_limits_update(
@@ -159,6 +178,22 @@ mod tests {
         assert_matches!(
             preview(latest + 1).await,
             Err(PlatformWalletError::IdentityKeysUpdateRefused(_))
+        );
+    }
+
+    /// The network judges the update, whatever version the SDK builds at.
+    #[tokio::test]
+    async fn should_use_the_bound_of_the_version_the_network_was_proved_at() {
+        let sdk = fixtures::latest_sdk();
+        sdk.mock_verified_protocol_version(15).unwrap();
+        let wallet = wallet_with_a_temporary_key(sdk).await;
+        assert_eq!(
+            wallet
+                .identity()
+                .latest_key_expiry(&Identifier::default(), 3)
+                .await
+                .unwrap(),
+            None
         );
     }
 }

@@ -27,7 +27,7 @@ enum AssetLockAmount {
 
     /// The wallet's debit without the fee. Exact only when Rust says that
     /// nothing left the wallet (an internal transfer) and that the wallet paid
-    /// the whole fee; `nil` otherwise.
+    /// the whole fee; `nil` otherwise. To move to Rust: dashpay/platform#7586.
     private static func accounted(netAmount: Int64?, direction: UInt32?, fee: UInt64?) -> Int64? {
         guard direction == CoreDirectionCode.internalTransfer,
               let netAmount, netAmount < 0,

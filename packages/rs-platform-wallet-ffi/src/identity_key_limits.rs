@@ -153,8 +153,9 @@ pub unsafe extern "C" fn platform_wallet_preview_identity_key_limits_update(
 ///
 /// `*out_has_latest` is false when the network does not bound the expiry of
 /// such a key; otherwise `*out_latest_expires_at` is the latest one, block
-/// time in milliseconds, which
-/// [`platform_wallet_preview_identity_key_limits_update`] takes.
+/// time in milliseconds. It bounds the expiry alone:
+/// [`platform_wallet_preview_identity_key_limits_update`] still judges the
+/// change.
 ///
 /// An error result when the wallet, the identity or the key is unknown, or
 /// when the key is bounded and the wallet has proved no block time to count
@@ -324,6 +325,35 @@ mod tests {
             )
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
+
+    #[test]
+    fn should_leave_the_latest_expiry_unwritten_when_it_cannot_be_read() {
+        let identity_id = [1u8; 32];
+        let (mut has_latest, mut latest) = (true, 7);
+        let null = PlatformWalletFFIResultCode::ErrorNullPointer;
+        for (out_has_latest, out_latest, code) in [
+            (std::ptr::null_mut(), &mut latest as *mut u64, null),
+            (&mut has_latest as *mut bool, std::ptr::null_mut(), null),
+            (
+                &mut has_latest as *mut bool,
+                &mut latest as *mut u64,
+                PlatformWalletFFIResultCode::NotFound,
+            ),
+        ] {
+            let result = unsafe {
+                platform_wallet_latest_key_expiry(
+                    Handle::MAX,
+                    identity_id.as_ptr(),
+                    3,
+                    out_has_latest,
+                    out_latest,
+                )
+            };
+            assert_eq!(result.code, code);
+        }
+        assert!(has_latest);
+        assert_eq!(latest, 7);
     }
 
     #[test]

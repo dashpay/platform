@@ -361,8 +361,14 @@ struct UpdateKeyLimitsView: View {
         switch await preview(addBudget: nil, expiresAt: nil) {
         case .answered(let current):
             if let expiresAt = current.currentExpiresAt {
-                let latest = try? await refreshedWallet?.latestKeyExpiry(
-                    identityId: identity.identityId, keyId: publicKey.id)
+                let latest: UInt64?
+                do {
+                    latest = try await refreshedWallet?.latestKeyExpiry(
+                        identityId: identity.identityId, keyId: publicKey.id)
+                } catch {
+                    gate = .refused(error.localizedDescription)
+                    return
+                }
                 newExpiry = KeyLimitsFormatting.startingExpiry(
                     current: expiresAt, latest: latest, now: Date())
             }

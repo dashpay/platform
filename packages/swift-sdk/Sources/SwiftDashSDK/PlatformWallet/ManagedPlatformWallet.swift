@@ -5463,8 +5463,8 @@ extension ManagedPlatformWallet {
     /// picker from; `nil` when the network does not bound the expiry of such
     /// a key. Bridges `platform_wallet_latest_key_expiry`: which keys are
     /// bounded, by how much and from when is Rust's answer
-    /// (`IdentityWallet::latest_key_expiry`), and
-    /// `previewIdentityKeyLimitsUpdate` takes the expiry it gives. Asks the
+    /// (`IdentityWallet::latest_key_expiry`). It bounds the expiry alone:
+    /// `previewIdentityKeyLimitsUpdate` still judges the change. Asks the
     /// network nothing; `refreshIdentity` moves the time it counts from.
     ///
     /// - Throws: `PlatformWalletError` when the wallet, the identity or the
