@@ -1,4 +1,4 @@
-use crate::verify::{with_proved_root_on_budget_exceeded, RootHash};
+use crate::verify::{with_proved_root_on_client_refusal, RootHash};
 
 use crate::error::proof::ProofError;
 use crate::error::Error;
@@ -88,7 +88,7 @@ impl DriveDocumentQuery<'_> {
                             platform_version,
                         )
                         .map_err(|error| {
-                            with_proved_root_on_budget_exceeded(root_hash, error.into())
+                            with_proved_root_on_client_refusal(root_hash, error.into())
                         })
                     })
                     .transpose()?;

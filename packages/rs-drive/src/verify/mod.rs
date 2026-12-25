@@ -66,11 +66,17 @@ mod bounded_decode;
 /// Represents the root hash of the grovedb tree
 pub type RootHash = [u8; 32];
 
-/// Converts a client decoded-value budget exhaustion into
-/// [`ProofError::DecodedValueBudgetExceeded`] carrying the `root_hash` reconstructed by
-/// GroveDB, so callers can authenticate the root against the quorum signature and treat
-/// an honest oversized response as an unusable verified result rather than a node fault.
-pub(crate) fn with_proved_root_on_budget_exceeded(root_hash: RootHash, error: Error) -> Error {
+/// Gives a decode error that is this client's own, not the proving node's, the `root_hash`
+/// reconstructed by GroveDB, so callers can authenticate the root against the quorum
+/// signature before they excuse the node:
+///
+/// * an exhausted decoded-value budget becomes [`ProofError::DecodedValueBudgetExceeded`]: an
+///   honest oversized response is an unusable verified result;
+/// * a document with properties the client's contract does not know becomes
+///   [`ProofError::DocumentHoldsUnknownProperties`]: the client's contract is out of date.
+///
+/// Every other error is returned unchanged and stays the node's fault.
+pub(crate) fn with_proved_root_on_client_refusal(root_hash: RootHash, error: Error) -> Error {
     match error {
         Error::Protocol(ref protocol_error) => match protocol_error.as_ref() {
             ProtocolError::DataContractError(DataContractError::DecodedValueBudgetExceeded(
@@ -79,6 +85,12 @@ pub(crate) fn with_proved_root_on_budget_exceeded(root_hash: RootHash, error: Er
                 root_hash,
                 reason: reason.clone(),
             }),
+            ProtocolError::DocumentHoldsUnknownProperties { contract_id } => {
+                Error::Proof(ProofError::DocumentHoldsUnknownProperties {
+                    root_hash,
+                    contract_id: *contract_id,
+                })
+            }
             _ => error,
         },
         other => other,
