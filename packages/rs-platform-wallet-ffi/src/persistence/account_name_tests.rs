@@ -37,13 +37,15 @@ impl From<&AccountSpecFFI> for Name {
     }
 }
 
-/// What one round told the host, by callback.
+/// What one round told the host, by callback. The callbacks only record: a
+/// panic in an `extern "C"` function aborts the whole test process.
 #[derive(Default)]
 struct Host {
     names: Mutex<Vec<(&'static str, Name)>>,
     /// The accounts a load would read back from the registered names.
-    read_back: Mutex<Vec<AccountType>>,
-    external_highest_used: Mutex<Vec<i32>>,
+    read_back: Mutex<Vec<Result<AccountType, String>>>,
+    /// `None` when the changeset carries no highest used address.
+    external_highest_used: Mutex<Vec<Option<i32>>>,
 }
 
 unsafe fn host<'a>(context: *mut c_void) -> &'a Host {
@@ -72,7 +74,7 @@ unsafe extern "C" fn registrations(
         host(context)
             .read_back
             .lock()
-            .push(account_type_from_spec(spec).expect("a registered name reads back"));
+            .push(account_type_from_spec(spec).map_err(|e| e.to_string()));
     }
     0
 }
@@ -118,11 +120,11 @@ unsafe extern "C" fn changeset(
             identities: [account.user_identity_id, account.friend_identity_id],
         };
         host(context).names.lock().push(("changeset", name));
-        assert!(account.has_external_highest_used);
-        host(context)
-            .external_highest_used
-            .lock()
-            .push(account.external_highest_used);
+        host(context).external_highest_used.lock().push(
+            account
+                .has_external_highest_used
+                .then_some(account.external_highest_used),
+        );
     }
     0
 }
@@ -341,7 +343,12 @@ fn should_name_each_account_type_alike_in_every_callback() {
             ],
             "{account_type:?}"
         );
-        assert_eq!(*host.read_back.lock(), vec![account_type]);
+        assert_eq!(*host.read_back.lock(), vec![Ok(account_type)]);
+        assert_eq!(
+            *host.external_highest_used.lock(),
+            vec![Some(0)],
+            "{account_type:?}"
+        );
     }
 }
 
