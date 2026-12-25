@@ -122,8 +122,13 @@ fun TokenActionPermissionsScreen(
         } ?: kotlinx.coroutines.flow.flowOf(emptyList())
     }
     val storedBalances by storedBalancesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    // Matched by identity too: after a switch the rows of the previous one stay
+    // until the new query answers.
     val storedBalance = storedBalances
-        .firstOrNull { row -> token?.id?.let { row.tokenRef.contentEquals(it) } == true }
+        .firstOrNull { row ->
+            resolvedIdentity?.identityId?.let { row.identityId.contentEquals(it) } == true &&
+                token?.id?.let { row.tokenRef.contentEquals(it) } == true
+        }
         ?.balance?.value
 
     // On-chain pause reconciliation: livePaused overrides the persisted
