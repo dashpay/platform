@@ -28,7 +28,7 @@ import DashSDKFFI
 public struct ShieldedIdentityCreateUnconfirmedError: LocalizedError {
     public let identityId: Data
     public let message: String
-    public var consensusError: PlatformConsensusError?
+    public var consensusError: PlatformConsensusError? = nil
     public let payment: PlatformPaymentClass?
     public var errorDescription: String? { message }
 

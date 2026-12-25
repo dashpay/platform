@@ -763,3 +763,26 @@ async fn should_take_a_refusal_as_the_reason_only_when_nothing_was_sent_before_i
         None
     );
 }
+
+#[tokio::test]
+async fn should_keep_the_refusal_of_a_node_behind_on_the_nonce_when_no_other_is_asked() {
+    let behind = || nonce_verdict(SIGNED_NONCE - 1);
+    for (budget, reason) in [(1, true), (BUDGET, false)] {
+        let mut dispatched = 0;
+        let broadcast = track_delivery_checked(
+            &address_spend(),
+            budget,
+            || Ok::<_, ()>(()),
+            || {
+                dispatched += 1;
+                std::future::ready(Err(behind()))
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_matches!(broadcast.delivery, BroadcastDelivery::MaybeDelivered(_));
+        assert_eq!(broadcast.refusal.is_some(), reason, "budget {budget}");
+        assert_eq!(dispatched, budget);
+    }
+}

@@ -342,7 +342,8 @@ where
             error.tenderdash_code(),
             Some(TenderdashErrorCode::TxMalformed | TenderdashErrorCode::WitnessesForbidden)
         ) || carries_consensus_rejection(&error)
-            && !is_address_nonce_ahead(state_transition, &error)
+            // A node behind on the nonce is no reason to stop while another can be asked.
+            && (dispatches <= 1 || !is_address_nonce_ahead(state_transition, &error))
         {
             let refusal = match &maybe_delivered {
                 Some(_) => None,
