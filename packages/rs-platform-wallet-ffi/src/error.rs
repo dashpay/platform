@@ -261,11 +261,11 @@ pub enum PlatformWalletFFIResultCode {
     ErrorCoreInsufficientFunds = 22,
     /// Existing-lock recovery referenced an outpoint not owned/tracked by the wallet.
     ErrorAssetLockNotTracked = 23,
-    /// Asset-lock funding cannot reuse this one-shot output; Platform
-    /// completion for the requested operation is unconfirmed. An invitation
-    /// claim also returns it when the invitation is claimed by an identity
-    /// this wallet does not record; the message names that identity and says
-    /// a rescan loads it if this wallet submitted the claim.
+    /// Asset-lock funding cannot reuse this one-shot output. A claim or
+    /// top-up reclaim that finds the invitation's identity before signing
+    /// returns this code with `NotSent` when the wallet does not record the
+    /// identity. The message names it and suggests a rescan. An already-used
+    /// lock alone leaves completion unconfirmed (`MaybeSent`).
     ErrorAssetLockAlreadyConsumed = 24,
     /// Existing-lock recovery attempted to use a lock for the wrong funding
     /// family or bound identity index. A registration lock resumed for
@@ -707,16 +707,15 @@ pub enum PlatformWalletFFIResultCode {
     /// Maps `PlatformWalletError::InvitationClaimedByThisWallet`. The
     /// invitation's identity exists and this wallet already records it in
     /// one of its registration slots (no key the identity holds decides
-    /// this). Nothing was recorded, and nothing was broadcast unless a node
-    /// that lagged behind let the claim through; load the identity as any of
-    /// the wallet's own.
+    /// this). A claim or top-up reclaim that finds it before signing is
+    /// `NotSent`. Load the identity as any of the wallet's own.
     ///
     /// Message: a STABLE JSON detail object — `{"identityId":"<base58>"}`.
     /// Swift mirror: `PlatformWalletError.invitationClaimedByThisWallet`.
     ErrorInvitationClaimedByThisWallet = 64,
 
-    /// Maps `PlatformWalletError::InvitationNotReady`. The invitation
-    /// claim's identity lookups could not be verified yet (the trusted
+    /// Maps `PlatformWalletError::InvitationNotReady`. The claim or top-up
+    /// reclaim could not verify the identity lookup yet (the trusted
     /// quorum source is not ready), so nothing was broadcast. Retry once the
     /// wallet has synced.
     ErrorInvitationNotReady = 65,
@@ -4806,6 +4805,56 @@ mod tests {
             );
             assert_eq!(result.payment_delivery, delivery, "{after_broadcast}");
             assert_eq!(result.retryable, retryable, "{after_broadcast}");
+        }
+    }
+
+    #[test]
+    fn should_distinguish_invitation_reclaim_refusals_from_a_possibly_sent_top_up() {
+        use PlatformWalletFFIPaymentDelivery::{MaybeSent, NotSent};
+        let identity_id = Identifier::new([5; 32]);
+        let refused = |source| PlatformWalletError::RefusedBeforeDispatch {
+            source: Box::new(source),
+        };
+        for (error, code, delivery, retryable) in [
+            (
+                refused(PlatformWalletError::InvitationAlreadyClaimed { identity_id }),
+                24,
+                NotSent,
+                false,
+            ),
+            (
+                refused(PlatformWalletError::InvitationClaimedByThisWallet { identity_id }),
+                64,
+                NotSent,
+                false,
+            ),
+            (
+                PlatformWalletError::IdentityLookupFailed {
+                    identity_id,
+                    source: SdkError::Generic("lookup failed".into()),
+                },
+                80,
+                NotSent,
+                true,
+            ),
+            (
+                PlatformWalletError::InvitationNotReady(SdkError::Generic("syncing".into())),
+                65,
+                NotSent,
+                true,
+            ),
+            (
+                PlatformWalletError::AssetLockAlreadyConsumed(dashcore::OutPoint::default()),
+                24,
+                MaybeSent,
+                false,
+            ),
+        ] {
+            let result: PlatformWalletFFIResult = error.into();
+            assert_eq!(result.code as i32, code);
+            assert_eq!(result.payment_delivery, delivery);
+            assert_eq!(result.retryable, retryable);
+            assert_eq!(result.consensus_code, 0);
         }
     }
 
