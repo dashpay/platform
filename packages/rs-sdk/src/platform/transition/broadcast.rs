@@ -849,13 +849,15 @@ pub(super) async fn broadcast_and_wait_at(
     let transition = decode_submission(raw, platform_version)?;
     let request = checked_raw_broadcast_request(raw, platform_version)?;
     let dispatch = async {
-        let (submission, broadcast) = TransitionSubmission::submit_request(
+        // Keep the send out of this future and every future that holds it: inline, an
+        // unoptimised WebAssembly build overflows its 1 MiB stack.
+        let (submission, broadcast) = Box::pin(TransitionSubmission::submit_request(
             &transition,
             request,
             sdk,
             settings,
             Some(platform_version),
-        )
+        ))
         .await?;
         check_broadcast_for_wait(broadcast)?;
         Ok(submission)
