@@ -12,6 +12,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
+import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.TokensNative
@@ -519,6 +520,48 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 )
             }
         }
+    }
+
+    /**
+     * How an identity sends a contact request now, as Rust reads the network's
+     * DashPay contract (`ContactRequestRouteFFI`). An accept takes the same
+     * route.
+     * ← Swift `ContactRequestRoute`.
+     */
+    enum class ContactRequestRoute(val raw: Int) {
+        /** DashPay's older request types (public or private, before protocol version 16). */
+        CLASSICAL(0),
+
+        /** Through a key exchange, paid from shielded notes. */
+        KEY_EXCHANGE(1),
+
+        /**
+         * The network takes contact requests only through a key exchange, and
+         * the identity lacks a key for one. Add its key exchange keys first.
+         */
+        KEY_EXCHANGE_KEYS_MISSING(2),
+        ;
+
+        internal companion object {
+            /** The route for the code `KeyExchangesNative.contactRequestRoute` returns. */
+            fun of(raw: Int): ContactRequestRoute =
+                checkNotNull(entries.firstOrNull { it.raw == raw }) {
+                    "unknown contact request route: $raw"
+                }
+        }
+    }
+
+    /**
+     * How [identityId], an identity of this wallet, sends a contact request
+     * now, as Rust reads the network's DashPay contract, proved, on every
+     * call. An accept takes the same route.
+     * ← Swift `ManagedPlatformWallet.contactRequestRoute(identityId:)`.
+     */
+    suspend fun contactRequestRoute(identityId: ByteArray): ContactRequestRoute = gate.op {
+        val raw = mapNativeErrors {
+            KeyExchangesNative.contactRequestRoute(walletHandle, identityId)
+        }
+        ContactRequestRoute.of(raw)
     }
 
     /**

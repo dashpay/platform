@@ -520,6 +520,88 @@ final class ContactRequestOutcomesTests: XCTestCase {
         XCTAssertEqual(accept.message, "This person already sent you a request. Accept it instead?")
     }
 
+    func testShouldAcceptACollisionPrivatelyOnKeyExchangeRouteRegardlessOfToggle() {
+        XCTAssertEqual(
+            CollisionAccept.of(route: .keyExchange, sendPrivately: false),
+            .privateReply)
+        XCTAssertEqual(
+            CollisionAccept.of(route: .keyExchange, sendPrivately: true),
+            .privateReply)
+        XCTAssertEqual(
+            CollisionAccept.of(route: .classical, sendPrivately: false),
+            .replyInKind)
+        XCTAssertEqual(
+            CollisionAccept.of(route: .classical, sendPrivately: true),
+            .privateReply)
+    }
+
+    func testShouldWordEveryKeyExchangeRefusalClearly() {
+        let cases: [(PlatformWalletError, String)] = [
+            (
+                .keyExchangeRecipientUnavailable("raw recipient missing", payment: notSent),
+                ContactRequestSubmissionOutcome.keyExchangeRecipientUnavailableMessage
+            ),
+            (
+                .keyExchangeSigningKeyMissing("raw signing key missing", payment: notSent),
+                ContactRequestSubmissionOutcome.keyExchangeSigningKeyMissingMessage
+            ),
+            (
+                .keyExchangeNoShieldedFunds("raw no notes", payment: notSent),
+                ContactRequestSubmissionOutcome.keyExchangeNoShieldedFundsMessage
+            ),
+            (
+                .keyExchangeShieldedBalanceNotKnown("raw sync first", payment: notSent),
+                ContactRequestSubmissionOutcome.keyExchangeShieldedBalanceNotKnownMessage
+            ),
+            (
+                .keyExchangeReadNotSettled("raw bucket lag", payment: notSent),
+                ContactRequestSubmissionOutcome.keyExchangeReadNotSettledMessage
+            ),
+            (
+                .keyExchangeSigningTurnedOff("raw ecdsa off", payment: notSent),
+                ContactRequestSubmissionOutcome.keyExchangeSigningTurnedOffMessage
+            ),
+        ]
+        for (error, expected) in cases {
+            XCTAssertEqual(ContactRequestSubmissionOutcome.of(error), .failed(expected))
+            XCTAssertFalse(expected.contains("raw "))
+        }
+        // Payment class still takes precedence if Rust ever reports a refusal as maybeSent.
+        XCTAssertEqual(
+            ContactRequestSubmissionOutcome.of(
+                PlatformWalletError.keyExchangeReadNotSettled("raw", payment: .maybeSent)),
+            .mayHaveGoneThrough)
+    }
+
+    func testShouldTreatKeyExchangePendingAsPendingNotFailure() {
+        let contact = Data(repeating: 4, count: 32)
+        for payment in [notSent, nil, PlatformPaymentClass.maybeSent] {
+            let outcome = ContactRequestSubmissionOutcome.of(
+                PlatformWalletError.keyExchangePending("raw pending", payment: payment))
+            XCTAssertEqual(outcome, .keyExchangePending)
+        }
+
+        var snapshot = PrivateRepliesPendingSnapshot()
+        snapshot.record(privatelyHeld([]), for: [contact])
+        snapshot.recordOutcome(.keyExchangePending, for: contact)
+        XCTAssertTrue(snapshot.isKeyExchangePending(contact))
+        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
+        XCTAssertEqual(
+            rowMessage(snapshot, contact, error: nil),
+            ContactRequestSubmissionOutcome.keyExchangePendingMessage)
+
+        // A v1 private-pair read does not clear a pending key exchange.
+        snapshot.record(privatelyHeld([]), for: [contact])
+        XCTAssertTrue(snapshot.isKeyExchangePending(contact))
+        XCTAssertFalse(snapshot.allowsSubmission(to: contact))
+
+        // A key-exchange sync clears it.
+        snapshot.clearKeyExchangePending()
+        XCTAssertFalse(snapshot.isKeyExchangePending(contact))
+        XCTAssertTrue(snapshot.allowsSubmission(to: contact))
+        XCTAssertNil(rowMessage(snapshot, contact, error: nil))
+    }
+
     func testShouldOfferARetryForAnOrdinaryFailure() {
         let error = PlatformWalletError.shieldedBroadcastFailed("rejected by the relay")
         XCTAssertEqual(
@@ -675,6 +757,7 @@ private func privatelyHeld(_ contacts: Set<Data>) -> ContactRequestHolds {
 private func rowMessage(_ snapshot: PrivateRepliesPendingSnapshot, _ contact: Data, error: String?) -> String? {
     ContactRequestSubmissionOutcome.rowMessage(
         pending: snapshot.isPending(contact),
+        keyExchangePending: snapshot.isKeyExchangePending(contact),
         awaitingOutcome: snapshot.isAwaitingOutcome(contact),
         restoring: snapshot.isRestoringPrivatePayments,
         restoreFailure: snapshot.restoreFailure,

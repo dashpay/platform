@@ -29,6 +29,8 @@ pub(crate) struct CapturingPersistence {
     pub(super) stored: Mutex<Vec<PlatformWalletChangeSet>>,
     durability_events: Mutex<Vec<&'static str>>,
     fail_flush: std::sync::atomic::AtomicBool,
+    /// Refuse every store of a contact.
+    pub(crate) fail_contact_stores: std::sync::atomic::AtomicBool,
     serve: Mutex<BTreeMap<SubwalletId, Vec<u8>>>,
     serve_subwallets: Mutex<BTreeMap<SubwalletId, ShieldedSubwalletStartState>>,
     load_calls: Mutex<usize>,
@@ -89,6 +91,9 @@ impl PlatformWalletPersistence for CapturingPersistence {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        if changeset.contacts.is_some() && self.fail_contact_stores.load(Ordering::SeqCst) {
+            return Err(PersistenceError::backend("injected contact store failure"));
+        }
         self.durability_events.lock().unwrap().push("store");
         self.stored.lock().unwrap().push(changeset);
         Ok(())

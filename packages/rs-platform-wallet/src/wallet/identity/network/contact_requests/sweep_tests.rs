@@ -5,6 +5,7 @@ use crate::{
     changeset::{ContactChangeSet, SentContactRequestKey},
     test_support::{prelude::*, RecordingPersister},
 };
+use dpp::identity::accessors::IdentitySettersV0;
 use dpp::platform_value::Value;
 use key_wallet::wallet::{managed_wallet_info::ManagedWalletInfo, Wallet};
 use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
@@ -764,6 +765,65 @@ fn should_fall_back_to_birth_for_rotated_request_without_known_earliest_height()
             900,
         ));
     assert_eq!(receiving_scan_checkpoint(&info, &our, &identifier(2u8)), 49);
+}
+
+/// A request through a key exchange gives the contact no key of our Core account: it neither
+/// lowers the height that account is scanned from nor has it scanned again.
+#[test]
+fn should_not_rescan_core_for_a_request_through_a_key_exchange() {
+    let mut info = info_with_bare_identity(1);
+    let (our, recipient) = (identifier(1u8), identifier(2u8));
+    sweep_ingest_sent(&mut info, 1, vec![sent_at_core_height(1, 2, 100, 100, 300)]);
+    let managed = info.managed_mut(&our);
+    managed.dashpay_rescan_triggered_mut().insert(recipient);
+    let mut rotation = sent_at_core_height(1, 2, 0, 900, 0);
+    rotation.encrypted_public_key = Vec::new();
+    assert!(rotation.came_through_key_exchange());
+    managed
+        .add_sent_contact_request(rotation.clone(), &noop_persister())
+        .unwrap();
+    let dashpay = managed.dashpay();
+    assert_eq!(dashpay.outgoing_request(&recipient), Some(&rotation));
+    assert!(dashpay.rescan_triggered.contains(&recipient));
+    assert_eq!(receiving_scan_checkpoint(&info, &our, &recipient), 300);
+}
+
+/// A request through a key exchange gives the contact no key of a Core account. One is built for
+/// it all the same while an older request, which gives one, may have been sent before: what a
+/// tracked request replaced is not kept across a restart, so only an identity that never held a
+/// secp256k1 key has none built.
+#[test]
+fn should_skip_the_receiving_account_only_where_no_older_request_can_exist() {
+    let mut through_exchange = sent_at_core_height(1, 2, 0, 900, 0);
+    through_exchange.encrypted_public_key = Vec::new();
+    let older = sent_at_core_height(1, 2, 100, 100, 300);
+    let our = identifier(1u8);
+    let builds = |request: &ContactRequest, key_type: KeyType| {
+        let mut info = info_with_bare_identity(1);
+        let managed = info.managed_mut(&our);
+        managed.identity.set_public_keys(BTreeMap::from([(
+            0,
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                key_type,
+                ..Default::default()
+            }),
+        )]));
+        managed
+            .add_sent_contact_request(request.clone(), &noop_persister())
+            .unwrap();
+        DashPayView::<SpvBroadcaster>::collect_account_build_candidates(&info, &our)
+            .iter()
+            .flat_map(|candidate| candidate.account_builds(&our, 0))
+            .map(|build| build.op)
+            .collect::<Vec<_>>()
+    };
+    let receiving = vec![PendingContactCryptoOp::RegisterReceiving];
+    assert_eq!(builds(&older, KeyType::ML_DSA_65), receiving);
+    assert_eq!(
+        builds(&through_exchange, KeyType::ECDSA_SECP256K1),
+        receiving
+    );
+    assert_eq!(builds(&through_exchange, KeyType::ML_DSA_65), vec![]);
 }
 
 #[test]

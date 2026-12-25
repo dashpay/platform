@@ -3611,7 +3611,12 @@ async fn should_not_answer_an_accept_with_a_replacement_wallets_contact() {
             .contains_key(&alice.id()));
     })
     .await;
-    assert_matches!(accepted, Err(PlatformWalletError::WalletNotFound(_)));
+    let error = accepted.expect_err("the wallet it was started on is gone");
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::WalletNotFound(_)
+    );
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
 }
 
 #[tokio::test]
@@ -6631,6 +6636,47 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
             .identity
             .public_keys()
             .contains_key(&ENCRYPTION_KEY_ID));
+        assert!(managed.dashpay().outgoing_request(&alice.id()).is_some());
+    })
+    .await;
+}
+
+/// Before a reply through a key exchange is paid for, a private reply of the older type is looked
+/// for: one another device sent is tracked, to be adopted, and one still pending refuses another.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_find_an_older_reply_before_one_through_a_key_exchange() {
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
+    let bob_signer = signer(BOB_PHRASE, &bob);
+    let (request, received) = alice_to_bob([0x55; 43]).await;
+    let (_other_manager, other) = bob_with(&alice, &bob, vec![request.clone()]).await;
+    let view = other.test_dashpay();
+    view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect("no reply yet");
+    let reply = Arc::new(Mutex::new(Vec::new()));
+    let replied = view
+        .accept_private_contact_request(&received, &bob_signer, &bob_crypto, keep_entry(&reply))
+        .await;
+    assert_matches!(
+        source_of(&replied),
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
+    );
+    assert_matches!(
+        view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+            .await,
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
+    );
+
+    let reply = reply.lock().unwrap().remove(0).to_vec();
+    let (_manager, restored) = bob_with(&alice, &bob, vec![request, reply]).await;
+    restored
+        .test_dashpay()
+        .reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect("read");
+    managed(&restored, BOB, |managed| {
         assert!(managed.dashpay().outgoing_request(&alice.id()).is_some());
     })
     .await;

@@ -147,18 +147,35 @@ suspend fun syncKeyExchangeContactRequests(
     KeyExchangeContactRefreshNotice.notice(e)
 }
 
+/** Outcome of [acceptIncomingContactRequest]. */
+enum class AcceptIncomingContactRequestResult {
+    /** The incoming request was accepted (or an existing reply adopted). */
+    ACCEPTED,
+
+    /** The incoming request is not in local state yet. */
+    NOT_IN_LOCAL_STATE,
+
+    /** The network requires key exchanges, and this identity lacks key exchange keys. */
+    KEYS_MISSING,
+}
+
 /**
- * Accept the incoming request from [senderId] to [ourIdentityId], signed by
- * the manager's identity signer. By default ([CollisionAccept.ReplyInKind])
- * with the wallet's one accept, which replies the way the request came:
- * privately (paid from the wallet's shielded balance) or with a document; the
- * wallet decides and the app makes one call. [CollisionAccept.PrivateReply]
- * replies privately, paid from the shielded balance, even to a request that
- * came publicly: Add Contact's collision accept with "Send privately" on.
- * Returns false when the request is not in local state.
- * ← Swift `PlatformWalletManager.acceptContactRequestReplyingInKind` and
- * `acceptPrivateContactRequest`, as `ContactRequestsView.swift` and
- * `AddContactView.swift` call them.
+ * Accept the incoming request from [senderId] to [ourIdentityId], routing on
+ * [Dashpay.contactRequestRoute]:
+ * - [Dashpay.ContactRequestRoute.CLASSICAL]: the existing accept, replying in
+ *   kind ([CollisionAccept.ReplyInKind]) or privately
+ *   ([CollisionAccept.PrivateReply]).
+ * - [Dashpay.ContactRequestRoute.KEY_EXCHANGE]:
+ *   [PlatformWalletManager.acceptContactRequestThroughKeyExchange], paid from
+ *   the shielded balance.
+ * - [Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING]: submits nothing
+ *   and returns [AcceptIncomingContactRequestResult.KEYS_MISSING].
+ *
+ * Returns [AcceptIncomingContactRequestResult.NOT_IN_LOCAL_STATE] when the
+ * request is not in local state.
+ * ← Swift `PlatformWalletManager.acceptContactRequestReplyingInKind`,
+ * `acceptPrivateContactRequest` and `acceptContactRequestThroughKeyExchange`,
+ * as `ContactRequestsView.swift` and `AddContactView.swift` call them.
  */
 suspend fun acceptIncomingContactRequest(
     wallet: ManagedPlatformWallet,
@@ -166,13 +183,26 @@ suspend fun acceptIncomingContactRequest(
     ourIdentityId: ByteArray,
     senderId: ByteArray,
     accept: CollisionAccept = CollisionAccept.ReplyInKind,
-): Boolean {
-    val request = wallet.dashpay.incomingContactRequest(ourIdentityId, senderId) ?: return false
+): AcceptIncomingContactRequestResult {
+    val route = wallet.dashpay.contactRequestRoute(ourIdentityId)
+    if (route == Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING) {
+        return AcceptIncomingContactRequestResult.KEYS_MISSING
+    }
+    val request = wallet.dashpay.incomingContactRequest(ourIdentityId, senderId)
+        ?: return AcceptIncomingContactRequestResult.NOT_IN_LOCAL_STATE
     request.use {
-        when (accept) {
-            CollisionAccept.PrivateReply -> manager.acceptPrivateContactRequest(wallet.walletId, it)
-            CollisionAccept.ReplyInKind -> manager.acceptContactRequestReplyingInKind(wallet.walletId, it)
+        when (route) {
+            Dashpay.ContactRequestRoute.CLASSICAL -> when (accept) {
+                CollisionAccept.PrivateReply -> manager.acceptPrivateContactRequest(wallet.walletId, it)
+                CollisionAccept.ReplyInKind,
+                CollisionAccept.KeyExchange,
+                -> manager.acceptContactRequestReplyingInKind(wallet.walletId, it)
+            }
+            Dashpay.ContactRequestRoute.KEY_EXCHANGE ->
+                manager.acceptContactRequestThroughKeyExchange(wallet.walletId, it)
+            Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING ->
+                return AcceptIncomingContactRequestResult.KEYS_MISSING
         }.close()
     }
-    return true
+    return AcceptIncomingContactRequestResult.ACCEPTED
 }

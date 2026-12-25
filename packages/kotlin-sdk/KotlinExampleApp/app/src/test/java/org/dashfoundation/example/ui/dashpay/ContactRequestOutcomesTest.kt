@@ -869,6 +869,133 @@ class ContactRequestOutcomesTest {
         }
         assertTrue(cancelled)
     }
+
+    /**
+     * Key exchange errors that refuse before payment produce clear user
+     * sentences, and KeyExchangePending is treated as pending rather than as
+     * a failure to retry.
+     */
+    @Test
+    fun shouldMapKeyExchangeErrorsToClearUserOutcomes() {
+        val cases = listOf(
+            DashSdkError.PlatformWallet.KeyExchangeRecipientUnavailable(
+                "recipient has no key",
+                classed(PaymentDelivery.NOT_SENT, retryable = false),
+            ) to ContactRequestSubmissionOutcome.KEY_EXCHANGE_RECIPIENT_UNAVAILABLE_MESSAGE,
+            DashSdkError.PlatformWallet.KeyExchangeSigningKeyMissing(
+                "missing signing key",
+                classed(PaymentDelivery.NOT_SENT, retryable = false),
+            ) to ContactRequestSubmissionOutcome.KEY_EXCHANGE_KEYS_MISSING_MESSAGE,
+            DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds(
+                "no spendable notes",
+                classed(PaymentDelivery.NOT_SENT, retryable = false),
+            ) to ContactRequestSubmissionOutcome.KEY_EXCHANGE_NO_SHIELDED_FUNDS_MESSAGE,
+            DashSdkError.PlatformWallet.KeyExchangeShieldedBalanceNotKnown(
+                "no scan completed",
+                classed(PaymentDelivery.NOT_SENT, retryable = false),
+            ) to ContactRequestSubmissionOutcome.KEY_EXCHANGE_SHIELDED_BALANCE_NOT_KNOWN_MESSAGE,
+            DashSdkError.PlatformWallet.KeyExchangeReadNotSettled(
+                "buckets not read to end",
+                classed(PaymentDelivery.NOT_SENT, retryable = true),
+            ) to ContactRequestSubmissionOutcome.KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE,
+            DashSdkError.PlatformWallet.KeyExchangeSigningTurnedOff(
+                "p-384 signing off",
+                classed(PaymentDelivery.NOT_SENT, retryable = false),
+            ) to ContactRequestSubmissionOutcome.KEY_EXCHANGE_SIGNING_TURNED_OFF_MESSAGE,
+        )
+        for ((error, expectedMessage) in cases) {
+            assertEquals(
+                ContactRequestSubmissionOutcome.Failed(expectedMessage),
+                ContactRequestSubmissionOutcome.of(error),
+            )
+        }
+    }
+
+    /**
+     * KeyExchangePending is a pending hold, not a failure to retry: it blocks
+     * submission, survives a classical hold read, shows the key exchange
+     * pending notice, and clears after a key exchange sync.
+     */
+    @Test
+    fun shouldTreatKeyExchangePendingAsPendingAndNotAFailureToRetry() {
+        val error = DashSdkError.PlatformWallet.KeyExchangePending(
+            "earlier key exchange unconfirmed",
+            classed(PaymentDelivery.NOT_SENT, retryable = false),
+        )
+        val outcome = ContactRequestSubmissionOutcome.of(error)
+        assertEquals(ContactRequestSubmissionOutcome.KeyExchangePending, outcome)
+        assertFalse(outcome is ContactRequestSubmissionOutcome.Failed)
+
+        var snapshot = PrivateRepliesPendingSnapshot()
+            .recorded(privatelyHeld(), listOf("01"))
+            .withOutcome(outcome, "01")
+        assertTrue(snapshot.isKeyExchangePending("01"))
+        assertFalse(snapshot.allowsSubmission("01"))
+        assertEquals(
+            ContactRequestSubmissionOutcome.KEY_EXCHANGE_PENDING_MESSAGE,
+            ContactRequestSubmissionOutcome.rowMessage(
+                pending = snapshot.isPending("01"),
+                awaitingOutcome = snapshot.isAwaitingOutcome("01"),
+                keyExchangePending = snapshot.isKeyExchangePending("01"),
+                error = "stale error",
+            ),
+        )
+
+        // A classical hold read does not know about key exchange holds.
+        snapshot = snapshot.recorded(privatelyHeld(), listOf("01"))
+        assertTrue(snapshot.isKeyExchangePending("01"))
+        assertFalse(snapshot.allowsSubmission("01"))
+
+        // Clearing after a key exchange sync re-enables submission.
+        snapshot = snapshot.clearKeyExchangePending()
+        assertFalse(snapshot.isKeyExchangePending("01"))
+        assertTrue(snapshot.allowsSubmission("01"))
+    }
+
+    /**
+     * PrivateContactRequestPending thrown after payment with MAYBE_SENT stays
+     * pending rather than turning into an ordinary failure.
+     */
+    @Test
+    fun shouldKeepPostPaymentPrivateContactRequestPendingAsPending() {
+        val error = DashSdkError.PlatformWallet.PrivateContactRequestPending(
+            "paid and not read back yet",
+            classed(PaymentDelivery.MAYBE_SENT, retryable = false),
+        )
+        assertEquals(
+            ContactRequestSubmissionOutcome.PrivateRequestPending,
+            ContactRequestSubmissionOutcome.of(error),
+        )
+    }
+
+    /** On the key exchange route, collision accept and unconfirmed notices match key exchange semantics. */
+    @Test
+    fun shouldConfigureCollisionAcceptAndSubmissionForKeyExchangeRoute() {
+        val accept = CollisionAccept.of(
+            sendPrivately = false,
+            route = Dashpay.ContactRequestRoute.KEY_EXCHANGE,
+        )
+        assertEquals(CollisionAccept.KeyExchange, accept)
+        assertEquals("Accept", accept.buttonTitle)
+        assertTrue(accept.message.contains("shielded balance"))
+
+        val submission = ContactRequestSubmission.of(
+            recipient = byteArrayOf(1, 2),
+            sendPrivately = false,
+            accountLabel = "Main",
+            dpnsLabel = "alice",
+            route = Dashpay.ContactRequestRoute.KEY_EXCHANGE,
+        )
+        assertEquals(CollisionAccept.KeyExchange, submission.collisionAccept)
+        assertEquals(
+            ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
+            submission.mayHaveGoneThroughMessage,
+        )
+        assertEquals(
+            ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE,
+            submission.acceptMayHaveGoneThroughMessage,
+        )
+    }
 }
 
 /** The native exception a wallet failure carries, with the payment class the wallet gave it. */

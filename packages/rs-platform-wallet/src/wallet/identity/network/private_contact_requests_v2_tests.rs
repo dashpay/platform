@@ -42,6 +42,8 @@ pub(crate) struct TestRequestSource {
     stall_entered: tokio::sync::Notify,
     /// A bucket and a position whose page, read once, fails.
     pub(crate) failing_page: Mutex<Option<(u16, u64)>>,
+    /// The block every page is proved at.
+    pub(crate) proved_at: u64,
 }
 
 /// A bucket and a position, and what runs when the page there is read.
@@ -58,6 +60,7 @@ impl TestRequestSource {
             stall_page: Mutex::new(None),
             stall_entered: tokio::sync::Notify::new(),
             failing_page: Mutex::new(None),
+            proved_at: COUNTS_PROVED_AT,
         }
     }
 
@@ -95,7 +98,7 @@ impl PrivateContactRequestV2Source for TestRequestSource {
         _contract_id: Identifier,
         bucket: u16,
         start_position: u64,
-    ) -> Result<PrivateDocumentEntries, PlatformWalletError> {
+    ) -> Result<(PrivateDocumentEntries, u64), PlatformWalletError> {
         self.pages_read
             .lock()
             .unwrap()
@@ -136,7 +139,7 @@ impl PrivateContactRequestV2Source for TestRequestSource {
             }
         }
         let total_count = entries.len() as u64;
-        Ok(PrivateDocumentEntries {
+        let page = PrivateDocumentEntries {
             entries: entries
                 .into_iter()
                 .skip(start_position as usize)
@@ -144,7 +147,8 @@ impl PrivateContactRequestV2Source for TestRequestSource {
                 .collect(),
             total_count,
             chunk_power: None,
-        })
+        };
+        Ok((page, self.proved_at))
     }
 }
 

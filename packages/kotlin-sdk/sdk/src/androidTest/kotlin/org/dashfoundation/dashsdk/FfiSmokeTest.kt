@@ -57,6 +57,7 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
+import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -876,17 +877,22 @@ class FfiSmokeTest {
 
     /**
      * The `KeyExchangesNative` exports bind and their arguments arrive in
-     * order, without touching the network: a null resolver and a null store
-     * are refused by `platform_wallet_sync_private_contact_requests_v2` (3,
-     * shifted by the platform-wallet offset), and a wallet handle Rust does
-     * not know with both live is `NotFound` (98, shifted), answered before
-     * either is asked.
+     * order, without touching the network: bad ids, negative accounts and NUL
+     * strings are refused at the JNI boundary (code 1); a null resolver or
+     * store is refused with null pointer (3, shifted by the platform-wallet
+     * offset); and unknown handles are refused before either callback is
+     * asked (`NotFound` 98 for wallet/request handles, `InvalidHandle` 1 for a
+     * manager handle). The shielded-only send and accept exports are probed
+     * only when the library was built with shielded support.
      */
     @Test
     fun keyExchangeSymbolsBindAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
         fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
         val unknownWallet = Long.MAX_VALUE
+        val unknownManager = Long.MAX_VALUE
+        val id = ByteArray(32)
+        val shortId = ByteArray(31)
         var asked = false
         val resolver = MnemonicNative.createResolver(
             object : NativeMnemonicBridge() {
@@ -914,8 +920,98 @@ class FfiSmokeTest {
             assertEquals(1000 + 3, code { KeyExchangesNative.syncContactRequests(unknownWallet, 0L, store) })
             assertEquals(1000 + 3, code { KeyExchangesNative.syncContactRequests(unknownWallet, resolver, 0L) })
             assertEquals(1000 + 98, code { KeyExchangesNative.syncContactRequests(unknownWallet, resolver, store) })
+            assertEquals(1, code { KeyExchangesNative.contactRequestRoute(unknownWallet, shortId) })
+            assertEquals(1000 + 98, code { KeyExchangesNative.contactRequestRoute(unknownWallet, id) })
             assertEquals(1000 + 98, code { KeyExchangesNative.forgetWrappingKey(unknownWallet) })
-            assertFalse("neither is asked for an unknown wallet", asked)
+            if (Sdk.hasShielded()) {
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.sendContactRequest(unknownManager, id, resolver, store, -1, id, id, null) },
+                )
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.sendContactRequest(unknownManager, shortId, resolver, store, 0, id, id, null) },
+                )
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.sendContactRequest(unknownManager, id, resolver, store, 0, shortId, id, null) },
+                )
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.sendContactRequest(unknownManager, id, resolver, store, 0, id, shortId, null) },
+                )
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.sendContactRequest(unknownManager, id, resolver, store, 0, id, id, "a\u0000b") },
+                )
+                assertEquals(
+                    1000 + 3,
+                    code { KeyExchangesNative.sendContactRequest(unknownManager, id, 0L, store, 0, id, id, null) },
+                )
+                assertEquals(
+                    1000 + 3,
+                    code { KeyExchangesNative.sendContactRequest(unknownManager, id, resolver, 0L, 0, id, id, null) },
+                )
+                assertEquals(
+                    1000 + 1,
+                    code { KeyExchangesNative.sendContactRequest(unknownManager, id, resolver, store, 0, id, id, "Main") },
+                )
+
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.sendContactRequestFromQr(unknownManager, id, resolver, store, -1, id, "dash:?du=a") },
+                )
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.sendContactRequestFromQr(unknownManager, shortId, resolver, store, 0, id, "dash:?du=a") },
+                )
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.sendContactRequestFromQr(unknownManager, id, resolver, store, 0, shortId, "dash:?du=a") },
+                )
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.sendContactRequestFromQr(unknownManager, id, resolver, store, 0, id, "dash:\u0000") },
+                )
+                assertEquals(
+                    1000 + 3,
+                    code { KeyExchangesNative.sendContactRequestFromQr(unknownManager, id, 0L, store, 0, id, "dash:?du=a") },
+                )
+                assertEquals(
+                    1000 + 3,
+                    code { KeyExchangesNative.sendContactRequestFromQr(unknownManager, id, resolver, 0L, 0, id, "dash:?du=a") },
+                )
+                assertEquals(
+                    1000 + 1,
+                    code { KeyExchangesNative.sendContactRequestFromQr(unknownManager, id, resolver, store, 0, id, "dash:?du=a") },
+                )
+
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.acceptContactRequest(unknownManager, id, resolver, store, -1, 0L) },
+                )
+                assertEquals(
+                    1,
+                    code { KeyExchangesNative.acceptContactRequest(unknownManager, shortId, resolver, store, 0, 0L) },
+                )
+                assertEquals(
+                    1000 + 3,
+                    code { KeyExchangesNative.acceptContactRequest(unknownManager, id, 0L, store, 0, 0L) },
+                )
+                assertEquals(
+                    1000 + 3,
+                    code { KeyExchangesNative.acceptContactRequest(unknownManager, id, resolver, 0L, 0, 0L) },
+                )
+                assertEquals(
+                    1000 + 98,
+                    code { KeyExchangesNative.acceptContactRequest(unknownManager, id, resolver, store, 0, Long.MAX_VALUE) },
+                )
+            }
+            assertEquals(Dashpay.ContactRequestRoute.CLASSICAL, Dashpay.ContactRequestRoute.of(0))
+            assertEquals(Dashpay.ContactRequestRoute.KEY_EXCHANGE, Dashpay.ContactRequestRoute.of(1))
+            assertEquals(Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING, Dashpay.ContactRequestRoute.of(2))
+            assertThrows(IllegalStateException::class.java) { Dashpay.ContactRequestRoute.of(3) }
+            assertFalse("neither is asked for an unknown handle", asked)
         } finally {
             KeyExchangesNative.destroySecretStore(store)
             KeyExchangesNative.destroySecretStore(0L)

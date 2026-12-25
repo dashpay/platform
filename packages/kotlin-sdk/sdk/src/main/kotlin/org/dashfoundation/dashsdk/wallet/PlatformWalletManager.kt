@@ -23,6 +23,7 @@ import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.owningPaidHandle
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
@@ -4448,6 +4449,165 @@ class PlatformWalletManager(
         }
         Dashpay.KeyExchangeContactSyncResult.of(
             checkNotNull(counters) { "native syncContactRequests returned no report" },
+        )
+    }
+
+    private fun requireShieldedForContactRequests() {
+        if (!Sdk.hasShielded()) {
+            throw DashSdkError.InvalidState(
+                "This build has no shielded support: a contact request on this network is paid " +
+                    "from shielded funds",
+            )
+        }
+    }
+
+    /**
+     * Send a DashPay contact request through a key exchange (protocol version
+     * 16) from [senderIdentityId] to [recipientIdentityId], paying for it from
+     * [account]'s shielded notes on [walletId], so nothing on chain names
+     * either identity. One payment writes the request, and the key exchange it
+     * is written under when the two have none. Sending again to an identity
+     * that has one already rotates and gives it a new shielded payment address.
+     * No identity signer is needed: this manager's resolver supplies the
+     * Orchard spend authority and the sender's keys. Blocks for the Halo 2
+     * proof.
+     *
+     * Do not send again on
+     * [DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed] (the payment may
+     * already be on chain) or
+     * [DashSdkError.PlatformWallet.PrivateContactRequestPending] (which may be
+     * thrown after payment with [PaymentDelivery.MAYBE_SENT] when the request
+     * has not been read back yet, or when a request is already pending).
+     * Refusals before payment carry [PaymentDelivery.NOT_SENT], including
+     * [DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds],
+     * [DashSdkError.PlatformWallet.KeyExchangeShieldedBalanceNotKnown],
+     * [DashSdkError.PlatformWallet.KeyExchangeSigningKeyMissing],
+     * [DashSdkError.PlatformWallet.KeyExchangeRecipientUnavailable],
+     * [DashSdkError.PlatformWallet.KeyExchangePending],
+     * [DashSdkError.PlatformWallet.KeyExchangeReadNotSettled] and
+     * [DashSdkError.PlatformWallet.KeyExchangeSigningTurnedOff].
+     * Port of Swift's `PlatformWalletManager.sendKeyExchangeContactRequest`
+     * (`KeyExchangeContactRequests.swift`).
+     *
+     * @return the created request; close it (or `use {}`) when done.
+     */
+    suspend fun sendKeyExchangeContactRequest(
+        walletId: ByteArray,
+        senderIdentityId: ByteArray,
+        recipientIdentityId: ByteArray,
+        accountLabel: String? = null,
+        account: Int = 0,
+    ): ContactRequestRef = teardownGate.opReturningCompletedResult {
+        requireShieldedForContactRequests()
+        require(account >= 0) { "account must be non-negative, got $account" }
+        val handle = mapNativeErrors {
+            withKeyExchangeSecretStore(walletStorage) { secretStoreHandle ->
+                KeyExchangesNative.sendContactRequest(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    secretStoreHandle,
+                    account,
+                    senderIdentityId,
+                    recipientIdentityId,
+                    accountLabel,
+                )
+            }
+        }
+        // The request already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the sent contact request",
+            handle,
+            TokensNative::contactRequestDestroy,
+            own = ::ContactRequestRef,
+        )
+    }
+
+    /**
+     * [sendKeyExchangeContactRequest] to the identity whose auto-accept QR
+     * text is [uri] (`dash:?du=<username>&dapk=<key>`), resolving the name and
+     * attaching the signed auto-accept proof. No identity signer is needed.
+     * Blocks for the Halo 2 proof.
+     *
+     * Throws as [sendKeyExchangeContactRequest] does, which says when not to
+     * send again.
+     * Port of Swift's `PlatformWalletManager.sendKeyExchangeContactRequest(…qrURI:)`
+     * (`KeyExchangeContactRequests.swift`).
+     *
+     * @return the created request; close it (or `use {}`) when done.
+     */
+    suspend fun sendKeyExchangeContactRequestFromQr(
+        walletId: ByteArray,
+        senderIdentityId: ByteArray,
+        uri: String,
+        account: Int = 0,
+    ): ContactRequestRef = teardownGate.opReturningCompletedResult {
+        requireShieldedForContactRequests()
+        require(account >= 0) { "account must be non-negative, got $account" }
+        val handle = mapNativeErrors {
+            withKeyExchangeSecretStore(walletStorage) { secretStoreHandle ->
+                KeyExchangesNative.sendContactRequestFromQr(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    secretStoreHandle,
+                    account,
+                    senderIdentityId,
+                    uri,
+                )
+            }
+        }
+        // The request already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the sent contact request",
+            handle,
+            TokensNative::contactRequestDestroy,
+            own = ::ContactRequestRef,
+        )
+    }
+
+    /**
+     * Accept the incoming contact [request], of any type, with a request
+     * through a key exchange paid from [account]'s shielded notes on
+     * [walletId]. A request the wallet already sent to that identity is
+     * adopted as the reply with nothing paid. No identity signer is needed.
+     * Blocks for the Halo 2 proof.
+     *
+     * Throws as [sendKeyExchangeContactRequest] does. Where that says not to
+     * send again, do not accept again.
+     * Port of Swift's `PlatformWalletManager.acceptContactRequestThroughKeyExchange`
+     * (`KeyExchangeContactRequests.swift`).
+     *
+     * @return the established contact; close it (or `use {}`) when done.
+     */
+    suspend fun acceptContactRequestThroughKeyExchange(
+        walletId: ByteArray,
+        request: ContactRequestRef,
+        account: Int = 0,
+    ): EstablishedContactRef = teardownGate.opReturningCompletedResult {
+        requireShieldedForContactRequests()
+        require(account >= 0) { "account must be non-negative, got $account" }
+        val handle = mapNativeErrors {
+            withKeyExchangeSecretStore(walletStorage) { secretStoreHandle ->
+                KeyExchangesNative.acceptContactRequest(
+                    managerHandle,
+                    walletId,
+                    mnemonicResolver.nativeHandle,
+                    secretStoreHandle,
+                    account,
+                    request.value,
+                )
+            }
+        }
+        // The reply already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the established contact",
+            handle,
+            TokensNative::establishedContactDestroy,
+            own = ::EstablishedContactRef,
         )
     }
 

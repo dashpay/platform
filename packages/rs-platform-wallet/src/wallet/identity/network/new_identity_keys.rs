@@ -35,6 +35,7 @@ use crate::util::now_ms;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::crypto::{identity_key_derivation, takes_a_derivation_breadcrumb};
 
+use super::contact_requests::{ContactRequestRoute, CONTACT_REQUEST_DOCUMENT_TYPE_NAME};
 use super::identity_handle::{
     derive_ecdsa_identity_auth_keypair_from_master, derive_identity_key_from_seed_for_key,
     identity_key_derivation_path, master_key_from_seed, IdentityWallet,
@@ -859,6 +860,32 @@ impl IdentityWallet {
         identity_id: &Identifier,
     ) -> Result<bool, PlatformWalletError> {
         Ok(self.key_exchange_key_slot(identity_id).await?.is_some())
+    }
+
+    /// How `identity_id`, an identity of this wallet, sends a contact request now
+    /// ([`ContactRequestRoute`]): what the network's DashPay contract takes, read and proved on
+    /// every call, and where that is a key exchange, whether the identity holds the keys for one.
+    /// A classical send checks its own keys. Hosts choose what to offer
+    /// from it, and hold no protocol version of their own.
+    pub async fn contact_request_route(
+        &self,
+        identity_id: &Identifier,
+    ) -> WalletResult<ContactRequestRoute> {
+        match self
+            .dashpay()
+            .refuse_dashpay_type_closed_to_new_documents(CONTACT_REQUEST_DOCUMENT_TYPE_NAME)
+            .await
+        {
+            Ok(()) => Ok(ContactRequestRoute::Classical),
+            Err(PlatformWalletError::DocumentTypeClosedToNewDocuments { .. }) => {
+                if self.identity_needs_key_exchange_keys(identity_id).await? {
+                    Ok(ContactRequestRoute::KeyExchangeKeysMissing)
+                } else {
+                    Ok(ContactRequestRoute::KeyExchange)
+                }
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// [`new_identity_takes_classical_dashpay_keys`] at the protocol version the network runs as

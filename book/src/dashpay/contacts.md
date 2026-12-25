@@ -186,9 +186,22 @@ every request recorded today, with a post-quantum one. The pieces:
   either with consensus error 10416. A new contact, a reply to a request that is still
   pending, and a new request to an existing contact all go through a key exchange and a
   `privateContactRequestV2`.
-- **Two writes for a first contact, both from the shielded pool**: the exchange, then the
-  request. A wallet needs shielded funds to make a contact, and an identity balance alone
-  does not pay for either.
+- **One payment from the shielded pool, also for a first contact.** The first request to an
+  identity goes out in one transition with the exchange it is written under: both land in one
+  block or neither does, for one bundle's fee. Later requests to it are written under the same
+  exchange. A wallet needs shielded funds to make a contact or to accept one, and an identity
+  balance alone pays for neither.
+- **The shielded address is what a contact pays for now.** The Core addresses below are not
+  active, so the reference wallet writes 16 all-zero `addressRoots`, which no client may pay,
+  and refuses to send a request without a `shieldedAddress`. Sending another request to the
+  same contact is a rotation: it gives them a new address. Once Core has the output type, a
+  wallet gives its contacts Core addresses the same way.
+- **A request you sent is known by its address.** Both parties hold the exchange's secret, so
+  either can write in either direction. The reference wallet takes an entry in its own
+  direction as one it sent only when it carries the shielded address it derives for that
+  contact, which is also how a wallet restored from its seed finds its sent requests. A
+  contact can repeat an address it was given, so the request with the highest
+  `accountReference` is the latest one, not the one appended last.
 - **Sixteen addresses, not a key.** A payer pays the lowest of the 16 addresses it has seen
   no payment to, and once all 16 have been paid picks one at random for each payment. The
   receiver watches all 16 for as long as the contact lasts.
@@ -206,7 +219,9 @@ integrator should check the state of the SDK it targets. As this page is written
 | Writing a key exchange (`send_key_exchange`) | In the Rust wallet and the Swift SDK. Not yet exposed to Kotlin or JavaScript |
 | Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift and Kotlin SDKs. Not yet exposed to JavaScript |
 | Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift and Kotlin SDKs |
-| Sending a `privateContactRequestV2`, which accepting one needs too | Not built yet |
+| Sending and accepting with a `privateContactRequestV2`, sending one again to rotate, and sending from an auto-accept QR (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet and the Swift and Kotlin SDKs. Not yet exposed to React Native or JavaScript |
+| Which request type an identity sends now (`contact_request_route`) | In the Rust wallet and the Swift and Kotlin SDKs |
+| Accepting on its own a request that carries a valid auto-accept proof | Not built yet for this type: the user accepts it |
 | Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them. A request's `shieldedAddress` does not wait for it |
 
 The work is tracked in

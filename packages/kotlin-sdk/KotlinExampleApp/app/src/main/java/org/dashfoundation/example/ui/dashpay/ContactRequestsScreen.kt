@@ -38,9 +38,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.ui.components.SectionHeader
@@ -224,18 +227,28 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
         inFlightIds = inFlightIds + hex
         scope.launch {
             try {
-                val ok = acceptIncomingContactRequest(
-                    wallet = w,
-                    manager = m,
-                    ourIdentityId = idBytes,
-                    senderId = contactId,
-                )
-                if (ok) {
-                    removedOverlayIds = removedOverlayIds + hex
-                    kickDashPaySync(scope, m)
-                } else {
-                    rowErrors = rowErrors + (hex to "Request not in local state — pull to refresh")
+                when (
+                    acceptIncomingContactRequest(
+                        wallet = w,
+                        manager = m,
+                        ourIdentityId = idBytes,
+                        senderId = contactId,
+                    )
+                ) {
+                    AcceptIncomingContactRequestResult.ACCEPTED -> {
+                        removedOverlayIds = removedOverlayIds + hex
+                        kickDashPaySync(scope, m)
+                    }
+                    AcceptIncomingContactRequestResult.NOT_IN_LOCAL_STATE -> {
+                        rowErrors = rowErrors + (hex to "Request not in local state — pull to refresh")
+                    }
+                    AcceptIncomingContactRequestResult.KEYS_MISSING -> {
+                        rowErrors = rowErrors +
+                            (hex to ContactRequestSubmissionOutcome.KEY_EXCHANGE_KEYS_MISSING_MESSAGE)
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val outcome = ContactRequestSubmissionOutcome.of(e)
                 walletPending = walletPending.withOutcome(outcome, hex)
@@ -251,9 +264,15 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                         kickDashPaySync(scope, m)
                     }
                     ContactRequestSubmissionOutcome.PrivateRequestPending -> {
-                        // Nothing was sent: the wallet holds the pair. The
-                        // row stays pending until its per-contact read says
-                        // free.
+                        // Nothing was sent on V1, or a V2 reply was paid for and
+                        // not read back yet (MAYBE_SENT). Keep the row pending
+                        // until a sync settles it.
+                        if (e is DashSdkError && e.delivery == PaymentDelivery.MAYBE_SENT) {
+                            walletPending = walletPending.withKeyExchangePending(hex)
+                        }
+                        kickDashPaySync(scope, m)
+                    }
+                    ContactRequestSubmissionOutcome.KeyExchangePending -> {
                         kickDashPaySync(scope, m)
                     }
                     ContactRequestSubmissionOutcome.PrivatePaymentsNotRestored -> {
@@ -315,10 +334,13 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                         // its outcome first, so the reload reads what it decided.
                         attachOrStartSync(m)
                         wallet?.let { w ->
-                            privateRefreshNotice = listOfNotNull(
-                                syncPrivateContactRequests(w, m),
-                                syncKeyExchangeContactRequests(w, m),
-                            ).joinToString("\n").ifEmpty { null }
+                            val privateNotice = syncPrivateContactRequests(w, m)
+                            val keyExchangeNotice = syncKeyExchangeContactRequests(w, m)
+                            privateRefreshNotice = listOfNotNull(privateNotice, keyExchangeNotice)
+                                .joinToString("\n").ifEmpty { null }
+                            if (keyExchangeNotice == null) {
+                                walletPending = walletPending.clearKeyExchangePending()
+                            }
                         }
                         pendingReadVersion++
                     }
@@ -365,6 +387,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
                                     restoreFailure = walletPending.restoreFailure,
                                     shieldedStoreFailure = shieldedStoreFailure,
                                     unavailable = walletPending.isUnavailable,
+                                    keyExchangePending = walletPending.isKeyExchangePending(hex),
                                     error = rowErrors[hex],
                                 ),
                                 onAccept = { accept(row.contactId) },

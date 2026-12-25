@@ -1,6 +1,20 @@
 import Foundation
 import SwiftDashSDK
 
+/// Load state of `ManagedPlatformWallet.contactRequestRoute(identityId:)` for
+/// views that route contact requests according to the network's DashPay
+/// contract.
+enum ContactRequestRouteState: Equatable {
+    case loading
+    case loaded(ContactRequestRoute)
+    case failed(String)
+
+    var route: ContactRequestRoute? {
+        if case .loaded(let route) = self { return route }
+        return nil
+    }
+}
+
 /// How a contact request send or accept that threw ended, for the DashPay
 /// views. Follows `SendViewModel`: a shielded spend whose result could not be
 /// confirmed (code 18) may already be on chain (Rust keeps its notes
@@ -27,6 +41,9 @@ enum ContactRequestSubmissionOutcome: Equatable {
     case mayHaveGoneThrough
     /// The wallet holds the pair for a private request; nothing was sent.
     case privateRequestPending
+    /// An earlier key exchange between the two identities is paid for and
+    /// unconfirmed; nothing new was sent, do not send again.
+    case keyExchangePending
     /// The wallet holds the pair for a public request whose outcome is not
     /// proved yet (code 76); nothing was signed. A public contact request
     /// sync settles it.
@@ -52,6 +69,35 @@ enum ContactRequestSubmissionOutcome: Equatable {
         + "pending. It clears once the request is read back from the private store, "
         + "or once its payment can no longer land, which can take a while. Sync "
         + "private requests to check."
+
+    static let keyExchangePendingMessage = "A key exchange with this contact is pending. "
+        + "Wait for the shielded sync to settle it and sync requests to check; do not send again."
+
+    static let keyExchangeKeysMissingMessage = "Add your key exchange keys on the DashPay tab "
+        + "before sending or accepting contact requests on this network."
+
+    static let keyExchangeFooterMessage = "Contact requests on this network are private and "
+        + "paid from your shielded balance."
+
+    static let keyExchangeRecipientUnavailableMessage = "This contact has not set up key exchange "
+        + "keys yet, so they cannot receive contact requests on this network. Nothing was sent."
+
+    static let keyExchangeSigningKeyMissingMessage = "This identity needs its key exchange keys "
+        + "before it can send or accept contact requests on this network. Add them on the DashPay "
+        + "tab first. Nothing was sent."
+
+    static let keyExchangeNoShieldedFundsMessage = "This wallet has no spendable shielded funds "
+        + "to pay for the contact request. Shield funds or wait for pending spends to settle, "
+        + "then try again. Nothing was sent."
+
+    static let keyExchangeShieldedBalanceNotKnownMessage = "This wallet's shielded balance has "
+        + "not synced yet. Run a shielded sync first, then try again. Nothing was sent."
+
+    static let keyExchangeReadNotSettledMessage = "Could not finish checking key exchanges with "
+        + "the network. Nothing was sent; try again in a moment."
+
+    static let keyExchangeSigningTurnedOffMessage = "The network has turned off key exchange "
+        + "signing, so new contact requests cannot be sent right now. Nothing was sent."
 
     static let settingUpPrivatePaymentsMessage = "Setting up this wallet's private "
         + "payments. Contact requests wait until it finishes."
@@ -100,6 +146,7 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// error an earlier attempt left otherwise.
     static func rowMessage(
         pending: Bool,
+        keyExchangePending: Bool = false,
         awaitingOutcome: Bool = false,
         restoring: Bool = false,
         restoreFailure: String? = nil,
@@ -112,6 +159,7 @@ enum ContactRequestSubmissionOutcome: Equatable {
                 restoreFailure: restoreFailure, shieldedStoreFailure: shieldedStoreFailure)
         }
         if awaitingOutcome { return publicRequestUnconfirmedMessage }
+        if keyExchangePending { return keyExchangePendingMessage }
         if pending { return privateRequestPendingMessage }
         if unavailable { return PrivateRepliesPendingSnapshot.unavailableMessage }
         return error
@@ -135,6 +183,8 @@ enum ContactRequestSubmissionOutcome: Equatable {
             switch walletError {
             case .privateContactRequestPending:
                 return .privateRequestPending
+            case .keyExchangePending:
+                return .keyExchangePending
             case .publicContactRequestUnconfirmed:
                 return .publicRequestUnconfirmed
             default:
@@ -159,6 +209,18 @@ enum ContactRequestSubmissionOutcome: Equatable {
                 // The wallet's own check, made with the DashPay contract it
                 // proved, refused before signing.
                 return .failed(closedToNewRequestsMessage)
+            case .keyExchangeRecipientUnavailable:
+                return .failed(keyExchangeRecipientUnavailableMessage)
+            case .keyExchangeSigningKeyMissing:
+                return .failed(keyExchangeSigningKeyMissingMessage)
+            case .keyExchangeNoShieldedFunds:
+                return .failed(keyExchangeNoShieldedFundsMessage)
+            case .keyExchangeShieldedBalanceNotKnown:
+                return .failed(keyExchangeShieldedBalanceNotKnownMessage)
+            case .keyExchangeReadNotSettled:
+                return .failed(keyExchangeReadNotSettledMessage)
+            case .keyExchangeSigningTurnedOff:
+                return .failed(keyExchangeSigningTurnedOffMessage)
             default:
                 break
             }
@@ -210,6 +272,9 @@ struct PrivateRepliesPendingSnapshot: Equatable {
     /// Contacts a send or accept was refused for as pending (code 71) since
     /// the last successful read covering them.
     private(set) var refused: Set<Data> = []
+    /// Contacts whose key exchange is paid for and unconfirmed (code 124).
+    /// Cleared only by a key-exchange sync, not by v1 private-pair reads.
+    private(set) var keyExchangePending: Set<Data> = []
     /// The contacts the last successful read found held for a public
     /// request awaiting its outcome.
     private(set) var publicUnconfirmed: Set<Data> = []
@@ -253,6 +318,8 @@ struct PrivateRepliesPendingSnapshot: Equatable {
         switch outcome {
         case .privateRequestPending:
             recordRefusal(of: contactId)
+        case .keyExchangePending:
+            keyExchangePending.insert(contactId)
         case .mayHaveGoneThrough, .publicRequestUnconfirmed:
             awaitingOutcome.insert(contactId)
         case .privatePaymentsNotRestored:
@@ -260,6 +327,11 @@ struct PrivateRepliesPendingSnapshot: Equatable {
         case .privateStoreNotRead, .failed:
             break
         }
+    }
+
+    /// Clear recorded key-exchange pending holds after a key-exchange sync.
+    mutating func clearKeyExchangePending() {
+        keyExchangePending.removeAll()
     }
 
     /// Record that a send or accept to `contactId` was refused as pending
@@ -300,6 +372,11 @@ struct PrivateRepliesPendingSnapshot: Equatable {
         pending.contains(contactId) || refused.contains(contactId)
     }
 
+    /// Whether a key exchange with `contactId` is pending confirmation.
+    func isKeyExchangePending(_ contactId: Data) -> Bool {
+        keyExchangePending.contains(contactId)
+    }
+
     /// Whether a request to `contactId` awaits its outcome: the last
     /// successful read found the pair held for a public request awaiting
     /// it, or a send or accept to the contact may have gone through, or was
@@ -312,9 +389,10 @@ struct PrivateRepliesPendingSnapshot: Equatable {
     var isUnavailable: Bool { !available }
 
     /// Whether a send or reply to `contactId` may be offered: a successful
-    /// read covered it and found the pair free of both holds.
+    /// read covered it and found the pair free of all holds.
     func allowsSubmission(to contactId: Data) -> Bool {
         available && covered.contains(contactId) && !isPending(contactId)
+            && !isKeyExchangePending(contactId)
             && !isAwaitingOutcome(contactId) && !isRestoringPrivatePayments
     }
 }
@@ -468,6 +546,15 @@ enum CollisionAccept: Equatable {
 
     static func of(sendPrivately: Bool) -> CollisionAccept {
         sendPrivately ? .privateReply : .replyInKind
+    }
+
+    static func of(route: ContactRequestRoute?, sendPrivately: Bool) -> CollisionAccept {
+        switch route {
+        case .keyExchange, .keyExchangeKeysMissing:
+            return .privateReply
+        case .classical, nil:
+            return of(sendPrivately: sendPrivately)
+        }
     }
 
     /// The alert's accept button.

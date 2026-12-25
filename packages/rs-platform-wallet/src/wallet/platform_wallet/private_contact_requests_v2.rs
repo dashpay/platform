@@ -1,0 +1,472 @@
+//! Sending and accepting DashPay contact requests through a key exchange, paid from the wallet's
+//! shielded notes (`IdentityWallet`'s `private_contact_request_v2_send` says what they carry and
+//! what a second send meets).
+
+use super::private_payments::{key_exchange_target, KeyExchangePair};
+use super::*;
+use crate::WalletResult;
+
+/// Where a send reads what the network holds: the network, through the SDK, or a test's canned
+/// answers.
+pub(crate) struct ContactRequestSources<'a> {
+    pub(crate) exchanges: &'a dyn KeyExchangeSource,
+    pub(crate) identities: &'a dyn KeyExchangeWriteSource,
+    pub(crate) requests: &'a dyn PrivateContactRequestV2Source,
+}
+
+/// A request to send, and what a request already sent to its recipient means for it.
+pub(crate) struct ContactRequestToSend<'a> {
+    pub(crate) sender_id: &'a Identifier,
+    pub(crate) recipient_id: &'a Identifier,
+    pub(crate) account_label: Option<String>,
+    pub(crate) auto_accept_proof: AutoAcceptProofSource,
+    /// It answers a request: one already sent is adopted, and nothing is paid. Otherwise a
+    /// request already sent is followed by a new one, a rotation.
+    pub(crate) is_reply: bool,
+}
+
+impl PlatformWallet {
+    /// Sends a DashPay contact request from `sender_id`, one of this wallet's identities, to
+    /// `recipient_id`, through a key exchange, paid for from `account`'s shielded notes
+    /// (protocol version 16). Nothing on chain names either identity. The exchange between the
+    /// two is used where the wallet keeps one that still takes documents, and is otherwise
+    /// written in the same payment. A request to a contact that has one is a rotation: it gives
+    /// a new shielded address.
+    ///
+    /// `crypto` holds the sender's recovery secret and signing key; `seed` supplies the spend
+    /// authority and proves which shielded account is the sender's, which is bound if it is not.
+    ///
+    /// Everything refused before the payment is `NotSent`, with the errors of
+    /// [`Self::send_key_exchange`] for the two identities' keys, the account's funds and an
+    /// exchange still unconfirmed, and [`PlatformWalletError::PrivateContactRequestPending`]
+    /// while an earlier request to the same contact is. A payment whose result is not known ends
+    /// as that method's does. One that settled and whose request is not read back yet is
+    /// `PrivateContactRequestPending` too, as sent: a later
+    /// [`IdentityWallet::sync_private_contact_requests_v2`] reads it.
+    ///
+    /// The caller must not hold the wallet generation's lifecycle gate, as for
+    /// [`Self::send_key_exchange`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_private_contact_request_v2<C, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        sender_id: &Identifier,
+        recipient_id: &Identifier,
+        account_label: Option<String>,
+        auto_accept_proof: AutoAcceptProofSource,
+        crypto: &C,
+        prover: P,
+    ) -> WalletResult<ContactRequest>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+        P: OrchardProver + Send + Sync,
+    {
+        let request = ContactRequestToSend {
+            sender_id,
+            recipient_id,
+            account_label,
+            auto_accept_proof,
+            is_reply: false,
+        };
+        Box::pin(self.pay_for_contact_request(coordinator, seed, account, request, crypto, prover))
+            .await?
+            .ok_or_else(|| {
+                PlatformWalletError::InvalidParameter(
+                    "no contact request was sent: only a reply adopts one already sent".to_string(),
+                )
+            })
+    }
+
+    /// [`Self::send_private_contact_request_v2`] to the identity whose auto-accept QR `uri` was
+    /// scanned (`dash:?du=<username>&dapk=<key_blob>`), with the proof the QR gives.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_private_contact_request_v2_from_qr<C, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        sender_id: &Identifier,
+        uri: &str,
+        crypto: &C,
+        prover: P,
+    ) -> WalletResult<ContactRequest>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+        P: OrchardProver + Send + Sync,
+    {
+        let (recipient_id, auto_accept_proof) = self
+            .identity()
+            .dashpay()
+            .contact_request_of_qr(uri)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        self.send_private_contact_request_v2(
+            coordinator,
+            seed,
+            account,
+            sender_id,
+            &recipient_id,
+            None,
+            auto_accept_proof,
+            crypto,
+            prover,
+        )
+        .await
+    }
+
+    /// Accepts `request`, a contact request to one of this wallet's identities, of any type, with
+    /// a request through a key exchange to its sender, sent and paid for as
+    /// [`Self::send_private_contact_request_v2`]. A request the wallet already sent to that
+    /// identity is adopted as the reply, and nothing is paid.
+    pub async fn accept_contact_request_v2<C, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        request: &ContactRequest,
+        crypto: &C,
+        prover: P,
+    ) -> WalletResult<EstablishedContact>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+        P: OrchardProver + Send + Sync,
+    {
+        let reply = ContactRequestToSend {
+            sender_id: &request.recipient_id,
+            recipient_id: &request.sender_id,
+            account_label: None,
+            auto_accept_proof: AutoAcceptProofSource::None,
+            is_reply: true,
+        };
+        self.identity()
+            .dashpay()
+            .reconcile_older_requests(&request.recipient_id, &request.sender_id, crypto)
+            .await?;
+        Box::pin(
+            self.identity()
+                .dashpay()
+                .accept_contact_request_replying_with(request, crypto, || async {
+                    let sent = Box::pin(self.pay_for_contact_request(
+                        coordinator,
+                        seed,
+                        account,
+                        reply,
+                        crypto,
+                        prover,
+                    ))
+                    .await?;
+                    Ok(match sent {
+                        Some(_) => ReplyOutcome::Sent,
+                        None => ReplyOutcome::AlreadyReplied,
+                    })
+                }),
+        )
+        .await
+    }
+
+    async fn pay_for_contact_request<C, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        request: ContactRequestToSend<'_>,
+        crypto: &C,
+        prover: P,
+    ) -> WalletResult<Option<ContactRequest>>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+        P: OrchardProver + Send + Sync,
+    {
+        let identity_account = self
+            .bound_identity_account(coordinator, seed, request.sender_id)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let purpose = PrivateDocumentPurpose::ContactRequest {
+            sender: *request.sender_id,
+            recipient: *request.recipient_id,
+            // Not journaled: the saved spend holds the pair
+            // (`IdentityWallet::refuse_pending_private_contact_request_v2`)
+            account_reference: None,
+        };
+        let sdk = self.sdk();
+        let sources = ContactRequestSources {
+            exchanges: sdk,
+            identities: sdk,
+            requests: sdk,
+        };
+        self.send_contact_request_through(
+            coordinator,
+            account,
+            identity_account,
+            request,
+            crypto,
+            sources,
+            |targets| async move {
+                let _admission = self.admit_shielded_payment(coordinator).await?;
+                let keyset = self.derive_spend_keyset(seed, account).await?;
+                private_document_create_from_pool_with_metadata(
+                    &self.core().sdk,
+                    coordinator.store(),
+                    Some(self.persister()),
+                    self.wallet_id(),
+                    &keyset,
+                    account,
+                    PrivateDocumentAppend::ToTargets(targets),
+                    purpose,
+                    &PaymentStarted::default(),
+                    &prover,
+                )
+                .await
+                .map(|settled| settled.height)
+            },
+        )
+        .await
+    }
+
+    /// The shielded account of `identity_id`'s slot, proved with `seed` to be the identity's and
+    /// bound, so that the address a contact is given is one the wallet watches.
+    async fn bound_identity_account(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        identity_id: &Identifier,
+    ) -> WalletResult<u32> {
+        if let Some(account) = self.prepared_shielded_identity_account(identity_id).await {
+            return Ok(account);
+        }
+        self.prepare_shielded_identity_address(seed, identity_id, coordinator)
+            .await?;
+        self.prepared_shielded_identity_account(identity_id)
+            .await
+            .ok_or(PlatformWalletError::ShieldedNotBound)
+    }
+
+    /// The send, with where it reads from and how it pays given. `pay` appends the entries of the
+    /// targets it is handed, all or none, and gives the height of the block its result was proved
+    /// at. It is called once, after everything that refuses a send has passed, with nothing held
+    /// but the wallet's key exchange turn. `None` for a reply that adopts a request already sent.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn send_contact_request_through<C, Pay, Paid>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        account: u32,
+        identity_account: u32,
+        new: ContactRequestToSend<'_>,
+        crypto: &C,
+        sources: ContactRequestSources<'_>,
+        pay: Pay,
+    ) -> WalletResult<Option<ContactRequest>>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+        Pay: FnOnce(Vec<PrivateDocumentEntriesTarget>) -> Paid,
+        Paid: Future<Output = Result<u64, PlatformWalletError>>,
+    {
+        let ContactRequestToSend {
+            sender_id,
+            recipient_id,
+            account_label,
+            auto_accept_proof,
+            is_reply,
+        } = new;
+        let ContactRequestSources {
+            exchanges,
+            identities,
+            requests,
+        } = sources;
+        let KeyExchangePair {
+            turn: _turn,
+            identity_index,
+            writer,
+            writer_proved_at,
+            established,
+        } = self
+            .key_exchange_pair(
+                coordinator,
+                account,
+                sender_id,
+                recipient_id,
+                crypto,
+                exchanges,
+                identities,
+                false,
+            )
+            .await?;
+        let identity = self.identity();
+        // What was paid for before is in one of the three, whichever moment it settles at: read
+        // in this order, a saved spend, else the block it settled at, else the store
+        let saved = self.unconfirmed_contact_requests_v2(coordinator).await?;
+        let settled_at_height = self.key_exchange_settled_floor(coordinator).await?;
+        let mut reads_left = 2;
+        loop {
+            reads_left -= 1;
+            let report = identity
+                .sync_private_contact_requests_v2_from(requests, exchanges, crypto)
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            if report.wrapping_key_unavailable {
+                return Err(PlatformWalletError::WalletLocked);
+            }
+            match identity
+                .refuse_unread_private_contact_request_v2(
+                    sender_id,
+                    recipient_id,
+                    &report,
+                    settled_at_height,
+                )
+                .await
+            {
+                // A node may serve a bucket from the block before the latest
+                Err(PlatformWalletError::KeyExchangeScanBehind { .. }) if reads_left > 0 => {}
+                read => break read?,
+            }
+        }
+        if is_reply
+            && identity
+                .sent_private_contact_request_v2(sender_id, recipient_id)
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?
+                .is_some()
+        {
+            return Ok(None);
+        }
+        identity
+            .refuse_pending_private_contact_request_v2(sender_id, recipient_id, &saved)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        // Last: a request pending holds notes that are not in the balance, and an adopted reply
+        // needs none
+        self.refuse_unfunded_key_exchange(coordinator, account)
+            .await?;
+
+        let prepared = identity
+            .prepare_private_contact_request_v2(
+                sender_id,
+                recipient_id,
+                account_label,
+                &auto_accept_proof,
+                identity_account,
+            )
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let (exchange_target, target) = match &established {
+            Some(exchange) => {
+                let shared_secret = identity
+                    .key_exchange_secret_from(exchanges, sender_id, exchange, crypto)
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                let counter = identity
+                    .next_private_contact_request_v2_counter(sender_id, exchange)
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                let target = identity
+                    .seal_private_contact_request_v2_to_send(
+                        sender_id,
+                        &prepared.request,
+                        ExchangeToWriteUnder {
+                            bucket: exchange.bucket,
+                            shared_secret: &shared_secret,
+                            counter,
+                        },
+                    )
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                (None, target)
+            }
+            None => {
+                let KeyExchangeToSend {
+                    entry,
+                    sent,
+                    sealed_under_it,
+                } = identity
+                    .seal_key_exchange_to_send(
+                        identities,
+                        crypto,
+                        identity_index,
+                        &writer,
+                        writer_proved_at,
+                        recipient_id,
+                        &now_ms,
+                        |bucket, shared_secret| {
+                            identity
+                                .seal_private_contact_request_v2_to_send(
+                                    sender_id,
+                                    &prepared.request,
+                                    ExchangeToWriteUnder {
+                                        bucket,
+                                        shared_secret,
+                                        counter: 0,
+                                    },
+                                )
+                                .map_err(PlatformWalletError::before_dispatch)
+                        },
+                    )
+                    .await?;
+                (
+                    Some(key_exchange_target(sent.bucket, entry)),
+                    sealed_under_it,
+                )
+            }
+        };
+        identity
+            .check_contact_shielded_address(&prepared.shielded_address)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+
+        let settled_at_height = pay(exchange_target.into_iter().chain([target]).collect()).await?;
+        // With nothing awaited since the payment returned: a send dropped while it reads the
+        // request back still leaves the block the next one must have read to
+        self.note_key_exchange_settled(settled_at_height);
+        self.read_contact_request_back(
+            sender_id,
+            recipient_id,
+            prepared.request.account_reference,
+            crypto,
+            exchanges,
+            requests,
+        )
+        .await
+        .map(Some)
+    }
+
+    /// Reads the request just paid for back from the store, a few times while the nodes asked do
+    /// not show it, and returns it as the wallet tracks it. The payment's proof shows the notes
+    /// spent, not the entry appended, so a request is recorded only once it is read.
+    #[allow(clippy::too_many_arguments)]
+    async fn read_contact_request_back<C>(
+        &self,
+        sender_id: &Identifier,
+        recipient_id: &Identifier,
+        account_reference: u32,
+        crypto: &C,
+        exchanges: &dyn KeyExchangeSource,
+        requests: &dyn PrivateContactRequestV2Source,
+    ) -> WalletResult<ContactRequest>
+    where
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
+    {
+        for attempt in 0..POST_SEND_READ_BACK_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(POST_SEND_READ_BACK_RETRY_DELAY).await;
+            }
+            if let Err(error) = self
+                .identity()
+                .sync_private_contact_requests_v2_from(requests, exchanges, crypto)
+                .await
+            {
+                tracing::warn!(attempt, %error,
+                    "a contact request was paid for; reading it back failed");
+            }
+            let sent = self
+                .identity()
+                .sent_private_contact_request_v2(sender_id, recipient_id)
+                .await
+                .map_err(PlatformWalletError::after_dispatch)?
+                .filter(|request| request.account_reference == account_reference);
+            if let Some(sent) = sent {
+                return Ok(sent);
+            }
+        }
+        Err(PlatformWalletError::PrivateContactRequestPending(*recipient_id).after_dispatch())
+    }
+}

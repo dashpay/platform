@@ -36,6 +36,61 @@ internal object KeyExchangesNative {
     ): LongArray?
 
     /**
+     * How [identityId] sends a contact request now
+     * (`platform_wallet_get_contact_request_route`):
+     * [org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.of] reads
+     * it. Blocking.
+     */
+    external fun contactRequestRoute(walletHandle: Long, identityId: ByteArray): Int
+
+    /**
+     * Send a contact request through a key exchange, paid from [account]'s
+     * shielded notes (`platform_wallet_manager_send_private_contact_request_v2`).
+     * Returns the created `ContactRequest` handle: destroy it with
+     * [TokensNative.contactRequestDestroy]. Blocks for the Halo 2 proof.
+     */
+    external fun sendContactRequest(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        secretStoreHandle: Long,
+        account: Int,
+        senderIdentityId: ByteArray,
+        recipientIdentityId: ByteArray,
+        accountLabel: String?,
+    ): Long
+
+    /**
+     * [sendContactRequest] to the identity whose auto-accept QR text is [uri]
+     * (`platform_wallet_manager_send_private_contact_request_v2_from_qr`).
+     */
+    external fun sendContactRequestFromQr(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        secretStoreHandle: Long,
+        account: Int,
+        senderIdentityId: ByteArray,
+        uri: String,
+    ): Long
+
+    /**
+     * Accept the incoming request [requestHandle], of any type, with a request
+     * through a key exchange paid from [account]'s shielded notes
+     * (`platform_wallet_manager_accept_contact_request_v2`). Returns the
+     * `EstablishedContact` handle: destroy it with
+     * [TokensNative.establishedContactDestroy]. Blocks for the Halo 2 proof.
+     */
+    external fun acceptContactRequest(
+        managerHandle: Long,
+        walletId: ByteArray,
+        resolverHandle: Long,
+        secretStoreHandle: Long,
+        account: Int,
+        requestHandle: Long,
+    ): Long
+
+    /**
      * Drop the wrapping key Rust holds for the wallet's session
      * (`platform_wallet_forget_key_exchange_wrapping_key`). Touches no network.
      */

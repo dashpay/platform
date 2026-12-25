@@ -1651,6 +1651,16 @@ impl PlatformWalletFFIResult {
         }
     }
 
+    /// This failure as one of a payment call that ended before the wallet was asked to pay:
+    /// nothing was sent.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn not_sent(mut self) -> Self {
+        if self.payment_delivery == PlatformWalletFFIPaymentDelivery::Unknown {
+            self.payment_delivery = PlatformWalletFFIPaymentDelivery::NotSent;
+        }
+        self
+    }
+
     /// Stamp Platform's own rejection onto an already-built result.
     ///
     /// Leaves `code` and `message` alone: the numeric result code is the host

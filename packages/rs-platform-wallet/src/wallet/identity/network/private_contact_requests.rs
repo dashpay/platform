@@ -143,11 +143,11 @@ pub(super) const PRIVATE_RECIPIENT_LOOKUP: RequestSettings = RequestSettings {
 /// How many times, in all, a paid private request is read back from the store before it is
 /// reported pending, while the reads come from blocks before its payment's or fail in a way
 /// another node may not.
-const POST_SEND_READ_BACK_ATTEMPTS: usize = 3;
+pub(crate) const POST_SEND_READ_BACK_ATTEMPTS: usize = 3;
 
 /// The wait before a paid private request is read back again: about a block, for the node that
 /// answers to have the payment's.
-const POST_SEND_READ_BACK_RETRY_DELAY: Duration = Duration::from_secs(2);
+pub(crate) const POST_SEND_READ_BACK_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 const PRIVATE_STORE_READ_PAGES: usize = 16 * MAX_CONCURRENT_PRIVATE_DOCUMENT_PAGE_FETCHES;
 
@@ -907,6 +907,59 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             },
             read => read,
         }
+    }
+
+    /// Brings what the wallet tracks of `sender`'s requests of DashPay's older types up to date
+    /// before a reply to `recipient` through a key exchange is paid for: the network takes no new
+    /// one of those from protocol version 16, and keeps serving the ones there are. Refused while
+    /// the outcome of one to `recipient` is not known.
+    #[cfg(feature = "shielded")]
+    pub(crate) async fn reconcile_older_requests<C>(
+        &self,
+        sender: &Identifier,
+        recipient: &Identifier,
+        crypto: &C,
+    ) -> WalletResult<()>
+    where
+        C: ContactCryptoProvider + Sync,
+    {
+        let read = Box::pin(self.read_private_store_before_deciding(sender, crypto)).await;
+        self.release_discharged_private_requests()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        Box::pin(self.settle_unconfirmed_public_request_logged(sender, recipient, false)).await;
+        if let Err(error) = read {
+            return Err(self
+                .private_store_read_failure(sender, recipient, error)
+                .await);
+        }
+        let info = self
+            .core
+            .ledger()
+            .read()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let dashpay = info
+            .identity_manager
+            .managed_identity(sender)
+            .ok_or(PlatformWalletError::IdentityNotFound(*sender))?
+            .dashpay();
+        if dashpay.outgoing_request(recipient).is_some() {
+            return Ok(());
+        }
+        if dashpay.public_contact_request_unconfirmed(recipient) {
+            return Err(
+                PlatformWalletError::PublicContactRequestUnconfirmed(*recipient).before_dispatch(),
+            );
+        }
+        if dashpay.private_reply_pending(recipient)
+            || self.persister.private_pair_journaled(sender, recipient)
+        {
+            return Err(PlatformWalletError::PrivateContactRequestPending(
+                *recipient,
+            ));
+        }
+        Ok(())
     }
 
     /// `error`, which ended the store read a request from `sender` to `recipient` starts with, as

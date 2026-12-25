@@ -60,6 +60,9 @@ struct AddContactView: View {
     /// wallet's shielded balance, so nothing on chain names either side.
     @State private var sendPrivately = false
 
+    /// Route Rust reports for this identity on the network's DashPay contract.
+    @State private var routeState: ContactRequestRouteState = .loading
+
     @State private var isSending = false
     @State private var errorMessage: String?
 
@@ -127,7 +130,10 @@ struct AddContactView: View {
     }
 
     private var canSend: Bool {
-        resolvedRecipient != nil
+        guard case .loaded(let route) = routeState, route != .keyExchangeKeysMissing else {
+            return false
+        }
+        return resolvedRecipient != nil
             && resolvedRecipient != identity.identityId
             && !isSending
             && unconfirmedNotice == nil
@@ -136,13 +142,15 @@ struct AddContactView: View {
 
     /// Whether the footer shows the recipient's pending state: the wallet's
     /// private payments are being restored, a request to them awaits its
-    /// outcome, a private request to them is pending, or the wallet could
-    /// not be read.
+    /// outcome, a key exchange or private request to them is pending, or the
+    /// wallet could not be read.
     private var recipientBlocked: Bool {
         guard let recipient = resolvedRecipient else { return false }
         return recipientPending.isRestoringPrivatePayments
             || recipientPending.isAwaitingOutcome(recipient)
-            || recipientPending.isPending(recipient) || recipientPending.isUnavailable
+            || recipientPending.isKeyExchangePending(recipient)
+            || recipientPending.isPending(recipient)
+            || recipientPending.isUnavailable
     }
 
     var body: some View {
@@ -157,6 +165,30 @@ struct AddContactView: View {
                 .accessibilityIdentifier("dashpay.addContact.mode")
 
                 Form {
+                    if case .failed(let message) = routeState {
+                        Section {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(message)
+                                    .font(.caption)
+                                    .foregroundColor(.red)
+                                    .accessibilityIdentifier("dashpay.addContact.routeError")
+                                Button("Retry") {
+                                    Task { await loadRoute() }
+                                }
+                                .font(.caption)
+                                .accessibilityIdentifier("dashpay.addContact.routeRetry")
+                            }
+                        }
+                    } else if case .loaded(.keyExchangeKeysMissing) = routeState,
+                              resolvedRecipient == nil {
+                        Section {
+                            Text(ContactRequestSubmissionOutcome.keyExchangeKeysMissingMessage)
+                                .font(.caption)
+                                .foregroundColor(.orange)
+                                .accessibilityIdentifier("dashpay.addContact.keyExchangeNote")
+                        }
+                    }
+
                     switch mode {
                     case .dpns:
                         dpnsSections
@@ -167,7 +199,9 @@ struct AddContactView: View {
                     if let recipient = resolvedRecipient {
                         previewSection(recipient: recipient)
                         accountLabelSection
-                        sendPrivatelySection
+                        if case .loaded(.classical) = routeState {
+                            sendPrivatelySection
+                        }
                         sendSection
                     }
 
@@ -182,6 +216,7 @@ struct AddContactView: View {
                 }
             }
             .navigationTitle("Add Contact")
+            .task { await loadRoute() }
             .task(id: resolvedRecipient) { reloadRecipientPending() }
             // While the wallet's private payments stay unrestored, refresh
             // again after a pause: a restoration the wallet deferred behind a
@@ -219,7 +254,7 @@ struct AddContactView: View {
                 isPresented: $showCollisionAlert,
                 presenting: collisionRecipient
             ) { recipient in
-                Button(CollisionAccept.of(sendPrivately: sendPrivately).buttonTitle) {
+                Button(CollisionAccept.of(route: routeState.route, sendPrivately: sendPrivately).buttonTitle) {
                     acceptIncoming(from: recipient)
                 }
                 .accessibilityIdentifier("dashpay.addContact.collision.accept")
@@ -228,7 +263,7 @@ struct AddContactView: View {
                 }
                 .accessibilityIdentifier("dashpay.addContact.collision.continue")
             } message: { _ in
-                Text(CollisionAccept.of(sendPrivately: sendPrivately).message)
+                Text(CollisionAccept.of(route: routeState.route, sendPrivately: sendPrivately).message)
             }
             .alert(
                 "Submitted",
@@ -476,10 +511,29 @@ struct AddContactView: View {
             .disabled(!canSend)
             .accessibilityIdentifier("dashpay.addContact.send")
         } footer: {
-            if let recipient = resolvedRecipient, recipientBlocked {
-                VStack(alignment: .leading, spacing: 6) {
+            sendSectionFooter
+        }
+    }
+
+    @ViewBuilder
+    private var sendSectionFooter: some View {
+        let showsRouteNote = routeState == .loaded(.keyExchange)
+            || routeState == .loaded(.keyExchangeKeysMissing)
+        let blockedRecipient = recipientBlocked ? resolvedRecipient : nil
+        if showsRouteNote || blockedRecipient != nil {
+            VStack(alignment: .leading, spacing: 6) {
+                if case .loaded(.keyExchange) = routeState {
+                    Text(ContactRequestSubmissionOutcome.keyExchangeFooterMessage)
+                        .accessibilityIdentifier("dashpay.addContact.keyExchangeNote")
+                } else if case .loaded(.keyExchangeKeysMissing) = routeState {
+                    Text(ContactRequestSubmissionOutcome.keyExchangeKeysMissingMessage)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("dashpay.addContact.keyExchangeNote")
+                }
+                if let recipient = blockedRecipient {
                     Text(ContactRequestSubmissionOutcome.rowMessage(
                         pending: recipientPending.isPending(recipient),
+                        keyExchangePending: recipientPending.isKeyExchangePending(recipient),
                         awaitingOutcome: recipientPending.isAwaitingOutcome(recipient),
                         restoring: recipientPending.isRestoringPrivatePayments,
                         restoreFailure: recipientPending.restoreFailure,
@@ -489,9 +543,9 @@ struct AddContactView: View {
                     ) ?? "")
                     .accessibilityIdentifier("dashpay.addContact.pending")
                     // A DashPay sync settles a public request awaiting its
-                    // outcome, and a private sync a pending private request;
-                    // neither restores private payments, so neither is offered
-                    // for that.
+                    // outcome, and a private or key-exchange sync a pending
+                    // request; neither restores private payments, so neither is
+                    // offered for that.
                     if recipientPending.isRestoringPrivatePayments {
                         EmptyView()
                     } else if recipientPending.isAwaitingOutcome(recipient) {
@@ -513,7 +567,9 @@ struct AddContactView: View {
                             if isSyncingPrivate {
                                 ProgressView()
                             } else {
-                                Text("Sync private requests")
+                                Text(routeState == .loaded(.keyExchange)
+                                    ? "Sync requests"
+                                    : "Sync private requests")
                             }
                         }
                         .disabled(isSyncingPrivate)
@@ -521,6 +577,19 @@ struct AddContactView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func loadRoute() async {
+        routeState = .loading
+        do {
+            let wallet = try requireWallet()
+            let route = try await wallet.contactRequestRoute(identityId: identity.identityId)
+            guard !Task.isCancelled else { return }
+            routeState = .loaded(route)
+        } catch {
+            guard !Task.isCancelled else { return }
+            routeState = .failed(PlatformRefusalText.describe(error))
         }
     }
 
@@ -558,10 +627,17 @@ struct AddContactView: View {
     /// is pending, for the user to try again.
     private func syncPrivateRequests() {
         isSyncingPrivate = true
+        let isKeyExchange = routeState == .loaded(.keyExchange)
         Task { @MainActor in
             defer { isSyncingPrivate = false }
             if let wallet = try? requireWallet() {
-                if let notice = await syncPrivateContactRequests(wallet) {
+                if isKeyExchange {
+                    if let notice = await syncKeyExchangeContactRequests(wallet) {
+                        errorMessage = notice
+                    } else {
+                        recipientPending.clearKeyExchangePending()
+                    }
+                } else if let notice = await syncPrivateContactRequests(wallet) {
                     errorMessage = notice
                 }
             }
@@ -652,34 +728,65 @@ struct AddContactView: View {
     private func send(to recipient: Identifier) {
         isSending = true
         errorMessage = nil
+        // Fixed at the tap: the form can change while the route is read.
+        let sendPrivately = self.sendPrivately
+        let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { @MainActor in
             defer { isSending = false }
+            var submittedRoute: ContactRequestRoute?
             do {
                 let wallet = try requireWallet()
-                let label = accountLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-                // Both sends sign with the same identity signer.
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-                if sendPrivately {
-                    _ = try await walletManager.sendPrivateContactRequest(
+                let route = try await wallet.contactRequestRoute(identityId: identity.identityId)
+                routeState = .loaded(route)
+                submittedRoute = route
+                switch route {
+                case .classical:
+                    // Both classical sends sign with the same identity signer.
+                    let signer = KeychainSigner(
+                        modelContainer: modelContext.container,
+                        network: identity.network
+                    )
+                    if sendPrivately {
+                        _ = try await walletManager.sendPrivateContactRequest(
+                            walletId: wallet.walletId,
+                            resolver: MnemonicResolver(),
+                            senderIdentityId: identity.identityId,
+                            recipientIdentityId: recipient,
+                            accountLabel: label.isEmpty ? nil : label,
+                            signer: signer
+                        )
+                    } else {
+                        _ = try await wallet.sendContactRequest(
+                            senderIdentityId: identity.identityId,
+                            recipientIdentityId: recipient,
+                            accountLabel: label.isEmpty ? nil : label,
+                            signer: signer
+                        )
+                    }
+                case .keyExchange:
+                    let credentials = makeKeyExchangeCredentials()
+                    _ = try await walletManager.sendKeyExchangeContactRequest(
                         walletId: wallet.walletId,
-                        resolver: MnemonicResolver(),
+                        resolver: credentials.resolver,
+                        secretStore: credentials.secretStore,
                         senderIdentityId: identity.identityId,
                         recipientIdentityId: recipient,
-                        accountLabel: label.isEmpty ? nil : label,
-                        signer: signer
+                        accountLabel: label.isEmpty ? nil : label
                     )
-                } else {
-                    _ = try await wallet.sendContactRequest(
-                        senderIdentityId: identity.identityId,
-                        recipientIdentityId: recipient,
-                        accountLabel: label.isEmpty ? nil : label,
-                        signer: signer
-                    )
+                case .keyExchangeKeysMissing:
+                    errorMessage = ContactRequestSubmissionOutcome.keyExchangeKeysMissingMessage
+                    return
                 }
                 onSent(recipient, mode == .dpns ? selectedResult?.fullName : nil)
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
+                if submittedRoute == nil {
+                    let message = PlatformRefusalText.describe(error)
+                    routeState = .failed(message)
+                    errorMessage = message
+                    return
+                }
                 let outcome = ContactRequestSubmissionOutcome.of(error)
                 recipientPending.recordOutcome(outcome, for: recipient)
                 switch outcome {
@@ -693,10 +800,9 @@ struct AddContactView: View {
                     // recipient awaits its outcome. The footer shows it being
                     // checked, with the DashPay sync, never a retry.
                     kickDashPaySync(walletManager)
-                case .privateRequestPending:
+                case .privateRequestPending, .keyExchangePending:
                     // Nothing was sent: the wallet holds the pair. The footer
-                    // shows it as pending, with the private sync, until the
-                    // per-contact read says it is free.
+                    // shows it as pending until a sync settles it.
                     break
                 case .privatePaymentsNotRestored:
                     // Nothing was sent: the footer shows the wallet setting up
@@ -709,26 +815,36 @@ struct AddContactView: View {
                 case .failed(let message):
                     errorMessage = message
                 }
-                reloadRecipientPending()
+                if submittedRoute != .keyExchange {
+                    reloadRecipientPending()
+                }
             }
         }
     }
 
     /// Collision-alert "Accept" path: resolve the live incoming
-    /// `ContactRequest` and accept it — establishing the contact
-    /// directly instead of sending a redundant request.
+    /// `ContactRequest` and accept it, establishing the contact directly
+    /// instead of sending a redundant request.
     private func acceptIncoming(from recipient: Identifier) {
         // A private request to this contact may be pending in the wallet.
         guard recipientPending.allowsSubmission(to: recipient) else { return }
-        // "Send privately" is the user's choice of a private request, so it
-        // holds for the accept too (`CollisionAccept`).
+        // "Send privately" is the user's choice of a private request on
+        // classical networks, so it holds for the accept too (`CollisionAccept`).
         let accept = CollisionAccept.of(sendPrivately: sendPrivately)
         isSending = true
         errorMessage = nil
         Task { @MainActor in
             defer { isSending = false }
+            var submittedRoute: ContactRequestRoute?
             do {
                 let wallet = try requireWallet()
+                let route = try await wallet.contactRequestRoute(identityId: identity.identityId)
+                routeState = .loaded(route)
+                submittedRoute = route
+                if route == .keyExchangeKeysMissing {
+                    errorMessage = ContactRequestSubmissionOutcome.keyExchangeKeysMissingMessage
+                    return
+                }
                 let managed = try wallet.managedIdentity(identityId: identity.identityId)
                 guard let request = try managed.getIncomingContactRequest(
                     senderId: recipient
@@ -736,30 +852,52 @@ struct AddContactView: View {
                     errorMessage = "Their request isn't in local state — pull to refresh and accept it from Requests."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-                switch accept {
-                case .privateReply:
-                    // A private reply, paid from the shielded balance, even to
-                    // a request that came publicly.
-                    _ = try await walletManager.acceptPrivateContactRequest(
-                        walletId: wallet.walletId,
-                        resolver: MnemonicResolver(),
-                        request: request,
-                        signer: signer
+                switch route {
+                case .classical:
+                    let signer = KeychainSigner(
+                        modelContainer: modelContext.container,
+                        network: identity.network
                     )
-                case .replyInKind:
-                    // The wallet replies the way the request came: privately
-                    // (paid from the shielded balance) or with a document.
-                    _ = try await walletManager.acceptContactRequestReplyingInKind(
+                    switch accept {
+                    case .privateReply:
+                        // A private reply, paid from the shielded balance, even to
+                        // a request that came publicly.
+                        _ = try await walletManager.acceptPrivateContactRequest(
+                            walletId: wallet.walletId,
+                            resolver: MnemonicResolver(),
+                            request: request,
+                            signer: signer
+                        )
+                    case .replyInKind:
+                        // The wallet replies the way the request came: privately
+                        // (paid from the shielded balance) or with a document.
+                        _ = try await walletManager.acceptContactRequestReplyingInKind(
+                            walletId: wallet.walletId,
+                            resolver: MnemonicResolver(),
+                            request: request,
+                            signer: signer
+                        )
+                    }
+                case .keyExchange:
+                    let credentials = makeKeyExchangeCredentials()
+                    _ = try await walletManager.acceptContactRequestThroughKeyExchange(
                         walletId: wallet.walletId,
-                        resolver: MnemonicResolver(),
-                        request: request,
-                        signer: signer
+                        resolver: credentials.resolver,
+                        secretStore: credentials.secretStore,
+                        request: request
                     )
+                case .keyExchangeKeysMissing:
+                    return
                 }
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
+                if submittedRoute == nil {
+                    let message = PlatformRefusalText.describe(error)
+                    routeState = .failed(message)
+                    errorMessage = message
+                    return
+                }
                 let outcome = ContactRequestSubmissionOutcome.of(error)
                 recipientPending.recordOutcome(outcome, for: recipient)
                 switch outcome {
@@ -770,8 +908,8 @@ struct AddContactView: View {
                     // Nothing was signed: the footer shows the pair being
                     // checked, with the DashPay sync, never a retry.
                     kickDashPaySync(walletManager)
-                case .privateRequestPending:
-                    // Nothing was sent: the footer offers the private sync.
+                case .privateRequestPending, .keyExchangePending:
+                    // Nothing was sent: the footer offers the sync.
                     break
                 case .privatePaymentsNotRestored:
                     break
@@ -780,7 +918,9 @@ struct AddContactView: View {
                 case .failed(let message):
                     errorMessage = "Accept failed: \(message)"
                 }
-                reloadRecipientPending()
+                if submittedRoute != .keyExchange {
+                    reloadRecipientPending()
+                }
             }
         }
     }

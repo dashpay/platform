@@ -40,4 +40,23 @@ class KeyExchangeContactSyncResultTest {
             Dashpay.KeyExchangeContactSyncResult.of(LongArray(10))
         }
     }
+
+    @Test
+    fun `should decode every contact request route discriminant`() {
+        assertEquals(Dashpay.ContactRequestRoute.CLASSICAL, Dashpay.ContactRequestRoute.of(0))
+        assertEquals(0, Dashpay.ContactRequestRoute.CLASSICAL.raw)
+        assertEquals(Dashpay.ContactRequestRoute.KEY_EXCHANGE, Dashpay.ContactRequestRoute.of(1))
+        assertEquals(1, Dashpay.ContactRequestRoute.KEY_EXCHANGE.raw)
+        assertEquals(Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING, Dashpay.ContactRequestRoute.of(2))
+        assertEquals(2, Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING.raw)
+    }
+
+    @Test
+    fun `should refuse an unknown contact request route`() {
+        for (raw in listOf(-1, 3, 255)) {
+            assertThrows(IllegalStateException::class.java) {
+                Dashpay.ContactRequestRoute.of(raw)
+            }
+        }
+    }
 }

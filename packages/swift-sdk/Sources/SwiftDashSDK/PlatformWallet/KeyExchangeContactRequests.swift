@@ -3,11 +3,36 @@ import Foundation
 
 // DashPay contact requests through a key exchange (protocol version 16,
 // `privateContactRequestV2`): the only contact requests that can be created
-// from that version. Rust reads them, opens them with the exchanges it keeps
-// and tracks them as contact requests and contacts
-// (`IdentityWallet::sync_private_contact_requests_v2`); this file only
-// bridges. The persister stores them as it stores every other contact
-// request, so a view that lists those lists these.
+// from that version. Rust decides the route for an identity
+// (`IdentityWallet::contact_request_route`), sends and accepts requests
+// (`PlatformWallet::send_private_contact_request_v2`,
+// `send_private_contact_request_v2_from_qr`, `accept_contact_request_v2`), and
+// reads and tracks them (`IdentityWallet::sync_private_contact_requests_v2`);
+// this file only bridges. The persister stores them as it stores every other
+// contact request, so a view that lists those lists these.
+
+/// How an identity sends or accepts a contact request on the network's current
+/// DashPay contract (`ContactRequestRouteFFI`).
+public enum ContactRequestRoute: Sendable, Equatable {
+    /// DashPay's classical request types (public or version 1 private), before
+    /// protocol version 16.
+    case classical
+    /// Through a key exchange, paid from shielded notes.
+    case keyExchange
+    /// The network takes requests only through a key exchange, and the
+    /// identity lacks a key for one. Add its key exchange keys first.
+    case keyExchangeKeysMissing
+
+    init(ffi raw: UInt8) throws {
+        switch raw {
+        case 0: self = .classical
+        case 1: self = .keyExchange
+        case 2: self = .keyExchangeKeysMissing
+        default:
+            throw PlatformWalletError.deserialization("Unknown contact request route \(raw)")
+        }
+    }
+}
 
 /// What one read of the contact requests through a key exchange found, as
 /// Rust counted it.
@@ -114,5 +139,243 @@ extension ManagedPlatformWallet {
         }.result
         await manager?.finishNativeOp()
         return try outcome.get()
+    }
+
+    /// How `identityId`, one of this wallet's identities, sends or accepts a
+    /// contact request on the network's current DashPay contract. Reads the
+    /// proved DashPay contract on every call. Bridges
+    /// `platform_wallet_get_contact_request_route`.
+    ///
+    /// Holds its manager's native-operation admission until Rust returns.
+    ///
+    /// - Throws: `.invalidParameter` if `identityId` is not 32 bytes,
+    ///   `.invalidHandle` while the manager shuts down, `.notFound` for a
+    ///   wallet handle Rust does not know, `.identityNotFound` for an identity
+    ///   not held by this wallet, and SDK errors if the contract cannot be read.
+    public func contactRequestRoute(identityId: Identifier) async throws -> ContactRequestRoute {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identityId must be 32 bytes, got \(identityId.count)"
+            )
+        }
+        let handle = self.handle
+        // Held strongly for the call, so the manager outlives the finish.
+        let manager = self.manager
+        try await manager?.admitNativeOp("contactRequestRoute")
+        // `result` waits for the task however the caller is cancelled, so
+        // the admission ends only once Rust returned.
+        let outcome = await Task.detached(priority: .userInitiated) {
+            [self] () -> ContactRequestRoute in
+            var raw: UInt8 = 0
+            try withExtendedLifetime(self) {
+                try identityId.withFFIBytes { idPtr in
+                    try platform_wallet_get_contact_request_route(
+                        handle,
+                        idPtr,
+                        &raw
+                    ).check()
+                }
+            }
+            return try ContactRequestRoute(ffi: raw)
+        }.result
+        await manager?.finishNativeOp()
+        return try outcome.get()
+    }
+}
+
+extension PlatformWalletManager {
+    /// Send a contact request through a key exchange from `senderIdentityId`
+    /// to `recipientIdentityId`, paid from `account`'s shielded notes so
+    /// nothing on chain names either identity. One payment writes the request,
+    /// and the key exchange when the two have none; sending again to an
+    /// identity that has one rotates the shielded payment address. Bridges
+    /// `platform_wallet_manager_send_private_contact_request_v2`.
+    ///
+    /// `resolver` supplies the Orchard spend authority and the sender's keys
+    /// Rust-side; no identity signer is needed. `secretStore` keeps the
+    /// wrapping key.
+    ///
+    /// Refusals before payment carry `payment.delivery == .notSent` with the
+    /// codes listed on `sendKeyExchange` (`.keyExchangePending`,
+    /// `.keyExchangeSigningKeyMissing`, `.keyExchangeRecipientUnavailable`,
+    /// `.keyExchangeNoShieldedFunds`, `.keyExchangeShieldedBalanceNotKnown`,
+    /// `.keyExchangeSigningTurnedOff`, `.keyExchangeReadNotSettled`) and
+    /// `.privateContactRequestPending` while an earlier request is pending.
+    /// Do not send again on `.shieldedSpendUnconfirmed` (the payment may
+    /// already be on chain) or `.privateContactRequestPending` with
+    /// `payment.delivery == .maybeSent` (the request is paid for and not read
+    /// back yet; a later `syncKeyExchangeContactRequests` reads it).
+    public func sendKeyExchangeContactRequest(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32 = 0,
+        senderIdentityId: Identifier,
+        recipientIdentityId: Identifier,
+        accountLabel: String? = nil
+    ) async throws -> ContactRequest {
+        let handle = try keyExchangeContactRequestManagerHandle(
+            walletId: walletId,
+            resolver: resolver
+        )
+        try admitNativeOp("sendKeyExchangeContactRequest")
+        defer { finishNativeOp() }
+        let requestHandle: Handle = try await Task.detached(priority: .userInitiated) {
+            () -> Handle in
+            var outHandle: Handle = NULL_HANDLE
+            // Keep the resolver and the store alive across the FFI call,
+            // whose callbacks fire during it.
+            try withExtendedLifetime((resolver, secretStore)) {
+                try walletId.withFFIBytes { widPtr in
+                    try senderIdentityId.withFFIBytes { senderPtr in
+                        try recipientIdentityId.withFFIBytes { recipientPtr in
+                            try KeyDerivation.withOptionalCString(accountLabel) { labelPtr in
+                                try platform_wallet_manager_send_private_contact_request_v2(
+                                    handle,
+                                    widPtr,
+                                    resolver.handle,
+                                    secretStore.handle,
+                                    account,
+                                    senderPtr,
+                                    recipientPtr,
+                                    labelPtr,
+                                    &outHandle
+                                ).check()
+                            }
+                        }
+                    }
+                }
+            }
+            guard outHandle != NULL_HANDLE else {
+                throw PlatformWalletError.walletOperation(
+                    "contact request handle not returned",
+                    payment: .handbackFailure
+                )
+            }
+            return outHandle
+        }.value
+        return ContactRequest(handle: requestHandle)
+    }
+
+    /// Send a contact request through a key exchange to the owner of an
+    /// auto-accept QR (`dash:?du=<username>&dapk=<key>`), paid from
+    /// `account`'s shielded notes. Bridges
+    /// `platform_wallet_manager_send_private_contact_request_v2_from_qr`.
+    ///
+    /// Refusals before payment and "do not send again" outcomes
+    /// (`.shieldedSpendUnconfirmed`, `.privateContactRequestPending` with
+    /// `payment.delivery == .maybeSent`) follow
+    /// `sendKeyExchangeContactRequest(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:accountLabel:)`.
+    public func sendKeyExchangeContactRequest(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32 = 0,
+        senderIdentityId: Identifier,
+        qrURI: String
+    ) async throws -> ContactRequest {
+        let handle = try keyExchangeContactRequestManagerHandle(
+            walletId: walletId,
+            resolver: resolver
+        )
+        try admitNativeOp("sendKeyExchangeContactRequestFromQR")
+        defer { finishNativeOp() }
+        let requestHandle: Handle = try await Task.detached(priority: .userInitiated) {
+            () -> Handle in
+            var outHandle: Handle = NULL_HANDLE
+            try withExtendedLifetime((resolver, secretStore)) {
+                try walletId.withFFIBytes { widPtr in
+                    try senderIdentityId.withFFIBytes { senderPtr in
+                        try qrURI.withCString { uriPtr in
+                            try platform_wallet_manager_send_private_contact_request_v2_from_qr(
+                                handle,
+                                widPtr,
+                                resolver.handle,
+                                secretStore.handle,
+                                account,
+                                senderPtr,
+                                uriPtr,
+                                &outHandle
+                            ).check()
+                        }
+                    }
+                }
+            }
+            guard outHandle != NULL_HANDLE else {
+                throw PlatformWalletError.walletOperation(
+                    "contact request handle not returned",
+                    payment: .handbackFailure
+                )
+            }
+            return outHandle
+        }.value
+        return ContactRequest(handle: requestHandle)
+    }
+
+    /// Accept an incoming contact request of any type by replying through a
+    /// key exchange, paid from `account`'s shielded notes (a reply already
+    /// sent is adopted with nothing paid). Bridges
+    /// `platform_wallet_manager_accept_contact_request_v2`.
+    ///
+    /// Refusals before payment and "do not send again" outcomes
+    /// (`.shieldedSpendUnconfirmed`, `.privateContactRequestPending` with
+    /// `payment.delivery == .maybeSent`) follow
+    /// `sendKeyExchangeContactRequest(walletId:resolver:secretStore:account:senderIdentityId:recipientIdentityId:accountLabel:)`.
+    public func acceptContactRequestThroughKeyExchange(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        secretStore: KeyExchangeSecretStore,
+        account: UInt32 = 0,
+        request: ContactRequest
+    ) async throws -> EstablishedContact {
+        let handle = try keyExchangeContactRequestManagerHandle(
+            walletId: walletId,
+            resolver: resolver
+        )
+        try admitNativeOp("acceptContactRequestThroughKeyExchange")
+        defer { finishNativeOp() }
+        let requestHandle = request.handle
+        let establishedHandle: Handle = try await Task.detached(priority: .userInitiated) {
+            () -> Handle in
+            var outHandle: Handle = NULL_HANDLE
+            // Keep the resolver, store, and request alive across the FFI call.
+            try withExtendedLifetime((resolver, secretStore, request)) {
+                try walletId.withFFIBytes { widPtr in
+                    try platform_wallet_manager_accept_contact_request_v2(
+                        handle,
+                        widPtr,
+                        resolver.handle,
+                        secretStore.handle,
+                        account,
+                        requestHandle,
+                        &outHandle
+                    ).check()
+                }
+            }
+            guard outHandle != NULL_HANDLE else {
+                throw PlatformWalletError.walletOperation(
+                    "established contact handle not returned",
+                    payment: .handbackFailure
+                )
+            }
+            return outHandle
+        }.value
+        return EstablishedContact(handle: establishedHandle)
+    }
+
+    private func keyExchangeContactRequestManagerHandle(
+        walletId: Data,
+        resolver: MnemonicResolver
+    ) throws -> Handle {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle("PlatformWalletManager not configured")
+        }
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("walletId must be exactly 32 bytes")
+        }
+        guard resolver.handle != nil else {
+            throw PlatformWalletError.invalidParameter("MnemonicResolver has no handle")
+        }
+        return handle
     }
 }

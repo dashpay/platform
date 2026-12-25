@@ -193,6 +193,48 @@ fn should_list_the_reference_of_a_request_whose_broadcast_is_not_settled() {
         .is_empty());
 }
 
+/// The wallet's requests through a key exchange are ordered by its own count, not by their blocks,
+/// and one with the account reference of an older request is another request.
+#[test]
+fn should_order_sent_requests_through_a_key_exchange_by_reference() {
+    let mut managed = create_test_identity([1u8; 32]);
+    let (our_id, contact) = (identifier(1u8), identifier(2u8));
+    let through_exchange = |reference, created_at| {
+        ContactRequest::new(our_id, contact, 0, 0, reference, Vec::new(), 0, created_at)
+    };
+    let mut older_type = create_contact_request(our_id, contact, 1);
+    older_type.account_reference = 1;
+    let p = noop_persister();
+    for (request, outcome) in [
+        (older_type, SentContactRequestOutcome::Recorded),
+        (
+            through_exchange(1, 300),
+            SentContactRequestOutcome::Recorded,
+        ),
+        (
+            through_exchange(2, 200),
+            SentContactRequestOutcome::Recorded,
+        ),
+        (
+            through_exchange(1, 400),
+            SentContactRequestOutcome::Superseded,
+        ),
+        (
+            through_exchange(2, 500),
+            SentContactRequestOutcome::AlreadyTracked,
+        ),
+    ] {
+        assert_eq!(
+            managed.track_sent_contact_request(request, &p).unwrap(),
+            outcome
+        );
+    }
+    assert_eq!(
+        managed.dashpay.outgoing_request(&contact),
+        Some(&through_exchange(2, 200))
+    );
+}
+
 #[test]
 fn test_add_sent_then_incoming_auto_establishes() {
     let mut managed = create_test_identity([1u8; 32]);
