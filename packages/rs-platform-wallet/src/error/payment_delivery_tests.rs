@@ -21,7 +21,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 185;
+const VARIANT_COUNT: usize = 186;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -87,7 +87,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::AddressSync(_) => 59,
         E::AddressOperation(_) => 60,
         E::InvalidParameter(_) => 61,
-        E::MasternodeListUnavailable => 62,
+        E::MasternodeListUnavailable(_) => 62,
         E::OnlyOutputAddressesFunded { .. } => 63,
         E::OnlyDustInputs { .. } => 64,
         E::ChangeBelowMinimumOutput { .. } => 65,
@@ -211,6 +211,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::ShieldedTipRecipientChanged => 3,
         E::AssetLockPlatformAddressRecipientMismatch { .. } => 183,
         E::KeyExchangeSigningCutOffRefreshFailed { .. } => 184,
+        E::QuorumHistoryNotCovered(_) => 185,
     }
 }
 
@@ -628,7 +629,10 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::AddressSync(s()), MaybeSent),
         (E::AddressOperation(s()), MaybeSent),
         (E::InvalidParameter(s()), NotSent),
-        (E::MasternodeListUnavailable, NotSent),
+        (
+            E::MasternodeListUnavailable(MasternodeListNotCurrentError::Syncing),
+            NotSent,
+        ),
         (
             E::OnlyOutputAddressesFunded {
                 funded_outputs: vec![PlatformAddress::P2pkh([7; 20])],
@@ -663,6 +667,7 @@ pub(crate) fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::SpvAlreadyRunning, NotSent),
         (E::NoWalletsConfigured, NotSent),
         (E::SpvError(s()), MaybeSent),
+        (E::QuorumHistoryNotCovered(1), MaybeSent),
         (
             E::QuorumNotVerified {
                 quorum_type: 6,

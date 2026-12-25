@@ -4,18 +4,39 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
-use key_wallet::bip32::ChildIndex;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
+use key_wallet::managed_account::address_pool::KeySource;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+use key_wallet::managed_account::ManagedCoreFundsAccount;
 
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{AccountRegistrationEntry, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::crypto::DEFAULT_CONTACT_GAP_LIMIT;
 use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
 use crate::wallet::identity::types::dashpay::payment::DashpayAddressMatch;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use platform_encryption::account_reference_version;
+
+/// How many addresses past the last one a contact paid this wallet watches for that contact.
+///
+/// Wider than the [`DEFAULT_CONTACT_GAP_LIMIT`] of DIP-15 a sender should keep to, because not
+/// every sender does: one that skips addresses pays past that limit, and a payment to an address
+/// nothing watches is never seen.
+pub(crate) const CONTACT_RECEIVE_GAP_LIMIT: u32 = 2 * DEFAULT_CONTACT_GAP_LIMIT;
+
+/// Make `account`, which receives a contact's payments, watch [`CONTACT_RECEIVE_GAP_LIMIT`]
+/// addresses past the last used one. key-wallet builds it with the narrower DIP-15 limit.
+pub(crate) fn widen_receive_window(
+    account: &mut ManagedCoreFundsAccount,
+    account_xpub: ExtendedPubKey,
+) -> key_wallet::Result<()> {
+    account
+        .set_gap_limit(CONTACT_RECEIVE_GAP_LIMIT, &KeySource::Public(account_xpub))
+        .map(|_| ())
+}
 
 pub(super) fn receiving_scan_checkpoint(
     info: &PlatformWalletInfo,
@@ -43,7 +64,7 @@ pub(super) fn receiving_scan_checkpoint(
 fn dashpay_account_registration_changeset(
     account_type: AccountType,
     account_xpub: key_wallet::bip32::ExtendedPubKey,
-    managed: &key_wallet::managed_account::ManagedCoreFundsAccount,
+    managed: &ManagedCoreFundsAccount,
 ) -> PlatformWalletChangeSet {
     let account_pool_resets = match account_type {
         AccountType::DashpayExternalAccount { .. } => vec![account_type],
@@ -196,7 +217,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             is_watch_only: false,
         };
 
-        let managed = key_wallet::managed_account::ManagedCoreFundsAccount::from_account(&account)
+        let managed = ManagedCoreFundsAccount::from_account(&account)
+            .and_then(|mut managed| {
+                widen_receive_window(&mut managed, account_xpub)?;
+                Ok(managed)
+            })
             .map_err(|source| PlatformWalletError::DashpayAccountBuild {
                 account_type,
                 source,
@@ -417,13 +442,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             is_watch_only: true,
         };
 
-        let managed = key_wallet::managed_account::ManagedCoreFundsAccount::from_account(&account)
-            .map_err(|source| {
-                Permanent(PlatformWalletError::DashpayAccountBuild {
-                    account_type,
-                    source,
-                })
-            })?;
+        let managed = ManagedCoreFundsAccount::from_account(&account).map_err(|source| {
+            Permanent(PlatformWalletError::DashpayAccountBuild {
+                account_type,
+                source,
+            })
+        })?;
 
         let shielded_address = self
             .read_contact_shielded_address(
