@@ -193,6 +193,15 @@ pub(crate) struct IdentityContractPair {
 /// once a minute at most ([`RESERVATION_SETTLE_TIME`]), however often it is
 /// asked back: the transition that took it may still be on its way.
 ///
+/// The cache takes the caller's word for who holds the nonce. It cannot tell
+/// the caller's transition from another one it handed the same number to in
+/// the usual way: the two leave the same entry. That happens only once the
+/// cache has forgotten the nonce (after a restart or an eviction, or when a
+/// full window started again) and counts up to it anew. A transition that
+/// took the nonce that way just before it was asked back, or at the same
+/// moment on another thread, then shares it with the one that takes it as
+/// asked back, and Platform refuses whichever comes second, unpaid.
+///
 /// # First-time interactions
 ///
 /// `None` from Platform → nonce `0` (matches Drive's `unwrap_or_default()`).
@@ -444,6 +453,10 @@ impl NonceCache {
                 })
         };
         let Some(nonce) = nonce else {
+            // The read passed the SDK's own freshness check, as every read the
+            // usual path makes does; only the stricter one above failed. So
+            // the usual path counts on from it, as it would from a read of its
+            // own, which the same node could answer the same way.
             if let Some(entry) = entries.peek_mut(&identity_id) {
                 entry.last_fetch_timestamp = STALE_TIMESTAMP;
             }

@@ -1287,7 +1287,11 @@ impl Sdk {
     /// it is applied.
     ///
     /// Do not ask back the nonce of a transition that is still expected to execute: the next
-    /// transition would compete with it.
+    /// transition would compete with it. The SDK takes the caller's word for which transition
+    /// holds the nonce. After a restart it may have handed the same number to another
+    /// transition in the usual way; one that is still on its way when the nonce is asked back
+    /// then shares it with the next one, and Platform refuses whichever comes second, without
+    /// a fee.
     ///
     /// The nonce is handed out only while Platform still accepts it, which is read when it is
     /// handed out, and once a minute at most, however often it is asked back. A request is
