@@ -17,7 +17,9 @@ use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response
 };
 use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::WaitForStateTransitionResultResponseV1;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
-use dash_sdk::platform::transition::broadcast::default_wait_request;
+use dash_sdk::platform::transition::broadcast::{
+    default_wait_request, StateBeforeBlockVerification,
+};
 use dpp::identity::KeyID;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use drive_proof_verifier::block_proof::fixtures::{
@@ -2573,6 +2575,21 @@ fn input_snapshot(nonce: Option<AddressNonce>) -> StateTransitionProofResult {
     )]))
 }
 
+/// What a shield's wait returns: its proved inputs, and the receipt when the node sent one.
+fn waited(
+    value: StateTransitionProofResult,
+    receipt: Option<VerifiedTransactionReceipt>,
+) -> TypedWaitResult<StateTransitionProofResult> {
+    TypedWaitResult {
+        value,
+        guarantee: StateTransitionProofGuarantee::AffectedState,
+        owner_balance: None,
+        metadata: ResponseMetadata::default(),
+        receipt,
+        state_before_block: StateBeforeBlockVerification::NotInResponse,
+    }
+}
+
 async fn recorded_shield(
     id: SubwalletId,
     activity_id: [u8; 32],
@@ -2729,7 +2746,7 @@ async fn should_accept_a_shield_whose_inputs_read_spent_and_leave_its_row_to_the
             &shield_inputs(),
             delivery.into(),
             |e: &dash_sdk::Error| e.to_string(),
-            || std::future::ready(Ok(input_snapshot(Some(proved_nonce)))),
+            || std::future::ready(Ok(waited(input_snapshot(Some(proved_nonce)), None))),
         )
         .await
         .unwrap();
@@ -2738,6 +2755,92 @@ async fn should_accept_a_shield_whose_inputs_read_spent_and_leave_its_row_to_the
             ShieldedActivityStatus::Pending,
             "nonce {proved_nonce}"
         );
+    }
+}
+
+/// A shield pays what Platform metered, which only the receipt of its execution proves
+/// (dashpay/platform#7749: 247,522,910 credits, where the wallet computed 241,181,750). Its row has
+/// no fee until then, and none without a receipt or with one that proves no execution.
+#[tokio::test]
+async fn should_give_a_shield_the_fee_its_receipt_proves_and_no_other() {
+    let id = SubwalletId::new([0x78; 32], 0);
+    let activity_id = [0x86; 32];
+    const CHARGED: i64 = 247_522_910;
+    let receipt = |code, gas_used| {
+        Some(VerifiedTransactionReceipt {
+            block_height: 2702,
+            code,
+            gas_used,
+        })
+    };
+    for (case, receipt, expected) in [
+        ("executed", receipt(0, CHARGED), Some(CHARGED as Credits)),
+        ("no receipt", None, None),
+        ("refused, and charged for it", receipt(1, CHARGED), None),
+        ("not an amount of credits", receipt(0, -1), None),
+    ] {
+        for scanned_at in [None, Some(2703)] {
+            let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
+            let pending = ShieldedActivityEntry {
+                fee: None,
+                ..pending_entry(activity_id)
+            };
+            store.write().await.save_activity(id, &pending).unwrap();
+            let (host, persister) = host_for(id);
+            settle_shield(
+                &store,
+                Some(&persister),
+                id.wallet_id,
+                id,
+                &Some(pending.clone()),
+                &shield_inputs(),
+                BroadcastDelivery::Admitted.into(),
+                |e: &dash_sdk::Error| e.to_string(),
+                || async {
+                    // A scan may confirm the row while the result is waited for.
+                    if let Some(height) = scanned_at {
+                        let confirmed =
+                            with_status(&pending, ShieldedActivityStatus::Confirmed, Some(height));
+                        store.write().await.save_activity(id, &confirmed).unwrap();
+                    }
+                    Ok(waited(input_snapshot(Some(SHIELD_NONCE)), receipt))
+                },
+            )
+            .await
+            .unwrap();
+
+            let row = store
+                .read()
+                .await
+                .get_activity_by_entry_id(id, &activity_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.fee, expected, "{case}, scanned at {scanned_at:?}");
+            assert_eq!(row.block_height, scanned_at, "{case}: the scan's height");
+            assert_eq!(
+                row.status,
+                match scanned_at {
+                    Some(_) => ShieldedActivityStatus::Confirmed,
+                    None => ShieldedActivityStatus::Pending,
+                },
+                "{case}: the status is the scan's"
+            );
+            let handed_over: Vec<_> = host
+                .stored_changesets()
+                .into_iter()
+                .filter_map(|changeset| changeset.shielded)
+                .flat_map(|shielded| shielded.activity_entries.into_values().flatten())
+                .collect();
+            let expected_rows = if expected.is_some() {
+                vec![row]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                handed_over, expected_rows,
+                "{case}: what the host was handed"
+            );
+        }
     }
 }
 
@@ -2775,7 +2878,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
             &shield_inputs(),
             BroadcastDelivery::Admitted.into(),
             |e: &dash_sdk::Error| e.to_string(),
-            || std::future::ready(Ok(snapshot)),
+            || std::future::ready(Ok(waited(snapshot, None))),
         )
         .await;
         assert_matches!(
@@ -2803,7 +2906,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
         &BTreeMap::new(),
         BroadcastDelivery::Admitted.into(),
         |e: &dash_sdk::Error| e.to_string(),
-        || std::future::ready(Ok(input_snapshot(Some(SHIELD_NONCE)))),
+        || std::future::ready(Ok(waited(input_snapshot(Some(SHIELD_NONCE)), None))),
     )
     .await;
     assert_matches!(
