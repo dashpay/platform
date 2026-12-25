@@ -257,6 +257,10 @@ describe('DocumentsFacade', () => {
 
   describe('waitForRandomValues()', () => {
     it('should forward the document and the timeout and return the document', async () => {
+      const contractId = 'GWRSAVFMjXx8HpQFaNJMqBV7MBgMK4br5UESsB4S31Ec';
+      const documentTypeName = 'note';
+      const documentId = '4mZmxva49PBb7BE7srw9o3gixvDfj1dAx1K6z4A7P9Ah';
+
       const result = await client.documents
         .waitForRandomValues(contractId, documentTypeName, documentId, 5000);
 
