@@ -1,7 +1,11 @@
 package org.dashfoundation.example.ui.contracts
 
+import java.io.File
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.LenientJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -24,6 +28,24 @@ class SystemQueriesCatalogTest {
             // The root itself cannot be proved, so the path must name something too
             assertTrue(input.name, values.isNotEmpty() && values.all { it.jsonPrimitive.isString })
         }
+    }
+
+    /** The SDK refuses to count a type whose contract does not make it countable. */
+    @Test
+    fun shouldCountADocumentTypeTheDocumentHistoryContractDeclaresCountable() {
+        val contract = File("../../../document-history-contract")
+        val idBytes = Regex("""const ID_BYTES: \[u8; 32] = \[([\d,\s]+)]""")
+            .find(contract.resolve("src/lib.rs").readText())!!.groupValues[1]
+            .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            .map { it.toInt().toByte() }.toByteArray()
+        val schema = LenientJson.parseToJsonElement(
+            contract.resolve("schema/v1/document-history-contract-documents.json").readText(),
+        ).jsonObject
+
+        val inputs = query("countDocuments").diagnosticInputs
+        assertEquals(Base58.encode(idBytes), inputs["contractId"])
+        val type = schema.getValue(inputs.getValue("documentType")).jsonObject
+        assertTrue(type.getValue("documentsCountable").jsonPrimitive.boolean)
     }
 
     @Test
