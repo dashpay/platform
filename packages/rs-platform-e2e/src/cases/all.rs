@@ -1,4 +1,6 @@
-use super::{atomic_batch, contracts, core, documents, dpns, identities, platform};
+use super::{
+    atomic_batch, contracts, core, documents, dpns, identities, index_only, keep_history, platform,
+};
 use crate::runner::Case;
 
 pub fn all() -> Vec<Case> {
@@ -10,6 +12,8 @@ pub fn all() -> Vec<Case> {
         contracts::cases(),
         documents::cases(),
         atomic_batch::cases(),
+        index_only::cases(),
+        keep_history::cases(),
     ]
     .concat()
 }

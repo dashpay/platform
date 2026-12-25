@@ -1,6 +1,6 @@
 use crate::{
     contracts::register,
-    fixtures::contracts::nice_documents,
+    fixtures::contracts::{nice_documents, notes, yappr},
     identity::{key_set, signer},
 };
 use dash_sdk::platform::ContextProvider;
@@ -9,7 +9,7 @@ use dpp::{
     data_contract::{
         accessors::v0::{DataContractV0Getters, DataContractV0Setters},
         config::v0::DataContractConfigGettersV0,
-        document_type::accessors::DocumentTypeV0Getters,
+        document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters},
     },
     identity::{
         identity_public_key::accessors::v0::IdentityPublicKeyGettersV0, signer::Signer, KeyType,
@@ -21,6 +21,27 @@ use dpp::{
 };
 use rand::{rngs::StdRng, SeedableRng};
 use rs_sdk_trusted_context_provider::TrustedHttpContextProvider;
+
+#[test]
+fn should_validate_the_index_only_contract() {
+    let contract = yappr(Identifier::from([42; 32]), PlatformVersion::latest()).unwrap();
+    let like = contract.document_type_for_name("like").unwrap();
+    assert!(like.index_only());
+    assert_eq!(like.indexes().len(), 3);
+    assert!(!contract
+        .document_type_for_name("post")
+        .unwrap()
+        .index_only());
+}
+
+#[test]
+fn should_validate_the_erasable_notes_contract() {
+    for pv in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
+        let contract = notes(Identifier::from([42; 32]), pv).unwrap();
+        let note = contract.document_type_for_name("note").unwrap();
+        assert!(note.documents_keep_history() && note.documents_can_be_erased());
+    }
+}
 
 #[tokio::test]
 async fn should_create_valid_signing_keys_for_both_protocols() {

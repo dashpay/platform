@@ -13,13 +13,14 @@ use dash_sdk::platform::{
         DocumentDeleteResult, DocumentDeleteTransitionBuilder, DocumentReplaceResult,
         DocumentReplaceTransitionBuilder,
     },
-    transition::put_document::PutDocumentWithWaitResult,
+    transition::{broadcast::TypedWaitResult, put_document::PutDocumentWithWaitResult},
     Fetch, FetchMany,
 };
 use dpp::{
     consensus::{state::state_error::StateError, ConsensusError},
     data_contract::{
-        accessors::v0::DataContractV0Getters, document_type::accessors::DocumentTypeV0Getters,
+        accessors::v0::DataContractV0Getters,
+        document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters},
         schema::DataContractSchemaMethodsV0,
     },
     document::{
@@ -31,10 +32,11 @@ use dpp::{
     prelude::{DataContract, Identifier},
     state_transition::{
         batch_transition::{
+            accessors::DocumentsBatchTransitionAccessorsV0,
             batched_transition::{BatchedTransition, DocumentTransition},
             BatchTransition, BatchTransitionV1, DocumentCreateTransition,
         },
-        StateTransition,
+        StateTransition, StateTransitionOwned,
     },
 };
 use serde_json::json;
@@ -114,12 +116,29 @@ pub(super) async fn put(
     owner: &TestIdentity,
     properties: BTreeMap<String, Value>,
 ) -> Result<Document> {
+    Ok(put_with_result(ctx, contract, name, owner, properties)
+        .await?
+        .value)
+}
+
+pub(super) async fn put_with_result(
+    ctx: &CaseContext,
+    contract: &DataContract,
+    name: &str,
+    owner: &TestIdentity,
+    properties: BTreeMap<String, Value>,
+) -> Result<TypedWaitResult<Document>> {
     let doc = Document::V0(DocumentV0 {
         owner_id: owner.identity.id(),
         properties,
         ..Default::default()
     });
     let ty = contract.document_type_cloned_for_name(name)?;
+    let kind = if ty.index_only() {
+        WriteKind::IndexOnlyCreate
+    } else {
+        WriteKind::DocumentCreate
+    };
     ctx.permit_broadcast()?;
     let waited = doc
         .put_to_platform_and_wait_for_response_with_wait_result(
@@ -132,12 +151,37 @@ pub(super) async fn put(
             None,
         )
         .await?;
-    ctx.accept(&waited, WriteKind::DocumentCreate)?;
+    ctx.accept(&waited, kind)?;
     ensure!(
         waited.value.owner_id() == doc.owner_id() && waited.value.properties() == doc.properties(),
         "Stored {name} has unexpected properties or owner"
     );
-    Ok(waited.value)
+    Ok(waited)
+}
+
+/// A paid refusal consumes the signed nonce. Wait for it before writing again.
+pub(super) async fn refuse_and_settle(
+    ctx: &CaseContext,
+    transition: StateTransition,
+    code: u32,
+) -> Result<()> {
+    let StateTransition::Batch(batch) = &transition else {
+        anyhow::bail!("Expected a document batch");
+    };
+    ensure!(
+        batch.transitions_len() == 1,
+        "Expected one document transition"
+    );
+    let item = batch
+        .first_transition()
+        .context("Missing document transition")?;
+    let contract = item.data_contract_id();
+    let nonce = item.identity_contract_nonce();
+    submit_expecting_refusal(ctx, &transition, RefusalStage::PaidExecution)
+        .await?
+        .expect_code(code)?;
+    ctx.settle_nonce(batch.owner_id(), Some(contract), nonce)
+        .await
 }
 
 fn indexed_properties(last: &str) -> BTreeMap<String, Value> {
