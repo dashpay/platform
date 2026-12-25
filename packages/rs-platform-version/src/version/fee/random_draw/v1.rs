@@ -11,10 +11,12 @@ use crate::version::fee::random_draw::FeeRandomDrawVersion;
 /// instructions. It took 77 to 212 microseconds on a Zen 5 core, the most with 20,000 documents
 /// stored, and is priced at 250: 250,000 credits.
 ///
-/// A seed holds the next block back by an estimated 0.5 to 0.8 seconds. Forcing that on a block
-/// costs what ordinary transitions filling 0.8 seconds of it would pay: 800,000 microseconds at
-/// 1,000 credits, 800,000,000 credits (0.008 DASH).
+/// A seed holds the next block back until the quorum has made it: 0.23 seconds in the median and
+/// 0.33 at most with 100 members, and up to 0.42 with 33 of them silent. These delays come from a
+/// simulation, no network of that size has measured them. The last one at the same rate,
+/// rounded up, is 425,000,000 credits (0.00425 DASH). That is a floor: it prices one processor
+/// for that time, while the whole chain waits.
 pub const FEE_RANDOM_DRAW_VERSION1: FeeRandomDrawVersion = FeeRandomDrawVersion {
     draw_processing_per_work: 250_000,
-    seed_price: 800_000_000,
+    seed_price: 425_000_000,
 };
