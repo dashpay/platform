@@ -182,8 +182,13 @@ fun DataManagementScreen(navController: NavHostController) {
     ErrorAlertDialog(message = clearError, title = "Clear failed", onDismiss = { clearError = null })
 }
 
-/** Categories whose rows the token sync follows. */
+/**
+ * Categories whose rows the token sync follows. Clearing the wallets leaves
+ * their identities without one, and only a wallet's identities are looked up
+ * to stop a watch, so the watches must stop before the wallets go.
+ */
 private val WATCHED_CATEGORIES = setOf(
+    DataManager.Category.WALLETS,
     DataManager.Category.IDENTITIES,
     DataManager.Category.CONTRACTS,
     DataManager.Category.TOKENS,
