@@ -670,26 +670,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// InstantSend proof turns out unusable, and return the outcome with the proof it was submitted
     /// with.
     ///
-    /// `submit` signs with `lock_signatures`. When it failed and the lock's key signed in no
-    /// attempt, nothing was sent, whatever the error is, and the failure is returned as a refusal
-    /// before dispatch ([`PlatformWalletError::before_dispatch`]).
-    pub(crate) async fn submit_with_chain_lock_fallback<S, F, Fut, R>(
+    /// `submit` signs with the signer it is given: `asset_lock_signer`, watched for signatures.
+    /// When it failed and the lock's key signed in no attempt, nothing was sent, whatever the error
+    /// is, and the failure is returned as a refusal before dispatch
+    /// ([`PlatformWalletError::before_dispatch`]).
+    pub(crate) async fn submit_with_chain_lock_fallback<'a, S, F, Fut, R>(
         &self,
         proof: AssetLockProof,
         settings: Option<PutSettings>,
         cl_wait: Option<Duration>,
         flow: &str,
-        lock_signatures: &LockSignatures<'_, S>,
+        asset_lock_signer: &'a S,
         submit: F,
     ) -> WalletResult<(Result<R, dash_sdk::Error>, AssetLockProof)>
     where
-        F: Fn(AssetLockProof, Option<PutSettings>) -> Fut,
+        F: Fn(AssetLockProof, Option<PutSettings>, Arc<LockSignatures<'a, S>>) -> Fut,
         Fut: Future<Output = Result<R, dash_sdk::Error>>,
     {
         let out_point = out_point_from_proof(&proof);
+        let lock_signatures = Arc::new(LockSignatures::new(asset_lock_signer));
         let maybe_dispatched = AtomicBool::new(false);
         let attempt = |proof: AssetLockProof, settings: Option<PutSettings>| {
-            let submitted = submit(proof, settings);
+            let submitted = submit(proof, settings, Arc::clone(&lock_signatures));
             let maybe_dispatched = &maybe_dispatched;
             async move {
                 let result = submitted.await;
@@ -734,7 +736,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .await;
         }
         let result = match result {
-            Err(e) if !lock_signatures.returned_any() => {
+            Err(e) if !lock_signatures.may_have_been_sent() => {
                 return Err(PlatformWalletError::Sdk(e).before_dispatch());
             }
             Err(e)

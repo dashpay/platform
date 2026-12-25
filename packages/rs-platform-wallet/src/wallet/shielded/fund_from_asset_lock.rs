@@ -36,7 +36,6 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::is_asset_lock_already_consumed;
-use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::orchestration::{
     hold_resumable_lock, out_point_from_proof, verified_network_version, AssetLockFunding,
@@ -489,7 +488,6 @@ impl PlatformWallet {
                 let prove = &spawn_proof;
                 let bundle_state_for_submit = Arc::clone(&bundle_state);
                 let path_for_retry = path.clone();
-                let lock_signatures = &LockSignatures::new(asset_lock_signer);
                 let (submit_result, effective_proof) = self
                     .asset_locks()
                     .submit_with_chain_lock_fallback(
@@ -497,8 +495,8 @@ impl PlatformWallet {
                         settings,
                         cl_wait,
                         "shielded fund-from-asset-lock",
-                        lock_signatures,
-                        move |proof, s| {
+                        asset_lock_signer,
+                        move |proof, s, asset_lock_signer| {
                             let bundle_state = Arc::clone(&bundle_state_for_submit);
                             let sdk = sdk.clone();
                             let path = path_for_retry.clone();
@@ -519,7 +517,7 @@ impl PlatformWallet {
                                         &state.bundle,
                                         proof.clone(),
                                         path.clone(),
-                                        lock_signatures,
+                                        &*asset_lock_signer,
                                         s,
                                         state.quote,
                                         state.platform_version,
@@ -527,7 +525,11 @@ impl PlatformWallet {
                                     .await;
                                     drop(state);
                                     match result {
-                                        Err(ShieldAttemptError::VersionMoved { .. }) if !version_retry => {
+                                        Err(moved @ ShieldAttemptError::VersionMoved { .. }) => {
+                                            asset_lock_signer.last_was_thrown_away();
+                                            if version_retry {
+                                                return Err(moved.into());
+                                            }
                                             version_retry = true;
                                         }
                                         result => return result.map_err(dash_sdk::Error::from),

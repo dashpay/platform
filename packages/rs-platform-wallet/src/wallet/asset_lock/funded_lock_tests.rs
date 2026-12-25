@@ -130,15 +130,25 @@ async fn wallet_building_at_the_latest_version() -> (
     Arc<PlatformWallet>,
     WalletSigner,
 ) {
-    let (manager, wallet_id) = test_platform_wallet_manager_on(
+    wallet_on(
         dash_sdk::SdkBuilder::new_mock()
             .with_network(Network::Testnet)
             .with_initial_version(PlatformVersion::latest())
             .build()
             .unwrap(),
-        Arc::new(NoopTestPersister),
     )
-    .await;
+    .await
+}
+
+async fn wallet_on(
+    sdk: dash_sdk::Sdk,
+) -> (
+    Arc<PlatformWalletManager<NoopTestPersister>>,
+    Arc<PlatformWallet>,
+    WalletSigner,
+) {
+    let (manager, wallet_id) =
+        test_platform_wallet_manager_on(sdk, Arc::new(NoopTestPersister)).await;
     let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
     (manager, wallet, signer)
@@ -1279,6 +1289,103 @@ async fn should_hold_the_lock_when_the_key_store_refuses_to_sign_a_shielded_fund
     .await
     .unwrap_err();
 
+    assert!(error.to_string().contains(KEY_STORE_LOCKED), "{error}");
+    assert_holds(&error, out_point);
+}
+
+/// The network moves to the latest protocol version while the lock's key signs for the first time,
+/// and the key store is locked from then on.
+#[cfg(feature = "shielded")]
+struct VersionMovesWhileSigning<'a> {
+    core: &'a WalletSigner,
+    sdk: dash_sdk::Sdk,
+    signatures: AtomicUsize,
+}
+
+#[cfg(feature = "shielded")]
+#[async_trait::async_trait]
+impl CoreSigner for VersionMovesWhileSigning<'_> {
+    type Error = String;
+
+    fn supported_methods(&self) -> &[SignerMethod] {
+        self.core.supported_methods()
+    }
+
+    async fn sign_ecdsa(
+        &self,
+        path: &DerivationPath,
+        digest: [u8; 32],
+    ) -> Result<(EcdsaSignature, EcdsaPublicKey), Self::Error> {
+        if self.signatures.fetch_add(1, Ordering::Relaxed) > 0 {
+            return Err(KEY_STORE_LOCKED.into());
+        }
+        self.sdk.refresh_protocol_version().await.unwrap();
+        self.core.sign_ecdsa(path, digest).await
+    }
+
+    async fn public_key(&self, path: &DerivationPath) -> Result<EcdsaPublicKey, Self::Error> {
+        self.core.public_key(path).await
+    }
+}
+
+#[cfg(feature = "shielded")]
+#[async_trait::async_trait]
+impl ExtendedPubKeySigner for VersionMovesWhileSigning<'_> {
+    async fn extended_public_key(
+        &self,
+        path: &DerivationPath,
+    ) -> Result<ExtendedPubKey, Self::Error> {
+        self.core.extended_public_key(path).await
+    }
+}
+
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_hold_the_lock_when_a_signed_shielded_funding_was_thrown_away_unsent() {
+    use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
+
+    let (_manager, wallet, signer) =
+        wallet_on(fixtures::sdk_behind_its_network(LATEST_VERSION - 1, LATEST_VERSION).await).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shielded.sqlite");
+    let store = fixtures::open_store(&path);
+    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
+        wallet.sdk_arc(),
+        wallet.network(),
+        path,
+        store,
+    ));
+    let (out_point, _) = track_lock_of(
+        &wallet,
+        &signer,
+        AssetLockFundingType::AssetLockShieldedAddressTopUp,
+        0,
+        10_000_000,
+        AssetLockStatus::ChainLocked,
+    )
+    .await;
+    let signer = VersionMovesWhileSigning {
+        core: &signer,
+        sdk: wallet.sdk().clone(),
+        signatures: AtomicUsize::new(0),
+    };
+
+    let error = Box::pin(wallet.shielded_fund_from_asset_lock(
+        &coordinator,
+        resume(out_point),
+        vec![(crate::test_support::orchard_address_fixture(0x58), None)],
+        &signer,
+        &CachedOrchardProver,
+        None,
+        0,
+        None,
+        None,
+        None,
+    ))
+    .await
+    .unwrap_err();
+
+    assert_eq!(signer.signatures.load(Ordering::Relaxed), 2, "{error}");
     assert!(error.to_string().contains(KEY_STORE_LOCKED), "{error}");
     assert_holds(&error, out_point);
 }

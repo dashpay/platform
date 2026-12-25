@@ -573,26 +573,36 @@ mod chain_lock_fallback_submit {
         }
     }
 
-    const KEY_STORE_LOCKED: &str = "User not authenticated";
-
     /// A key store that refused a signature without saying that it lacks the key.
     fn key_store_locked() -> dash_sdk::Error {
-        dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(KEY_STORE_LOCKED.into()))
+        dash_sdk::Error::Protocol(dpp::ProtocolError::Generic("User not authenticated".into()))
     }
 
-    /// Whether the scripted `error` is a host's refusal to sign, so that the lock's key does not
-    /// sign in that attempt.
-    fn refuses_a_signature(error: &dash_sdk::Error) -> bool {
-        let text = error.to_string();
-        text.contains(KEY_STORE_LOCKED)
-            || text.contains(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
+    /// One scripted attempt: whether the lock's key signs in it, and how it ends.
+    struct Attempt {
+        signs: bool,
+        result: Result<u32, dash_sdk::Error>,
+    }
+
+    fn signed(result: Result<u32, dash_sdk::Error>) -> Attempt {
+        Attempt {
+            signs: true,
+            result,
+        }
+    }
+
+    fn unsigned(refusal: dash_sdk::Error) -> Attempt {
+        Attempt {
+            signs: false,
+            result: Err(refusal),
+        }
     }
 
     type Call = (AssetLockProof, bool);
 
     type Outcome = Result<(Result<u32, dash_sdk::Error>, AssetLockProof), PlatformWalletError>;
 
-    async fn run(script: Vec<Result<u32, dash_sdk::Error>>) -> (Ctx, Outcome, Vec<Call>) {
+    async fn run(script: Vec<Attempt>) -> (Ctx, Outcome, Vec<Call>) {
         run_within(script, Duration::from_secs(5), |ctx| {
             ctx.instant_proof.clone()
         })
@@ -600,7 +610,7 @@ mod chain_lock_fallback_submit {
     }
 
     async fn run_within(
-        script: Vec<Result<u32, dash_sdk::Error>>,
+        script: Vec<Attempt>,
         bound: Duration,
         first: impl FnOnce(&Ctx) -> AssetLockProof,
     ) -> (Ctx, Outcome, Vec<Call>) {
@@ -623,8 +633,9 @@ mod chain_lock_fallback_submit {
         let calls: Mutex<Vec<Call>> = Mutex::new(Vec::new());
         let out_point = ctx.out_point;
         let first = first(&ctx);
-        let lock_signatures = LockSignatures::new(&LockKey);
-        let submit = |proof: AssetLockProof, _settings: Option<PutSettings>| {
+        let submit = |proof: AssetLockProof,
+                      _settings: Option<PutSettings>,
+                      lock_key: Arc<LockSignatures<'static, LockKey>>| {
             let stored_chain_locked = store
                 .stored
                 .lock()
@@ -634,11 +645,10 @@ mod chain_lock_fallback_submit {
                 .filter_map(|locks| locks.asset_locks.get(&out_point))
                 .any(|entry| entry.status == AssetLockStatus::ChainLocked);
             calls.lock().unwrap().push((proof, stored_chain_locked));
-            let result = script.lock().unwrap().pop_front().unwrap();
-            let lock_signatures = &lock_signatures;
+            let Attempt { signs, result } = script.lock().unwrap().pop_front().unwrap();
             async move {
-                if !result.as_ref().is_err_and(refuses_a_signature) {
-                    lock_signatures
+                if signs {
+                    lock_key
                         .sign_ecdsa(&DerivationPath::default(), [7; 32])
                         .await
                         .unwrap();
@@ -648,14 +658,8 @@ mod chain_lock_fallback_submit {
         };
         let result = tokio::time::timeout(
             bound,
-            ctx.manager.submit_with_chain_lock_fallback(
-                first,
-                None,
-                None,
-                "test",
-                &lock_signatures,
-                submit,
-            ),
+            ctx.manager
+                .submit_with_chain_lock_fallback(first, None, None, "test", &LockKey, submit),
         )
         .await
         .unwrap();
@@ -670,7 +674,7 @@ mod chain_lock_fallback_submit {
             500_000_000,
             500_000_001,
         ));
-        let (ctx, result, calls) = run(vec![Err(refusal.into()), Ok(7)]).await;
+        let (ctx, result, calls) = run(vec![signed(Err(refusal.into())), signed(Ok(7))]).await;
 
         let (submitted, effective) = result.unwrap();
         assert_eq!(submitted.unwrap(), 7);
@@ -682,7 +686,7 @@ mod chain_lock_fallback_submit {
 
     #[tokio::test(start_paused = true)]
     async fn should_resubmit_a_size_refusal_with_the_persisted_chain_proof() {
-        let (ctx, result, calls) = run(vec![Err(oversized()), Ok(7)]).await;
+        let (ctx, result, calls) = run(vec![signed(Err(oversized())), signed(Ok(7))]).await;
 
         let (submitted, effective) = result.unwrap();
         assert_eq!(submitted.unwrap(), 7);
@@ -707,7 +711,8 @@ mod chain_lock_fallback_submit {
             PlatformWalletError::Sdk(key_unavailable()).payment_delivery(),
             crate::PaymentDelivery::NotSent
         );
-        let (_ctx, result, calls) = run(vec![Err(oversized()), Err(key_unavailable())]).await;
+        let (_ctx, result, calls) =
+            run(vec![signed(Err(oversized())), unsigned(key_unavailable())]).await;
 
         assert_eq!(calls.len(), 2);
         let (submitted, _) = result.unwrap();
@@ -752,7 +757,10 @@ mod chain_lock_fallback_submit {
     #[tokio::test(start_paused = true)]
     async fn should_report_a_never_sent_height_retry_as_the_refused_attempts_unconfirmed_outcome() {
         let (ctx, result, calls) = run_within(
-            vec![Err(cl_height_too_low()), Err(key_unavailable())],
+            vec![
+                signed(Err(cl_height_too_low())),
+                unsigned(key_unavailable()),
+            ],
             Duration::from_secs(600),
             |ctx| chain_proof_at(ctx, 140),
         )
@@ -770,7 +778,7 @@ mod chain_lock_fallback_submit {
     #[tokio::test(start_paused = true)]
     async fn should_hold_the_lock_when_no_attempt_was_signed() {
         for refusal in [key_unavailable(), key_store_locked()] {
-            let (ctx, result, calls) = run(vec![Err(refusal)]).await;
+            let (ctx, result, calls) = run(vec![unsigned(refusal)]).await;
 
             assert_eq!(calls.len(), 1);
             let error = result.unwrap_err();
@@ -788,7 +796,8 @@ mod chain_lock_fallback_submit {
 
     #[tokio::test(start_paused = true)]
     async fn should_not_call_a_refused_resubmit_unsent_after_a_signed_attempt() {
-        let (_ctx, result, calls) = run(vec![Err(oversized()), Err(key_store_locked())]).await;
+        let (_ctx, result, calls) =
+            run(vec![signed(Err(oversized())), unsigned(key_store_locked())]).await;
 
         assert_eq!(calls.len(), 2);
         let error = result.unwrap().0.unwrap_err();
@@ -801,8 +810,8 @@ mod chain_lock_fallback_submit {
     #[tokio::test(start_paused = true)]
     async fn should_leave_the_lock_resumable_when_the_chain_proof_resubmit_fails() {
         let (ctx, result, calls) = run(vec![
-            Err(oversized()),
-            Err(dash_sdk::Error::Generic("transport failure".into())),
+            signed(Err(oversized())),
+            signed(Err(dash_sdk::Error::Generic("transport failure".into()))),
         ])
         .await;
 

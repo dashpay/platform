@@ -27,7 +27,6 @@ use dash_sdk::platform::Fetch;
 
 use crate::changeset::AssetLockRecipient;
 use crate::error::PlatformWalletError;
-use crate::wallet::asset_lock::lock_signatures::LockSignatures;
 use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, FundingResolution, ResolvedFunding,
 };
@@ -334,7 +333,6 @@ impl IdentityWallet {
                 let proof = self
                     .registration_proof(proof, keys, user_fee_increase, version)
                     .await?;
-                let lock_signatures = LockSignatures::new(asset_lock_signer);
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
@@ -342,16 +340,21 @@ impl IdentityWallet {
                         settings,
                         None,
                         "identity registration",
-                        &lock_signatures,
-                        |proof, s| {
-                            placeholder.put_to_platform_and_wait_for_response_with_signer(
-                                &self.core.sdk,
-                                proof,
-                                &path,
-                                &lock_signatures,
-                                identity_signer,
-                                s,
-                            )
+                        asset_lock_signer,
+                        |proof, s, asset_lock_signer| {
+                            let (placeholder, path) = (&placeholder, &path);
+                            async move {
+                                placeholder
+                                    .put_to_platform_and_wait_for_response_with_signer(
+                                        &self.core.sdk,
+                                        proof,
+                                        path,
+                                        &*asset_lock_signer,
+                                        identity_signer,
+                                        s,
+                                    )
+                                    .await
+                            }
                         },
                     )
                     .await?;
@@ -1064,7 +1067,6 @@ impl IdentityWallet {
         let (new_balance, metadata) = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
-                let lock_signatures = LockSignatures::new(asset_lock_signer);
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
@@ -1072,15 +1074,20 @@ impl IdentityWallet {
                         settings,
                         None,
                         "identity top-up",
-                        &lock_signatures,
-                        |proof, s| {
-                            identity.top_up_identity_with_signer_with_metadata(
-                                &self.core.sdk,
-                                proof,
-                                &path,
-                                &lock_signatures,
-                                s,
-                            )
+                        asset_lock_signer,
+                        |proof, s, asset_lock_signer| {
+                            let path = &path;
+                            async move {
+                                identity
+                                    .top_up_identity_with_signer_with_metadata(
+                                        &self.core.sdk,
+                                        proof,
+                                        path,
+                                        &*asset_lock_signer,
+                                        s,
+                                    )
+                                    .await
+                            }
                         },
                     )
                     .await?;
