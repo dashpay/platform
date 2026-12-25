@@ -214,6 +214,21 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         },
     ),
     StorageModel(
+        name = "platformP2pqkhAddresses", displayName = "Post-Quantum Platform Addresses",
+        tableName = "platform_p2pqkh_addresses",
+        orderBy = "accountIndex, keyClass, keyType, addressIndex",
+        countFlow = { it.countPlatformP2pqkhAddresses() },
+        headline = { row -> row.blob("addressHash")?.shortHex() ?: "(address)" },
+        subtitle = { row ->
+            buildString {
+                append("Account ${row.long("accountIndex") ?: 0} • #${row.long("addressIndex") ?: 0}")
+                if (row.bool("isUsed")) append(" • used")
+                // Null until a proof has spoken for the address: not known, not zero.
+                append(row.long("balance")?.let { " • $it" } ?: " • not proven yet")
+            }
+        },
+    ),
+    StorageModel(
         name = "platformAddressesSyncStates",
         displayName = "Platform Addresses Sync State",
         tableName = "platform_addresses_sync_states",

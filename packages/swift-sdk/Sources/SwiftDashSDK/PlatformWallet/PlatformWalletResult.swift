@@ -1632,7 +1632,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// proved (a node's refusal or consensus verdict included). It may have
     /// executed; spends keep their notes reserved, a shield stays pending
     /// until the scan sees its note. Do NOT auto-retry.
-    case shieldedSpendUnconfirmed(String, payment: PlatformPaymentClass? = nil)
+    ///
+    /// `consensus` is set when the only node the transition was sent to
+    /// refused it: the reason to show. It is that node's word and not a
+    /// proof, so everything above still holds.
+    case shieldedSpendUnconfirmed(
+        String,
+        consensus: PlatformConsensusError? = nil,
+        payment: PlatformPaymentClass? = nil
+    )
     /// A shielded spend could not be built against a Platform-recorded anchor —
     /// the wallet's commitment tree isn't synced to a checkpoint Platform has
     /// recorded (an in-progress / interrupted sync leaves it mid-block). Nothing
@@ -1860,14 +1868,16 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// layer left untyped, so a caller can write
     /// `error.consensusError?.code == 40722` without pattern matching, and
     /// the refusal behind `.invitationKeysAlreadyRegistered` when Platform
-    /// refused the broadcast, or behind `.invitationVoucherTooSmall`. `nil`
-    /// for every other case, including the
-    /// other typed promotions of specific rejections.
+    /// refused the broadcast, behind `.invitationVoucherTooSmall`, or behind
+    /// `.shieldedSpendUnconfirmed`. `nil` for every other case, including the
+    /// other typed promotions of specific rejections. It says why, not
+    /// whether anything was sent: read `delivery` for that.
     public var consensusError: PlatformConsensusError? {
         switch self {
         case .consensusRejection(let consensus, _, _),
              .invitationKeysAlreadyRegistered(_, let consensus?, _),
-             .invitationVoucherTooSmall(_, _, let consensus?, _):
+             .invitationVoucherTooSmall(_, _, let consensus?, _),
+             .shieldedSpendUnconfirmed(_, let consensus?, _):
             return consensus
         default:
             return nil
@@ -1962,7 +1972,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .shieldedBroadcastFailed(_, let payment),
              .shieldedBroadcastUnconfirmed(_, let payment),
              .shieldedIdentityCreateInputsConsumed(_, let payment),
-             .shieldedSpendUnconfirmed(_, let payment),
+             .shieldedSpendUnconfirmed(_, _, let payment),
              .shieldedNoRecordedAnchor(_, let payment), .shieldedMerkleWitnessUnavailable(_, let payment),
              .withdrawalAmountOutOfRange(_, let payment),
              .assetLockRecipientUnknown(_, let payment), .assetLockConsumptionUnknown(_, let payment),
@@ -2199,7 +2209,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .shieldedTipRecipientChanged(let m, _),
              .shieldedBalanceBusy(let m, _),
              .walletAlreadyExists(let m, _), .shieldedBroadcastFailed(let m, _),
-             .shieldedBroadcastUnconfirmed(let m, _), .shieldedSpendUnconfirmed(let m, _),
+             .shieldedBroadcastUnconfirmed(let m, _), .shieldedSpendUnconfirmed(let m, _, _),
              .shieldedIdentityCreateInputsConsumed(let m, _),
              .shieldedNoRecordedAnchor(let m, _), .shieldedMerkleWitnessUnavailable(let m, _),
              .withdrawalAmountOutOfRange(let m, _),
@@ -2345,8 +2355,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// Production callers continue to enter through `init(result:)`.
     ///
     /// `consensus` is Platform's verdict when the result carried one, and is
-    /// consulted on the catch-all code, where it picks the case, and on code
-    /// 63, which keeps it beside its own classification. Every other code is
+    /// consulted on the catch-all code, where it picks the case, and on codes
+    /// 18 and 63, which keep it beside their own classification. Every other code is
     /// a classification the wallet layer chose deliberately and must keep
     /// reaching its own case.
     ///
@@ -2583,7 +2593,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .errorShieldedBroadcastUnconfirmed: self = .shieldedBroadcastUnconfirmed(detail, payment: payment)
         case .errorShieldedIdentityCreateInputsConsumed:
             self = .shieldedIdentityCreateInputsConsumed(detail, payment: payment)
-        case .errorShieldedSpendUnconfirmed: self = .shieldedSpendUnconfirmed(detail, payment: payment)
+        case .errorShieldedSpendUnconfirmed:
+            self = .shieldedSpendUnconfirmed(detail, consensus: consensus, payment: payment)
         case .errorShieldedNoRecordedAnchor: self = .shieldedNoRecordedAnchor(detail, payment: payment)
         case .errorShieldedMerkleWitnessUnavailable:
             self = .shieldedMerkleWitnessUnavailable(detail, payment: payment)

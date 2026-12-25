@@ -1121,8 +1121,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_abandon
 /// Keystore identity signer (`mgr.signerHandle`). Blocks for the ~30s Halo 2
 /// proof. Returns a tagged byte array, the tag one byte: on success a `0` tag
 /// and the new 32-byte identity id; on an unconfirmed create
-/// (`ErrorShieldedBroadcastUnconfirmed`, 17) a `1` tag, the 32-byte derived
-/// id and an optional UTF-8 diagnostic. Every other failure throws without a
+/// (`ErrorShieldedBroadcastUnconfirmed`, 17) a `3` tag, the 32-byte derived
+/// id, the result's classes and an optional UTF-8 diagnostic. Every other failure throws without a
 /// payload, including a create proven to have its inputs consumed without its
 /// identity (`ErrorShieldedIdentityCreateInputsConsumed`, 91, one possible
 /// cause being the penalty path).
@@ -1206,18 +1206,23 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         // the identity may already be live on-chain, so the host must
         // retain the id and hold its derivation slot instead of retrying
         // into a duplicate. Return a tagged variable-length payload
-        // (`[0|2] || identity_id || delivery || retryable || diagnostic_utf8`)
+        // (`0 || identity_id || delivery || retryable`, or
+        // `3 || identity_id || delivery || retryable || consensus_code_le[4]
+        // || consensus_kind || diagnostic_utf8`)
         // so Kotlin can surface a typed unconfirmed result without losing the
         // id, the native error, the result's payment-delivery class (the
         // `PlatformWalletFFIPaymentDelivery` discriminant, `None` = 0 on
-        // success) or whether the wallet allows a retry (`0|1`). The
-        // unconfirmed tag is 2, not the earlier layout's 1 (whose diagnostic
-        // started right after the id), so Kotlin never reads a stale
-        // library's diagnostic bytes as a delivery class and a retry.
+        // success), whether the wallet allows a retry (`0|1`) or a node's
+        // consensus refusal (both 0 without one). The unconfirmed tag is 3,
+        // not the earlier layouts' 1 (whose diagnostic started right after the
+        // id) and 2 (right after the retry), so Kotlin never reads a stale
+        // library's diagnostic bytes as classes.
         let unconfirmed = result.code
             == platform_wallet_ffi::error::PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed;
         let delivery = result.payment_delivery as u8;
         let retryable = u8::from(result.retryable);
+        let consensus_code = result.consensus_code;
+        let consensus_kind = result.consensus_kind as u8;
         let mut diagnostic = Vec::new();
         if unconfirmed {
             // Preserve the native diagnostic (the underlying DAPI /
@@ -1234,12 +1239,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         } else if take_pwffi_error(env, result) {
             return ptr::null_mut();
         }
-        let mut packed = Vec::with_capacity(35 + diagnostic.len());
-        packed.push(if unconfirmed { 2 } else { 0 });
+        let mut packed = Vec::with_capacity(40 + diagnostic.len());
+        packed.push(if unconfirmed { 3 } else { 0 });
         packed.extend_from_slice(&out_id);
         packed.push(delivery);
         packed.push(retryable);
-        packed.extend_from_slice(&diagnostic);
+        if unconfirmed {
+            packed.extend_from_slice(&consensus_code.to_le_bytes());
+            packed.push(consensus_kind);
+            packed.extend_from_slice(&diagnostic);
+        }
         // The create already ran: a result the JVM cannot hold is a
         // handback failure.
         paid_byte_array(env, &packed)

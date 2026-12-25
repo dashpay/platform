@@ -30,9 +30,10 @@ use crate::types::read_identifier;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
 /// What a new decision proposal asks and the rule it is decided by
-/// (`platform_wallet_decision_proposal_create`). Platform refuses values
-/// outside the limits noted here when the proposal is created; nothing is
-/// checked before.
+/// (`platform_wallet_decision_proposal_create`). The wallet refuses text and
+/// percentages outside the limits noted here before it signs, by the
+/// proposals contract; Platform refuses an end date outside its window when
+/// the proposal is created.
 #[repr(C)]
 pub struct DecisionProposalParamsFFI {
     /// The question, in one line: 1 to 128 characters. NUL-terminated
@@ -170,10 +171,11 @@ unsafe fn write_document_json(
 /// with the owner's first AUTHENTICATION + ECDSA key at a security level
 /// the `proposal` type accepts that the signer holds, broadcasts on the
 /// platform-wallet 8 MB worker stack, waits for the confirmed document and
-/// keeps the owner's proven balance. Platform refuses a rule outside the
-/// contract's limits and an end date less than a week or more than four
-/// weeks after the block that creates the proposal. A network below
-/// protocol version 15 has no decision proposals, which is an error.
+/// keeps the owner's proven balance. A rule outside the contract's limits is
+/// refused before anything is signed, as not sent. Platform refuses an end
+/// date less than a week or more than four weeks after the block that
+/// creates the proposal. A network below protocol version 15 has no decision
+/// proposals, which is an error.
 ///
 /// On success the proposal's 32-byte id is written to `out_proposal_id`,
 /// and the confirmed document's canonical JSON (the shape

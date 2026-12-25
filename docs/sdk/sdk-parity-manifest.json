@@ -6326,9 +6326,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "ManagedPlatformWallet's P2PQKH calls (ManagedPlatformWalletP2pqkh.kt: p2pqkhAddresses, p2pqkhBalance, p2pqkhAddressesAwaitingStorage, p2pqkhReceiveAddress, p2pqkhAddressesToDerive, deriveP2pqkhAddresses, refreshP2pqkhAddresses) copy what Rust returns through rs-unified-sdk-jni platform_address_p2pqkh.rs. The storage is off unless the host asks for it (PlatformWalletManager(storesP2pqkhAddresses = true)), which declares PLATFORM_P2PQKH_ADDRESSES and stores the rows in Room (platform_p2pqkh_addresses, schema 24) through onPersistP2pqkhAddresses and onLoadWalletP2pqkhAddresses. The store's rules and its load are unit-tested; no device run of the bindings, of a native restore of the addresses, or of a protocol version 16 network is recorded, and KotlinExampleApp has no screen for them."
+          "reason": "ManagedPlatformWallet's P2PQKH calls (ManagedPlatformWalletP2pqkh.kt: p2pqkhAddresses, p2pqkhBalance, p2pqkhAddressesAwaitingStorage, p2pqkhReceiveAddress, p2pqkhAddressesToDerive, deriveP2pqkhAddresses, refreshP2pqkhAddresses) copy what Rust returns through rs-unified-sdk-jni platform_address_p2pqkh.rs. The storage is off unless the host asks for it (PlatformWalletManager or WalletManagerStore with storesP2pqkhAddresses = true); KotlinExampleApp does. That declares PLATFORM_P2PQKH_ADDRESSES and stores the rows in Room (platform_p2pqkh_addresses, schema 24) through onPersistP2pqkhAddresses and onLoadWalletP2pqkhAddresses. The store's rules and its load are unit-tested; no device run of the bindings, of a native restore of the addresses, or of a protocol version 16 network is recorded, PostQuantumAddressesScreen and the Receive sheet (TEST_PLAN ADDR-13, ADDR-06) included."
         }
       },
       "verification": [
@@ -6410,6 +6410,14 @@
           "id": "shouldBindTheP2pqkhSymbolsAndRejectInvalidInput",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.SyncAndAddressSymbolsSmokeTest",
           "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/util/OwnPlatformAddressesTest.kt",
+          "id": "should show the post-quantum address with the classical one retired",
+          "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests 'org.dashfoundation.example.util.OwnPlatformAddressesTest'",
+          "covers_restart": false
         }
       ]
     },
@@ -6447,9 +6455,9 @@
         },
         "kotlin": {
           "sdk": "partial",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "ManagedPlatformWallet.transferWithP2pqkh, the three withdrawWithP2pqkh overloads and the two preflightWithdrawalWithP2pqkh overloads (ManagedPlatformWalletP2pqkh.kt) marshal only, through rs-unified-sdk-jni platform_address_p2pqkh.rs; the inputs, the fee and the protocol version they need are platform-wallet's. Partial because no device run of the bindings is recorded and no public network runs protocol version 16; KotlinExampleApp has no screen for them."
+          "reason": "ManagedPlatformWallet.transferWithP2pqkh, the three withdrawWithP2pqkh overloads and the two preflightWithdrawalWithP2pqkh overloads (ManagedPlatformWalletP2pqkh.kt) marshal only, through rs-unified-sdk-jni platform_address_p2pqkh.rs; the inputs, the fee and the protocol version they need are platform-wallet's. Partial because no device run of the bindings is recorded and no public network runs protocol version 16. KotlinExampleApp transfers and withdraws with them (TEST_PLAN ADDR-17); shielding from these addresses is not bridged."
         }
       },
       "verification": [
