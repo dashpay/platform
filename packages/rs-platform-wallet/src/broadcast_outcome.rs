@@ -3,7 +3,6 @@
 use dash_sdk::dapi_client::TenderdashErrorCode;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-#[cfg(feature = "shielded")]
 use dpp::consensus::ConsensusError;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
@@ -55,25 +54,6 @@ pub(crate) fn broadcast_was_refused(e: &dash_sdk::Error) -> bool {
     }
 }
 
-/// The decoded consensus refusal `error` holds, when it answered the only dispatch of a broadcast
-/// (`dispatches` counts them).
-///
-/// No other node was given the transition, so there is no result to wait for unless the node that
-/// refused it passed it on all the same. The refusal is that node's word and not a proof: the
-/// broadcast stays [`BroadcastDelivery::MaybeDelivered`], and what the transition spends stays
-/// held.
-///
-/// `None` after an earlier dispatch, which may have been delivered: the later refusal can be its
-/// effect (the nullifiers it spent), so the result is still to be waited for and the refusal must
-/// not be shown as the reason.
-#[cfg(feature = "shielded")]
-pub(crate) fn refusal_of_the_only_dispatch(
-    error: &dash_sdk::Error,
-    dispatches: usize,
-) -> Option<&ConsensusError> {
-    error.consensus_error().filter(|_| dispatches == 1)
-}
-
 /// What the dispatches of one transition's broadcast proved about its
 /// delivery ([`broadcast_tracking_delivery`]).
 #[derive(Debug)]
@@ -90,6 +70,34 @@ pub(crate) enum BroadcastDelivery {
     /// there being no address to send it to or the SDK refusing it, with no dispatch sent before.
     /// Nothing holds its bytes but the wallet, so it can never execute.
     NeverDelivered(dash_sdk::Error),
+}
+
+/// A finished broadcast ([`broadcast_tracking_delivery_checked`]).
+#[derive(Debug)]
+pub(crate) struct TrackedBroadcast {
+    pub(crate) delivery: BroadcastDelivery,
+    /// The decoded consensus refusal that ended the broadcast, when no earlier dispatch may have
+    /// been delivered.
+    ///
+    /// No other node was given the transition, so there is no result to wait for unless the node
+    /// that refused it passed it on all the same. The refusal is that node's word and not a
+    /// proof: `delivery` stays [`BroadcastDelivery::MaybeDelivered`], and what the transition
+    /// spends stays held.
+    ///
+    /// `None` after an earlier dispatch that may have been delivered: the later refusal can be
+    /// its effect (the nullifiers it spent), so the result is still to be waited for and the
+    /// refusal must not be shown as the reason.
+    #[cfg_attr(not(feature = "shielded"), allow(dead_code))]
+    pub(crate) refusal: Option<Box<ConsensusError>>,
+}
+
+impl From<BroadcastDelivery> for TrackedBroadcast {
+    fn from(delivery: BroadcastDelivery) -> Self {
+        Self {
+            delivery,
+            refusal: None,
+        }
+    }
 }
 
 pub(crate) fn spend_broadcast_dispatches(
@@ -121,7 +129,10 @@ pub(crate) async fn broadcast_tracking_delivery(
         Ok::<(), std::convert::Infallible>(())
     })
     .await
-    .unwrap_or_else(|stopped| match stopped.error {})
+    .map_or_else(
+        |stopped| match stopped.error {},
+        |broadcast| broadcast.delivery,
+    )
 }
 
 /// A broadcast that `check` stopped before a dispatch
@@ -141,7 +152,7 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
     state_transition: &dpp::state_transition::StateTransition,
     settings: Option<PutSettings>,
     check: impl FnMut() -> Result<(), E>,
-) -> Result<BroadcastDelivery, DispatchStopped<E>> {
+) -> Result<TrackedBroadcast, DispatchStopped<E>> {
     let dispatches = spend_broadcast_dispatches(sdk, settings.as_ref());
     let single_dispatch = single_dispatch_settings(settings);
     track_delivery_checked(state_transition, dispatches, check, || {
@@ -166,6 +177,7 @@ pub(crate) async fn broadcast_stored_checked<E>(
         sdk.broadcast_raw_in_version(raw, Some(single_dispatch), platform_version)
     })
     .await
+    .map(|broadcast| broadcast.delivery)
 }
 
 /// Track the admitting node while checking the creation fee schedule before each attempt.
@@ -174,7 +186,7 @@ pub(crate) async fn broadcast_tracking_endpoint<E>(
     sdk: &dash_sdk::Sdk,
     state_transition: &dpp::state_transition::StateTransition,
     check: impl FnMut() -> Result<(), E>,
-) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>> {
+) -> Result<(TrackedBroadcast, Option<dash_sdk::sdk::Address>), DispatchStopped<E>> {
     let single_dispatch = single_dispatch_settings(None);
     track_endpoint(sdk, state_transition, check, |address| async move {
         match address {
@@ -196,7 +208,7 @@ pub(crate) async fn track_endpoint<E, F, Fut>(
     state_transition: &dpp::state_transition::StateTransition,
     check: impl FnMut() -> Result<(), E>,
     dispatch: F,
-) -> Result<(BroadcastDelivery, Option<dash_sdk::sdk::Address>), DispatchStopped<E>>
+) -> Result<(TrackedBroadcast, Option<dash_sdk::sdk::Address>), DispatchStopped<E>>
 where
     F: Fn(Option<dash_sdk::sdk::Address>) -> Fut,
     Fut: std::future::Future<Output = Result<(), dash_sdk::Error>>,
@@ -204,7 +216,7 @@ where
     let reached: std::sync::Mutex<Option<dash_sdk::sdk::Address>> = std::sync::Mutex::new(None);
     let tried: std::sync::Mutex<Vec<dash_sdk::sdk::Address>> = std::sync::Mutex::new(Vec::new());
     let (reached_ref, tried_ref, dispatch_ref) = (&reached, &tried, &dispatch);
-    let delivery = track_delivery_checked(
+    let broadcast = track_delivery_checked(
         state_transition,
         spend_broadcast_dispatches(sdk, None),
         check,
@@ -237,13 +249,13 @@ where
         },
     )
     .await?;
-    let endpoint = match delivery {
+    let endpoint = match broadcast.delivery {
         BroadcastDelivery::NeverDelivered(_) => None,
         BroadcastDelivery::Admitted | BroadcastDelivery::MaybeDelivered(_) => {
             reached.into_inner().ok().flatten()
         }
     };
-    Ok((delivery, endpoint))
+    Ok((broadcast, endpoint))
 }
 
 #[cfg(test)]
@@ -263,7 +275,10 @@ where
         dispatch,
     )
     .await
-    .unwrap_or_else(|stopped| match stopped.error {})
+    .map_or_else(
+        |stopped| match stopped.error {},
+        |broadcast| broadcast.delivery,
+    )
 }
 
 async fn track_delivery_checked<E, C, F, Fut>(
@@ -271,7 +286,7 @@ async fn track_delivery_checked<E, C, F, Fut>(
     dispatches: usize,
     mut check: C,
     mut dispatch: F,
-) -> Result<BroadcastDelivery, DispatchStopped<E>>
+) -> Result<TrackedBroadcast, DispatchStopped<E>>
 where
     C: FnMut() -> Result<(), E>,
     F: FnMut() -> Fut,
@@ -288,8 +303,10 @@ where
             });
         }
         let error = match dispatch().await {
-            Ok(()) => return Ok(BroadcastDelivery::Admitted),
-            Err(error) if node_holds_transition(&error) => return Ok(BroadcastDelivery::Admitted),
+            Ok(()) => return Ok(BroadcastDelivery::Admitted.into()),
+            Err(error) if node_holds_transition(&error) => {
+                return Ok(BroadcastDelivery::Admitted.into())
+            }
             Err(error) => error,
         };
         let never_sent = matches!(
@@ -308,7 +325,8 @@ where
             return Ok(match maybe_delivered {
                 Some(_) => BroadcastDelivery::MaybeDelivered(error),
                 None => BroadcastDelivery::NeverDelivered(error),
-            });
+            }
+            .into());
         }
         // A later refusal cannot rule out delivery by an earlier dispatch.
         // Preserve that uncertainty for callers considering a legacy signature.
@@ -317,7 +335,8 @@ where
                 dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
                     maybe_delivered.take().unwrap_or(error),
                 )),
-            ));
+            )
+            .into());
         }
         if matches!(
             error.tenderdash_code(),
@@ -325,7 +344,14 @@ where
         ) || carries_consensus_rejection(&error)
             && !is_address_nonce_ahead(state_transition, &error)
         {
-            return Ok(BroadcastDelivery::MaybeDelivered(error));
+            let refusal = match &maybe_delivered {
+                Some(_) => None,
+                None => error.consensus_error().cloned().map(Box::new),
+            };
+            return Ok(TrackedBroadcast {
+                delivery: BroadcastDelivery::MaybeDelivered(error),
+                refusal,
+            });
         }
         maybe_delivered = Some(error);
     }
@@ -334,7 +360,8 @@ where
         None => BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(
             "no broadcast dispatch was made".to_string(),
         )),
-    })
+    }
+    .into())
 }
 
 #[cfg(any(test, feature = "shielded"))]

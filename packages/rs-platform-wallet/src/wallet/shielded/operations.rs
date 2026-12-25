@@ -23,7 +23,7 @@ use super::store::{
 use super::token_pool::{self, reserve_token_notes, TokenNoteReservation, TokenPoolConnection};
 use crate::broadcast_outcome::{
     broadcast_tracking_delivery_checked, broadcast_tracking_endpoint, broadcast_was_refused,
-    carries_consensus_rejection, refusal_of_the_only_dispatch, BroadcastDelivery,
+    carries_consensus_rejection, BroadcastDelivery, TrackedBroadcast,
 };
 use crate::changeset::{PlatformWalletChangeSet, ShieldedChangeSet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
@@ -612,16 +612,16 @@ where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
 {
-    let mut dispatches = 0;
-    let delivery = match broadcast_tracking_delivery_checked(sdk, state_transition, None, || {
-        ensure_version_unchanged(sdk, platform_version, None).inspect(|_| dispatches += 1)
+    let broadcast = match broadcast_tracking_delivery_checked(sdk, state_transition, None, || {
+        ensure_version_unchanged(sdk, platform_version, None)
     })
     .await
     {
-        Ok(delivery) => delivery,
+        Ok(broadcast) => broadcast,
         Err(stopped) if stopped.may_have_been_delivered => {
             // An earlier attempt may still execute. Keep waiting for its proof.
             BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Config(stopped.error.to_string()))
+                .into()
         }
         Err(stopped) => {
             record_activity_status(
@@ -645,8 +645,7 @@ where
         id,
         pending_entry,
         state_transition.inputs().unwrap_or(&no_inputs),
-        delivery,
-        dispatches,
+        broadcast,
         describe,
         || state_transition.wait_for_affected_state::<StateTransitionProofResult>(sdk, None),
     )
@@ -661,8 +660,7 @@ async fn settle_shield<S, D, W, Fut>(
     id: SubwalletId,
     pending_entry: &Option<ShieldedActivityEntry>,
     signed_inputs: &BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
-    delivery: BroadcastDelivery,
-    dispatches: usize,
+    broadcast: TrackedBroadcast,
     describe: D,
     wait: W,
 ) -> WalletResult<()>
@@ -672,6 +670,7 @@ where
     W: FnOnce() -> Fut,
     Fut: Future<Output = Result<StateTransitionProofResult, dash_sdk::Error>>,
 {
+    let TrackedBroadcast { delivery, refusal } = broadcast;
     let broadcast_answer = match delivery {
         BroadcastDelivery::Admitted => None,
         BroadcastDelivery::NeverDelivered(e) => {
@@ -688,7 +687,7 @@ where
             return Err(definite_broadcast_failure(&e));
         }
         BroadcastDelivery::MaybeDelivered(e) => {
-            if let Some(refusal) = refusal_of_the_only_dispatch(&e, dispatches) {
+            if let Some(refusal) = refusal {
                 warn!(
                     account = id.account_index,
                     code = refusal.code(),
@@ -697,8 +696,8 @@ where
                 );
                 return Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "shield",
-                    reason: node_refusal_reason(refusal, describe(&e)),
-                    refusal: Some(Box::new(refusal.clone())),
+                    reason: node_refusal_reason(&refusal, describe(&e)),
+                    refusal: Some(refusal),
                 });
             }
             warn!(
@@ -3015,23 +3014,23 @@ async fn broadcast_identity_create(
     submitted_public_keys: BTreeMap<u32, IdentityPublicKey>,
     platform_version: &PlatformVersion,
 ) -> Result<(Identifier, Identity), SpendFailure> {
-    let mut dispatches = 0;
-    let (delivery, endpoint) = broadcast_tracking_endpoint(sdk, st, || {
-        ensure_version_unchanged(sdk, platform_version, None).inspect(|_| dispatches += 1)
-    })
-    .await
-    .map_err(|stopped| SpendFailure {
-        error: if stopped.may_have_been_delivered {
-            PlatformWalletError::ShieldedBroadcastUnconfirmed {
-                identity_id,
-                reason: stopped.error.to_string(),
-                refusal: None,
-            }
-        } else {
-            stopped.error.before_dispatch()
-        },
-        never_delivered: !stopped.may_have_been_delivered,
-    })?;
+    let (TrackedBroadcast { delivery, refusal }, endpoint) =
+        broadcast_tracking_endpoint(sdk, st, || {
+            ensure_version_unchanged(sdk, platform_version, None)
+        })
+        .await
+        .map_err(|stopped| SpendFailure {
+            error: if stopped.may_have_been_delivered {
+                PlatformWalletError::ShieldedBroadcastUnconfirmed {
+                    identity_id,
+                    reason: stopped.error.to_string(),
+                    refusal: None,
+                }
+            } else {
+                stopped.error.before_dispatch()
+            },
+            never_delivered: !stopped.may_have_been_delivered,
+        })?;
     match delivery {
         BroadcastDelivery::Admitted => {}
         BroadcastDelivery::NeverDelivered(e) => {
@@ -3041,7 +3040,7 @@ async fn broadcast_identity_create(
             });
         }
         BroadcastDelivery::MaybeDelivered(e) => {
-            if let Some(refusal) = refusal_of_the_only_dispatch(&e, dispatches) {
+            if let Some(refusal) = refusal {
                 warn!(
                     derived_id = %identity_id,
                     code = refusal.code(),
@@ -3051,8 +3050,8 @@ async fn broadcast_identity_create(
                 return Err(SpendFailure::from(
                     PlatformWalletError::ShieldedBroadcastUnconfirmed {
                         identity_id,
-                        reason: node_refusal_reason(refusal, refusal),
-                        refusal: Some(Box::new(refusal.clone())),
+                        reason: node_refusal_reason(&refusal, &refusal),
+                        refusal: Some(refusal),
                     },
                 ));
             }

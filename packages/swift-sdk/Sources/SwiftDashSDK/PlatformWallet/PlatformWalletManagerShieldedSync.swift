@@ -23,9 +23,12 @@ import DashSDKFFI
 /// `payment` is Rust's class of the failure, read from the result like
 /// `PlatformWalletError.payment` (`.maybeSent` for this outcome); `nil` when
 /// the result carried none.
+/// `consensusError` is set when the only node the create was sent to refused
+/// it: the reason to show, and that node's word rather than a proof.
 public struct ShieldedIdentityCreateUnconfirmedError: LocalizedError {
     public let identityId: Data
     public let message: String
+    public var consensusError: PlatformConsensusError?
     public let payment: PlatformPaymentClass?
     public var errorDescription: String? { message }
 
@@ -3760,6 +3763,7 @@ extension PlatformWalletManager {
                 throw ShieldedIdentityCreateUnconfirmedError(
                     identityId: identityId,
                     message: wrapped.message ?? "shielded identity-create broadcast unconfirmed",
+                    consensusError: wrapped.consensusError,
                     payment: wrapped.paymentClass
                 )
             default:

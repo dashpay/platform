@@ -2640,8 +2640,7 @@ async fn should_report_a_shield_unconfirmed_once_a_dispatch_may_have_reached_a_n
             id,
             &entry,
             &shield_inputs(),
-            delivery,
-            1,
+            delivery.into(),
             |e: &dash_sdk::Error| e.to_string(),
             || std::future::ready(Err(wait_error)),
         )
@@ -2683,8 +2682,8 @@ async fn should_report_a_shield_failed_only_when_nothing_was_sent() {
         &shield_inputs(),
         BroadcastDelivery::NeverDelivered(dash_sdk::Error::DapiClientError(
             DapiClientError::NoAvailableAddresses,
-        )),
-        1,
+        ))
+        .into(),
         |e: &dash_sdk::Error| e.to_string(),
         || {
             waited.set(true);
@@ -2728,8 +2727,7 @@ async fn should_accept_a_shield_whose_inputs_read_spent_and_leave_its_row_to_the
             id,
             &entry,
             &shield_inputs(),
-            delivery,
-            1,
+            delivery.into(),
             |e: &dash_sdk::Error| e.to_string(),
             || std::future::ready(Ok(input_snapshot(Some(proved_nonce)))),
         )
@@ -2775,8 +2773,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
             id,
             &entry,
             &shield_inputs(),
-            BroadcastDelivery::Admitted,
-            1,
+            BroadcastDelivery::Admitted.into(),
             |e: &dash_sdk::Error| e.to_string(),
             || std::future::ready(Ok(snapshot)),
         )
@@ -2804,8 +2801,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
         id,
         &entry,
         &BTreeMap::new(),
-        BroadcastDelivery::Admitted,
-        1,
+        BroadcastDelivery::Admitted.into(),
         |e: &dash_sdk::Error| e.to_string(),
         || std::future::ready(Ok(input_snapshot(Some(SHIELD_NONCE)))),
     )
@@ -4211,7 +4207,12 @@ async fn should_end_a_refused_spend_without_waiting_and_keep_its_reason_and_its_
 async fn should_wait_for_a_shield_refused_after_an_earlier_dispatch_and_give_no_reason() {
     let wallet_id = [0x79; 32];
     let id = SubwalletId::new(wallet_id, 0);
-    for (dispatches, waits) in [(1, false), (2, true)] {
+    let refusal = nonce_verdict(false)
+        .consensus_error()
+        .cloned()
+        .map(Box::new);
+    assert!(refusal.is_some());
+    for (refusal, waits) in [(refusal, false), (None, true)] {
         let (store, entry) = recorded_shield(id, [0x85; 32]).await;
         let waited = std::cell::Cell::new(false);
         let error = settle_shield(
@@ -4221,8 +4222,10 @@ async fn should_wait_for_a_shield_refused_after_an_earlier_dispatch_and_give_no_
             id,
             &entry,
             &shield_inputs(),
-            BroadcastDelivery::MaybeDelivered(nonce_verdict(false)),
-            dispatches,
+            TrackedBroadcast {
+                delivery: BroadcastDelivery::MaybeDelivered(nonce_verdict(false)),
+                refusal,
+            },
             |e: &dash_sdk::Error| e.to_string(),
             || {
                 waited.set(true);
@@ -4232,7 +4235,7 @@ async fn should_wait_for_a_shield_refused_after_an_earlier_dispatch_and_give_no_
         .await
         .unwrap_err();
 
-        assert_eq!(waited.get(), waits, "{dispatches} dispatches");
+        assert_eq!(waited.get(), waits);
         assert_eq!(error.consensus_error().is_none(), waits);
         assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     }

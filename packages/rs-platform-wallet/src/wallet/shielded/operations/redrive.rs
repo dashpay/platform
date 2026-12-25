@@ -964,6 +964,7 @@ pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore
             }
         })
         .await
+        .map(|broadcast| broadcast.delivery)
         {
             Ok(BroadcastDelivery::Admitted) => Ok(()),
             Ok(BroadcastDelivery::MaybeDelivered(e) | BroadcastDelivery::NeverDelivered(e)) => {
@@ -1056,47 +1057,45 @@ impl From<PlatformWalletError> for SpendFailure {
 /// saved transition for scan, redrive or anchor pruning.
 ///
 /// A refusal of the only dispatch ends the call without the result wait and is reported with its
-/// consensus error ([`refusal_of_the_only_dispatch`]).
+/// consensus error ([`TrackedBroadcast::refusal`]).
 pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
     sdk: &Arc<dash_sdk::Sdk>,
     state_transition: &StateTransition,
     operation: &'static str,
     wait: SpendResultWait,
-    mut still_dispatchable: impl FnMut() -> WalletResult<()>,
+    still_dispatchable: impl FnMut() -> WalletResult<()>,
 ) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
-    let mut dispatches = 0;
-    let delivery = match broadcast_tracking_delivery_checked(sdk, state_transition, None, || {
-        still_dispatchable().inspect(|_| dispatches += 1)
-    })
-    .await
-    {
-        Ok(delivery) => delivery,
-        Err(stopped) if !stopped.may_have_been_delivered => {
-            return Err(SpendFailure {
-                error: stopped.error,
-                never_delivered: true,
-            });
-        }
-        Err(stopped) => {
-            warn!(
-                operation,
-                error = %stopped.error,
-                "Shielded spend not dispatched again: its context no longer holds, and an \
-                 earlier dispatch may have been delivered"
-            );
-            return Err(SpendFailure::from(
-                PlatformWalletError::ShieldedSpendUnconfirmed {
+    let TrackedBroadcast { delivery, refusal } =
+        match broadcast_tracking_delivery_checked(sdk, state_transition, None, still_dispatchable)
+            .await
+        {
+            Ok(broadcast) => broadcast,
+            Err(stopped) if !stopped.may_have_been_delivered => {
+                return Err(SpendFailure {
+                    error: stopped.error,
+                    never_delivered: true,
+                });
+            }
+            Err(stopped) => {
+                warn!(
                     operation,
-                    reason: format!(
-                        "a later dispatch was not sent because its context no longer \
+                    error = %stopped.error,
+                    "Shielded spend not dispatched again: its context no longer holds, and an \
+                     earlier dispatch may have been delivered"
+                );
+                return Err(SpendFailure::from(
+                    PlatformWalletError::ShieldedSpendUnconfirmed {
+                        operation,
+                        reason: format!(
+                            "a later dispatch was not sent because its context no longer \
                              holds ({}), and an earlier one may have been delivered",
-                        stopped.error
-                    ),
-                    refusal: None,
-                },
-            ));
-        }
-    };
+                            stopped.error
+                        ),
+                        refusal: None,
+                    },
+                ));
+            }
+        };
     let broadcast_answer = match delivery {
         BroadcastDelivery::Admitted => None,
         BroadcastDelivery::NeverDelivered(e) => {
@@ -1106,7 +1105,7 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
             });
         }
         BroadcastDelivery::MaybeDelivered(e) => {
-            if let Some(refusal) = refusal_of_the_only_dispatch(&e, dispatches) {
+            if let Some(refusal) = refusal {
                 warn!(
                     operation,
                     code = refusal.code(),
@@ -1117,8 +1116,8 @@ pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
                 return Err(SpendFailure::from(
                     PlatformWalletError::ShieldedSpendUnconfirmed {
                         operation,
-                        reason: node_refusal_reason(refusal, refusal),
-                        refusal: Some(Box::new(refusal.clone())),
+                        reason: node_refusal_reason(&refusal, &refusal),
+                        refusal: Some(refusal),
                     },
                 ));
             }

@@ -316,7 +316,7 @@ async fn should_return_no_node_unless_a_dispatch_shows_it_holds_the_transition()
         })
         .await
         .unwrap();
-    assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
+    assert_matches!(delivery.delivery, BroadcastDelivery::NeverDelivered(_));
     assert!(endpoint.is_none());
 
     let (refusing, _port) = test_sdks::sdk_refusing_connections();
@@ -325,7 +325,7 @@ async fn should_return_no_node_unless_a_dispatch_shows_it_holds_the_transition()
         broadcast_tracking_endpoint(&refusing, &transition, || Ok::<_, ()>(()))
             .await
             .unwrap();
-    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery.delivery, BroadcastDelivery::MaybeDelivered(_));
     assert!(endpoint.is_none());
     assert_eq!(refusing.address_list().get_live_addresses(), node);
 }
@@ -353,7 +353,7 @@ async fn tracked_endpoint(
     )
     .await
     .unwrap();
-    (delivery, endpoint, sent.into_inner().unwrap())
+    (delivery.delivery, endpoint, sent.into_inner().unwrap())
 }
 
 #[tokio::test]
@@ -409,7 +409,7 @@ async fn should_send_a_later_dispatch_to_a_node_not_tried_wherever_the_rotation_
     )
     .await
     .unwrap();
-    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery.delivery, BroadcastDelivery::MaybeDelivered(_));
     assert!(endpoint.is_none());
     let sent = sent.into_inner().unwrap();
     assert!(sent[0].is_some() && sent[1].is_some());
@@ -542,7 +542,7 @@ async fn should_count_an_admitted_or_known_dispatch_as_admitted() {
 async fn tracked_with_moving_check(
     lost: dash_sdk::Error,
     moves_at_dispatch: usize,
-) -> (Result<BroadcastDelivery, DispatchStopped<String>>, usize) {
+) -> (Result<TrackedBroadcast, DispatchStopped<String>>, usize) {
     let dispatched = Mutex::new(0usize);
     let lost = &lost;
     let delivery = track_delivery_checked(
@@ -724,26 +724,42 @@ async fn should_stop_stored_replay_on_indexed_consensus_refusal() {
     }
 }
 
-#[cfg(feature = "shielded")]
-#[test]
-fn should_take_a_refusal_as_the_reason_only_when_nothing_was_sent_before_it() {
-    let refused = rejection();
-    assert_eq!(
-        refusal_of_the_only_dispatch(&refused, 1),
-        refused.consensus_error()
-    );
-    assert!(refused.consensus_error().is_some());
+#[tokio::test]
+async fn should_take_a_refusal_as_the_reason_only_when_nothing_was_sent_before_it() {
+    async fn refusal(
+        outcome: impl Fn(usize) -> dash_sdk::Error,
+    ) -> Option<dpp::consensus::ConsensusError> {
+        let mut dispatched = 0;
+        let broadcast = track_delivery_checked(
+            &withdrawal(),
+            BUDGET,
+            || Ok::<_, ()>(()),
+            || {
+                dispatched += 1;
+                std::future::ready(Err(outcome(dispatched)))
+            },
+        )
+        .await
+        .unwrap();
+        assert_matches!(broadcast.delivery, BroadcastDelivery::MaybeDelivered(_));
+        broadcast.refusal.map(|refusal| *refusal)
+    }
 
-    assert_eq!(refusal_of_the_only_dispatch(&refused, 2), None);
     assert_eq!(
-        refusal_of_the_only_dispatch(
-            &dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(rejection())),
-            1
-        ),
+        refusal(|_| rejection()).await.as_ref(),
+        rejection().consensus_error()
+    );
+    assert_eq!(
+        refusal(|dispatch| match dispatch {
+            1 => grpc(Code::DeadlineExceeded),
+            _ => rejection(),
+        })
+        .await,
         None
     );
+    assert_eq!(refusal(|_| grpc(Code::Unavailable)).await, None);
     assert_eq!(
-        refusal_of_the_only_dispatch(&grpc(Code::Unavailable), 1),
+        refusal(|_| dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(rejection()))).await,
         None
     );
 }

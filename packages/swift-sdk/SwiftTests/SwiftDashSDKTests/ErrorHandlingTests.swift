@@ -533,6 +533,7 @@ final class ErrorHandlingTests: XCTestCase {
         let userFacing = ErrorCategorizer.toUserFacingError(unconfirmed)
         XCTAssertFalse(userFacing.isRetryable)
         XCTAssertNil(userFacing.recoverySuggestion)
+        XCTAssertNil(unconfirmed.consensusError)
 
         let unclassified = ShieldedIdentityCreateUnconfirmedError(
             identityId: Data(repeating: 1, count: 32),

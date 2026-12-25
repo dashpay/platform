@@ -22,6 +22,9 @@ use dpp::{
     shielded::SerializedAction,
     state_transition::batch_transition::{
         batched_transition::{
+            token_burn_from_pool_transition::{
+                TokenBurnFromPoolTransition, TokenBurnFromPoolTransitionV0,
+            },
             token_direct_purchase_to_pool_transition::{
                 TokenDirectPurchaseToPoolTransition, TokenDirectPurchaseToPoolTransitionV0,
             },
@@ -29,6 +32,7 @@ use dpp::{
                 TokenMintToPoolTransition, TokenMintToPoolTransitionV0,
             },
             token_shield_transition::{TokenShieldTransition, TokenShieldTransitionV0},
+            token_unshield_transition::{TokenUnshieldTransition, TokenUnshieldTransitionV0},
             BatchedTransition, TokenTransition,
         },
         token_base_transition::{v0::TokenBaseTransitionV0, TokenBaseTransition},
@@ -532,26 +536,48 @@ async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_pr
 fn should_ask_for_the_credits_the_batch_rule_asks_for() {
     let v15 = PlatformVersion::get(15).unwrap();
     assert!(v15.dpp.methods.archive_fee.is_none());
+    let actions = || deposit_actions([7; 32]);
+    let batches = [
+        shield_batch([7; 32], 1),
+        purchase_batch([7; 32], 1),
+        mint_batch([7; 32], 1),
+        batch_of(TokenTransition::ShieldedTransfer(
+            TokenShieldedTransferTransition::V0(TokenShieldedTransferTransitionV0 {
+                actions: actions(),
+                ..Default::default()
+            }),
+        )),
+        batch_of(TokenTransition::Unshield(TokenUnshieldTransition::V0(
+            TokenUnshieldTransitionV0 {
+                actions: actions(),
+                ..Default::default()
+            },
+        ))),
+        batch_of(TokenTransition::BurnFromPool(
+            TokenBurnFromPoolTransition::V0(TokenBurnFromPoolTransitionV0 {
+                actions: actions(),
+                ..Default::default()
+            }),
+        )),
+    ];
     for version in [v15, PlatformVersion::latest()] {
-        for batch in [
-            shield_batch([7; 32], 1),
-            purchase_batch([7; 32], 1),
-            mint_batch([7; 32], 1),
-        ] {
-            let archive = archive_fee(batch.legacy_archive_bytes(KEY_TYPE).unwrap(), version);
-            let archive = archive.unwrap();
+        for key_type in [KEY_TYPE, KeyType::BLS12_381, KeyType::ML_DSA_65] {
             let floor =
-                token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, KEY_TYPE, version).unwrap();
-            let rule = |balance| {
-                batch
-                    .validate_estimated_fee_with_shielded_compute(balance, version)
-                    .unwrap()
-                    .is_valid()
-            };
+                token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, key_type, version).unwrap();
+            for batch in &batches {
+                let bytes = batch.legacy_archive_bytes(key_type).unwrap();
+                let archive = archive_fee(bytes, version).unwrap();
+                let rule = |balance| {
+                    batch
+                        .validate_estimated_fee_with_shielded_compute(balance, version)
+                        .unwrap()
+                        .is_valid()
+                };
 
-            // The floor covers the rule alone, and never passes the rule and the archive fee.
-            assert!(rule(floor));
-            assert!(!rule(floor - 1 - archive));
+                // The floor covers the rule alone, and never passes the rule and the archive fee.
+                assert!(rule(floor));
+                assert!(!rule(floor - 1 - archive), "{key_type:?}: {batch:?}");
+            }
         }
     }
 }
