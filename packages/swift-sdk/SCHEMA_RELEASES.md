@@ -50,6 +50,20 @@ kept as history and the buyer's owned. The new key contains the published V6
 one, so every migrated row is kept unchanged and none can collide. V6 kept only
 one side of such a trade, and the migration cannot restore the other.
 
+V7 also makes an address unique per wallet instead of in the whole store:
+`PersistentCoreAddress` by `(walletId, address)`, `PersistentPlatformAddress` by
+`(walletId, address)` and `(walletId, addressHash)`. Testnet, devnet and regtest
+share address strings, so one phrase imported on two of them has the same
+addresses in two wallets. The new keys contain the published ones, so every
+migrated row is kept and none can collide. `PersistentCoreAddress.walletId` is a
+new column. `CoreAddressWalletBackfill` runs at the end of every open and fills it
+from the row's account where it is still empty. It is not a custom migration
+stage because SwiftData labels the store V7 before `didMigrate` runs: a stage
+that throws or is killed would never run again. Before it fills the column, the
+same step gives a wallet back the Standard and CoinJoin rows another wallet of
+its phrase took under V6, and moves each coin's link to its own wallet's row. It cannot restore rows already deleted with the
+other wallet, rows of other account types, or Platform address rows.
+
 The route decision is logged as `store_migration_route` with the validated
 `source_version`, `source_checksum` and one of `new-store`,
 `accepted-v1-to-v3`, `historical-v2-to-v3`, `previous-live-v2-current-shape`,

@@ -192,6 +192,8 @@ public enum DashModelContainer {
                     migrationPlan: try migrationPlan(at: configuration.url, defaultPlan: DashMigrationPlan.self),
                     configurations: [configuration])
             }
+            // Before anything else reads the store.
+            try CoreAddressWalletBackfill.run(in: container)
             SDKLogger.event("store_open_succeeded", category: .persistence,
                             fields: ["target_version": .publicText("7.0.0")])
             return container
@@ -443,8 +445,11 @@ public enum DashSchemaV6: VersionedSchema {
 /// `PersistentPendingOperationGate`). The columns are optional and the
 /// tables start empty, so a lightweight migration preserves every existing
 /// row. `PersistentDPNSName` is unique per name and identity, where V6 has one
-/// row per name; the new key contains the published one, so no two migrated
-/// rows can collide.
+/// row per name. `PersistentCoreAddress` and `PersistentPlatformAddress` are
+/// unique per wallet and address, where V6 has one row per address. Each new
+/// key contains the published one, so no two migrated rows can collide. The
+/// wallet of a Core address is a new column, filled when the store is opened
+/// (`CoreAddressWalletBackfill`).
 public enum DashSchemaV7: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(7, 0, 0) }
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }

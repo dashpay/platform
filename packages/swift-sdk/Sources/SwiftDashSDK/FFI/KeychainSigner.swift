@@ -973,6 +973,11 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// `(walletId, derivationPath)`. Pinned to the signer's serial
     /// queue + a per-call private `ModelContext` so the fetch is safe
     /// off the main actor.
+    ///
+    /// The request names no wallet, and several can hold the address: one
+    /// phrase on two test networks. The hash pins the key, so any of their
+    /// rows with a path and a stored mnemonic signs the same; one whose
+    /// wallet has no mnemonic here is taken only when there is no other.
     fileprivate func resolvePlatformAddressContext(
         addressHash: Data
     ) -> PlatformAddressResolution {
@@ -984,7 +989,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     row.addressHash == addressHash
                 }
             )
-            guard let row = try? context.fetch(descriptor).first else {
+            let rows = (try? context.fetch(descriptor)) ?? []
+            guard !rows.isEmpty else {
                 resolved = .noMatch
                 return
             }
@@ -994,7 +1000,11 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             // Surface as a distinct case so the caller can map to
             // `.derivationPathMissing` rather than a misleading
             // `.platformAddressNotFound`.
-            guard !row.derivationPath.isEmpty else {
+            let withPath = rows.filter { !$0.derivationPath.isEmpty }
+            guard let row = withPath.count < 2
+                ? withPath.first
+                : withPath.first(where: { mnemonicStorage.hasMnemonic(for: $0.walletId) }) ?? withPath.first
+            else {
                 resolved = .rowMatchedButPathEmpty
                 return
             }
