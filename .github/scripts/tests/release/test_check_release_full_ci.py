@@ -349,12 +349,14 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(gate.record("kotlin", self.needs("kotlin-sdk-build"), TREE), f"full-ci-kotlin-{TREE}")
 
     def test_should_allow_only_the_jobs_a_full_run_skips(self):
-        needs = self.needs("changes", **{"rs-wallet-tests": "skipped", "rs-arm64-image-tests": "skipped"})
+        needs = self.needs("changes", **{"rs-wallet-tests": "skipped", "rs-arm64-image-tests": "skipped",
+                                        "single-node-test-suite": "skipped"})
         self.assertTrue(gate.record("tests", needs, TREE))
 
     def test_should_record_nothing_when_a_job_did_not_pass(self):
         for results in ({"build-images": "skipped"}, {"test-suite": "failure"}, {"js-lint": "cancelled"},
-                        {"a-new-job": "skipped"}, {"rs-wallet-tests": "failure"}):
+                        {"a-new-job": "skipped"}, {"rs-wallet-tests": "failure"},
+                        {"single-node-test-suite": "failure"}):
             with self.subTest(results=results), mock.patch("sys.stdout", new_callable=io.StringIO):
                 self.assertEqual(gate.record("tests", self.needs("changes", **results), TREE), "")
 

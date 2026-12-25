@@ -50,8 +50,9 @@ EVENTS = ("pull_request", "schedule", "workflow_dispatch")
 # The branches that take a change only through a pull request that passed review.
 PROTECTED_BRANCHES = re.compile(r"master|v\d+\.\d+-dev")
 # The jobs of tests.yml that a full run skips: the ARM64 check runs only when its
-# image requirements change, and the wallet tests only instead of the workspace.
-SKIPPABLE = ("rs-arm64-image-tests", "rs-wallet-tests")
+# image requirements change, the wallet tests only instead of the workspace, and
+# the single-node test suite only in scheduled and manual runs.
+SKIPPABLE = ("rs-arm64-image-tests", "rs-wallet-tests", "single-node-test-suite")
 
 
 def head_tree(commit="HEAD"):
