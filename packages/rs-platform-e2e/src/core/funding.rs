@@ -2,7 +2,7 @@ use super::{
     asset_lock::{build_asset_lock, signed, AssetLock, AssetLockKind},
     core_client,
     lock_stream::{self, LockLimits},
-    utxo::{CoreRpcUtxoSource, Utxo, UtxoSource},
+    utxo::{source, Utxo},
 };
 use crate::{
     config::E2eConfig,
@@ -225,10 +225,15 @@ pub(super) trait Broadcast: Sync {
     async fn known(&self, id: Txid) -> Result<bool>;
 }
 
+struct Gateway<'a> {
+    sdk: &'a Sdk,
+    config: &'a E2eConfig,
+}
+
 #[async_trait]
-impl Broadcast for Sdk {
+impl Broadcast for Gateway<'_> {
     async fn send(&self, tx: &Transaction, opts: &RunOptions) -> Result<(), SendError> {
-        let mut client = core_client(self)
+        let mut client = core_client(self.sdk, self.config)
             .await
             .map_err(|e| SendError::Transport(e.to_string()))?;
         let request = BroadcastTransactionRequest {
@@ -254,7 +259,7 @@ impl Broadcast for Sdk {
     }
 
     async fn known(&self, id: Txid) -> Result<bool> {
-        Ok(self.get_transaction(&id.to_string()).await?.is_some())
+        Ok(self.sdk.get_transaction(&id.to_string()).await?.is_some())
     }
 }
 
@@ -328,10 +333,7 @@ impl Faucet {
     ) -> Result<Self> {
         anyhow::ensure!(!slots.is_empty(), "Cannot start a faucet with no slots");
         let faucet = config.faucet.as_ref().context("Missing faucet key")?;
-        let source = CoreRpcUtxoSource {
-            rpc: config.core_rpc.as_ref().context("Funding needs Core RPC")?,
-            sdk,
-        };
+        let source = source(config, sdk)?;
         let confirmed = source.confirmed(&faucet.address).await?;
         let balance = confirmed
             .iter()
@@ -353,7 +355,7 @@ impl Faucet {
         let key = faucet.key.expose().clone();
         let network = config.network.core();
         let tx = plan.transaction(&key, network)?;
-        broadcast(sdk, &tx, opts).await?;
+        broadcast(&Gateway { sdk, config }, &tx, opts).await?;
         let id = tx.txid().to_string();
         // A cancellation can interrupt the confirmation wait before the runner owns the faucet.
         println!(
@@ -401,7 +403,15 @@ impl CaseContext {
 
     async fn spend(&self, tx: &Transaction, slot: Funding) -> Result<BroadcastEvidence> {
         let faucet = self.faucet()?;
-        let evidence = broadcast(&self.e2e().sdk, tx, &self.options).await?;
+        let evidence = broadcast(
+            &Gateway {
+                sdk: &self.e2e().sdk,
+                config: &self.e2e().config,
+            },
+            tx,
+            &self.options,
+        )
+        .await?;
         faucet.pool.spent.fetch_add(slot_value(slot), Relaxed);
         Ok(evidence)
     }
@@ -423,7 +433,8 @@ impl CaseContext {
         let (transaction, one_time_key) = faucet.build(owner, amount, slot)?;
         let sdk = &self.e2e().sdk;
         let events =
-            lock_stream::subscribe(sdk, &transaction.txid(), &faucet.key.public_key()).await?;
+            lock_stream::subscribe(self.e2e(), &transaction.txid(), &faucet.key.public_key())
+                .await?;
         self.spend(&transaction, slot).await?;
         let proof = lock_stream::await_proof(
             events,

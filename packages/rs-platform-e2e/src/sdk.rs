@@ -1,8 +1,10 @@
-use crate::config::E2eConfig;
+use crate::config::{E2eConfig, QuorumSource};
 use anyhow::{Context, Result};
 use dash_sdk::{RequestSettings, Sdk, SdkBuilder};
 use dpp::dashcore::Network;
 use rs_dapi_client::{Address, AddressList};
+use rs_sdk_trusted_context_provider::TrustedHttpContextProvider;
+use std::{future::Future, num::NonZeroUsize};
 
 pub fn build_sdk(config: &E2eConfig) -> Result<Sdk> {
     let network = config.network.core();
@@ -25,18 +27,64 @@ pub fn build_sdk(config: &E2eConfig) -> Result<Sdk> {
             builder
         }
     };
-    let rpc = config
-        .core_rpc
-        .as_ref()
-        .context("Core RPC required for quorum keys")?;
-    builder = builder.with_core(&rpc.host, rpc.port, &rpc.user, rpc.password.expose());
+    if let Some(path) = &config.dapi_ca_cert {
+        builder = builder
+            .with_ca_certificate_file(path)
+            .context("Loading DASH_E2E_DAPI_CA_CERT")?;
+    }
+    builder = match &config.quorum_source {
+        QuorumSource::CoreRpc => {
+            let rpc = config
+                .core_rpc
+                .as_ref()
+                .context("Core RPC required for quorum keys")?;
+            builder.with_core(&rpc.host, rpc.port, &rpc.user, rpc.password.expose())
+        }
+        QuorumSource::TrustedHttp { devnet_name, url } => {
+            let cache = NonZeroUsize::new(100).unwrap();
+            let provider = match url {
+                Some(base) => {
+                    TrustedHttpContextProvider::new_with_url(network, base.clone(), cache)?
+                }
+                None => TrustedHttpContextProvider::new(network, devnet_name.clone(), cache)?,
+            };
+            builder.with_context_provider(provider)
+        }
+    };
     Ok(builder.build()?)
 }
 
-pub(crate) fn live_address(sdk: &Sdk) -> Result<Address> {
-    sdk.address_list()
-        .get_live_addresses()
-        .into_iter()
-        .next()
-        .context("No live DAPI address")
+// Only connect or perform a read here. A broadcast must never be replayed.
+pub(crate) async fn first_live<T, F: Future<Output = Result<T>>>(
+    addresses: Vec<Address>,
+    mut connect: impl FnMut(Address) -> F,
+) -> Result<T> {
+    let mut last = None;
+    for address in addresses {
+        match connect(address).await {
+            Ok(result) => return Ok(result),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.context("No live DAPI address")?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::ready;
+    #[tokio::test]
+    async fn should_retry_live_addresses_until_one_connects() {
+        let addresses = (1..4)
+            .map(|i| format!("http://127.0.0.1:{i}").parse().unwrap())
+            .collect();
+        let mut tried = Vec::new();
+        first_live(addresses, |address| {
+            tried.push(address.uri().port_u16().unwrap());
+            ready((tried.len() == 2).then_some(()).context("offline"))
+        })
+        .await
+        .unwrap();
+        assert_eq!(tried, [1, 2]);
+    }
 }

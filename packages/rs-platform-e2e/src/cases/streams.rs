@@ -194,7 +194,7 @@ impl Replay {
 
 async fn historical_headers(ctx: Arc<CaseContext>) -> Result<()> {
     let deadline = stream_deadline(&ctx)?;
-    let mut client = core_client(&ctx.e2e().sdk).await?;
+    let mut client = core_client(&ctx.e2e().sdk, &ctx.e2e().config).await?;
     let mut stream = client.headers(1, HISTORY).await?;
     let mut replay = Replay::default();
     while let Some(message) = timeout_at(deadline, stream.try_next())
@@ -297,7 +297,7 @@ fn stream_deadline(ctx: &CaseContext) -> Result<Instant> {
 
 async fn live_headers(ctx: Arc<CaseContext>) -> Result<()> {
     let deadline = stream_deadline(&ctx)?;
-    let mut client = core_client(&ctx.e2e().sdk).await?;
+    let mut client = core_client(&ctx.e2e().sdk, &ctx.e2e().config).await?;
     follow(&ctx, &mut client, deadline).await
 }
 
@@ -511,7 +511,7 @@ async fn receive_payment(
 async fn transactions(ctx: Arc<CaseContext>) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
     let deadline = stream_deadline(&ctx)?;
-    let mut client = core_client(sdk).await?;
+    let mut client = core_client(sdk, &ctx.e2e().config).await?;
     let address = fresh_address(&ctx)?;
     let filter = payment_filter(&address)?;
     let request = |height, count| TransactionsWithProofsRequest {

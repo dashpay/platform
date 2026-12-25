@@ -1,9 +1,9 @@
-use crate::sdk::live_address;
-use dash_sdk::Sdk;
+use crate::{context::E2eContext, sdk::first_live};
 use serde_json::{json, Value};
 use std::time::Duration;
 use thiserror::Error;
 use tokio::task::spawn_blocking;
+use ureq::tls::{Certificate, RootCerts, TlsConfig};
 
 #[derive(Debug, Error)]
 pub enum JsonRpcError {
@@ -15,20 +15,40 @@ pub enum JsonRpcError {
     InvalidResponse,
 }
 
-pub async fn json_rpc(sdk: &Sdk, method: &str, params: Value) -> Result<Value, JsonRpcError> {
-    let address = live_address(sdk)?.uri().to_string();
+pub async fn json_rpc(
+    ctx: &E2eContext,
+    method: &str,
+    params: Value,
+) -> Result<Value, JsonRpcError> {
     let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
-    let bytes = spawn_blocking(move || -> anyhow::Result<_> {
-        let mut response = ureq::post(address)
-            .config()
-            .timeout_global(Some(Duration::from_secs(30)))
-            .build()
-            .header("content-type", "application/json")
-            .send(&body)?;
-        Ok(response.body_mut().read_to_vec()?)
+    let bytes = first_live(ctx.sdk.address_list().get_live_addresses(), |address| {
+        let ca = ctx.config.dapi_ca_cert.clone();
+        let body = body.clone();
+        async move {
+            spawn_blocking(move || -> anyhow::Result<_> {
+                let mut config = ureq::Agent::config_builder()
+                    .timeout_connect(Some(Duration::from_secs(5)))
+                    .timeout_global(Some(Duration::from_secs(30)));
+                if let Some(path) = ca {
+                    let cert = Certificate::from_pem(&std::fs::read(path)?)?;
+                    config = config.tls_config(
+                        TlsConfig::builder()
+                            .root_certs(RootCerts::from([cert]))
+                            .build(),
+                    );
+                }
+                let mut response = config
+                    .build()
+                    .new_agent()
+                    .post(address.uri().to_string())
+                    .header("content-type", "application/json")
+                    .send(&body)?;
+                Ok(response.body_mut().read_to_vec()?)
+            })
+            .await?
+        }
     })
-    .await
-    .map_err(anyhow::Error::from)??;
+    .await?;
     parse_response(&bytes)
 }
 

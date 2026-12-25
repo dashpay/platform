@@ -1,4 +1,4 @@
-use crate::{config::E2eConfig, context::NetworkFacts, sdk::live_address};
+use crate::{config::E2eConfig, context::NetworkFacts, sdk::first_live};
 use anyhow::{ensure, Context, Result};
 use dash_sdk::{
     platform::{
@@ -12,9 +12,15 @@ use dash_sdk::{
 use dpp::version::PlatformVersion;
 
 pub(crate) async fn node_status(sdk: &Sdk) -> Result<EvoNodeStatus> {
-    EvoNodeStatus::fetch_unproved(sdk, EvoNode::new(live_address(sdk)?))
-        .await?
-        .context("Missing node status")
+    first_live(
+        sdk.address_list().get_live_addresses(),
+        |address| async move {
+            let scoped = sdk.scoped_to_address(address.clone());
+            Ok(EvoNodeStatus::fetch_unproved(&scoped, EvoNode::new(address)).await?)
+        },
+    )
+    .await?
+    .context("Missing node status")
 }
 
 pub async fn preflight(sdk: &Sdk, config: &E2eConfig) -> Result<NetworkFacts> {

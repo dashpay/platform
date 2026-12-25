@@ -22,7 +22,7 @@ dpp = { path = "../rs-dpp", features = ["state-transition-signing", "random-iden
 simple-signer = { path = "../simple-signer", features = ["state-transitions"] }
 rs-dapi-client = { path = "../rs-dapi-client" }
 dapi-grpc = { path = "../dapi-grpc", features = ["client"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "signal"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time", "signal", "fs"] }
 tokio-util = "0.7"
 # Match Core's block header hashing even when the runner builds on its own.
 dashcore = { workspace = true, features = ["core-block-hash-use-x11"] }
@@ -40,9 +40,9 @@ serde_json = "1"
 rand = "0.8"
 ureq = "3.3"
 async-trait = "0.1"
+rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider" }
 
 [dev-dependencies]
-rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider" }
 tokio = { workspace = true, features = ["test-util", "net", "io-util"] }
 toml = "0.8"
 regex = "1"

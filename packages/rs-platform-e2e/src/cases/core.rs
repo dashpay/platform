@@ -149,10 +149,14 @@ async fn status(ctx: Arc<CaseContext>) -> Result<()> {
 async fn by_hash(ctx: Arc<CaseContext>) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
     let expected = BlockHash::from_slice(&chain(sdk).await?.best_block_hash)?;
-    let block = sdk
-        .get_block_by_hash(&expected, RequestSettings::default())
-        .await?
-        .context("Best block missing")?;
+    // The node serving the block can be behind the one that reported the tip.
+    let block = ctx
+        .eventually("best block by hash", || async {
+            Ok(sdk
+                .get_block_by_hash(&expected, RequestSettings::default())
+                .await?)
+        })
+        .await?;
     ensure!(block.block_hash() == expected, "Wrong block for {expected}");
     Ok(())
 }
@@ -163,10 +167,15 @@ async fn by_height(ctx: Arc<CaseContext>) -> Result<()> {
     let req = GetBlockRequest {
         block: Some(BlockQuery::Height(tip.blocks_count)),
     };
-    let response = sdk
-        .execute(req, RequestSettings::default())
-        .await
-        .into_inner()?;
+    let response = ctx
+        .eventually("best block by height", || async {
+            Ok(Some(
+                sdk.execute(req.clone(), RequestSettings::default())
+                    .await
+                    .into_inner()?,
+            ))
+        })
+        .await?;
     let block: Block = deserialize(&response.block)?;
     ensure!(
         block.block_hash() == BlockHash::from_slice(&tip.best_block_hash)?,
@@ -225,7 +234,7 @@ async fn unknown_hash(ctx: Arc<CaseContext>) -> Result<()> {
 async fn block_hash(ctx: Arc<CaseContext>) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
     let height = chain(sdk).await?.blocks_count.saturating_sub(10);
-    let hash = json_rpc(sdk, "getBlockHash", json!({"height":height})).await?;
+    let hash = json_rpc(ctx.e2e(), "getBlockHash", json!({"height":height})).await?;
     let hash = hash
         .as_str()
         .context("Expected a block hash string")?
@@ -243,7 +252,7 @@ async fn block_hash(ctx: Arc<CaseContext>) -> Result<()> {
 async fn invalid_hash_height(ctx: Arc<CaseContext>) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
     let height = chain(sdk).await?.blocks_count.saturating_mul(2).max(1);
-    let result = json_rpc(sdk, "getBlockHash", json!({"height":height})).await;
+    let result = json_rpc(ctx.e2e(), "getBlockHash", json!({"height":height})).await;
     ensure!(
         matches!(
             &result,
@@ -256,7 +265,7 @@ async fn invalid_hash_height(ctx: Arc<CaseContext>) -> Result<()> {
 }
 
 async fn masternode(ctx: Arc<CaseContext>) -> Result<()> {
-    let result = core_client(&ctx.e2e().sdk)
+    let result = core_client(&ctx.e2e().sdk, &ctx.e2e().config)
         .await?
         .get_masternode_status(GetMasternodeStatusRequest {})
         .await?

@@ -1,25 +1,37 @@
-use crate::sdk::live_address;
+use crate::{config::E2eConfig, sdk::first_live};
 use anyhow::Result;
 use dapi_grpc::{
     core::v0::core_client::CoreClient,
-    tonic::transport::{Channel, ClientTlsConfig, Endpoint},
+    tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint},
 };
 use dash_sdk::Sdk;
 use std::time::Duration;
 
-pub async fn core_client(sdk: &Sdk) -> Result<CoreClient<Channel>> {
-    let address = live_address(sdk)?;
-    let mut endpoint = Endpoint::from(address.uri().clone())
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(30));
-    if address.uri().scheme_str() == Some("https") {
-        endpoint = endpoint.tls_config(
-            ClientTlsConfig::new()
-                .with_webpki_roots()
-                .with_native_roots(),
-        )?;
-    }
-    Ok(CoreClient::new(endpoint.connect().await?))
+pub async fn core_client(sdk: &Sdk, config: &E2eConfig) -> Result<CoreClient<Channel>> {
+    let pem = match &config.dapi_ca_cert {
+        Some(path) => Some(tokio::fs::read(path).await?),
+        None => None,
+    };
+    first_live(sdk.address_list().get_live_addresses(), |address| {
+        let pem = &pem;
+        async move {
+            let mut endpoint = Endpoint::from(address.uri().clone())
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(30));
+            if address.uri().scheme_str() == Some("https") {
+                let mut tls = ClientTlsConfig::new()
+                    .assume_http2(true)
+                    .with_webpki_roots()
+                    .with_native_roots();
+                if let Some(cert) = pem {
+                    tls = tls.ca_certificate(Certificate::from_pem(cert));
+                }
+                endpoint = endpoint.tls_config(tls)?;
+            }
+            Ok(CoreClient::new(endpoint.connect().await?))
+        }
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -53,7 +65,7 @@ mod tests {
             assert_eq!((bytes[0], bytes[5]), (22, 1));
         };
         timeout(Duration::from_secs(5), async {
-            let (result, ()) = tokio::join!(core_client(&sdk), peer);
+            let (result, ()) = tokio::join!(core_client(&sdk, &config), peer);
             assert!(result.is_err(), "the test peer never sends a certificate");
         })
         .await

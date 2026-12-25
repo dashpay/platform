@@ -1,5 +1,5 @@
 use super::rpc::with_core;
-use crate::config::CoreRpcConfig;
+use crate::config::{CoreRpcConfig, E2eConfig, FundingSource};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use dash_sdk::Sdk;
@@ -12,7 +12,9 @@ use serde_json::json;
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
+    time::Duration,
 };
+use tokio::task::spawn_blocking;
 
 #[derive(Clone, Debug)]
 pub struct Utxo {
@@ -111,13 +113,136 @@ impl UtxoSource for CoreRpcUtxoSource<'_> {
             Ok(merge_confirmed(coins, &spent))
         })
         .await?;
-        mature(confirmed, |id| async move {
-            Ok(self
-                .sdk
-                .get_transaction(&id.to_string())
-                .await?
-                .map(|tx| tx.transaction.is_coin_base()))
-        })
-        .await
+        spendable(self.sdk, confirmed).await
+    }
+}
+
+async fn spendable(sdk: &Sdk, confirmed: Vec<Utxo>) -> Result<Vec<Utxo>> {
+    mature(confirmed, |id| async move {
+        Ok(sdk
+            .get_transaction(&id.to_string())
+            .await?
+            .map(|tx| tx.transaction.is_coin_base()))
+    })
+    .await
+}
+
+pub fn source<'a>(config: &'a E2eConfig, sdk: &'a Sdk) -> Result<Box<dyn UtxoSource + 'a>> {
+    Ok(match config.funding_source()? {
+        FundingSource::CoreRpc(rpc) => Box::new(CoreRpcUtxoSource { rpc, sdk }),
+        FundingSource::Insight(base) => Box::new(InsightUtxoSource { base, sdk }),
+    })
+}
+
+pub struct InsightUtxoSource<'a> {
+    base: &'a str,
+    sdk: &'a Sdk,
+}
+
+#[async_trait]
+impl UtxoSource for InsightUtxoSource<'_> {
+    async fn confirmed(&self, address: &Address) -> Result<Vec<Utxo>> {
+        let outputs = insight_outputs(format!("{}/addr/{address}/utxo", self.base)).await?;
+        spendable(self.sdk, outputs).await
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InsightOutput {
+    txid: String,
+    vout: u32,
+    satoshis: u64,
+    script_pub_key: String,
+    confirmations: u32,
+}
+
+async fn insight_outputs(url: String) -> Result<Vec<Utxo>> {
+    let endpoint = url.clone();
+    spawn_blocking(move || -> Result<Vec<Utxo>> {
+        let mut response = ureq::get(endpoint)
+            .config()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build()
+            .call()?;
+        let records: Vec<InsightOutput> =
+            serde_json::from_slice(&response.body_mut().read_to_vec()?)?;
+        records
+            .into_iter()
+            .filter(|o| o.confirmations > 0)
+            .map(|o| {
+                Ok(Utxo {
+                    outpoint: OutPoint::new(o.txid.parse()?, o.vout),
+                    value: o.satoshis,
+                    script_pubkey: ScriptBuf::from_bytes(hex::decode(o.script_pub_key)?),
+                    confirmations: o.confirmations,
+                })
+            })
+            .collect()
+    })
+    .await?
+    .with_context(|| format!("Reading Insight outputs from {url}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+    };
+
+    #[tokio::test]
+    async fn should_read_insight_confirmations_and_report_http_or_body_errors() {
+        // One output from the public testnet Insight address endpoint.
+        let mut records: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../fixtures/insight-utxo.json")).unwrap();
+        let mut pending = records[0].clone();
+        pending["confirmations"] = json!(0);
+        pending["vout"] = json!(1);
+        records.push(pending);
+        for (status, body) in [
+            ("200 OK", json!(records).to_string()),
+            ("503 Unavailable", "[]".into()),
+            ("200 OK", "not JSON".into()),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/addr/test/utxo", listener.local_addr().unwrap());
+            let peer = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = String::new();
+                BufReader::new(&mut socket)
+                    .read_line(&mut request)
+                    .await
+                    .unwrap();
+                assert!(request.starts_with("GET /addr/test/utxo "));
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            };
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(insight_outputs(url.clone()), peer)
+            })
+            .await
+            .unwrap();
+            if status != "200 OK" || body == "not JSON" {
+                assert!(result.unwrap_err().to_string().contains(&url));
+                continue;
+            }
+            let coins = result.unwrap();
+            assert_eq!(coins.len(), 1);
+            let coin = &coins[0];
+            assert_eq!(coin.outpoint.txid.to_string(), records[0]["txid"]);
+            assert_eq!(
+                (coin.outpoint.vout, coin.confirmations, coin.value),
+                (0, 2, 1_000_010_000)
+            );
+            assert_eq!(
+                hex::encode(coin.script_pubkey.as_bytes()),
+                records[0]["scriptPubKey"]
+            );
+        }
     }
 }

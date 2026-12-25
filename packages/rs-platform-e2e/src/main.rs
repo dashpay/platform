@@ -158,7 +158,15 @@ async fn live(
             cancel.cancel()
         }
     });
-    let sdk = build_sdk(&config).context("Building SDK")?;
+    // The trusted provider resolves its host synchronously during construction.
+    let (config, sdk) = tokio::select! {
+        biased;
+        _ = opts.cancelled() => anyhow::bail!("Cancelled during SDK setup"),
+        result = tokio::task::spawn_blocking(move || {
+            let sdk = build_sdk(&config).context("Building SDK")?;
+            Ok::<_, anyhow::Error>((config, sdk))
+        }) => result??,
+    };
     let facts = tokio::select! {
         biased;
         _ = opts.cancelled() => anyhow::bail!("Cancelled during preflight"),

@@ -2,7 +2,7 @@ use super::core::fresh_address;
 use crate::{
     case,
     context::{CaseContext, WriteKind},
-    core::utxo::{CoreRpcUtxoSource, UtxoSource},
+    core::utxo::source,
     identity::TestIdentity,
     runner::{Case, Funding, Requirement},
     submit::{submit_expecting_refusal, RefusalStage},
@@ -283,15 +283,7 @@ async fn check_payout(
     row: &IdentityWithdrawal,
 ) -> Result<()> {
     let sdk = &ctx.e2e().sdk;
-    let source = CoreRpcUtxoSource {
-        rpc: ctx
-            .e2e()
-            .config
-            .core_rpc
-            .as_ref()
-            .context("Missing Core UTXO source")?,
-        sdk,
-    };
+    let source = source(&ctx.e2e().config, sdk)?;
     let coins = ctx
         .eventually("confirmed withdrawal output", || async {
             let coins = source.confirmed(address).await?;
