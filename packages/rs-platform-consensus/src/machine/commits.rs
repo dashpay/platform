@@ -131,7 +131,7 @@ impl Machine {
             self.enter_new_round(env, commit.height, commit.round)?;
             return Ok(held && self.holds_ready(block_id));
         }
-        if !self.holds_ready(block_id) {
+        if !self.holds_ready(block_id) || self.is_refused(block_id) {
             self.park(commit)?;
             self.publish_valid_block();
             return Ok(false);
@@ -365,6 +365,7 @@ impl Machine {
         self.state.processed_block_id = previous.processed_block_id;
         self.state.valid_receive_time = previous.valid_receive_time;
         self.state.propose_immediately = immediately;
+        self.end_completion();
         self.check_proposer()?;
         env.log(&Input::Start)?;
         self.publish_step();

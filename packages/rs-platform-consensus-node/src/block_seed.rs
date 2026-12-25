@@ -979,6 +979,7 @@ mod tests {
                 public_key: Some(share.public_key().to_vec()),
                 voting_power: VALIDATOR_POWER,
                 node_address: String::new(),
+                only_votes: false,
             };
             let set = ValidatorSet {
                 validators: members.iter().zip(&shares).map(validator).collect(),

@@ -42,7 +42,7 @@ pub(crate) fn synchronize(
     if info.height == 0 {
         let first = start_chain(app, bls, genesis, &mut info)?;
         if state.is_none() {
-            store.save_state(&first).map_err(halt)?;
+            store.save_first_state(&first).map_err(halt)?;
             state = Some(first);
         }
     }

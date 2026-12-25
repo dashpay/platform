@@ -5,6 +5,8 @@
 //! own, so the same inputs and answers always give the same outputs.
 
 mod commits;
+mod completion;
+mod earlier;
 mod env;
 mod execution;
 mod liveness;
@@ -19,6 +21,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub use crate::chain::Outcome;
+pub use completion::{Order, Run, RunResult, Task};
 pub use env::{Decided, Env, Halt, SignRequest, Signatures, Uncommitted, Witnessed};
 pub use execution::abci_misbehavior;
 pub use liveness::{Announcement, Silence};
@@ -31,6 +34,7 @@ use crate::{
     PartSetHeader, ProposerHeartbeat, Time, Vote, VoteType, MILLISECOND, SECOND,
 };
 use commits::Candidates;
+use completion::Completion;
 use execution::Execution;
 use liveness::{Liveness, RoundSkips};
 use votes::ReportedVotes;
@@ -149,6 +153,25 @@ pub enum Input {
         /// The round and block of its last precommit at this height.
         lock: Option<(i32, BlockId)>,
     },
+    /// What a height waits for is there: the order that it completes, or the completed block that
+    /// the next order names.
+    Ready {
+        /// The height.
+        height: i64,
+        /// Whether running the height's order killed the node before.
+        is_careful: bool,
+    },
+    /// The run of an [`Output::Run`] is over.
+    Ran {
+        /// The height of the run.
+        height: i64,
+        /// The number of the run.
+        number: u64,
+        /// How it ended.
+        result: RunResult,
+    },
+    /// The process started over, and the application forgot what it ran at this height.
+    Restarted,
     /// The node synced blocks and others may be ahead: it proposes nothing up to this height.
     CatchUp {
         /// The last height that is known to be decided.
@@ -225,6 +248,19 @@ pub enum Output {
         /// How long the signer may take, in nanoseconds.
         timeout: i64,
     },
+    /// Have the application run something, in place of what it runs now, and report the end as
+    /// [`Input::Ran`].
+    Run(Run),
+    /// Have the run with this number end with the first transactions, as many as run within a time,
+    /// so that the others can run the block too before the round is over.
+    HurryRun {
+        /// The number of the run.
+        number: u64,
+        /// How long the transactions of the block may take from the first one on, in nanoseconds.
+        within: i64,
+    },
+    /// Stop what the application runs, as nobody needs it any more.
+    StopRun,
     /// Turn two votes of one validator into evidence.
     ConflictingVotes(Arc<Vote>, Arc<Vote>),
     /// Disconnect a peer that sent a signature that cannot be an honest mistake.
@@ -377,6 +413,7 @@ pub struct Machine {
     reported: ReportedVotes,
     liveness: Liveness,
     skips: RoundSkips,
+    completion: Completion,
     /// The wait that was scheduled last. Waits for earlier steps do not replace it.
     timeout: Option<Timeout>,
     peers: BTreeSet<String>,
@@ -416,6 +453,7 @@ impl Machine {
             reported: ReportedVotes::default(),
             liveness: Liveness::default(),
             skips: RoundSkips::default(),
+            completion: Completion::default(),
             timeout: None,
             peers: beginning.peers,
             catch_up: beginning.catch_up,
@@ -498,6 +536,13 @@ impl Machine {
                 }
             }
             Input::Signed { round, lock } => self.restore(env, round, lock)?,
+            Input::Ready { height, is_careful } => self.handle_ready(env, height, is_careful)?,
+            Input::Restarted => self.forget_runs(),
+            Input::Ran {
+                height,
+                number,
+                result,
+            } => self.handle_run(env, (height, number), result)?,
             Input::PeerConnected(peer) => {
                 self.peers.insert(peer);
             }
@@ -511,15 +556,18 @@ impl Machine {
         if std::mem::take(&mut self.first_round) {
             settle(self.enter_new_round(env, self.state.height, 0))?;
         }
+        self.follow_other_rounds(env)?;
+        self.follow_completion(env)?;
         self.follow_liveness()?;
         Ok(std::mem::take(&mut self.outputs))
     }
 
     /// Starts the timers over, for a machine that was brought to its state by replaying a log.
-    pub fn restart_timers(&mut self) -> Vec<Output> {
+    pub fn restart_timers(&mut self) -> Result<Vec<Output>, Halt> {
         self.outputs.extend(self.timeout.map(Output::Schedule));
         self.restart_liveness();
-        std::mem::take(&mut self.outputs)
+        self.outputs.extend(self.current_run()?.map(Output::Run));
+        Ok(std::mem::take(&mut self.outputs))
     }
 
     /// Whether nothing makes the current height begin, so that it needs [`Input::Start`].
@@ -637,7 +685,7 @@ impl Machine {
             return Ok(());
         }
         match self.state.step {
-            Step::NewHeight if self.chain.initial_height != height => {
+            Step::NewHeight if !self.starts_at_genesis() => {
                 let wait = self.state.start_time.since(env.now()?);
                 self.schedule(wait.saturating_add(MILLISECOND), 0, Step::NewRound);
                 Ok(())
@@ -666,6 +714,14 @@ impl Machine {
         self.outputs.push(Output::Schedule(timeout));
     }
 
+    /// Sets the timer for the current step, in place of a later end of it.
+    fn schedule_anew(&mut self, duration: i64, round: i32, step: Step) {
+        let at = (self.state.height, round, step);
+        self.timeout
+            .take_if(|current| (current.height, current.round, current.step) == at);
+        self.schedule(duration, round, step);
+    }
+
     fn schedule_start(&mut self, env: &mut dyn Env) -> Result<(), Halt> {
         let wait = self.state.start_time.since(env.now()?);
         self.schedule(wait, 0, Step::NewHeight);
@@ -681,6 +737,9 @@ impl Machine {
     }
 
     fn check_proposer(&mut self) -> Result<(), Halt> {
+        if self.is_completing() {
+            return Ok(());
+        }
         self.chain
             .proposer_index(0)
             .map(|_| ())
@@ -748,7 +807,9 @@ impl Machine {
 
     /// Whether the validators of this height skip rounds whose proposer is silent.
     fn round_skipping(&self) -> bool {
-        self.chain.params.proposer_liveness() && self.chain.validators.round_skips_provable()
+        self.chain.params.proposer_liveness()
+            && self.chain.validators.round_skips_provable()
+            && !self.is_completing()
     }
 
     /// Whether the round waits for transactions before its proposal.

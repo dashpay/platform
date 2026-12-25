@@ -553,6 +553,11 @@ impl Store {
         self.database.write(self.state_batch(state)?, false)
     }
 
+    /// Stores the state before the first block. It is on disk when this returns.
+    pub fn save_first_state(&self, state: &ChainState) -> io::Result<()> {
+        self.database.write(self.state_batch(state)?, true)
+    }
+
     fn state_batch(&self, state: &ChainState) -> io::Result<Batch> {
         let next = state.next_height();
         let mut batch = Batch::new();

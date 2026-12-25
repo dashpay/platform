@@ -815,6 +815,7 @@ impl Engine {
             transactions: Box::new(self.mempool),
             bls: self.bls.clone(),
             clock: Box::new(clock),
+            other: None,
         })?;
         node.release_seeds(self.seeds)?;
         let state = node.machine().state();

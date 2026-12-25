@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use prost::Message as _;
 
-use super::{halt, Act, Beginning, Decided, Env, Halt, Machine, Stop, Uncommitted, Witnessed};
+use super::{
+    halt, Act, Beginning, Decided, Env, Halt, Machine, Order, Stop, Uncommitted, Witnessed,
+};
 use crate::block::{check_core_chain_lock, BLOCK_PROTOCOL};
 use crate::chain::check_response;
 use crate::crypto::sha256;
@@ -25,8 +27,8 @@ use crate::proto::types::VoteExtensionType;
 use crate::proto::version::Consensus;
 use crate::witness::{make_parts, MAX_COMMITMENT_SIZE};
 use crate::{
-    digest, Block, BlockId, ChainState, Changes, Commit, ConsensusError, PartSet, PartSetHeader,
-    Time, ValidatorSet, Witnesses,
+    digest, Block, BlockId, ChainState, Changes, Commit, ConsensusError, Outcome, PartSet,
+    PartSetHeader, Time, ValidatorSet, Witnesses,
 };
 
 const REJECTED: ConsensusError =
@@ -48,6 +50,17 @@ pub(super) struct Execution {
 
 /// A block with its parts and those of its witnesses.
 type NewBlock = (Arc<Block>, Arc<PartSet>, Option<PartSet>);
+
+/// A finished block, with what follows from it.
+struct Sealed {
+    block: NewBlock,
+    outcome: Outcome,
+    removed: Vec<Vec<u8>>,
+}
+
+/// What an order leaves free of the size of a block. The block that completes it holds another
+/// commit, with a signature for each withdrawal.
+const ROOM_OF_ORDER: i64 = 8 << 10;
 
 #[derive(Debug)]
 struct Expectation {
@@ -176,8 +189,16 @@ impl Machine {
             return Ok(());
         }
         self.chain.validate_block(self.bls.as_ref(), block)?;
-        if !env.check_evidence(&block.evidence)? {
+        // The evidence of a block that was ordered was judged with its order, and is no other.
+        if !self.is_completing() && !env.check_evidence(&block.evidence)? {
             return Err(ConsensusError::Refused("block", "its evidence is not good").into());
+        }
+        if self.is_ordering()
+            && !env.check_completed_commit(block.height(), block.completed_commit.as_ref())?
+        {
+            return Err(
+                ConsensusError::Refused("order", "it holds another completed commit").into(),
+            );
         }
         self.execution.validated.insert(key);
         Ok(())
@@ -345,7 +366,7 @@ impl Machine {
                 .cloned()
                 .ok_or_else(|| halt("the last block has no commit"))?
         };
-        let time = if height == chain.initial_height {
+        let time = if self.starts_at_genesis() {
             chain.last_block_time.into()
         } else {
             env.now()?
@@ -358,9 +379,18 @@ impl Machine {
             true => (chain.params.max_witness_bytes, MAX_COMMITMENT_SIZE),
             false => (0, 0),
         };
-        let max_bytes = chain.params.block_max_bytes
+        let completed_commit = match self.is_ordering() {
+            true => env.completed_commit(height)?,
+            false => None,
+        };
+        let ahead = pb::OrderedAhead {
+            completed_commit: completed_commit.as_ref().map(Commit::to_proto),
+        }
+        .encode_to_vec();
+        let max_bytes = self.max_block_bytes()
             - BLOCK_OVERHEAD
             - commit_size
+            - ahead.len() as i64
             - evidence_size
             - commitment_size;
         if max_bytes < 0 {
@@ -401,15 +431,87 @@ impl Machine {
             witnesses,
             max_witness_bytes,
         })?;
+        let sealed = self.seal(block, &mut response, &offered, max_bytes, &ahead)?;
+        for transaction in &sealed.removed {
+            env.remove_transaction(transaction)?;
+        }
+        self.state.uncommitted = Some(Uncommitted {
+            height,
+            round,
+            processed: false,
+            outcome: sealed.outcome,
+            response: ResponseProcessProposal {
+                status: ProposalStatus::Accept.into(),
+                app_hash: response.app_hash,
+                tx_results: response.tx_results,
+                consensus_param_updates: response.consensus_param_updates,
+                validator_set_update: response.validator_set_update,
+                seed_required: response.seed_required,
+                announcement: response.announcement,
+                ..Default::default()
+            },
+        });
+        self.state.processed_block_id = BlockId::default();
+        Ok(sealed.block)
+    }
+
+    /// Makes the block that completes an order of what the application kept of it.
+    pub(super) fn build_block(
+        &self,
+        order: &Order,
+        mut response: ResponsePrepareProposal,
+    ) -> Result<NewBlock, Halt> {
+        let (ordered, header) = (&order.block, &order.block.header);
+        let last_commit = self.state.last_commit.as_deref();
+        let last_commit = last_commit.ok_or_else(|| halt("the last block has no commit"))?;
+        let mut block = self.draft_block(
+            chain_proposer(header)?,
+            ordered.time(),
+            last_commit.clone(),
+            ordered.evidence.clone(),
+        );
+        let app_version = header.version.unwrap_or_default().app;
+        if response.app_version != app_version {
+            return Err(halt("the application built a block of another version"));
+        }
+        if let Some(draft) = &mut block.header {
+            draft.proposed_app_version = header.proposed_app_version;
+        }
+        response
+            .core_chain_lock_update
+            .clone_from(&ordered.core_chain_lock);
+        let size = self.chain.params.block_max_bytes;
+        let sealed = self.seal(block, &mut response, &ordered.transactions, size, &[])?;
+        Ok(sealed.block)
+    }
+
+    /// The most bytes a block may have. An order leaves room for the commit that its block holds.
+    pub(super) fn max_block_bytes(&self) -> i64 {
+        match self.is_ordering() {
+            true => self.chain.params.block_max_bytes - ROOM_OF_ORDER,
+            false => self.chain.params.block_max_bytes,
+        }
+    }
+
+    /// Completes a draft with what the application answered. `ahead` goes after the block's bytes.
+    fn seal(
+        &self,
+        mut block: pb::Block,
+        response: &mut ResponsePrepareProposal,
+        offered: &[Vec<u8>],
+        max_bytes: i64,
+        ahead: &[u8],
+    ) -> Result<Sealed, Halt> {
+        let chain = &self.chain;
         let Selected {
             transactions,
             witnesses,
             removed,
-        } = select_transactions(&response, &offered, max_bytes)
+        } = select_transactions(response, offered, max_bytes)
             .map_err(|reason| halt(&format!("the application's proposal: {reason}")))?;
-        for transaction in &removed {
-            env.remove_transaction(transaction)?;
-        }
+        let Some(header) = &mut block.header else {
+            return Err(halt("a block without a header"));
+        };
 
         let broken = |error: ConsensusError| Halt(format!("the application's proposal: {error}"));
         let changes = Changes {
@@ -449,28 +551,17 @@ impl Machine {
             .as_ref()
             .map(|parts| parts.header().to_proto());
 
-        let parts = PartSet::from_bytes(&block.encode_to_vec());
-        if chain.params.commits_to_all() && parts.byte_size() > chain.params.block_max_bytes {
+        let bytes = [block.encode_to_vec().as_slice(), ahead].concat();
+        let parts = PartSet::from_bytes(&bytes);
+        if chain.params.commits_to_all() && parts.byte_size() > self.max_block_bytes() {
             return Err(halt("the application's proposal makes too large a block"));
         }
         let block = Block::from_parts(&parts, &chain.params).map_err(broken)?;
-        self.state.uncommitted = Some(Uncommitted {
-            height,
-            round,
-            processed: false,
+        Ok(Sealed {
+            block: (Arc::new(block), Arc::new(parts), witness_parts),
             outcome,
-            response: ResponseProcessProposal {
-                status: ProposalStatus::Accept.into(),
-                app_hash: response.app_hash,
-                tx_results: response.tx_results,
-                consensus_param_updates: response.consensus_param_updates,
-                validator_set_update: response.validator_set_update,
-                seed_required: response.seed_required,
-                ..Default::default()
-            },
-        });
-        self.state.processed_block_id = BlockId::default();
-        Ok((Arc::new(block), Arc::new(parts), witness_parts))
+            removed,
+        })
     }
 
     /// A block with everything the application does not decide.
@@ -557,6 +648,36 @@ impl Machine {
         self.execution.validated.clear();
         Ok((Arc::new(next), response.propose_next_block_immediately))
     }
+}
+
+fn chain_proposer(header: &pb::Header) -> Result<[u8; 32], Halt> {
+    let proposer = header.proposer_pro_tx_hash.as_slice();
+    proposer
+        .try_into()
+        .map_err(|_| halt("an order without a proposer"))
+}
+
+/// An order as a proposal to run. The block that comes of it follows another one, whose commit it
+/// holds.
+pub(super) fn ordered_request(
+    chain: &ChainState,
+    order: &Order,
+    last_commit: Option<&Commit>,
+) -> Result<RequestProcessProposal, Halt> {
+    let last_commit = last_commit.ok_or_else(|| halt("the last block has no commit"))?;
+    let request = RequestProcessProposal::from_block(
+        &order.block,
+        0,
+        chain.initial_height,
+        &chain.validators,
+        Witnesses::None,
+    );
+    Ok(RequestProcessProposal {
+        proposed_last_commit: Some(last_commit.into()),
+        next_validators_hash: Vec::new(),
+        witnesses: order.witnesses.clone(),
+        ..request
+    })
 }
 
 /// What a header's hash leaves out: the core chain locked height, the lock itself, and the

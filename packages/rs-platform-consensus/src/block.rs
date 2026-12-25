@@ -6,7 +6,8 @@ use crate::crypto::sha256;
 use crate::digest;
 use crate::evidence::{decode_evidence, evidence_list, GO_ZERO_TIME};
 use crate::sign::{
-    block_id_hash, extension_sign_items, vote_extension_type, vote_sign_item, SignItem,
+    block_id_hash, extension_sign_items, is_order_chain, vote_extension_type, vote_sign_item,
+    SignItem, ORDER_CHAIN_SUFFIX,
 };
 use crate::wire::decode_without;
 use crate::{decode, ConsensusError, ConsensusParams, PartSet, Time, VoteType};
@@ -239,6 +240,8 @@ pub struct Block {
     pub evidence_size: i64,
     /// The parts of the witnesses of its transactions, when it has any.
     pub witnesses: Option<PartSetHeader>,
+    /// The commit of the completed block two heights below, when this is an order that holds one.
+    pub completed_commit: Option<Commit>,
     /// The block's ID, computed from its bytes.
     pub id: BlockId,
     pub(crate) last_block_id: BlockId,
@@ -280,6 +283,14 @@ impl Block {
                 .as_ref()
                 .ok_or_else(|| ConsensusError::malformed("block", "no last commit"))?,
         )?;
+        let completed_commit = match is_order_chain(&header.chain_id) {
+            true => decode::<pb::OrderedAhead>(bytes)?.completed_commit,
+            false => None,
+        };
+        let completed_commit = completed_commit
+            .as_ref()
+            .map(Commit::from_proto)
+            .transpose()?;
         let transactions = block.data.unwrap_or_default().txs;
         let (evidence, encoded_evidence, evidence_size) = decode_evidence(block.evidence.as_ref())?;
 
@@ -322,6 +333,7 @@ impl Block {
                 .witness_part_set_header
                 .as_ref()
                 .map(PartSetHeader::from_proto),
+            completed_commit,
             id,
             last_block_id,
         })
@@ -379,7 +391,11 @@ pub(crate) fn check_header(header: &pb::Header) -> Result<BlockId, ConsensusErro
     if header.version.unwrap_or_default().block != BLOCK_PROTOCOL {
         return Err(malformed("unsupported block protocol"));
     }
-    if header.chain_id.len() > MAX_CHAIN_ID_LEN {
+    let chain_id = header.chain_id.as_str();
+    let chain_id = chain_id
+        .strip_suffix(ORDER_CHAIN_SUFFIX)
+        .unwrap_or(chain_id);
+    if chain_id.len() > MAX_CHAIN_ID_LEN {
         return Err(malformed("the chain ID is too long"));
     }
     if header.height <= 0 {

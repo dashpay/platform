@@ -47,9 +47,12 @@ pub use message::Message;
 pub use params::ConsensusParams;
 pub use part_set::{Part, PartSet};
 pub use proposal::Proposal;
-pub use proposer::{proposer, PreviousBlock};
+pub use proposer::{completer, proposer, PreviousBlock};
 pub use round_skip::{ProposerHeartbeat, RoundSkipCertificate, RoundSkipVote};
-pub use sign::{block_seed_sign_item, SignItem, MAX_VOTE_EXTENSIONS};
+pub use sign::{
+    block_seed_sign_item, is_order_chain, order_chain_id, SignItem, MAX_VOTE_EXTENSIONS,
+    ORDER_CHAIN_SUFFIX,
+};
 pub use time::{Time, MILLISECOND, SECOND};
 pub use validator_set::{quorum_params, Validator, ValidatorSet, VALIDATOR_POWER};
 pub use vote::{Vote, VoteType};

@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use platform_consensus::machine::{Beginning, Input, Peer, Step, Timeout};
+use platform_consensus::machine::{Beginning, Input, Peer, RunResult, Step, Timeout};
+use platform_consensus::proto::abci::ResponsePrepareProposal;
 use platform_consensus::proto::consensus as pbc;
 use platform_consensus::proto::types as pb;
 use platform_consensus::proto::types::SignedMsgType;
@@ -119,6 +120,11 @@ const CONNECTED: u32 = 7;
 const DISCONNECTED: u32 = 8;
 const CATCH_UP: u32 = 9;
 const SIGNED: u32 = 10;
+const READY: u32 = 11;
+const BUILT: u32 = 12;
+const CHECKED: u32 = 13;
+const FAILED: u32 = 14;
+const RESTARTED: u32 = 15;
 
 #[derive(Clone, PartialEq, Message)]
 struct StoredEntry {
@@ -204,6 +210,39 @@ impl StoredInput {
                 height: *height,
                 ..kind(CATCH_UP)
             },
+            Input::Ready { height, is_careful } => Self {
+                height: *height,
+                step: u32::from(*is_careful),
+                ..kind(READY)
+            },
+            Input::Restarted => kind(RESTARTED),
+            Input::Ran {
+                height,
+                number,
+                result,
+            } => {
+                let number = *number;
+                match result {
+                    RunResult::Built { response, is_cut } => Self {
+                        height: *height,
+                        connection: number,
+                        step: u32::from(*is_cut),
+                        message: response.encode_to_vec(),
+                        ..kind(BUILT)
+                    },
+                    RunResult::Checked => Self {
+                        height: *height,
+                        connection: number,
+                        ..kind(CHECKED)
+                    },
+                    RunResult::Failed { at } => Self {
+                        connection: number,
+                        height: *height,
+                        round: at.and_then(|at| i32::try_from(at).ok()).unwrap_or(-1),
+                        ..kind(FAILED)
+                    },
+                }
+            }
             Input::Signed { round, lock } => {
                 let (locked_round, block_id) = lock.clone().unzip();
                 Self {
@@ -259,6 +298,33 @@ impl StoredInput {
             DISCONNECTED => Input::PeerDisconnected(self.peer?),
             CATCH_UP => Input::CatchUp {
                 height: self.height,
+            },
+            READY => Input::Ready {
+                height: self.height,
+                is_careful: self.step != 0,
+            },
+            RESTARTED => Input::Restarted,
+            BUILT => Input::Ran {
+                height: self.height,
+                number: self.connection,
+                result: RunResult::Built {
+                    response: Box::new(
+                        ResponsePrepareProposal::decode(self.message.as_slice()).ok()?,
+                    ),
+                    is_cut: self.step != 0,
+                },
+            },
+            CHECKED => Input::Ran {
+                height: self.height,
+                number: self.connection,
+                result: RunResult::Checked,
+            },
+            FAILED => Input::Ran {
+                height: self.height,
+                number: self.connection,
+                result: RunResult::Failed {
+                    at: usize::try_from(self.round).ok(),
+                },
             },
             SIGNED => Input::Signed {
                 lock: match i32::try_from(self.height).ok()? {

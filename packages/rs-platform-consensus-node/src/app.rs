@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use platform_consensus::proto::abci::{
     response_offer_snapshot::Result as OfferResult, RequestApplySnapshotChunk, RequestExtendVote,
     RequestFinalizeBlock, RequestInitChain, RequestOfferSnapshot, RequestPrepareProposal,
@@ -7,6 +9,8 @@ use platform_consensus::proto::abci::{
     ValidatorSetUpdate,
 };
 use platform_consensus::{ConsensusParams, Time, ValidatorSet};
+
+use crate::runner::Control;
 
 /// What the application last committed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -19,6 +23,25 @@ pub struct AppInfo {
     pub app_version: u64,
     /// Whether it needs the seed of the block at that height.
     pub seed_required: bool,
+}
+
+/// What came of building a block from its order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Built {
+    /// A block, as the application answers for a proposal of its own.
+    Block {
+        /// The answer.
+        response: Box<ResponsePrepareProposal>,
+        /// Whether transactions are missing because the time was over.
+        is_cut: bool,
+    },
+    /// Something could not be run.
+    Failed {
+        /// The transaction at fault, by its place in the order.
+        at: Option<usize>,
+    },
+    /// The run was called off.
+    Stopped,
 }
 
 /// The application behind the blocks. A call that fails ends the node, as nothing can tell what
@@ -38,6 +61,27 @@ pub trait Application: Send {
         &mut self,
         request: RequestProcessProposal,
     ) -> Result<ResponseProcessProposal, String>;
+    /// Hears whether the state machine asks for runs from the next height on, instead of waiting for
+    /// each.
+    fn run_beside(&mut self, _is_beside: bool) {}
+    /// Hears what it answered to a block before the process started over.
+    fn remember(&mut self, _: RequestProcessProposal, _: ResponseProcessProposal) {}
+    /// Runs an order in its sequence, but for some of its transactions, and leaves out what
+    /// nobody pays for. The result follows from the order and the state alone, unless `control`
+    /// ends the run early.
+    fn build(
+        &mut self,
+        _order: &RequestProcessProposal,
+        _without: &BTreeSet<usize>,
+        _control: &Control,
+    ) -> Result<Built, String> {
+        Err("it builds no blocks from orders".to_string())
+    }
+    /// Hears that the block it ran or built last is this one, decided or voted for in this round.
+    /// What it knows of the block counts for that round from now on.
+    fn adopt(&mut self, request: &RequestProcessProposal) -> Result<(), String> {
+        self.process_proposal(request.clone()).map(|_| ())
+    }
     /// Extends this node's precommit.
     fn extend_vote(&mut self, request: RequestExtendVote) -> Result<ResponseExtendVote, String>;
     /// Checks the extensions of a precommit or a commit.

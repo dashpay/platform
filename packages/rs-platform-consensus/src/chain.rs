@@ -204,6 +204,11 @@ impl ChainState {
             Some(update) => self.params.update(update)?,
             None => self.params.clone(),
         };
+        if !params.may_follow(&self.params, self.next_height() + 1) {
+            return Err(ConsensusError::Application(
+                "blocks are ordered ahead from another height than the next".to_string(),
+            ));
+        }
         let validators = self.validators.update(bls, changes.validators, &params)?;
         // The quorum that signs the seed also has to decide the next block, so the seed needs no
         // validators that the chain could do without.

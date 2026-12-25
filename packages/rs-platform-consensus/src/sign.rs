@@ -19,6 +19,13 @@ const ROUND_SKIP_DOMAIN: &str = "dpskip";
 const HEARTBEAT_DOMAIN: &str = "dphb";
 const VOTE_EXTENSION_DOMAIN: &str = "dpevote";
 const BLOCK_SEED_DOMAIN: &str = "dpbseed";
+const ORDER_VOTE_DOMAIN: &str = "dporder";
+const ORDER_PROPOSAL_DOMAIN: &str = "dporderprop";
+const ORDER_SKIP_DOMAIN: &str = "dporderskip";
+const ORDER_HEARTBEAT_DOMAIN: &str = "dporderhb";
+/// What the name of a chain of orders ends with, after the name of the chain whose blocks they are.
+/// No other chain may have such a name: it says in which domains validators sign.
+pub const ORDER_CHAIN_SUFFIX: &str = "/orders";
 /// What the message of a block's seed starts with.
 const BLOCK_SEED_MESSAGE: &[u8] = b"dash-platform-block-seed-v1";
 
@@ -52,6 +59,24 @@ impl SignItem {
     }
 }
 
+/// The name of the chain that orders the blocks of a chain.
+pub fn order_chain_id(chain_id: &str) -> String {
+    format!("{chain_id}{ORDER_CHAIN_SUFFIX}")
+}
+
+/// Whether this names a chain of orders.
+pub fn is_order_chain(chain_id: &str) -> bool {
+    chain_id.ends_with(ORDER_CHAIN_SUFFIX)
+}
+
+/// The domain of a chain's signatures, by whether they are about blocks or about orders.
+fn domain(chain_id: &str, of_blocks: &'static str, of_orders: &'static str) -> &'static str {
+    match is_order_chain(chain_id) {
+        true => of_orders,
+        false => of_blocks,
+    }
+}
+
 /// What a validator signs for a vote, and a quorum for a commit.
 pub(crate) fn vote_sign_item(
     chain_id: &str,
@@ -62,7 +87,11 @@ pub(crate) fn vote_sign_item(
 ) -> SignItem {
     let sign_bytes = vote_sign_bytes(chain_id, vote_type.into(), height, round, block_id);
     SignItem {
-        request_id: request_id(VOTE_DOMAIN, height, round),
+        request_id: request_id(
+            domain(chain_id, VOTE_DOMAIN, ORDER_VOTE_DOMAIN),
+            height,
+            round,
+        ),
         message_hash: sha256(&sign_bytes),
     }
 }
@@ -86,7 +115,11 @@ pub(crate) fn proposal_sign_item(chain_id: &str, proposal: &Proposal) -> SignIte
             }),
     };
     SignItem::canonical(
-        request_id(PROPOSAL_DOMAIN, proposal.height, proposal.round),
+        request_id(
+            domain(chain_id, PROPOSAL_DOMAIN, ORDER_PROPOSAL_DOMAIN),
+            proposal.height,
+            proposal.round,
+        ),
         &canonical,
     )
 }
@@ -116,7 +149,8 @@ pub(crate) fn round_skip_sign_item(chain_id: &str, height: i64, round: i32) -> S
         round: round.into(),
         chain_id: chain_id.to_string(),
     };
-    SignItem::canonical(request_id(ROUND_SKIP_DOMAIN, height, round), &canonical)
+    let domain = domain(chain_id, ROUND_SKIP_DOMAIN, ORDER_SKIP_DOMAIN);
+    SignItem::canonical(request_id(domain, height, round), &canonical)
 }
 
 /// What a proposer signs to show that it is alive.
@@ -129,7 +163,8 @@ pub(crate) fn heartbeat_sign_item(chain_id: &str, heartbeat: &ProposerHeartbeat)
         timestamp: Some(heartbeat.timestamp.into()),
         chain_id: chain_id.to_string(),
     };
-    let mut request = request_bytes(HEARTBEAT_DOMAIN, heartbeat.height, heartbeat.round);
+    let domain = domain(chain_id, HEARTBEAT_DOMAIN, ORDER_HEARTBEAT_DOMAIN);
+    let mut request = request_bytes(domain, heartbeat.height, heartbeat.round);
     request.extend_from_slice(&heartbeat.sequence.to_le_bytes());
     SignItem::canonical(sha256(&request), &canonical)
 }

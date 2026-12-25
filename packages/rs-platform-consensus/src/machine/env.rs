@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::proto::abci::{
     RequestExtendVote, RequestFinalizeBlock, RequestPrepareProposal, RequestProcessProposal,
     RequestVerifyVoteExtension, ResponseExtendVote, ResponseFinalizeBlock, ResponsePrepareProposal,
@@ -5,7 +7,7 @@ use crate::proto::abci::{
 };
 use crate::proto::types::DuplicateVoteEvidence;
 
-use super::{Beginning, Input, Outcome};
+use super::{Beginning, Input, Order, Outcome};
 use crate::{Block, BlockId, ChainState, Commit, PartSet, Proposal, Time, ValidatorSet, Vote};
 
 /// The machine cannot go on: a disk, the application or an invariant failed. The process must
@@ -160,6 +162,25 @@ pub trait Env {
         &mut self,
         request: RequestFinalizeBlock,
     ) -> Result<ResponseFinalizeBlock, Halt>;
+
+    /// The decided order of a height, which is on disk with its commit.
+    fn order(&mut self, height: i64) -> Result<Arc<Order>, Halt> {
+        Err(Halt(format!("there is no order of height {height}")))
+    }
+
+    /// The commit of a completed block that the order of a height has to hold, if any.
+    fn completed_commit(&mut self, _height: i64) -> Result<Option<Commit>, Halt> {
+        Ok(None)
+    }
+
+    /// Whether the order of a height may hold this commit of a completed block.
+    fn check_completed_commit(
+        &mut self,
+        _height: i64,
+        commit: Option<&Commit>,
+    ) -> Result<bool, Halt> {
+        Ok(commit.is_none())
+    }
 
     /// Moves the stores, the mempool and the evidence to the next height.
     fn decided(&mut self, decided: Decided<'_>) -> Result<(), Halt>;

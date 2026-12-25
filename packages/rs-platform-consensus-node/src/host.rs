@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use platform_consensus::digest::results_hash;
 use platform_consensus::machine::{
-    Beginning, Decided, Env, Halt, Input, SignRequest, Signatures, Witnessed,
+    Beginning, Decided, Env, Halt, Input, Order, SignRequest, Signatures, Witnessed,
 };
 use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
 use platform_consensus::proto::abci::{
@@ -18,13 +18,15 @@ use platform_consensus::proto::abci::{
 use platform_consensus::proto::types::evidence::Sum;
 use platform_consensus::proto::types::{DuplicateVoteEvidence, Evidence, EvidenceList};
 use platform_consensus::{
-    Block, ChainState, Changes, Commit, Message as ConsensusMessage, PartSet, SignatureScheme, Time,
+    is_order_chain, Block, ChainState, Changes, Commit, Message as ConsensusMessage, PartSet,
+    SignatureScheme, Time,
 };
 use platform_consensus_safety::{Guard, Quorum, QuorumSigner, RecordStore, Refusal};
 use prost::Message;
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
+use crate::ahead::OtherChain;
 use crate::app::Application;
 use crate::block_seed::SeedWave;
 use crate::evidence::EvidencePool;
@@ -78,6 +80,8 @@ pub(crate) struct Host {
     pub(crate) chain: Arc<ChainState>,
     /// What collects the seeds of decided blocks, in a node that runs with others.
     pub(crate) seeds: Option<SeedWave>,
+    /// The other chain, where one chain orders the blocks of the other.
+    pub(crate) other: Option<Box<dyn OtherChain>>,
     replay: Option<Replay>,
     /// Whether the input being handled is in the log, so that the answers belong there too.
     is_recording: bool,
@@ -119,10 +123,29 @@ impl Host {
             clock,
             chain,
             seeds: None,
+            other: None,
             replay: None,
             is_recording: false,
             is_dirty: false,
         }
+    }
+
+    fn other(&mut self) -> Result<&mut dyn OtherChain, Halt> {
+        match &mut self.other {
+            Some(other) => Ok(other.as_mut()),
+            None => Err(Halt("there is no chain of orders here".to_string())),
+        }
+    }
+
+    /// Tells the application how the next height runs its blocks.
+    pub(crate) fn tell_app(&mut self) {
+        let is_beside = self.runs_beside();
+        self.app.run_beside(is_beside);
+    }
+
+    fn runs_beside(&self) -> bool {
+        let chain = &self.chain;
+        chain.params.orders_ahead() && !is_order_chain(&chain.chain_id)
     }
 
     /// Tells the guard of the last block.
@@ -234,6 +257,14 @@ impl Host {
         // from here on others hear of it.
         self.is_dirty = true;
         self.sync()?;
+        // Blocks that are ordered ahead run again beside the state machine, when it asks for that.
+        // The step that the log breaks off in may still ask about one.
+        if self.runs_beside() {
+            for (request, recorded) in replay.proposals {
+                self.app.remember(request, recorded);
+            }
+            return Ok(());
+        }
         for (request, recorded) in replay.proposals {
             let answer = self
                 .app
@@ -611,6 +642,28 @@ impl Env for Host {
             .map_err(|error| Halt(format!("the application: {error}")))
     }
 
+    fn order(&mut self, height: i64) -> Result<Arc<Order>, Halt> {
+        self.other()?.order(height).map_err(failed("the orders"))
+    }
+
+    fn completed_commit(&mut self, height: i64) -> Result<Option<Commit>, Halt> {
+        let other = self.other()?;
+        other
+            .completed_commit(height)
+            .map_err(failed("the completed blocks"))
+    }
+
+    fn check_completed_commit(
+        &mut self,
+        height: i64,
+        commit: Option<&Commit>,
+    ) -> Result<bool, Halt> {
+        let other = self.other()?;
+        other
+            .check_completed_commit(height, commit)
+            .map_err(failed("the completed blocks"))
+    }
+
     fn decided(&mut self, decided: Decided<'_>) -> Result<(), Halt> {
         self.store
             .follow(&decided)
@@ -622,6 +675,7 @@ impl Env for Host {
             &decided.response.tx_results,
         );
         self.transactions.follow_params(&self.chain.params);
+        self.tell_app();
         self.evidence
             .follow(self.chain.clone(), &decided.block.evidence)
             .map_err(failed("the evidence"))?;

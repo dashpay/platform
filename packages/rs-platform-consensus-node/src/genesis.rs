@@ -240,6 +240,7 @@ fn read_validators(
                     power: DEFAULT_POWER,
                     pro_tx_hash: read_hash(&validator["pro_tx_hash"])?,
                     node_address: String::new(),
+                    cannot_propose: false,
                 })
             })
             .collect::<io::Result<_>>()?,

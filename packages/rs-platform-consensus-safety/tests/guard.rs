@@ -614,6 +614,7 @@ impl Bench {
                 public_key: Some(self.quorum.public_key.clone()),
                 voting_power: VALIDATOR_POWER,
                 node_address: String::new(),
+                only_votes: false,
             }],
             threshold_public_key: self.quorum.public_key.clone(),
             quorum_hash: self.quorum.quorum_hash,

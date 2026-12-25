@@ -18,6 +18,14 @@ message Block {
   PartSetHeader witness_part_set_header = 6;
 }
 
+// OrderedAhead is what a block that validators order before they run it holds
+// besides the fields of a Block, in the same bytes.
+message OrderedAhead {
+  // completed_commit is the commit of the completed block two heights below.
+  // Absent when the chain of orders has none yet.
+  Commit completed_commit = 7;
+}
+
 // WitnessData is the witness sidecar of a block: one witness per transaction,
 // in the order of Data.txs. Only its canonical encoding is valid.
 message WitnessData {

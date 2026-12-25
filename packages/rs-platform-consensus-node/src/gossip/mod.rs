@@ -13,8 +13,9 @@ use platform_consensus::machine::{Input, Machine, Output, Peer, RoundState, Step
 use platform_consensus::proto::consensus as pb;
 use platform_consensus::proto::consensus::message::Sum;
 use platform_consensus::{
-    BitArray, BlockId, ChainState, Commit, ConsensusError, HeightVoteSet, Message, PartSetHeader,
-    ProposerHeartbeat, Time, Vote, VoteSet, VoteType, BLOCK_PART_SIZE, MAX_VOTE_EXTENSIONS, SECOND,
+    is_order_chain, BitArray, BlockId, ChainState, Commit, ConsensusError, HeightVoteSet, Message,
+    PartSetHeader, ProposerHeartbeat, Time, Vote, VoteSet, VoteType, BLOCK_PART_SIZE,
+    MAX_VOTE_EXTENSIONS, SECOND,
 };
 use rand::rngs::StdRng;
 use rand::seq::IteratorRandom;
@@ -71,6 +72,8 @@ pub struct View {
     pub votes: HeightVoteSet,
     /// The chain so far.
     pub chain: Arc<ChainState>,
+    /// Who proposes in the current round, when that is known.
+    pub proposer: Option<[u8; 32]>,
 }
 
 impl View {
@@ -80,6 +83,7 @@ impl View {
             state: machine.state().clone(),
             votes: machine.votes().clone(),
             chain: machine.chain().clone(),
+            proposer: machine.current_proposer(),
         }
     }
 
@@ -385,6 +389,10 @@ impl Gossip {
             let initial = view.chain.initial_height;
             let is_first = message.height == initial;
             if message.height < initial || is_first != (message.last_commit_round < 0) {
+                // Ordering ahead can end and start again, and a peer be in another stretch of it.
+                if is_order_chain(&view.chain.chain_id) {
+                    return Ok(());
+                }
                 return Err(Fault::Odd("a height the chain does not have"));
             }
         }
@@ -621,6 +629,7 @@ impl Gossip {
                 first_block: blocks.map(|(first, _)| first),
                 id,
                 is_validator: view.is_validator(&peer.pro_tx_hash),
+                own: self.validator,
                 peer,
                 random: &mut self.random,
                 now,
@@ -670,6 +679,8 @@ struct Turn<'a> {
     id: &'a str,
     peer: &'a mut PeerState,
     is_validator: bool,
+    /// This node, when it is a validator.
+    own: Option<[u8; 32]>,
     random: &'a mut StdRng,
     now: i64,
     repeat_interval: i64,
@@ -717,6 +728,10 @@ impl Turn<'_> {
         if self.is_validator {
             self.claim_majorities()?;
             self.repeat_round_votes();
+            if self.view.chain.params.fixes_validators() {
+                self.repeat_own_round();
+                self.send_earlier_prevotes();
+            }
         }
         Ok(())
     }
@@ -731,7 +746,10 @@ impl Turn<'_> {
                 (self.peer.at.pol_round, VoteType::Prevote),
                 (round, VoteType::Precommit),
             ];
-            for (round, vote_type) in rounds {
+            // A peer that got another vote of a member first takes a second one only for a block
+            // that somebody claims to have enough votes.
+            let earlier = self.earlier_round().map(|round| (round, VoteType::Prevote));
+            for (round, vote_type) in rounds.into_iter().chain(earlier) {
                 let votes = view.votes.get(round, vote_type);
                 if let Some(block_id) = votes.and_then(VoteSet::majority) {
                     claims.push((round, vote_type, block_id.clone()));
@@ -797,6 +815,65 @@ impl Turn<'_> {
         }
     }
 
+    /// Shows a peer in an earlier round that this validator is in a later one: enough others that
+    /// say so bring it there, when the votes it waits for are lost.
+    fn repeat_own_round(&mut self) {
+        let view = self.view;
+        let at = &self.peer.at;
+        if at.height != view.state.height || at.round >= view.state.round {
+            return;
+        }
+        let index = self
+            .own
+            .and_then(|own| view.chain.validators.index_of(&own));
+        let mut rounds = (at.round + 1..=view.state.round).rev();
+        let vote = rounds.find_map(|round| {
+            let index = index?;
+            let sets = [view.votes.precommits(round), view.votes.prevotes(round)];
+            sets.into_iter()
+                .flatten()
+                .find_map(|votes| votes.get(index))
+        });
+        if let Some(vote) = vote.cloned() {
+            self.send_message(VOTE_CHANNEL, &Message::Vote(vote));
+        }
+    }
+
+    /// The round of the block that this node took up or is locked on, once it is over.
+    fn earlier_round(&self) -> Option<i32> {
+        let state = &self.view.state;
+        let round = state.valid_round.max(state.locked_round);
+        let is_over = self.view.chain.params.fixes_validators() && round < state.round;
+        (is_over && round >= 0).then_some(round)
+    }
+
+    /// Passes on the prevotes behind the block that this node took up or is locked on. A peer that
+    /// lacks them can neither accept that block again nor propose it.
+    fn send_earlier_prevotes(&mut self) {
+        let view = self.view;
+        if self.peer.at.height != view.state.height {
+            return;
+        }
+        let Some((round, votes)) = self
+            .earlier_round()
+            .and_then(|round| Some((round, view.votes.prevotes(round)?)))
+        else {
+            return;
+        };
+        let agreed = votes.majority().and_then(|id| votes.present_for(id));
+        let Some(agreed) = agreed else { return };
+        let validators = view.chain.validators.validators.len();
+        let known = self.peer.earlier_prevotes(round, validators).clone();
+        let missing = agreed.ones().filter(|index| !known.get(*index));
+        for vote in missing.filter_map(|index| votes.get(index)) {
+            if !self.peer.sent_votes.spend(cost_of(vote), self.now)
+                || !self.send_message(VOTE_CHANNEL, &Message::Vote(vote.clone()))
+            {
+                return;
+            }
+        }
+    }
+
     /// Sends this validator's own votes, and the block it proposes.
     fn send_own(&mut self, validator: Option<[u8; 32]>) -> io::Result<()> {
         let view = self.view;
@@ -826,7 +903,7 @@ impl Turn<'_> {
                 self.peer.vote_sent(&vote, self.now);
             }
         }
-        if state.proposal.is_some() && view.chain.proposer(state.round).ok() == Some(own) {
+        if state.proposal.is_some() && view.proposer == Some(own) {
             self.send_data()?;
         }
         Ok(())
@@ -932,6 +1009,10 @@ impl Turn<'_> {
     }
 
     fn send_proposal(&mut self, proposal: platform_consensus::Proposal) {
+        // What this node built itself stands for a proposal that nobody sends.
+        if proposal.signature.is_empty() {
+            return;
+        }
         if !self.peer.sent_data.spend(PROPOSAL_COST, self.now)
             || !self.send_message(DATA_CHANNEL, &Message::Proposal(proposal.clone()))
         {
@@ -948,15 +1029,24 @@ impl Turn<'_> {
         }
     }
 
-    /// Sends parts of the block the round collects.
+    /// Sends parts of the block the round collects, or of an earlier one that the peer took up.
     fn send_parts(&mut self) {
         let state = &self.view.state;
-        let Some(parts) = &state.proposal_parts else {
+        let wanted = &self.peer.at.part_set_header;
+        let locked = state.locked.as_ref();
+        let locked = locked.and_then(|locked| locked.block.as_ref());
+        let earlier = [state.valid.as_ref(), locked];
+        let earlier = earlier.into_iter().flatten().map(|held| &held.parts);
+        let mut earlier = earlier.filter(|_| self.view.chain.params.fixes_validators());
+        let earlier = earlier.find(|parts| parts.header() == wanted);
+        let is_behind = state.round < self.peer.at.round;
+        let own = state.proposal_parts.as_ref().filter(|parts| {
+            let is_wanted = earlier.is_none() || parts.header() == wanted;
+            is_wanted && !is_behind
+        });
+        let Some(parts) = own.filter(|parts| parts.is_complete()).or(earlier).or(own) else {
             return;
         };
-        if state.round < self.peer.at.round {
-            return;
-        }
         let collects_same = self.peer.at.part_set_header == *parts.header();
         if !(self.is_validator && collects_same) && !self.peer.at.has_commit {
             return;

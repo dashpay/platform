@@ -6,6 +6,7 @@ use platform_consensus::proto::types::DuplicateVoteEvidence;
 use platform_consensus::{Commit, Message, Proposal, SignatureScheme, Time, VoteType};
 use platform_consensus_safety::{Quorum, RecordStep};
 
+use crate::ahead::OtherChain;
 use crate::app::{Application, Genesis};
 use crate::block_seed::SeedWave;
 use crate::evidence::{EvidencePool, Verdict};
@@ -19,6 +20,13 @@ use crate::store::Store;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(transparent)]
 pub struct NodeError(#[from] pub Halt);
+
+impl NodeError {
+    /// A node that cannot start for this reason.
+    pub fn from_text(reason: String) -> Self {
+        Self(Halt(reason))
+    }
+}
 
 pub(crate) fn halt(reason: impl ToString) -> NodeError {
     NodeError(Halt(reason.to_string()))
@@ -44,6 +52,8 @@ pub struct Parts {
     pub bls: Arc<dyn SignatureScheme>,
     /// The time.
     pub clock: Box<dyn FnMut() -> Time + Send>,
+    /// The other chain, where one chain orders the blocks of the other.
+    pub other: Option<Box<dyn OtherChain>>,
 }
 
 /// The state machine with everything it needs. It runs on one thread, and handles one input at a
@@ -94,6 +104,8 @@ impl Node {
             parts.clock,
             chain.clone(),
         );
+        host.other = parts.other;
+        host.tell_app();
         host.tell_guard()?;
         host.evidence
             .follow_last_block()
@@ -123,6 +135,11 @@ impl Node {
         };
         let outputs = node.resume()?;
         Ok((node, outputs))
+    }
+
+    /// Lets the node look at the other of two chains, where one orders the blocks of the other.
+    pub fn link(&mut self, other: Box<dyn OtherChain>) {
+        self.host.other = Some(other);
     }
 
     /// Lets the node release the seeds of the blocks that it decides from here on, and that of the last
@@ -157,7 +174,12 @@ impl Node {
             }
         }
         self.host.go_live()?;
-        let mut outputs = self.machine.restart_timers();
+        let mut outputs = Vec::new();
+        if self.machine.is_completing() {
+            outputs.extend(self.step(Input::Restarted)?);
+            self.host.tell_app();
+        }
+        outputs.extend(self.machine.restart_timers()?);
         if self.machine.must_start() {
             outputs.extend(self.step(Input::Start)?);
         }

@@ -21,6 +21,7 @@ message Validator {
   int64                       proposer_priority = 3;
   bytes                       pro_tx_hash       = 4;
   string                      node_address      = 5;  // address of the Validator, correct URI (RFC 3986)
+  bool                        cannot_propose    = 6;  // votes and never proposes
 }
 
 message SimpleValidator {

@@ -23,6 +23,8 @@ pub struct Validator {
     pub voting_power: i64,
     /// The address other validators reach the member at, or empty.
     pub node_address: String,
+    /// Whether the member votes and never proposes.
+    pub only_votes: bool,
 }
 
 /// The quorum that decides the blocks of a height, its members in proTxHash order.
@@ -83,6 +85,7 @@ impl ValidatorSet {
                         validator.voting_power,
                         &validator.pro_tx_hash,
                         &validator.node_address,
+                        validator.cannot_propose,
                     )
                 })
                 .collect::<Result<_, _>>()?,
@@ -113,6 +116,7 @@ impl ValidatorSet {
                     voting_power: validator.voting_power,
                     pro_tx_hash: validator.pro_tx_hash.to_vec(),
                     node_address: validator.node_address.clone(),
+                    cannot_propose: validator.only_votes,
                     ..Default::default()
                 })
                 .collect(),
@@ -155,6 +159,7 @@ impl ValidatorSet {
                     power: validator.voting_power,
                     pro_tx_hash: validator.pro_tx_hash.to_vec(),
                     node_address: validator.node_address.clone(),
+                    cannot_propose: validator.only_votes,
                 })
                 .collect(),
             threshold_public_key: Some(bls_key(&self.threshold_public_key)),
@@ -182,6 +187,7 @@ impl ValidatorSet {
                         validator.power,
                         &validator.pro_tx_hash,
                         &validator.node_address,
+                        validator.cannot_propose && params.fixes_validators(),
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -193,13 +199,19 @@ impl ValidatorSet {
             {
                 let key = key_bytes(key)?;
                 let quorum_hash = hash32(&update.quorum_hash)?;
-                if !members.is_empty() && quorum_hash == self.quorum_hash {
+                if !members.is_empty()
+                    && quorum_hash == self.quorum_hash
+                    && !params.fixes_validators()
+                {
                     return self.change_same_quorum(bls, members, key, params);
                 }
                 if !members.is_empty() {
                     next.validators.clear();
                     next.voting_power_threshold = 0;
                     next.change_members(members, false, false)?;
+                    if quorum_hash == self.quorum_hash {
+                        next.keep_keys_of(self);
+                    }
                     next.has_public_keys = next.has_all_keys();
                     next.quorum_hash = quorum_hash;
                 } else if quorum_hash != [0; 32] {
@@ -251,6 +263,26 @@ impl ValidatorSet {
         next.validate(bls)?;
         next.has_public_keys = next.validate_public_keys(bls).is_ok();
         Ok(next)
+    }
+
+    /// Takes the keys that a list of the same quorum had for members whose key this one leaves out.
+    fn keep_keys_of(&mut self, earlier: &Self) {
+        for member in &mut self.validators {
+            if member.public_key.is_none() {
+                let index = earlier.index_of(&member.pro_tx_hash);
+                member.public_key =
+                    index.and_then(|index| earlier.validators[index].public_key.clone());
+            }
+        }
+    }
+
+    /// The positions of the members that propose, in order.
+    pub fn proposers(&self) -> Vec<usize> {
+        let members = self.validators.iter().enumerate();
+        members
+            .filter(|(_, member)| !member.only_votes)
+            .map(|(index, _)| index)
+            .collect()
     }
 
     fn has_all_keys(&self) -> bool {
@@ -332,6 +364,9 @@ impl ValidatorSet {
     pub(crate) fn validate(&self, bls: &dyn SignatureScheme) -> Result<(), ConsensusError> {
         if self.validators.is_empty() {
             return Err(malformed("no members"));
+        }
+        if self.validators.iter().all(|member| member.only_votes) {
+            return Err(malformed("no member proposes"));
         }
         if !matches!(self.quorum_type, 1..=6 | 100..=107 | 111) {
             return Err(malformed("unsupported quorum type"));
@@ -513,6 +548,7 @@ fn validator_from(
     voting_power: i64,
     pro_tx_hash: &[u8],
     node_address: &str,
+    only_votes: bool,
 ) -> Result<Validator, ConsensusError> {
     if voting_power < 0 {
         return Err(malformed("a negative voting power"));
@@ -528,5 +564,6 @@ fn validator_from(
             .transpose()?,
         voting_power,
         node_address: node_address.to_string(),
+        only_votes,
     })
 }

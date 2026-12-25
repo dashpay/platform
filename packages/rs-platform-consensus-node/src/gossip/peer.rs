@@ -104,6 +104,8 @@ pub struct PeerRound {
     pub precommits: Option<BitArray>,
     /// Whether it has the commit of its height.
     pub has_commit: bool,
+    /// A round before its own whose prevotes this node passes on, and those that it said it has.
+    pub earlier: Option<(i32, BitArray)>,
 }
 
 #[cfg(test)]
@@ -209,6 +211,7 @@ impl PeerState {
                 prevotes: None,
                 precommits: None,
                 has_commit: false,
+                earlier: None,
             },
             round_skip: (0, -1),
             unconfirmed_votes: [Vec::new(), Vec::new()],
@@ -272,10 +275,12 @@ impl PeerState {
             return false;
         }
         if (height, round) != (at.height, at.round) {
+            let earlier = at.earlier.take().filter(|_| at.height == height);
             *at = PeerRound {
                 height,
                 round,
                 step,
+                earlier,
                 ..Self::new(Vec::new(), 0).at
             };
             self.unconfirmed_votes = [Vec::new(), Vec::new()];
@@ -355,6 +360,13 @@ impl PeerState {
         }
     }
 
+    /// The prevotes the peer said it has of a round before its own.
+    pub(super) fn earlier_prevotes(&mut self, round: i32, validators: usize) -> &BitArray {
+        let known = self.at.earlier.take().filter(|(own, _)| *own == round);
+        let known = known.unwrap_or_else(|| (round, BitArray::new(validators)));
+        &self.at.earlier.insert(known).1
+    }
+
     /// The votes the peer has of a round, unless that is none of its concern.
     pub(super) fn votes(
         &mut self,
@@ -397,6 +409,12 @@ impl PeerState {
                 *entry = None;
             }
         }
+        if let Some((earlier, votes)) = &mut self.at.earlier {
+            let is_same = self.at.height == height && *earlier == round;
+            if is_same && vote_type == VoteType::Prevote && index < votes.size() {
+                votes.set(index, true);
+            }
+        }
         true
     }
 
@@ -408,11 +426,20 @@ impl PeerState {
         said: &BitArray,
         ours: Option<&BitArray>,
     ) {
-        if let Some(votes) = self.votes(height, round, vote_type) {
+        let update = |votes: &mut BitArray| {
             for index in 0..votes.size() {
                 let is_ours = ours.is_none_or(|ours| ours.get(index));
                 let had = votes.get(index) && !is_ours;
                 votes.set(index, had || said.get(index));
+            }
+        };
+        if let Some(votes) = self.votes(height, round, vote_type) {
+            update(votes);
+        }
+        if let Some((earlier, votes)) = &mut self.at.earlier {
+            let is_same = self.at.height == height && *earlier == round;
+            if is_same && vote_type == VoteType::Prevote {
+                update(votes);
             }
         }
         if (self.at.height, self.at.round) == (height, round) {

@@ -1,0 +1,382 @@
+//! Two chains that go on side by side: one decides the order of blocks, the other completes them.
+//!
+//! Each is a node of its own, with its own store, log and signing record. An order of a height
+//! holds the commit of the completed block two heights below, so the orders are never further
+//! ahead than that. What a completed block changes about validators and parameters counts three
+//! heights later, so that both chains know it in time and from the same block.
+
+use std::io;
+use std::sync::Arc;
+
+use platform_consensus::machine::{Input, Order};
+use platform_consensus::proto::abci::response_process_proposal::ProposalStatus;
+use platform_consensus::proto::abci::response_verify_vote_extension::VerifyStatus;
+use platform_consensus::proto::abci::tx_record::TxAction;
+use platform_consensus::proto::abci::{
+    ExecTxResult, RequestExtendVote, RequestFinalizeBlock, RequestInitChain,
+    RequestPrepareProposal, RequestProcessProposal, RequestVerifyVoteExtension, ResponseExtendVote,
+    ResponseFinalizeBlock, ResponseInitChain, ResponsePrepareProposal, ResponseProcessProposal,
+    ResponseVerifyVoteExtension, TxRecord,
+};
+use platform_consensus::{order_chain_id, BlockId, ChainState, Commit, SignatureScheme, Witnesses};
+use prost::Message;
+use sha2::{Digest, Sha256};
+
+use crate::app::{AppInfo, Application, Chain, Genesis};
+use crate::node::Node;
+use crate::store::Store;
+
+/// How many heights the orders are ahead of the completed block whose commit they hold.
+const LAG: i64 = 2;
+/// How many of the last completed blocks a proposer looks at to see how much the validators can run.
+const BLOCKS_LOOKED_AT: i64 = 16;
+/// What the application hash of an order starts with, before it is hashed.
+const COMPLETED: &[u8] = b"completed";
+
+/// What one of the two chains needs from the other.
+pub trait OtherChain: Send {
+    /// The decided order of a height.
+    fn order(&mut self, height: i64) -> io::Result<Arc<Order>>;
+    /// The commit of a completed block that the order of a height has to hold, if any.
+    fn completed_commit(&mut self, height: i64) -> io::Result<Option<Commit>>;
+    /// Whether the order of a height may hold this commit of a completed block.
+    fn check_completed_commit(&mut self, height: i64, commit: Option<&Commit>) -> io::Result<bool>;
+}
+
+fn missing(what: &str, height: i64) -> io::Error {
+    io::Error::other(format!("{what} of height {height} is not here"))
+}
+
+fn wrong(what: &str) -> io::Error {
+    io::Error::other(format!("{what} is not asked for on this chain"))
+}
+
+/// The chain of orders, for the chain that completes their blocks.
+pub struct OrderedChain(pub Store);
+
+impl OtherChain for OrderedChain {
+    fn order(&mut self, height: i64) -> io::Result<Arc<Order>> {
+        let block = self.0.block(height)?;
+        let (block, _) = block.ok_or_else(|| missing("the order", height))?;
+        let witnesses = match self.0.witnesses(&block)? {
+            Witnesses::None => Vec::new(),
+            Witnesses::Held(witnesses) => witnesses,
+            Witnesses::Omitted => return Err(missing("a witness", height)),
+        };
+        Ok(Arc::new(Order { block, witnesses }))
+    }
+
+    fn completed_commit(&mut self, _: i64) -> io::Result<Option<Commit>> {
+        Err(wrong("a commit of a completed block"))
+    }
+
+    fn check_completed_commit(&mut self, _: i64, _: Option<&Commit>) -> io::Result<bool> {
+        Err(wrong("a commit of a completed block"))
+    }
+}
+
+/// The completed blocks, for the chain that orders the next ones.
+#[derive(Clone)]
+pub struct CompletedChain {
+    /// The completed blocks.
+    pub store: Store,
+    /// The height of the first order.
+    pub first_order: i64,
+    /// The signature scheme.
+    pub bls: Arc<dyn SignatureScheme>,
+}
+
+/// What an order names as the last completed block it knows of.
+pub fn completed_mark(block_id: &BlockId) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(COMPLETED);
+    hasher.update(block_id.to_proto().encode_to_vec());
+    hasher.finalize().into()
+}
+
+impl CompletedChain {
+    /// The completed block that the order of a height names. The first two name the last block
+    /// before them.
+    fn base(&self, height: i64) -> i64 {
+        (height - LAG).max(self.first_order - 1)
+    }
+
+    /// Whether the order of a height is the first one that names its completed block.
+    fn holds_commit(&self, height: i64) -> bool {
+        height != self.first_order + 1
+    }
+
+    fn block_id(&self, height: i64) -> io::Result<BlockId> {
+        let meta = self.store.meta(height)?;
+        let meta = meta.ok_or_else(|| missing("the completed block", height))?;
+        BlockId::from_proto(meta.block_id.as_ref()).map_err(io::Error::other)
+    }
+
+    /// What the completed block that an order names changes for the height after the order.
+    fn answer(&self, height: i64) -> io::Result<ResponseProcessProposal> {
+        let base = self.base(height);
+        let announcement = match base == height - LAG {
+            true => {
+                let response = self.store.response(base)?;
+                let response = response.ok_or_else(|| missing("the result", base))?;
+                response.announcement.unwrap_or_default()
+            }
+            false => Default::default(),
+        };
+        Ok(ResponseProcessProposal {
+            status: ProposalStatus::Accept.into(),
+            app_hash: completed_mark(&self.block_id(base)?).to_vec(),
+            consensus_param_updates: announcement.consensus_param_updates,
+            validator_set_update: announcement.validator_set_update,
+            ..Default::default()
+        })
+    }
+}
+
+impl OtherChain for CompletedChain {
+    fn order(&mut self, _: i64) -> io::Result<Arc<Order>> {
+        Err(wrong("an order"))
+    }
+
+    fn completed_commit(&mut self, height: i64) -> io::Result<Option<Commit>> {
+        if !self.holds_commit(height) {
+            return Ok(None);
+        }
+        let base = self.base(height);
+        let commit = self.store.seen_commit(base)?;
+        commit.ok_or_else(|| missing("the commit", base)).map(Some)
+    }
+
+    fn check_completed_commit(&mut self, height: i64, commit: Option<&Commit>) -> io::Result<bool> {
+        let (true, Some(commit)) = (self.holds_commit(height), commit) else {
+            return Ok(!self.holds_commit(height) && commit.is_none());
+        };
+        let base = self.base(height);
+        let validators = self.store.validators(self.bls.as_ref(), base)?;
+        let validators = validators.ok_or_else(|| missing("the quorum", base))?;
+        let meta = self.store.meta(base)?;
+        let chain_id = meta
+            .and_then(|meta| meta.header)
+            .ok_or_else(|| missing("the completed block", base))?
+            .chain_id;
+        let is_good = validators
+            .verify_commit(
+                self.bls.as_ref(),
+                &chain_id,
+                &self.block_id(base)?,
+                base,
+                commit,
+            )
+            .is_ok();
+        if !is_good {
+            return Ok(false);
+        }
+        // No signature says which extensions belong to the block.
+        let own = self.store.seen_commit(base)?;
+        let own = own.ok_or_else(|| missing("the commit", base))?;
+        let extensions = |commit: &Commit| -> Vec<_> {
+            let extensions = commit.threshold_vote_extensions.iter();
+            extensions
+                .map(|one| {
+                    (
+                        one.r#type,
+                        one.extension.clone(),
+                        one.sign_request_id.clone(),
+                    )
+                })
+                .collect()
+        };
+        Ok(extensions(&own) == extensions(commit))
+    }
+}
+
+/// The application of the chain of orders. It runs no transactions: it knows the completed blocks,
+/// and judges orders by what the transactions say themselves.
+pub struct Orderer {
+    completed: CompletedChain,
+    orders: Store,
+    app_version: u64,
+}
+
+impl Orderer {
+    /// The application of a chain of orders that `orders` keeps.
+    pub fn new(completed: CompletedChain, orders: Store, app_version: u64) -> Self {
+        Self {
+            completed,
+            orders,
+            app_version,
+        }
+    }
+
+    /// How many transactions an order should hold at most, by how the last blocks went. When a block
+    /// could not be completed with all of its order, the next orders hold less, or they would all
+    /// come to nothing in the same way. This is up to each proposer.
+    fn room(&self, height: i64) -> io::Result<usize> {
+        let mut room = usize::MAX;
+        let first = (height - LAG - BLOCKS_LOOKED_AT).max(self.completed.first_order);
+        for height in first..=height - LAG {
+            let blocks = (
+                self.orders.block(height)?,
+                self.completed.store.block(height)?,
+            );
+            let commit = self.completed.store.seen_commit(height)?;
+            let ((Some((order, _)), Some((block, _))), Some(commit)) = (blocks, commit) else {
+                continue;
+            };
+            let (ordered, kept) = (order.transactions.len(), block.transactions.len());
+            room = match commit.round > 0 && kept < ordered {
+                true => (ordered.min(room) / 4).max(1),
+                false => room.saturating_mul(2),
+            };
+        }
+        Ok(room)
+    }
+
+    fn previous(&self, height: i64) -> io::Result<Vec<Vec<u8>>> {
+        if height <= self.completed.first_order {
+            return Ok(Vec::new());
+        }
+        let block = self.orders.block(height - 1)?;
+        let (block, _) = block.ok_or_else(|| missing("the order", height - 1))?;
+        Ok(block.transactions.clone())
+    }
+}
+
+fn text(error: io::Error) -> String {
+    error.to_string()
+}
+
+impl Application for Orderer {
+    fn info(&mut self) -> Result<AppInfo, String> {
+        let bls = self.completed.bls.clone();
+        let state = self.orders.state(bls.as_ref()).map_err(text)?;
+        // A decided order is all that is to keep.
+        let last = self.orders.range().map_err(text)?;
+        let state = state.filter(|state| state.last_height > 0);
+        let Some((state, (_, last))) = state.zip(last) else {
+            return Ok(AppInfo::default());
+        };
+        Ok(AppInfo {
+            height: state.last_height.min(last),
+            app_hash: state.last_app_hash,
+            app_version: state.last_app_version,
+            seed_required: false,
+        })
+    }
+
+    fn init_chain(&mut self, request: RequestInitChain) -> Result<ResponseInitChain, String> {
+        let first = self.completed.first_order;
+        let last = self.completed.block_id(first - 1).map_err(text)?;
+        Ok(ResponseInitChain {
+            app_hash: completed_mark(&last).to_vec(),
+            initial_core_height: request.initial_core_height,
+            ..Default::default()
+        })
+    }
+
+    fn prepare_proposal(
+        &mut self,
+        request: RequestPrepareProposal,
+    ) -> Result<ResponsePrepareProposal, String> {
+        let answer = self.completed.answer(request.height).map_err(text)?;
+        let known = self.previous(request.height).map_err(text)?;
+        let mut room = self.room(request.height).map_err(text)?;
+        let witnesses = request.witnesses.into_iter().map(Some);
+        let witnesses = witnesses.chain(std::iter::repeat(None));
+        let tx_records: Vec<_> = request
+            .txs
+            .into_iter()
+            .zip(witnesses)
+            .map(|(tx, witness)| {
+                let is_kept = room > 0 && !known.contains(&tx);
+                room -= usize::from(is_kept);
+                TxRecord {
+                    action: match is_kept {
+                        true => TxAction::Unmodified.into(),
+                        false => TxAction::Delayed.into(),
+                    },
+                    tx,
+                    witness: witness.unwrap_or_default(),
+                }
+            })
+            .collect();
+        let kept = tx_records
+            .iter()
+            .filter(|record| record.action() == TxAction::Unmodified);
+        Ok(ResponsePrepareProposal {
+            app_hash: answer.app_hash,
+            tx_results: vec![ExecTxResult::default(); kept.count()],
+            tx_records,
+            consensus_param_updates: answer.consensus_param_updates,
+            validator_set_update: answer.validator_set_update,
+            app_version: self.app_version,
+            ..Default::default()
+        })
+    }
+
+    fn process_proposal(
+        &mut self,
+        request: RequestProcessProposal,
+    ) -> Result<ResponseProcessProposal, String> {
+        let mut answer = self.completed.answer(request.height).map_err(text)?;
+        let known = self.previous(request.height).map_err(text)?;
+        let mut seen: std::collections::BTreeSet<&[u8]> = known.iter().map(Vec::as_slice).collect();
+        let is_good = request.txs.iter().all(|tx| seen.insert(tx));
+        if !is_good {
+            answer.status = ProposalStatus::Reject.into();
+        }
+        answer.tx_results = vec![ExecTxResult::default(); request.txs.len()];
+        Ok(answer)
+    }
+
+    fn extend_vote(&mut self, _: RequestExtendVote) -> Result<ResponseExtendVote, String> {
+        Ok(ResponseExtendVote::default())
+    }
+
+    fn verify_vote_extension(
+        &mut self,
+        request: RequestVerifyVoteExtension,
+    ) -> Result<ResponseVerifyVoteExtension, String> {
+        let status = match request.vote_extensions.is_empty() {
+            true => VerifyStatus::Accept,
+            false => VerifyStatus::Reject,
+        };
+        Ok(ResponseVerifyVoteExtension {
+            status: status.into(),
+        })
+    }
+
+    fn finalize_block(&mut self, _: RequestFinalizeBlock) -> Result<ResponseFinalizeBlock, String> {
+        Ok(ResponseFinalizeBlock::default())
+    }
+}
+
+/// How the chain of orders starts, after the last block that was not ordered ahead.
+pub fn order_genesis(last: &ChainState) -> Genesis {
+    Genesis {
+        chain: Chain {
+            chain_id: order_chain_id(&last.chain_id),
+            initial_height: last.next_height(),
+        },
+        time: last.last_block_time.into(),
+        core_height: last.last_core_chain_locked_height,
+        params: last.params.clone(),
+        quorum_type: last.validators.quorum_type,
+        validators: Some(last.validators.clone()),
+        app_state: Vec::new(),
+    }
+}
+
+/// What to tell a node when the other chain has reached a height, if it waits for that.
+pub fn ready_input(node: &Node, reached: i64, is_careful: bool) -> Option<Input> {
+    let machine = node.machine();
+    if !machine.is_waiting() {
+        return None;
+    }
+    let height = machine.state().height;
+    let needed = match machine.is_ordering() {
+        true => height - LAG,
+        false => height,
+    };
+    (reached >= needed).then_some(Input::Ready { height, is_careful })
+}

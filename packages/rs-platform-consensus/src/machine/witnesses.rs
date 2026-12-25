@@ -148,7 +148,7 @@ impl RoundState {
     }
 
     /// The good witnesses of a block that this node had in an earlier round.
-    fn known_witnesses(&self, block_id: &BlockId) -> Option<Sidecar> {
+    pub(super) fn known_witnesses(&self, block_id: &BlockId) -> Option<Sidecar> {
         self.kept(block_id)
             .find(|(block, sidecar)| sidecar.is_good_for(block))
             .map(|(_, sidecar)| sidecar.clone())
@@ -360,8 +360,17 @@ impl Machine {
         )?)
     }
 
-    /// What is known of the witnesses of the round's block.
+    /// Whether the round's block can be voted for: its witnesses are here, and it ran where that
+    /// happens elsewhere.
     pub(super) fn readiness(&self) -> Readiness {
+        match (self.witness_readiness(), &self.state.proposal_block) {
+            (Readiness::Ready, Some(block)) if !self.has_run(block) => Readiness::Waiting,
+            (readiness, _) => readiness,
+        }
+    }
+
+    /// What is known of the witnesses of the round's block.
+    pub(super) fn witness_readiness(&self) -> Readiness {
         let Some(block) = &self.state.proposal_block else {
             return Readiness::Waiting;
         };
@@ -476,7 +485,7 @@ impl Machine {
         Err(bad_decision(block))
     }
 
-    fn is_decided(&self, block_id: &BlockId) -> bool {
+    pub(super) fn is_decided(&self, block_id: &BlockId) -> bool {
         let state = &self.state;
         let by_commit = state
             .commit

@@ -372,6 +372,7 @@ mod tests {
                 public_key: Some(vec![0; 48]),
                 voting_power: 100,
                 node_address: String::new(),
+                only_votes: false,
             }],
             threshold_public_key: vec![0; 48],
             quorum_hash: [1; 32],

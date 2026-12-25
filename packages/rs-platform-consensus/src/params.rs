@@ -19,8 +19,10 @@ const PROPOSER_LIVENESS_VERSION: i32 = 2;
 const WITNESS_VERSION: i32 = 3;
 /// The consensus version whose quorums release seeds of their blocks.
 const BLOCK_SEED_VERSION: i32 = 4;
+/// The consensus version whose validators can order blocks before they run them.
+const ORDERING_VERSION: i32 = 5;
 /// The latest consensus version of this engine.
-const LATEST_VERSION: i32 = BLOCK_SEED_VERSION;
+const LATEST_VERSION: i32 = ORDERING_VERSION;
 /// What a block and its witnesses may take together, so that a message can hold both.
 const MAX_BLOCK_AND_WITNESSES: i64 = MAX_BLOCK_SIZE - (1 << 20);
 /// What the hash of all parameters starts with, which no hash of the older subset does.
@@ -37,6 +39,9 @@ pub struct ConsensusParams {
     pub max_witness_bytes: i64,
     /// How many of the latest blocks a node keeps the witnesses of, at least.
     pub witness_retention: i64,
+    /// The first height of those whose blocks validators order before they run them, or 0 when
+    /// they run each block before they decide on it.
+    pub ordered_from: i64,
     /// How many blocks evidence stays valid.
     pub evidence_max_age_blocks: i64,
     /// How long evidence stays valid.
@@ -65,6 +70,8 @@ pub struct ConsensusParams {
     pub proposer_heartbeat: i64,
     /// How long a proposer may stay silent, or 0 for the default.
     pub proposer_silence: i64,
+    /// The least time between two blocks that are ordered ahead.
+    pub block_interval: i64,
     /// Whether the application checks its transactions again after a block.
     pub recheck_tx: bool,
 }
@@ -184,6 +191,7 @@ impl ConsensusParams {
             self.block_max_gas = block.max_gas;
             self.max_witness_bytes = block.max_witness_bytes;
             self.witness_retention = block.witness_retention;
+            self.ordered_from = block.ordered_from;
         }
         if let Some(evidence) = &update.evidence {
             self.evidence_max_age_blocks = evidence.max_age_num_blocks;
@@ -206,6 +214,7 @@ impl ConsensusParams {
             self.propose_delta = nanos_or(timeout.propose_delta, self.propose_delta)?;
             self.vote = nanos_or(timeout.vote, self.vote)?;
             self.vote_delta = nanos_or(timeout.vote_delta, self.vote_delta)?;
+            self.block_interval = nanos_or(timeout.block_interval, self.block_interval)?;
         }
         if let Some(abci) = &update.abci {
             self.recheck_tx = abci.recheck_tx;
@@ -222,6 +231,7 @@ impl ConsensusParams {
                 max_gas: self.block_max_gas,
                 max_witness_bytes: self.max_witness_bytes,
                 witness_retention: self.witness_retention,
+                ordered_from: self.ordered_from,
             }),
             evidence: Some(pb::EvidenceParams {
                 max_age_num_blocks: self.evidence_max_age_blocks,
@@ -246,6 +256,7 @@ impl ConsensusParams {
                 vote_delta: Some(duration(self.vote_delta)),
                 proposer_heartbeat: set(self.proposer_heartbeat),
                 proposer_silence: set(self.proposer_silence),
+                block_interval: set(self.block_interval),
             }),
             abci: Some(pb::AbciParams {
                 recheck_tx: self.recheck_tx,
@@ -280,6 +291,23 @@ impl ConsensusParams {
         self.consensus_version >= BLOCK_SEED_VERSION
     }
 
+    /// Whether validators order blocks before they run them.
+    pub fn orders_ahead(&self) -> bool {
+        self.ordered_from > 0
+    }
+
+    /// Whether these parameters can follow others at a height: ordering ahead starts with the
+    /// height that they name, and goes on until it ends.
+    pub(crate) fn may_follow(&self, earlier: &Self, height: i64) -> bool {
+        [0, height, earlier.ordered_from].contains(&self.ordered_from)
+            && (self.ordered_from != height || !earlier.orders_ahead())
+    }
+
+    /// Whether the members of a quorum, and those of them that propose, are fixed for its term.
+    pub fn fixes_validators(&self) -> bool {
+        self.consensus_version >= ORDERING_VERSION
+    }
+
     /// The most parts the witnesses of a block can have.
     fn max_witness_parts(&self) -> i64 {
         let size = BLOCK_PART_SIZE as i64;
@@ -307,6 +335,8 @@ impl ConsensusParams {
             timeout_proposer_silence_ns: self.proposer_silence,
             block_max_witness_bytes: self.max_witness_bytes,
             block_witness_retention: self.witness_retention,
+            block_ordered_from: self.ordered_from,
+            timeout_block_interval_ns: self.block_interval,
         };
         sha256(&[COMPLETE_HASH_DOMAIN, &all.encode_to_vec()].concat())
     }
@@ -462,6 +492,14 @@ impl ConsensusParams {
             (
                 !all || self.voting_power_threshold.is_some(),
                 "validator.voting_power_threshold",
+            ),
+            (
+                self.ordered_from == 0 || (self.fixes_validators() && self.ordered_from > 0),
+                "block.ordered_from",
+            ),
+            (
+                self.block_interval >= 0 && (self.fixes_validators() || self.block_interval == 0),
+                "timeout.block_interval",
             ),
             (heartbeat > 0, "timeout.proposer_heartbeat"),
             (silence > heartbeat, "timeout.proposer_silence"),

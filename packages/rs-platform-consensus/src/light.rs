@@ -64,6 +64,7 @@ impl KnownQuorum {
                 public_key: key.clone().filter(|_| has_public_keys),
                 voting_power: VALIDATOR_POWER,
                 node_address: String::new(),
+                only_votes: false,
             })
             .collect();
         validators.sort_unstable_by_key(|validator| validator.pro_tx_hash);

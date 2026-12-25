@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::witnesses::Readiness;
 use super::{halt, settle, Act, Env, EventKind, Locked, Machine, Output, SignRequest, Step, Stop};
 use crate::proto::types::VoteExtension;
-use crate::{BlockId, ConsensusError, Message, Time, Vote, VoteType, SECOND};
+use crate::{Block, BlockId, ConsensusError, Message, Time, Vote, VoteType, SECOND};
 
 impl Machine {
     pub(super) fn enter_new_round(&mut self, env: &mut dyn Env, height: i64, round: i32) -> Act {
@@ -29,15 +29,19 @@ impl Machine {
                 }
             }
         }
+        self.retry_refused();
         // The next round is followed too, so that votes for it can skip this one.
         self.votes.set_round(round + 1, &self.chain.validators);
         self.state.triggered_precommit_wait = false;
-        let index = self.chain.proposer_index(round)?;
-        let proposer = self.chain.validators.validators.get(index);
-        self.event(EventKind::NewRound {
-            pro_tx_hash: proposer.map_or([0; 32], |proposer| proposer.pro_tx_hash),
-            index,
-        });
+        // Without the order nobody knows who proposes.
+        if !(self.is_completing() && self.is_waiting()) {
+            let index = self.round_proposer(round)?;
+            let proposer = self.chain.validators.validators.get(index);
+            self.event(EventKind::NewRound {
+                pro_tx_hash: proposer.map_or([0; 32], |proposer| proposer.pro_tx_hash),
+                index,
+            });
+        }
         if self.state.commit.is_some() {
             self.publish_step();
             self.publish_valid_block();
@@ -45,7 +49,8 @@ impl Machine {
 
         let wait = self.config.waits_for_transactions()
             && (round == 0 || self.waits_after_round_skip(round))
-            && self.chain.initial_height != height
+            && !self.starts_at_genesis()
+            && !self.is_completing()
             && !self.state.propose_immediately
             && !(self.state.proposal.is_some() && self.round_skipping());
         if !wait {
@@ -65,8 +70,21 @@ impl Machine {
     }
 
     pub(super) fn enter_propose(&mut self, env: &mut dyn Env, height: i64, round: i32) -> Act {
-        if self.is_past(height, round, Step::Propose) {
+        if self.is_past(height, round, Step::Propose) || self.is_waiting() {
             return Ok(());
+        }
+        if self.is_completing() {
+            self.enter_completion(height, round);
+            return Ok(());
+        }
+        let last = Time::from(self.chain.last_block_time);
+        let floor = last.plus(self.block_interval());
+        if self.is_ordering() && round == 0 && self.state.proposal.is_none() {
+            let now = env.now()?;
+            if floor > now {
+                self.schedule_anew(floor.since(now), round, Step::NewRound);
+                return Ok(());
+            }
         }
         let is_proposer = self.validator.is_some()
             && self.chain.proposer(self.state.round).ok() == self.validator;
@@ -76,7 +94,6 @@ impl Machine {
             .as_ref()
             .is_some_and(|commit| self.holds_ready(&commit.block_id));
         if is_proposer && !applies_commit {
-            let last = Time::from(self.chain.last_block_time);
             let now = env.now()?;
             if last > now {
                 self.schedule(last.since(now), round, Step::NewRound);
@@ -94,7 +111,7 @@ impl Machine {
             self.may_propose(now)
         } {
             env.flush()?;
-            self.propose(env, height, round)
+            self.propose(env, round)
         } else {
             Ok(())
         };
@@ -166,8 +183,16 @@ impl Machine {
             .valid
             .as_ref()
             .is_some_and(|valid| *valid.id() == block.id);
-        if !is_valid_block {
-            let timely = if state.height == self.chain.initial_height {
+        // Enough prevotes of an earlier round say that the time was good when the block was new. By the
+        // older rule nobody can take a block again that only a few are locked on.
+        let was_timely = self.chain.params.fixes_validators()
+            && proposal.pol_round >= 0
+            && self.votes.prevote_majority(proposal.pol_round) == Some(&block.id);
+        if !is_valid_block && !was_timely {
+            let timely = if self.is_completing() {
+                // Its time was judged when it was ordered.
+                true
+            } else if self.starts_at_genesis() {
                 proposal.timestamp == self.chain.last_block_time.into()
             } else {
                 self.chain.params.is_timely(
@@ -181,12 +206,23 @@ impl Machine {
             }
         }
         self.chain.validate_core_chain_lock(block)?;
+        if self.is_completing() {
+            return self.check_against_order(block);
+        }
+        if self.is_ordering() && !self.keeps_interval(block) {
+            return Err(refused("the order comes too soon after the last one"));
+        }
         if proposal.pol_round == -1
             && block.header.proposer_pro_tx_hash != self.chain.proposer(state.round)?
         {
             return Err(refused("the block names another proposer than the round's"));
         }
         Ok(())
+    }
+
+    fn keeps_interval(&self, block: &Block) -> bool {
+        let last = Time::from(self.chain.last_block_time);
+        block.time() >= last.canonical().plus(self.block_interval())
     }
 
     /// The paper's rules for a prevote: a fresh proposal needs an open lock or one on the same
@@ -269,7 +305,8 @@ impl Machine {
             return self.sign_vote(env, VoteType::Precommit, BlockId::default());
         }
 
-        if self.readiness() != Readiness::Ready {
+        // What ran elsewhere can run again. This node need not be the one that is right.
+        if self.readiness() != Readiness::Ready || self.is_refused(&block_id) {
             return self.sign_vote(env, VoteType::Precommit, BlockId::default());
         }
 

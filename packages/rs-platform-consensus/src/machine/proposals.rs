@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::completion::{all_parts, proposal_of};
 use super::witnesses::Readiness;
 use super::{Act, Env, EventKind, Machine, Output, Peer, SignRequest, Step, Stop};
 use crate::{Block, ConsensusError, Message, Part, PartSet, Proposal, Time};
@@ -32,6 +33,10 @@ impl Machine {
             || proposal.height != state.height
             || proposal.round != state.round
         {
+            return Ok(None);
+        }
+        // Nobody proposes in round 0 what everybody builds.
+        if self.is_completing() && (self.is_waiting() || proposal.round == 0) {
             return Ok(None);
         }
         if state.commit.as_ref().is_some_and(|commit| {
@@ -81,7 +86,7 @@ impl Machine {
     /// Says whether the signature could be checked, which alone covers the witnesses.
     fn verify_proposal(&self, proposal: &Proposal) -> Act<bool> {
         let chain = &self.chain;
-        let proposer = &chain.validators.validators[chain.proposer_index(self.state.round)?];
+        let proposer = &chain.validators.validators[self.round_proposer(self.state.round)?];
         let commit = self
             .state
             .commit
@@ -109,7 +114,7 @@ impl Machine {
     }
 
     /// Proposes the valid block again, or a new one.
-    pub(super) fn propose(&mut self, env: &mut dyn Env, height: i64, round: i32) -> Act {
+    pub(super) fn propose(&mut self, env: &mut dyn Env, round: i32) -> Act {
         let Some(proposer) = self.validator else {
             return Err(refused("this node is no validator"));
         };
@@ -129,17 +134,19 @@ impl Machine {
                 (block, parts, witnesses.map(Arc::new), -1)
             }
         };
-        let mut proposal = Proposal {
-            height,
-            round,
-            pol_round,
-            block_id: block.id.clone(),
-            timestamp: block.time().canonical(),
-            signature: Vec::new(),
-            core_chain_locked_height: block.header.core_chain_locked_height,
-            core_chain_lock_update: block.core_chain_lock.clone(),
-            witnesses: block.witnesses.clone(),
-        };
+        let proposal = proposal_of(&block, round, pol_round);
+        self.send_proposal(env, proposal, &parts, witnesses.as_deref())
+    }
+
+    /// Signs a proposal and hands it back to this machine, with the parts of its block.
+    pub(super) fn send_proposal(
+        &mut self,
+        env: &mut dyn Env,
+        mut proposal: Proposal,
+        parts: &PartSet,
+        witnesses: Option<&PartSet>,
+    ) -> Act {
+        let (height, round) = (proposal.height, proposal.round);
         let request = SignRequest::Proposal(&proposal);
         let Some(signatures) = env.sign(request, self.chain.params.propose)? else {
             return Err(refused("this validator cannot sign it"));
@@ -147,20 +154,14 @@ impl Machine {
         proposal.signature = signatures.signature;
         self.outputs
             .push(Output::Enqueue(Message::Proposal(proposal)));
-        let all = |parts: &PartSet| -> Vec<Arc<Part>> {
-            let indices = 0..parts.count() as usize;
-            indices
-                .filter_map(|index| parts.get(index).cloned())
-                .collect()
-        };
-        for part in all(&parts) {
+        for part in all_parts(parts) {
             self.outputs.push(Output::Enqueue(Message::BlockPart {
                 height,
                 round,
                 part,
             }));
         }
-        for part in witnesses.as_deref().map(all).unwrap_or_default() {
+        for part in witnesses.map(all_parts).unwrap_or_default() {
             self.outputs.push(Output::Enqueue(Message::WitnessPart {
                 height,
                 round,
@@ -172,7 +173,10 @@ impl Machine {
 
     /// Whether the valid block's time still lets others accept it in a new proposal.
     fn may_repeat(&self, block: &Block) -> bool {
-        if self.state.height == self.chain.initial_height {
+        if self.chain.params.fixes_validators() {
+            return true;
+        }
+        if self.starts_at_genesis() {
             return block.time() == self.chain.last_block_time.into();
         }
         self.chain.params.is_timely(
@@ -222,11 +226,12 @@ impl Machine {
         if self.state.height != height {
             return Ok(());
         }
+        let max_bytes = self.max_block_bytes();
         let Some(parts) = &mut self.state.proposal_parts else {
             return Ok(());
         };
         *added = Arc::make_mut(parts).add(part.clone())?;
-        if parts.byte_size() > self.chain.params.block_max_bytes {
+        if parts.byte_size() > max_bytes {
             return Err(refused("its block is too large"));
         }
         if !*added || !parts.is_complete() {

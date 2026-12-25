@@ -5,6 +5,7 @@
 //! it back to the state it was in. Everything outside is behind a trait, so the simulator runs
 //! this same code with a disk that forgets and an application that dies at the worst time.
 
+mod ahead;
 mod app;
 mod archive;
 mod block_seed;
@@ -27,6 +28,7 @@ mod pool;
 mod recovery;
 #[cfg(feature = "rocksdb")]
 mod rocks;
+mod runner;
 mod runtime;
 mod seed;
 mod services;
@@ -35,7 +37,10 @@ mod store;
 mod sync;
 mod workers;
 
-pub use app::{AppInfo, Application, Chain, Genesis};
+pub use ahead::{
+    completed_mark, order_genesis, ready_input, CompletedChain, OrderedChain, Orderer, OtherChain,
+};
+pub use app::{AppInfo, Application, Built, Chain, Genesis};
 pub use archive::{
     NoSnapshots, SnapshotSource, CHUNK_CHANNEL, LIGHT_BLOCK_CHANNEL, PARAMS_CHANNEL,
     SNAPSHOT_CHANNEL,
@@ -58,6 +63,7 @@ pub use past::{Digests, Past, PastBlock};
 pub use pool::{MemoryPool, Transactions};
 #[cfg(feature = "rocksdb")]
 pub use rocks::RocksDatabase;
+pub use runner::{Control, Order as RunOrder, Runner};
 pub use runtime::{start, NodeHandle, PeerReport, RuntimeParts};
 pub use seed::run_seed;
 pub use services::{
