@@ -25,6 +25,14 @@
   # The seed can mine without serving DAPI. Select the gateway independently.
   jq -er '
     def positive: if type == "number" and . > 0 and floor == . then . else error("Missing port or interval") end;
+    # The runner budgets whole seconds per block. Round up to avoid shortening timeouts.
+    def block_seconds:
+      if type == "string" then
+        (capture("\\A(?<amount>[0-9]+(?:[.][0-9]+)?)(?<unit>ms|s|m|h)\\z")
+          // error("Invalid miner interval"))
+        | (.amount | tonumber) * {ms: 0.001, s: 1, m: 60, h: 3600}[.unit] | ceil
+      else . end
+      | positive;
     [.configs[] | select(.group == "local")] as $local
     | [$local[] | select(.core.miner.enable == true)]
     | if length == 1 then .[0].core else error("Expected exactly one miner in the local group") end
@@ -33,7 +41,7 @@
     | [$local[] | select(.platform.enable == true)][0].platform.gateway.listeners.dapiAndDrive.port as $port
     | "DASH_E2E_NETWORK=regtest",
       "DASH_E2E_DAPI_ADDRESSES=http://127.0.0.1:\($port | positive)",
-      "DASH_E2E_CORE_BLOCK_SECONDS=\(.miner.interval | positive)",
+      "DASH_E2E_CORE_BLOCK_SECONDS=\(.miner.interval | block_seconds)",
       "DASH_E2E_CORE_RPC_HOST=127.0.0.1",
       "DASH_E2E_CORE_RPC_PORT=\(.rpc.port | positive)",
       "DASH_E2E_CORE_RPC_USER=dashmate",

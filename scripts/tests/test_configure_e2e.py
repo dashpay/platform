@@ -20,7 +20,7 @@ class ConfigureE2eTest(unittest.TestCase):
         self.default.parent.mkdir(parents=True)
         self.config = self.root / "config.json"
 
-    def node(self, miner, platform, interval=60):
+    def node(self, miner, platform, interval="60s"):
         return {
             "group": "local",
             "core": {
@@ -46,8 +46,8 @@ class ConfigureE2eTest(unittest.TestCase):
 
     def test_should_handle_both_topologies(self):
         for interval, configs in [
+            (10, {"local_1": self.node(True, True, "10s")}),
             (60, {"local_seed": self.node(True, False), "local_1": self.node(False, True)}),
-            (10, {"local_1": self.node(True, True, 10)}),
         ]:
             result = self.configure(configs)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -59,6 +59,22 @@ class ConfigureE2eTest(unittest.TestCase):
                          "CORE_RPC_PORT=20002", "CORE_RPC_USER=dashmate",
                          "CORE_RPC_PASSWORD=sentinel", "JOBS=4"]:
                 self.assertIn("DASH_E2E_" + pair, contents)
+
+    def test_should_convert_miner_intervals_to_whole_seconds(self):
+        for interval, seconds in [("1500ms", 2), ("0.5m", 30), ("1h", 3600), (10, 10)]:
+            with self.subTest(interval=interval):
+                result = self.configure({"local_1": self.node(True, True, interval)})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"DASH_E2E_CORE_BLOCK_SECONDS={seconds}",
+                              self.default.read_text().splitlines())
+
+    def test_should_reject_invalid_intervals_without_writing_config(self):
+        for interval in ["0s", "10", "10x", "bad10s", None]:
+            with self.subTest(interval=interval):
+                result = self.configure({"local_1": self.node(True, True, interval)})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("interval", result.stderr)
+                self.assertFalse(self.default.exists())
 
     def test_should_require_exactly_one_local_miner(self):
         for enabled in [True, False]:
