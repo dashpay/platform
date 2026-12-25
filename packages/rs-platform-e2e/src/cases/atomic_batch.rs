@@ -106,10 +106,13 @@ impl Notes {
     async fn intent(&self, tags: &[&str]) -> Result<BatchIntent<'_>> {
         let sdk = &self.ctx.e2e().sdk;
         let owner = self.owner.identity.id();
-        let balance = Identity::fetch(sdk, owner)
-            .await?
-            .context("Missing batch owner")?
-            .balance();
+        // Publication is proved, but the node serving this read can be behind it.
+        let balance = self
+            .ctx
+            .eventually("batch owner balance", || async {
+                Ok(Identity::fetch(sdk, owner).await?.map(|i| i.balance()))
+            })
+            .await?;
         let mut builder = BatchBuilder::new(owner, balance);
         for tag in tags {
             let entropy: [u8; 32] = rand::random();

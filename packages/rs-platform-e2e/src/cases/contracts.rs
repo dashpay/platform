@@ -427,15 +427,24 @@ struct Charge {
     credits: u64,
 }
 
-fn check_archive_fees(small: Charge, large: Charge) -> Result<()> {
+fn check_archive_fees(
+    small: Charge,
+    large: Charge,
+    platform_version: &PlatformVersion,
+) -> Result<()> {
     ensure!(
         (90_000..=99_999).contains(&large.bytes),
         "Unexpected large update size {}",
         large.bytes
     );
+    // Rates come from the network's protocol version, which can reprice them.
+    let fees = &platform_version.fee_version;
+    let per_byte = fees.archive.transaction_credit_per_byte;
+    let per_hash_block = fees.hashing.sha256_per_block;
+    let per_loaded_byte = fees.storage.storage_load_credit_per_byte;
     for charge in [small, large] {
         ensure!(
-            u128::from(charge.credits) > u128::from(charge.bytes) * 6750,
+            u128::from(charge.credits) > u128::from(charge.bytes) * u128::from(per_byte),
             "Charged {} for {} bytes",
             charge.credits,
             charge.bytes
@@ -445,10 +454,12 @@ fn check_archive_fees(small: Charge, large: Charge) -> Result<()> {
         .bytes
         .checked_sub(small.bytes)
         .context("Smaller payload for the large update")?;
-    let extra = i128::from(large.credits) - i128::from(small.credits) - i128::from(delta) * 6750;
+    let extra = i128::from(large.credits)
+        - i128::from(small.credits)
+        - i128::from(delta) * i128::from(per_byte);
     // Signatures have equal size. The signable lengths can cross one extra hash block.
-    let min = (delta / 64) * 5000;
-    let max = delta.div_ceil(64) * 5000 + delta * 20;
+    let min = (delta / 64) * per_hash_block;
+    let max = delta.div_ceil(64) * per_hash_block + delta * per_loaded_byte;
     ensure!(
         (i128::from(min)..=i128::from(max)).contains(&extra),
         "Extra {extra} for {delta} bytes must be in [{min}, {max}]"
@@ -513,7 +524,7 @@ async fn archive(ctx: Arc<CaseContext>) -> Result<()> {
         };
         before = after;
     }
-    check_archive_fees(charges[0], charges[1])
+    check_archive_fees(charges[0], charges[1], sdk.version())
 }
 
 #[cfg(test)]

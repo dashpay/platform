@@ -117,14 +117,15 @@ fn should_bound_both_archive_charges_and_the_hash_fee_delta() {
         credits: small.credits + delta * 6750 + delta.div_ceil(64) * 5000 + delta * 20,
         ..large
     };
-    check_archive_fees(small, large).unwrap();
-    check_archive_fees(small, max).unwrap();
+    check_archive_fees(small, large, PlatformVersion::latest()).unwrap();
+    check_archive_fees(small, max, PlatformVersion::latest()).unwrap();
     assert!(check_archive_fees(
         small,
         Charge {
             credits: large.credits - 1,
             ..large
-        }
+        },
+        PlatformVersion::latest()
     )
     .is_err());
     assert!(check_archive_fees(
@@ -132,7 +133,8 @@ fn should_bound_both_archive_charges_and_the_hash_fee_delta() {
         Charge {
             credits: max.credits + 1,
             ..max
-        }
+        },
+        PlatformVersion::latest()
     )
     .is_err());
     assert!(check_archive_fees(
@@ -140,7 +142,8 @@ fn should_bound_both_archive_charges_and_the_hash_fee_delta() {
             credits: small.credits - 1,
             ..small
         },
-        large
+        large,
+        PlatformVersion::latest()
     )
     .is_err());
     assert!(check_archive_fees(
@@ -148,7 +151,8 @@ fn should_bound_both_archive_charges_and_the_hash_fee_delta() {
         Charge {
             bytes: 100000,
             ..large
-        }
+        },
+        PlatformVersion::latest()
     )
     .is_err());
     assert!(check_archive_fees(
@@ -156,9 +160,29 @@ fn should_bound_both_archive_charges_and_the_hash_fee_delta() {
         Charge {
             credits: 0,
             ..large
-        }
+        },
+        PlatformVersion::latest()
     )
     .is_err());
+}
+
+#[test]
+fn should_price_the_archive_bounds_from_the_fee_table_of_the_version() {
+    let mut repriced = PlatformVersion::latest().clone();
+    repriced.fee_version.archive.transaction_credit_per_byte = 100;
+    repriced.fee_version.hashing.sha256_per_block = 10;
+    repriced.fee_version.storage.storage_load_credit_per_byte = 1;
+    let small = Charge {
+        bytes: 6000,
+        credits: 6000 * 100 + 1,
+    };
+    let delta = 89_000;
+    let large = Charge {
+        bytes: 95_000,
+        credits: small.credits + delta * 100 + (delta / 64) * 10,
+    };
+    check_archive_fees(small, large, &repriced).unwrap();
+    assert!(check_archive_fees(small, large, PlatformVersion::latest()).is_err());
 }
 
 #[test]
