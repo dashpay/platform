@@ -99,8 +99,10 @@ where
 
 /// Run `work` on a blocking thread of the runtime, whose stack is the
 /// large one, and return once it ended: `true` when it finished, `false`
-/// when it panicked. The panic stays on that thread, so an `extern "C"`
-/// caller does not abort the host with it.
+/// when it panicked. Where panics unwind (Android and host builds) the
+/// panic stays on that thread, so an `extern "C"` caller does not abort the
+/// host with it. The iOS profiles build with `panic = "abort"`: there any
+/// panic ends the process and nothing is returned.
 ///
 /// Parks the calling thread on a channel and not on the runtime, so it is
 /// safe on any thread, one inside a Tokio runtime included.

@@ -1004,8 +1004,8 @@ extension PlatformWalletManager {
     /// calls return immediately. Independent of any wallet — the
     /// cache is process-global on the Rust side.
     ///
-    /// A build that fails is logged and leaves ``isShieldedProverReady``
-    /// false; the next shielded send builds the key.
+    /// There is no failure to handle: the build reads no input, and a panic
+    /// in it ends the process, as any Rust panic does in the iOS builds.
     public static func warmUpShieldedProver() async {
         // The C call blocks for the whole build, so it parks a GCD
         // thread and not one of Swift's cooperative pool.
