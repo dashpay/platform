@@ -765,7 +765,7 @@ impl IdentityWallet {
     /// the row that says where the name went. Rows of an identity the wallet no longer holds are
     /// left out: it may have been removed while the update was being fetched.
     ///
-    /// If the store fails for good, the labels go back to what they were: the next sync finds a departure by
+    /// If the store fails and the write is lost, the labels go back to what they were: the next sync finds a departure by
     /// a label that is still there, and stores an owned name again only when its label is missing.
     async fn record_dpns_names(&self, update: DpnsNameUpdate) {
         let Ok(mut info) = self.core.ledger().write().await else {
@@ -830,9 +830,9 @@ impl IdentityWallet {
         };
         if let Err(e) = self.persister.store(changeset) {
             tracing::error!("Failed to persist DPNS names: {e}");
-            // The backend keeps the changeset for its next flush after a transient failure, and an
-            // identity snapshot with the old labels would be merged over it.
-            if e.is_transient() {
+            // An identity snapshot with the old labels would be merged over a changeset the backend
+            // still holds.
+            if self.persister.keeps_failed_store(&e) {
                 return;
             }
             for (identity_id, names) in names_before {
