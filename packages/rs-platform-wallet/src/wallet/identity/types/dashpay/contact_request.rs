@@ -47,9 +47,8 @@ pub struct ContactRequest {
 }
 
 /// The reference the shielded address of a request through a key exchange is derived at: 2^32 past
-/// its account reference, which the older types never reach. The contact holds the secret such a
-/// request is sealed under, so it could seal one of its own with an address an older request gave
-/// it, and it would pass for the owner's.
+/// its account reference, which the older types never reach, so that it never gives a contact the
+/// address an older request with the same reference gave it. Every wallet of a seed derives it so.
 #[cfg(any(feature = "shielded", test))]
 pub(crate) fn key_exchange_address_reference(account_reference: u32) -> u64 {
     (1 << 32) | u64::from(account_reference)

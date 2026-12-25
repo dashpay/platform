@@ -1,18 +1,27 @@
-//! Add `private_contact_requests_v2.entry_salt`: the clear salt of the entry a
-//! DashPay contact request through a key exchange came in, 16 bytes its writer
-//! chose.
+//! Add `private_contact_requests_v2.entry_salt` and `payload_hash`: the clear
+//! salt of the entry a DashPay contact request through a key exchange came in,
+//! 16 bytes, and the SHA-256 of what the entry opened to.
 //!
-//! Both parties of an exchange can write a request in either direction, and
-//! the salt is what a wallet may tell its own by after a restore. A request
-//! stored before this column has none; its entry is read again for it from
-//! `bucket` and `position`.
+//! Both parties of an exchange can write a request in either direction. The
+//! salt, which only its writer can compute from the entry's place and that
+//! hash, is what tells a request the identity sent from one the other party
+//! wrote for it.
 //!
-//! Purely additive.
+//! Requests stored before have neither, so none of them could be told apart.
+//! They are deleted with the cursors and counters of their type, and the next
+//! sync reads them again from the network, with both. The exchanges stay, and
+//! so do the contacts and contact requests made of them.
 
 pub fn migration() -> String {
     "\
+DELETE FROM private_contact_requests_v2;
+DELETE FROM key_exchange_channel_counters WHERE document_type_name = 'privateContactRequestV2';
+DELETE FROM exchange_document_cursors WHERE document_type_name = 'privateContactRequestV2';
+
 ALTER TABLE private_contact_requests_v2 ADD COLUMN entry_salt BLOB
-    CHECK (entry_salt IS NULL OR (typeof(entry_salt) = 'blob' AND length(entry_salt) = 16));
+    CHECK (entry_salt IS NOT NULL AND typeof(entry_salt) = 'blob' AND length(entry_salt) = 16);
+ALTER TABLE private_contact_requests_v2 ADD COLUMN payload_hash BLOB
+    CHECK (payload_hash IS NOT NULL AND typeof(payload_hash) = 'blob' AND length(payload_hash) = 32);
 "
     .to_string()
 }

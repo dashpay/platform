@@ -6,7 +6,7 @@ pub const ACCOUNT_REFERENCE_VERSION_SHIFT: u32 = 28;
 
 /// Mask selecting the low 28 bits (the masked account index) of an
 /// `accountReference`; the complement of the version bits.
-const ACCOUNT_INDEX_MASK: u32 = (1 << ACCOUNT_REFERENCE_VERSION_SHIFT) - 1;
+pub(crate) const ACCOUNT_INDEX_MASK: u32 = (1 << ACCOUNT_REFERENCE_VERSION_SHIFT) - 1;
 
 /// Rotation `version` of a masked `accountReference`. Unlike
 /// [`unmask_account_reference`] it needs no secret: the version bits are not

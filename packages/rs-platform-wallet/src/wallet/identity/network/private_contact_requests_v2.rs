@@ -269,11 +269,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let read = self
             .sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
             .await;
-        if let (Ok(exchanges), Ok((_, read_for))) = (&exchanges, &read) {
-            self.note_key_exchange_requests_read(exchanges, read_for)
-                .await?;
-        }
         let tracked = self.track_requests_through_key_exchanges(crypto).await;
+        if let (Ok(exchanges), Ok((_, read_for)), Ok(tracked)) = (&exchanges, &read, &tracked) {
+            self.note_key_exchange_requests_read(
+                exchanges,
+                read_for,
+                &tracked.unpersisted_identities,
+            )
+            .await?;
+        }
         let exchanges = exchanges?;
         let (mut report, _) = read?;
         report.wrapping_key_unavailable |= exchanges.wrapping_key_unavailable;
@@ -526,11 +530,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                      exchange: {e}"
                                 ))
                             })?;
-                        let ExchangeEntryOutcome::Opened {
-                            channel: opened,
-                            counter,
-                            payload,
-                        } = outcome
+                        // An entry that opens is long enough to have a salt
+                        let (
+                            ExchangeEntryOutcome::Opened {
+                                channel: opened,
+                                counter,
+                                payload,
+                            },
+                            Some(entry_salt),
+                        ) = (outcome, private_document_exchange_entry_salt(&entry.data))
                         else {
                             continue;
                         };
@@ -562,7 +570,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                     block_time_ms: entry.block_time_ms,
                                     contents,
                                     entry_hash,
-                                    entry_salt: private_document_exchange_entry_salt(&entry.data),
+                                    entry_salt,
+                                    payload_hash: sha256::Hash::hash(&payload).to_byte_array(),
                                 },
                             });
                         if let Ok(Some(highest_opened)) = reader.reader.highest_opened(opened) {
@@ -657,13 +666,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok((report, read_for))
     }
 
-    /// Records how far a read got for the identities still held with the book it read into
-    /// ([`requests_read_with`]). One that saw exchanges it left for later says nothing of how far
-    /// those are read, which it does not name an identity for.
+    /// Records how far a read got, once what it read is tracked, for the identities still held with
+    /// the book it read into ([`requests_read_with`]). A read that saw exchanges it left for later
+    /// says nothing of how far those are read, which it does not name an identity for. Those of
+    /// `untracked` have a request the host did not store: they count as not read until a later sync
+    /// stores it.
     async fn note_key_exchange_requests_read(
         &self,
         exchanges: &KeyExchangeSyncReport,
         read_for: &[ReadFor],
+        untracked: &[Identifier],
     ) -> Result<(), PlatformWalletError> {
         let exchanges_read =
             exchanges.deferred_entries == 0 && exchanges.entries_not_served.is_empty();
@@ -680,10 +692,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .identity_manager
                 .wallet_identity_mut(&self.core.wallet_id, &read.owner_id)
             {
-                managed.key_exchange_requests_read_mut().advance(
-                    exchanges_read.then_some(read.exchanges_to),
-                    read.buckets_to.clone(),
-                );
+                let read_to = managed.key_exchange_requests_read_mut();
+                if untracked.contains(&read.owner_id) {
+                    *read_to = Default::default();
+                } else {
+                    read_to.advance(
+                        exchanges_read.then_some(read.exchanges_to),
+                        read.buckets_to.clone(),
+                    );
+                }
             }
         }
         Ok(())

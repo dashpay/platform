@@ -20,6 +20,7 @@ use crate::wallet::identity::network::key_exchanges::tests::{
     reload_identity, APPENDED_AT, COUNTS_PROVED_AT,
 };
 use crate::wallet::identity::network::prepared_payment::contact_key;
+use crate::wallet::identity::network::private_contact_requests_v2::requests_read_with;
 use crate::wallet::identity::network::private_contact_requests_v2::tests::{
     request, seal, Fixture, TestRequestSource, REQUESTED_AT,
 };
@@ -385,6 +386,32 @@ async fn should_track_the_newest_request_across_two_exchanges() {
     assert_eq!(again.contact_requests, Vec::new());
 }
 
+/// Without the keys Alice knows her own requests by, the one Xavier wrote to her is tracked and the
+/// signer's error is returned, and what she sent counts as not read: an older request to him waits.
+#[tokio::test]
+async fn should_track_what_was_received_while_the_signer_gives_no_keys() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let mut requests = fixture.xaviers_requests(&[payable_request(1)]);
+    requests.append_at(
+        fixture.bucket(),
+        REQUESTED_AT + 1,
+        seal(&fixture.exchange, &fixture.alice.id, 0, &payable_request(2)),
+    );
+    let read_with_xavier =
+        || fixture.with_alice(|alice, _| requests_read_with(alice, &fixture.xavier.id).unwrap());
+    fixture.crypto.store().withholds_request_keys = true;
+
+    let error = fixture.read(&requests).await.expect_err("no keys");
+    assert!(matches!(error, PlatformWalletError::WalletLocked));
+    assert!(fixture.pending().await.is_some());
+    assert_eq!(read_with_xavier().await, None);
+
+    fixture.crypto.store().withholds_request_keys = false;
+    fixture.read(&requests).await.expect("read");
+    assert!(read_with_xavier().await.is_some());
+    assert_eq!(fixture.contact().await, None);
+}
+
 /// Alice is removed and loaded again after her requests were taken from her book: her new book has
 /// read none, so none is tracked for it until a sync has read them for it.
 #[tokio::test]
@@ -393,7 +420,7 @@ async fn should_track_nothing_for_an_identity_loaded_again_meanwhile() {
     let requests = fixture.xaviers_requests(&[payable_request(1)]);
     fixture.read(&requests).await.expect("read");
     let handle = fixture.wallet.identity();
-    let received = handle
+    let (received, _) = handle
         .requests_through_key_exchanges(&fixture.crypto)
         .await
         .unwrap();

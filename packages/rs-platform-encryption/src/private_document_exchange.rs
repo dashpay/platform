@@ -11,7 +11,7 @@
 //!
 //! where, for the entry's `bucket` (0 for a type without buckets), the writer's `counter` in
 //! that bucket (a u64, one per entry the writer writes under that use key to that bucket, from
-//! 0), a fresh 16-byte `salt`, `H` being SHA-256 and `||` concatenation:
+//! 0), a 16-byte `salt`, `H` being SHA-256 and `||` concatenation:
 //!
 //! ```text
 //! tag_key = H("Dash/PrivDoc/v2/tag-key" || use)
@@ -48,8 +48,12 @@
 //! guaranteed to be indistinguishable to an observer.
 //!
 //! The salt makes each key used once with the zero nonce, even when two devices of one writer
-//! use one counter. Their two entries then carry the same clear tag, which shows anyone that
-//! they belong together; nothing in either links them to an identity or to other entries.
+//! use one counter. It is 16 fresh random bytes, or what the type's own rule computes. Such a rule
+//! must take the exchange, the bucket, the counter and the payload under a secret of the writer's,
+//! so that two payloads at one counter never share a salt: DashPay's does for its contact requests
+//! ([`ContactRequestV2Keys::entry_salt`](crate::ContactRequestV2Keys::entry_salt)).
+//! With two devices at one counter, the two entries carry the same clear tag, which shows anyone
+//! that they belong together; nothing in either links them to an identity or to other entries.
 //! Writers avoid it by reading the bucket they write to, to the current height, before writing
 //! and taking the highest counter seen there plus one.
 //!
@@ -216,7 +220,8 @@ fn associated_data(bucket: u8, clear: &[u8]) -> Vec<u8> {
 
 /// Seals `payload` into one entry of `entry_size` bytes, written under `use_key` to the
 /// store's `bucket` (0 for a type without buckets) at the writer's `counter` in that bucket.
-/// `salt` must be 16 fresh random bytes for every entry, a retry included.
+/// `salt` must be 16 fresh random bytes for every entry, a retry included, unless the type has a
+/// rule that computes it (the module docs say what such a rule must hold).
 pub fn seal_private_document_exchange_entry(
     use_key: &[u8; 32],
     counter: u64,

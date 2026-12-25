@@ -186,7 +186,10 @@ pub enum ExchangeDocumentSealError {
 /// Seals `request` into one entry of its type's store, of the type's entry size, keyed by
 /// `exchange` (the exchange's use key for the type and the writer, at the request's counter in
 /// its bucket). `salt` must be 16 fresh random bytes for every entry, never reused, not even on
-/// a retry.
+/// a retry. The one exception is a type with its own rule that computes the salt from the
+/// entry's place and payload under a secret of the writer's, as DashPay's contact requests have
+/// (`platform_encryption::ContactRequestV2Keys::entry_salt`): the same entry sealed again is then
+/// the same bytes, which a reader ignores as a copy, and another payload gets another salt.
 ///
 /// Seal under an exchange only once a proof shows it appended. An entry appended in a block
 /// before its exchange's may be passed over: a reader judges an entry once it has read the
