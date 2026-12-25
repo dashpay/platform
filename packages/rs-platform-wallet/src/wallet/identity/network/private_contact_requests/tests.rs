@@ -60,6 +60,7 @@ use dpp::{
     state_transition::{batch_transition::BatchTransition, StateTransition},
     ProtocolError,
 };
+use key_wallet::Seed;
 use key_wallet::{account::account_collection::DashpayAccountKey, bip32::DerivationPath};
 use platform_encryption::{
     account_reference_version, decrypt_account_label, decrypt_extended_public_key,
@@ -223,8 +224,8 @@ fn seed(phrase: &str) -> [u8; 64] {
 }
 
 fn identity_secret_key(phrase: &str, key_id: KeyID) -> SecretKey {
-    let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-        seed(phrase),
+    let wallet = key_wallet::wallet::Wallet::from_seed(
+        Seed::new(seed(phrase)),
         Network::Testnet,
         WalletAccountCreationOptions::None,
     )
