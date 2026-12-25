@@ -10,12 +10,10 @@ use super::whole_send::{bound_wallet_of, save_spend, LiveWrites, SharedSource, S
 use super::*;
 use crate::wallet::identity::network::dashpay_contract;
 use crate::wallet::identity::network::private_contact_requests_v2::tests::{
-    request, seal as seal_request, TestRequestSource, REQUESTED_AT,
+    request, seal as seal_request, seal_with_salt, TestRequestSource, REQUESTED_AT,
 };
 use crate::wallet::identity::network::private_contact_requests_v2::PrivateContactRequestV2Source;
-use crate::wallet::identity::network::provisional_contact_request_rules::{
-    provisional_account_reference, provisional_address_roots,
-};
+use crate::wallet::identity::network::provisional_contact_request_rules::provisional_address_roots;
 use crate::wallet::identity::network::ReplyOutcome;
 use crate::wallet::identity::types::dashpay::contact_request::key_exchange_address_reference;
 use crate::wallet::platform_wallet::{ContactRequestSources, ContactRequestToSend};
@@ -26,7 +24,10 @@ use crate::{
     ContactRequest, EstablishedContact, KeyExchangeRequestIntent, KeyExchangeRequestOutcome,
     PaymentStarted,
 };
+use dash_sdk::platform::dashpay::PrivateContactRequestV2;
+use dpp::dashcore::hashes::sha256;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use platform_encryption::{private_document_exchange_entry_salt, ContactRequestV2Keys};
 
 struct SharedRequests(AsyncMutex<TestRequestSource>);
 
@@ -97,14 +98,6 @@ struct Sender {
 
 fn identity_account() -> u32 {
     shielded_identity_account_index(0).expect("an account")
-}
-
-/// The account reference of the `nth` request through a key exchange to a contact, from 0.
-fn nth_reference(nth: usize) -> u32 {
-    (0..nth).fold(
-        provisional_account_reference(None).expect("the first"),
-        |previous, _| provisional_account_reference(Some(previous)).expect("a version is left"),
-    )
 }
 
 /// A payment step no send may reach.
@@ -302,6 +295,49 @@ impl Sender {
             .cloned()
     }
 
+    /// The keys only alice's seed gives.
+    fn keys(&self) -> ContactRequestV2Keys {
+        ContactRequestV2Keys::derive(&self.alice.recovery_secret)
+    }
+
+    /// The account reference of the `nth` request through a key exchange to `contact`, from 0.
+    fn reference(&self, contact: &Party, nth: u32) -> u32 {
+        self.keys()
+            .account_reference(contact.id.as_bytes(), &provisional_address_roots(), 0, nth)
+            .expect("a version is left")
+    }
+
+    /// The `nth` request the wallet makes for `contact`.
+    async fn own_request(&self, contact: &Party, nth: u32) -> PrivateContactRequestV2 {
+        let account_reference = self.reference(contact, nth);
+        PrivateContactRequestV2 {
+            account_reference,
+            address_roots: provisional_address_roots(),
+            account_label: None,
+            auto_accept_proof: None,
+            shielded_address: Some(self.address_for(contact, account_reference).await),
+        }
+    }
+
+    /// `request` from alice, sealed as another wallet of her seed seals it.
+    fn seal_own(
+        &self,
+        exchange: &SealedKeyExchange,
+        counter: u64,
+        request: &PrivateContactRequestV2,
+    ) -> Vec<u8> {
+        let payload = request
+            .to_payload(&dashpay_contract().unwrap())
+            .expect("encoded");
+        let salt = self.keys().entry_salt(
+            &exchange.exchange_id,
+            exchange.bucket,
+            counter,
+            &sha256::Hash::hash(&payload).to_byte_array(),
+        );
+        seal_with_salt(exchange, &self.alice.id, counter, request, salt)
+    }
+
     /// The address the wallet gives `contact` in its request of `account_reference`.
     async fn address_for(&self, contact: &Party, account_reference: u32) -> [u8; 43] {
         self.wallet
@@ -350,7 +386,7 @@ async fn should_send_a_request_with_its_exchange_in_one_payment_then_rotate_unde
     assert!(first.came_through_key_exchange());
     assert_eq!(
         (first.sender_id, first.recipient_id, first.account_reference),
-        (sender.alice.id, bob.id, nth_reference(0))
+        (sender.alice.id, bob.id, sender.reference(&bob, 0))
     );
     assert_eq!(sender.outgoing(&bob).await, Some(first));
 
@@ -374,7 +410,7 @@ async fn should_send_a_request_with_its_exchange_in_one_payment_then_rotate_unde
     assert_eq!(read().await.contact_requests.len(), 1);
     assert_eq!(
         bobs_address().await,
-        Some(sender.address_for(&bob, nth_reference(0)).await)
+        Some(sender.address_for(&bob, sender.reference(&bob, 0)).await)
     );
     let kept = book_of(&bobs_wallet, &bob.id).await;
     let PrivateContactRequestV2Contents::Request(opened) = &kept
@@ -395,7 +431,7 @@ async fn should_send_a_request_with_its_exchange_in_one_payment_then_rotate_unde
         stores_of(&paid),
         vec![(dashpay, PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)]
     );
-    assert_eq!(second.account_reference, nth_reference(1));
+    assert_eq!(second.account_reference, sender.reference(&bob, 1));
     let counters: Vec<u64> = book_of(&sender.wallet, &sender.alice.id)
         .await
         .private_contact_requests_v2()
@@ -406,11 +442,11 @@ async fn should_send_a_request_with_its_exchange_in_one_payment_then_rotate_unde
     read().await;
     assert_eq!(
         bobs_address().await,
-        Some(sender.address_for(&bob, nth_reference(1)).await)
+        Some(sender.address_for(&bob, sender.reference(&bob, 1)).await)
     );
     assert_ne!(
-        sender.address_for(&bob, nth_reference(0)).await,
-        sender.address_for(&bob, nth_reference(1)).await
+        sender.address_for(&bob, sender.reference(&bob, 0)).await,
+        sender.address_for(&bob, sender.reference(&bob, 1)).await
     );
 }
 
@@ -504,7 +540,10 @@ async fn should_accept_with_one_reply_and_find_it_after_a_restore() {
     let sender = Arc::new(sender);
     let contact = accept(Arc::clone(&sender)).await;
     assert_eq!(contact.contact_identity_id, xavier.id);
-    assert_eq!(contact.outgoing_request.account_reference, nth_reference(0));
+    assert_eq!(
+        contact.outgoing_request.account_reference,
+        sender.reference(&xavier, 0)
+    );
     assert_eq!(contact.contact_shielded_address, Some(sender_address()));
 
     let again = accept(sender).await;
@@ -550,7 +589,7 @@ async fn should_hold_the_contact_until_its_bucket_is_read_to_the_last_payment() 
             .outgoing(&bob)
             .await
             .map(|request| request.account_reference),
-        Some(nth_reference(0)),
+        Some(sender.reference(&bob, 0)),
         "a request is recorded once it is read"
     );
 
@@ -572,7 +611,7 @@ async fn should_hold_the_contact_until_its_bucket_is_read_to_the_last_payment() 
     sender.sync(&chain).await;
     assert!(!sender.holds(&bob).await, "read back by a sync");
     let (next, _) = sender.send_landing(&chain, &bob, Rotation).await;
-    assert_eq!(next.account_reference, nth_reference(2));
+    assert_eq!(next.account_reference, sender.reference(&bob, 2));
 }
 
 /// The app is stopped after the payment of a first request landed, before the wallet read it back.
@@ -596,11 +635,11 @@ async fn should_find_a_first_request_that_landed_before_the_app_stopped() {
     let KeyExchangeRequestOutcome::AlreadySent(first) = outcome else {
         panic!("nothing was paid for: {outcome:?}");
     };
-    assert_eq!(first.account_reference, nth_reference(0));
+    assert_eq!(first.account_reference, opened_again.reference(&bob, 0));
     assert_eq!(opened_again.outgoing(&bob).await, Some(first));
 
     let (second, _) = opened_again.send_landing(&chain, &bob, Rotation).await;
-    assert_eq!(second.account_reference, nth_reference(1));
+    assert_eq!(second.account_reference, opened_again.reference(&bob, 1));
 }
 
 /// There is nothing to rotate before a first request, and no version left after the sixteenth.
@@ -621,7 +660,7 @@ async fn should_refuse_a_rotation_without_a_first_request_or_a_version_left() {
     sender.send_landing(&chain, &bob, First).await;
     for nth in 1..16 {
         let (rotated, _) = sender.send_landing(&chain, &bob, Rotation).await;
-        assert_eq!(rotated.account_reference, nth_reference(nth));
+        assert_eq!(rotated.account_reference, sender.reference(&bob, nth));
     }
     let used_up = sender
         .send(&chain, &bob, Rotation, nothing_paid)
@@ -820,14 +859,16 @@ async fn should_not_pay_again_after_a_restart_while_a_spend_is_saved() {
                 .send(&chain, &bob, First, nothing_paid)
                 .await
                 .expect("read");
-            assert_eq!(landed.request().account_reference, nth_reference(1));
+            assert_eq!(
+                landed.request().account_reference,
+                restarted.reference(&bob, 1)
+            );
         }
     }
 }
 
-/// The wallet's requests to one contact lie under two exchanges, one written by each. The latest is
-/// the one whose first entry was appended last, also when the contact repeats an older one under
-/// the other exchange. None is told before both buckets are read.
+/// The wallet's requests to one contact lie under two exchanges, one written by each, which another
+/// wallet of the seed wrote. The latest is the one appended last, whichever bucket it is in.
 #[tokio::test]
 async fn should_order_the_wallets_requests_across_two_exchanges() {
     let sender = Sender::new().await;
@@ -839,73 +880,62 @@ async fn should_order_the_wallets_requests_across_two_exchanges() {
     for exchange in [&theirs, &ours] {
         chain.exchanges.0.lock().await.append_exchange(exchange);
     }
-    // In order: the first request, its rotation, and the first repeated by xavier
-    for (nth, exchange, counter, height) in [
-        (0, &theirs, 0, REQUESTED_AT),
-        (1, &ours, 0, REQUESTED_AT + 10),
-        (0, &ours, 1, REQUESTED_AT + 20),
-    ] {
-        let mut own = request(0);
-        own.account_reference = nth_reference(nth);
-        own.shielded_address = Some(sender.address_for(&xavier, nth_reference(nth)).await);
+    for (nth, exchange, counter) in [(0, &theirs, 0), (1, &ours, 0), (2, &theirs, 1)] {
+        let height = REQUESTED_AT + u64::from(nth) * 10;
+        let own = sender.own_request(&xavier, nth).await;
         chain.requests.0.lock().await.append_in_block(
             u16::from(exchange.bucket),
             height,
             APPENDED_AT + height,
-            seal_request(exchange, &sender.alice.id, counter, &own),
+            sender.seal_own(exchange, counter, &own),
         );
+        sender.sync(&chain).await;
+        let latest = sender.outgoing(&xavier).await.expect("read");
+        assert_eq!(latest.account_reference, sender.reference(&xavier, nth));
+        assert_eq!(latest.created_at, APPENDED_AT + height);
     }
 
-    *chain.requests.0.lock().await.failing_page.lock().unwrap() =
-        Some((u16::from(theirs.bucket), 0));
-    sender
-        .wallet
-        .identity()
-        .sync_private_contact_requests_v2_from(&chain.requests, &chain.exchanges, &sender.crypto)
-        .await
-        .expect_err("a bucket is not read");
-    assert_eq!(sender.outgoing(&xavier).await, None);
-
-    sender.sync(&chain).await;
-    let latest = sender.outgoing(&xavier).await.expect("read");
-    assert_eq!(latest.account_reference, nth_reference(1));
-    assert_eq!(latest.created_at, APPENDED_AT + REQUESTED_AT + 10);
+    let restored = Sender::new().await;
+    restored.sync(&chain).await;
+    assert_eq!(
+        restored.outgoing(&xavier).await,
+        sender.outgoing(&xavier).await
+    );
 }
 
-/// Both parties can write in either direction, so an entry in the wallet's own counts as sent
-/// only with the address the wallet derives for that contact: one the counterparty wrote there is
-/// kept and tracked as nothing, and one the wallet wrote before it was restored from its seed is
-/// tracked again.
+/// A contact holds the exchange's secret, so it can write a reply to its own request in the wallet's
+/// direction. It makes no accepted contact, on the wallet that never replied nor on one restored
+/// from the seed. The user's own accept is still paid for, and completes the contact.
 #[tokio::test]
-async fn should_track_as_sent_only_a_request_with_the_wallets_own_address() {
-    let sender = Sender::new().await;
+async fn should_take_no_reply_the_contact_wrote_itself_for_an_accepted_contact() {
     let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let sender = Sender::new().await;
     let chain = Chain::new(&[&sender.alice, &xavier]);
     let exchange = xavier.write_to(&sender.alice, 5, 1);
     chain.exchanges.0.lock().await.append_exchange(&exchange);
     let bucket = u16::from(exchange.bucket);
-    let mut forged = request(0);
-    forged.account_reference = nth_reference(0);
-    forged.shielded_address = Some(sender_address());
-    chain.requests.0.lock().await.append_at(
-        bucket,
-        REQUESTED_AT,
-        seal_request(&exchange, &sender.alice.id, 0, &forged),
-    );
-    sender.sync(&chain).await;
-    assert_eq!(sender.outgoing(&xavier).await, None);
+    let mut theirs = request(1);
+    theirs.shielded_address = Some(sender_address());
+    for (writer, height) in [
+        (&xavier.id, REQUESTED_AT),
+        (&sender.alice.id, REQUESTED_AT + 1),
+    ] {
+        chain.requests.0.lock().await.append_at(
+            bucket,
+            height,
+            seal_request(&exchange, writer, 0, &theirs),
+        );
+    }
 
-    let mut own = request(3);
-    own.account_reference = nth_reference(3);
-    own.shielded_address = Some(sender.address_for(&xavier, nth_reference(3)).await);
-    chain.requests.0.lock().await.append_at(
-        bucket,
-        REQUESTED_AT + 1,
-        seal_request(&exchange, &sender.alice.id, 1, &own),
-    );
-    sender.sync(&chain).await;
-    let tracked = sender.outgoing(&xavier).await.expect("the wallet's own");
-    assert_eq!(tracked.account_reference, nth_reference(3));
+    for wallet in [&sender, &Sender::new().await] {
+        wallet.sync(&chain).await;
+        assert_eq!(wallet.contact(&xavier).await, None);
+        assert_eq!(wallet.outgoing(&xavier).await, None);
+    }
+    let (reply, _) = sender.send_landing(&chain, &xavier, First).await;
+    assert_eq!(reply.account_reference, sender.reference(&xavier, 0));
+    let contact = sender.contact(&xavier).await.expect("accepted");
+    assert_eq!(contact.outgoing_request, reply);
 }
 
 /// A signing key gone by the time the exchange is sealed stops the payment for both entries: the
@@ -931,95 +961,123 @@ async fn should_pay_for_neither_entry_when_the_signing_key_is_gone_after_signing
     sender.send_landing(&chain, &bob, First).await;
 }
 
-/// A contact can append an address it was given again, in the sender's direction. It undoes no
-/// rotation: the request whose first entry was appended last stays the latest, for the wallet that
-/// sent it and for one restored from the seed, and the next one takes a reference not used before.
+/// What a contact writes in the wallet's direction, with all it has seen of the wallet's own
+/// requests, is no rotation: an older request again at the next counter with the salt it had, or at
+/// its own counter with another, and one that passes for the next version. The wallet that sent the
+/// requests and one restored from the seed keep the latest of its own, and the next one follows it.
 #[tokio::test]
-async fn should_keep_the_latest_request_when_the_contact_repeats_an_older_address() {
+async fn should_take_nothing_the_contact_wrote_for_a_rotation() {
     let sender = Sender::new().await;
     let xavier = Party::new(0xC4, &[(5, 0x48)]);
     let chain = Chain::new(&[&sender.alice, &xavier]);
     let exchange = xavier.write_to(&sender.alice, 5, 1);
     chain.exchanges.0.lock().await.append_exchange(&exchange);
-    sender.send_landing(&chain, &xavier, First).await;
+    let (first, paid) = sender.send_landing(&chain, &xavier, First).await;
+    let first_salt =
+        private_document_exchange_entry_salt(paid[0].entries[0].as_slice()).expect("a salt");
     let (latest, _) = sender.send_landing(&chain, &xavier, Rotation).await;
-    assert_eq!(latest.account_reference, nth_reference(1));
+    assert_eq!(latest.account_reference, sender.reference(&xavier, 1));
 
-    let mut repeated = request(0);
-    repeated.account_reference = nth_reference(0);
-    repeated.shielded_address = Some(sender.address_for(&xavier, nth_reference(0)).await);
-    chain.requests.0.lock().await.append_in_block(
-        u16::from(exchange.bucket),
-        REQUESTED_AT + 100,
-        APPENDED_AT + REQUESTED_AT + 100,
-        seal_request(&exchange, &sender.alice.id, 2, &repeated),
-    );
-    sender.sync(&chain).await;
-    assert_eq!(sender.outgoing(&xavier).await, Some(latest.clone()));
+    let mut again = sender.own_request(&xavier, 0).await;
+    assert_eq!(again.account_reference, first.account_reference);
+    again.account_label = Some("savings".to_string());
+    let mut next_version = request(0);
+    next_version.account_reference = latest.account_reference + (1 << 28);
+    next_version.shielded_address = Some(sender_address());
+    let forged = [
+        (2, &again, first_salt),
+        (0, &again, [0x77; 16]),
+        (3, &next_version, first_salt),
+    ];
+    for (height, (counter, request, salt)) in (REQUESTED_AT + 100..).zip(forged) {
+        chain.requests.0.lock().await.append_in_block(
+            u16::from(exchange.bucket),
+            height,
+            APPENDED_AT + height,
+            seal_with_salt(&exchange, &sender.alice.id, counter, request, salt),
+        );
+    }
 
-    let restored = Sender::new().await;
-    restored.sync(&chain).await;
-    assert_eq!(restored.outgoing(&xavier).await, Some(latest));
-
+    for wallet in [&sender, &Sender::new().await] {
+        wallet.sync(&chain).await;
+        let kept = book_of(&wallet.wallet, &sender.alice.id).await;
+        assert_eq!(kept.private_contact_requests_v2().len(), 5, "all open");
+        assert_eq!(wallet.outgoing(&xavier).await, Some(latest.clone()));
+    }
     let (next, _) = sender.send_landing(&chain, &xavier, Rotation).await;
-    assert_eq!(next.account_reference, nth_reference(2));
+    assert_eq!(next.account_reference, sender.reference(&xavier, 2));
 }
 
-/// An address an older request gave the contact is not one of a request through a key exchange: a
-/// contact that seals one with it is not taken for the wallet, whose own request is tracked.
+/// Two contacts see account references that have nothing in common, though both requests carry the
+/// same roots and name the same account. A rotation changes the version alone.
 #[tokio::test]
-async fn should_not_take_an_older_requests_address_for_the_wallets_own() {
-    const OLDER_REFERENCE: u32 = 0x0123_4567;
+async fn should_mask_the_account_per_contact_and_keep_it_in_a_rotation() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let carol = Party::new(0xC0, &[(5, 0x49)]);
+    let chain = Chain::new(&[&sender.alice, &bob, &carol]);
+    let (to_bob, _) = sender.send_landing(&chain, &bob, First).await;
+    let (to_carol, _) = sender.send_landing(&chain, &carol, First).await;
+    let (rotated, _) = sender.send_landing(&chain, &bob, Rotation).await;
+
+    let account_bits = |request: &ContactRequest| request.account_reference & ((1 << 28) - 1);
+    assert_ne!(account_bits(&to_bob), account_bits(&to_carol));
+    assert_eq!(account_bits(&to_bob), account_bits(&rotated));
+    let unmask = |request: &ContactRequest| {
+        sender.keys().unmask_account_reference(
+            request.account_reference,
+            request.recipient_id.as_bytes(),
+            &provisional_address_roots(),
+        )
+    };
+    assert_eq!(unmask(&to_bob), (0, 0));
+    assert_eq!(unmask(&to_carol), (0, 0));
+    assert_eq!(unmask(&rotated), (1, 0));
+}
+
+/// A request whose payment never left the wallet is sealed as the same entry when it is sent again,
+/// so should both ever land, a reader takes the second for a copy of the first.
+#[tokio::test]
+async fn should_seal_a_request_sent_again_as_the_same_entry() {
+    let sender = Sender::new().await;
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let chain = Chain::new(&[&sender.alice, &bob]);
+    sender.send_landing(&chain, &bob, First).await;
+    let refused = AsyncMutex::new(Vec::new());
+    sender
+        .send(&chain, &bob, Rotation, |targets, _| {
+            let refused = &refused;
+            async move {
+                *refused.lock().await = targets;
+                Err(PlatformWalletError::ShieldedNotBound)
+            }
+        })
+        .await
+        .expect_err("not sent");
+    let (_, landed) = sender.send_landing(&chain, &bob, Rotation).await;
+    assert_eq!(refused.into_inner()[0].entries, landed[0].entries);
+}
+
+/// A request through a key exchange gives the contact another shielded address than an older request
+/// with the same account reference gave it.
+#[tokio::test]
+async fn should_give_no_address_an_older_request_gave() {
     let sender = Sender::new().await;
     let xavier = Party::new(0xC4, &[(5, 0x48)]);
-    let chain = Chain::new(&[&sender.alice, &xavier]);
-    let exchange = xavier.write_to(&sender.alice, 5, 1);
-    chain.exchanges.0.lock().await.append_exchange(&exchange);
-    let older = ContactRequest::new(
-        sender.alice.id,
-        xavier.id,
-        0,
-        0,
-        OLDER_REFERENCE,
-        vec![7; 96],
-        1,
-        1,
-    );
-    {
-        let identity = sender.wallet.identity();
-        let mut info = identity.core.ledger().write().await.unwrap();
-        info.identity_manager
-            .managed_identity_mut(&sender.alice.id)
-            .unwrap()
-            .add_sent_contact_request(older.clone(), &identity.persister)
-            .unwrap();
-    }
-    let given = sender
+    let reference = sender.reference(&xavier, 0);
+    let older = sender
         .wallet
         .identity()
         .contact_shielded_address_of_account(
             &sender.alice.id,
             &xavier.id,
-            older.shielded_address_reference(),
+            u64::from(reference),
             identity_account(),
         )
         .await
         .unwrap()
         .expect("bound");
-    let mut repeated = request(0);
-    repeated.account_reference = OLDER_REFERENCE;
-    repeated.shielded_address = Some(given.address);
-    chain.requests.0.lock().await.append_at(
-        u16::from(exchange.bucket),
-        REQUESTED_AT,
-        seal_request(&exchange, &sender.alice.id, 0, &repeated),
-    );
-
-    sender.sync(&chain).await;
-    assert_eq!(sender.outgoing(&xavier).await, Some(older));
-    let (sent, _) = sender.send_landing(&chain, &xavier, First).await;
-    assert_eq!(sent.account_reference, nth_reference(0));
-    assert_eq!(sender.outgoing(&xavier).await, Some(sent));
+    assert_ne!(older.address, sender.address_for(&xavier, reference).await);
 }
 
 /// A reply already sent is adopted by a wallet with no notes to pay with: only a request that is
@@ -1043,13 +1101,11 @@ async fn should_adopt_a_sent_request_without_funds_and_refuse_a_new_one() {
         "{refused:?}"
     );
 
-    let mut own = request(0);
-    own.account_reference = nth_reference(0);
-    own.shielded_address = Some(sender.address_for(&xavier, nth_reference(0)).await);
+    let own = sender.own_request(&xavier, 0).await;
     chain.requests.0.lock().await.append_at(
         u16::from(exchange.bucket),
         REQUESTED_AT,
-        seal_request(&exchange, &sender.alice.id, 0, &own),
+        sender.seal_own(&exchange, 0, &own),
     );
     let adopted = sender
         .send(&chain, &xavier, First, nothing_paid)

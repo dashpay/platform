@@ -85,6 +85,13 @@ impl KeyExchangeCryptoProvider for WriterCrypto {
             .await
     }
 
+    async fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<ContactRequestV2Keys, PlatformWalletError> {
+        self.reader.contact_request_v2_keys(identity_index).await
+    }
+
     async fn open_key_exchange_recovery(
         &self,
         identity_index: u32,

@@ -174,6 +174,8 @@ impl Party {
 pub(crate) struct TestStore {
     pub(crate) key: Option<[u8; 32]>,
     pub(crate) locked: bool,
+    /// The signer does not give the keys of an identity's contact requests.
+    pub(crate) withholds_request_keys: bool,
     /// Answers keeping a new key as locked.
     refuses_new_keys: bool,
     /// Fails to keep a new key, unlocked: a failure of the store's own.
@@ -338,6 +340,20 @@ impl KeyExchangeCryptoProvider for TestCrypto {
             .get(&identity_index)
             .expect("a secret");
         Ok(key_exchange_row(secret, identity_id.as_bytes()))
+    }
+
+    async fn contact_request_v2_keys(
+        &self,
+        identity_index: u32,
+    ) -> Result<ContactRequestV2Keys, PlatformWalletError> {
+        if self.store().withholds_request_keys {
+            return Err(PlatformWalletError::WalletLocked);
+        }
+        let secret = self
+            .recovery_secrets
+            .get(&identity_index)
+            .expect("a secret");
+        Ok(ContactRequestV2Keys::derive(secret))
     }
 
     async fn open_key_exchange_recovery(
@@ -1802,7 +1818,8 @@ fn should_not_print_an_exchange_id() {
         block_time_ms: APPENDED_AT,
         contents: PrivateContactRequestV2Contents::Rejected("not a request".to_string()),
         entry_hash: [0xE1; 32],
-        entry_salt: Some([0xA7; 16]),
+        entry_salt: [0xA7; 16],
+        payload_hash: [0xB9; 32],
     };
     book.keep_tag_key(writer.clone(), tag_key.tag_key);
     book.record_private_contact_request_v2(request.clone());

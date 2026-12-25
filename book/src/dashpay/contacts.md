@@ -165,6 +165,90 @@ every request recorded today, with a post-quantum one. The pieces:
   it carries `addressRoots`: 16 Core post-quantum addresses the recipient pays, plus the
   optional label, auto-accept proof and per-contact shielded address.
 
+### What a sender puts into a `privateContactRequestV2`
+
+Every wallet of one recovery phrase has to compute the values below the same way. A wallet
+restored from the phrase knows which requests it sent, and to which account they lead, by
+these rules alone. Rust code calls `platform_encryption::ContactRequestV2Keys`.
+
+In the formulas, `H` is SHA-256, `HMAC(key, message)` is HMAC-SHA256, `||` is concatenation,
+and an identity ID is its 32 raw bytes. Labels are ASCII, with no length and no terminator.
+`R` is the sender recovery secret of the identity, the 32-byte private key at
+`m/9'/coin_type'/5'/8'/identity_index'`
+([Sender recovery](https://github.com/dashpay/platform/blob/v5.2-dev/docs/protocol/key-exchange.md#sender-recovery)).
+It stays in the signer: a wallet needs the two keys derived from it, not `R`.
+
+**The account reference** (`accountReference`, a 32-bit integer) carries the request's
+version in clear and the sender's account number masked:
+
+```text
+key   = H("Dash/DashPay/v2/account-reference" || R)
+mask  = the last 4 bytes of HMAC(key, recipient ID || H(addressRoots)), big endian,
+        shifted right by 4
+value = (version << 28) | (account number XOR mask)
+```
+
+- `recipient ID` is the contact the request goes to. `addressRoots` are the 16 roots in
+  order, 512 bytes, also when they are zeros.
+- The account number is 0: a wallet uses one DashPay account per identity today.
+- The version is 0 for the first request to a contact and one more for each later one, so a
+  sender can send one contact 16 requests, versions 0 to 15. What follows the sixteenth is
+  not decided, and a wallet refuses to send it.
+
+**The salt** of the entry (its bytes 16 to 31) is computed, not random. The other party
+holds the exchange's secret too and can write an entry in the sender's direction, but it
+cannot compute this value:
+
+```text
+key  = H("Dash/DashPay/v2/own-entry" || R)
+salt = the first 16 bytes of
+       HMAC(key, exchange ID || bucket || counter || H(payload))
+```
+
+- `bucket` is one byte and `counter` is 8 bytes, little endian: the ones in the entry's tag
+  and key.
+- `payload` is what the entry opens to, the encoded properties, without the version byte,
+  the length or the padding.
+
+A wallet that opens an entry in its own direction computes the salt from the payload as it
+was opened, not from a request it encoded again. If the salt differs, the wallet did not
+write the entry. It must ignore it: it is no sent request, no reply that accepts a contact,
+and no new version. To everyone else the salt looks random.
+
+The same request sealed again for the same counter gives the same entry, which readers
+ignore as a copy. This is the one exception to the rule that every entry takes fresh random
+bytes.
+
+**The shielded address** (`shieldedAddress`) is derived as for the older requests
+(`platform_encryption::shielded_contact_index`), at 2^32 plus the account reference instead
+of the account reference. So a request of this type never gives a contact an address that an
+older request gave it.
+
+These formulas have not been reviewed by a cryptographer.
+
+#### Test vectors
+
+`R` is 32 × `0x11`, the recipient ID 32 × `0x44`, the exchange ID 32 × `0x55` and the bucket
+`0x37`. The payload is the 64 bytes `0x00` to `0x3f`, a stand-in and not a real request.
+"Real" roots are 32 × (`0xa0` + *i*) for root *i*, from 0.
+
+| Value | Result |
+|---|---|
+| Account reference key | `a4882b166b14e0e12b778370b416ef06dc11e9edbed2f81b449a737832543cf9` |
+| Mask, zero roots | `0x0000e3d9` |
+| Mask, real roots | `0x0aa9a520` |
+| Account reference, zero roots, version 0, account 0 | `0x0000e3d9` |
+| Account reference, zero roots, version 1, account 0 | `0x1000e3d9` |
+| Account reference, zero roots, version 2, account 5 | `0x2000e3dc` |
+| Account reference, real roots, version 0, account 0 | `0x0aa9a520` |
+| Account reference, real roots, version 15, account 0 | `0xfaa9a520` |
+| Own entry key | `841020bd04eb62eb1b498d5103bd3b46632559791fabc69aaf49029407744967` |
+| SHA-256 of the payload | `fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108` |
+| Salt, counter 0 | `058dfb4001d240b0fc71f9880c4073d5` |
+| Salt, counter 258 | `ff73b848c5f4ffac52b65d6636806a31` |
+
+The leading zeros of the first mask are chance.
+
 ### What stays
 
 - `contactRequest` and `privateContactRequest` are unchanged in DashPay version 4, and
@@ -191,9 +275,9 @@ every request recorded today, with a post-quantum one. The pieces:
   `contactRequest` or a `privateContactRequest` to one that holds it too, and a contact
   made that way can be paid on Core. A contact made with a `privateContactRequestV2` can be
   paid only at the shielded address it carries until Core pays `addressRoots`.
-- **Two writes for a first contact, both from the shielded pool**: the exchange, then the
-  request. A wallet needs shielded funds to make a contact, and an identity balance alone
-  does not pay for either.
+- **A contact is paid for from the shielded pool.** The first request to a contact goes out
+  together with the exchange it is written under, in one payment. A wallet needs shielded
+  funds to make a contact, and an identity balance alone does not pay for it.
 - **Sixteen addresses, not a key.** A payer pays the lowest of the 16 addresses it has seen
   no payment to, and once all 16 have been paid picks one at random for each payment. The
   receiver watches all 16 for as long as the contact lasts.
@@ -212,7 +296,7 @@ integrator should check the state of the SDK it targets. As this page is written
 | Writing a key exchange (`send_key_exchange`) | In the Rust wallet and the Swift SDK. Not yet exposed to Kotlin or JavaScript |
 | Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift, Kotlin and React Native SDKs. Not yet exposed to JavaScript |
 | Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift, Kotlin and React Native SDKs |
-| Sending a `privateContactRequestV2`, which accepting one needs too | Not built yet |
+| Sending a `privateContactRequestV2`, accepting with one and sending a new version (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet. Not yet exposed to Swift, Kotlin, React Native or JavaScript |
 | Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them. A request's `shieldedAddress` does not wait for it |
 
 The work is tracked in

@@ -59,16 +59,6 @@ fn may_share_a_key_exchange(one: &Identity, other: &Identity) -> bool {
     from_to(one, other) || from_to(other, one)
 }
 
-/// Whether this process has read every request through a key exchange between `managed` and
-/// `contact`, and tells the ones `managed` sent from the contact's.
-fn has_read_requests_with(managed: &ManagedIdentity, contact: &Identifier) -> WalletResult<bool> {
-    Ok(requests_read_with(managed, contact)?.is_some()
-        && managed
-            .dashpay()
-            .key_exchange_requests_read()
-            .tells_own_requests_to(contact))
-}
-
 /// Refuses a request of DashPay's older types from `managed` to `recipient` where one through a key
 /// exchange stands in its way: sent already, as the contact would pass over the older one
 /// (`provisional_refuses_older_request`); paid for and not read back
@@ -99,7 +89,7 @@ pub(super) fn refuse_older_request_behind_key_exchange(
         ));
     }
     if may_share_a_key_exchange(&managed.identity, recipient_identity)
-        && !has_read_requests_with(managed, recipient)?
+        && requests_read_with(managed, recipient)?.is_none()
     {
         return Err(PlatformWalletError::PrivateContactStoreNotRead(
             managed.id(),
@@ -114,7 +104,7 @@ struct ThroughKeyExchange {
     /// A request through a key exchange was sent, or is paid for and not read back.
     sent: bool,
     received: bool,
-    /// This process has read all of them ([`has_read_requests_with`]).
+    /// This process has read all of them ([`requests_read_with`]).
     read: bool,
 }
 
@@ -239,7 +229,7 @@ impl IdentityWallet {
             received: dashpay
                 .incoming_request(contact_id)
                 .is_some_and(ContactRequest::came_through_key_exchange),
-            read: has_read_requests_with(managed, contact_id)?,
+            read: requests_read_with(managed, contact_id)?.is_some(),
         })
     }
 

@@ -309,9 +309,10 @@ impl PlatformWallet {
             .claim_key_exchange_request(sender_id, recipient_id, &payment_started)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        let own_keys = OwnRequestKeys::of(identity, identity_index, crypto)
+        let own_keys = crypto
+            .contact_request_v2_keys(identity_index)
             .await
-            .ok_or(PlatformWalletError::ShieldedNotBound)?;
+            .map_err(PlatformWalletError::before_dispatch)?;
         let prepared = identity
             .prepare_private_contact_request_v2(
                 sender_id,
