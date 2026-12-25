@@ -35,6 +35,7 @@ import type {
 import { Action } from '../../components/Action';
 import { Button, ChoiceField, Section, TextField } from '../../components/fields';
 import { optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
+import { NETWORKS } from '../../networks';
 import { useSession } from '../../session';
 import { usePalette } from '../../theme';
 import { StartSpv } from '../sync/StartSpv';
@@ -46,7 +47,6 @@ const PREVIEW_STATUSES: readonly WalletDrainPreviewStatus[] = [
   'insufficientFunds',
   'inputLimitMayBeExceeded',
 ];
-const NETWORKS: readonly Network[] = ['testnet', 'mainnet'];
 
 /**
  * What a failed funding left behind, from the error's delivery class, as the

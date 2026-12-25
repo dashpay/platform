@@ -118,11 +118,11 @@ public final class SDK: @unchecked Sendable {
     return "http://127.0.0.1:2443"
   }
 
-  /// Optional caller-provided base URL for the trusted-context-provider's
-  /// quorum lookups. Read from UserDefaults key `platformQuorumURL`.
-  /// Required to connect to devnets (no built-in default exists on the
-  /// Rust side); also usable to override mainnet/testnet for staging
-  /// shards. Returns nil when unset/empty.
+  /// Base URL for the trusted-context-provider's quorum lookups when the
+  /// initializer is given no `quorumURL`. Read from UserDefaults key
+  /// `platformQuorumURL`. A devnet needs one of the two (no built-in
+  /// default exists on the Rust side); mainnet/testnet use it only under
+  /// `useDockerSetup`. Returns nil when unset/empty.
   private static var platformQuorumURL: String? {
     guard
       let value = UserDefaults.standard.string(forKey: "platformQuorumURL"),
@@ -187,11 +187,13 @@ public final class SDK: @unchecked Sendable {
       semaphore.signal()
     }
     task.resume()
-    _ = semaphore.wait(timeout: .now() + .seconds(6))
-    guard let data = box.data else {
+    // After a timeout the handler may still be writing the box: only a
+    // signalled wait makes reading it safe.
+    guard semaphore.wait(timeout: .now() + .seconds(6)) == .success else {
       task.cancel()
       return nil
     }
+    guard let data = box.data else { return nil }
 
     struct Envelope: Decodable {
       let success: Bool
@@ -236,6 +238,41 @@ public final class SDK: @unchecked Sendable {
     return active.isEmpty ? nil : active
   }
 
+  /// The quorum service base URL of the devnet called `name`,
+  /// `https://quorums.<name>.networks.dash.org`, as the Rust trusted context
+  /// provider resolves it. Pass it as `quorumURL` to
+  /// `init(network:platformVersion:contextProvider:quorumURL:)` to open that
+  /// devnet. Makes no network request. Bridges
+  /// `dash_sdk_devnet_quorum_base_url`.
+  ///
+  /// - Throws: `SDKError.invalidParameter` for a name Rust refuses, such as
+  ///   an empty one, one with characters other than letters, digits and
+  ///   hyphens, or a reserved network name such as `mainnet`.
+  public static func devnetQuorumBaseURL(name: String) throws -> String {
+    // Rust would read only the part before a NUL, as another devnet's name.
+    guard !name.utf8.contains(0) else {
+      throw SDKError.invalidParameter("Devnet name must not contain a NUL character")
+    }
+    let result = name.withCString { dash_sdk_devnet_quorum_base_url($0) }
+
+    if result.error != nil {
+      defer {
+        dash_sdk_error_free(result.error)
+      }
+      throw SDKError.fromDashSDKError(result.error!.pointee)
+    }
+
+    guard result.data != nil else {
+      throw SDKError.internalError("No devnet quorum URL returned")
+    }
+
+    let cStr = result.data.assumingMemoryBound(to: CChar.self)
+    defer {
+      dash_sdk_string_free(cStr)
+    }
+    return String(cString: cStr)
+  }
+
   /// Synchronously fetch `{quorumBase}/masternodes` and build a
   /// comma-separated DAPI URL list (`https://<ip>:<platformHTTPPort>,…`).
   /// Returns nil on any error (network failure, JSON shape mismatch,
@@ -276,10 +313,22 @@ public final class SDK: @unchecked Sendable {
   ///   ratcheting up as the network reports newer versions, so no
   ///   Swift-side network→version map is needed.
   /// - non-zero — pin the SDK to this exact `PlatformVersion`.
+  ///
+  /// `quorumURL` is the base URL of the quorum service, used instead of the
+  /// UserDefaults key `platformQuorumURL`; `nil` (default) reads that key.
+  /// A devnet needs one of the two: `devnetQuorumBaseURL(name:)` gives the
+  /// URL of a named devnet, and the DAPI addresses are discovered from
+  /// `{quorumURL}/masternodes`. It also applies on regtest, and on mainnet
+  /// and testnet only while the UserDefaults flag `useDockerSetup` is on;
+  /// otherwise those two ignore it and use their own quorum service.
+  ///
+  /// On a devnet this initializer blocks its thread for the masternode
+  /// lookup, up to about 6 seconds, so call it off the main thread.
   public init(
     network: Network,
     platformVersion: UInt32 = 0,
-    contextProvider: ContextProviderKind = .adaptive
+    contextProvider: ContextProviderKind = .adaptive,
+    quorumURL: String? = nil
   ) throws {
     var config = DashSDKConfig()
     config.network = network.ffiValue
@@ -295,8 +344,9 @@ public final class SDK: @unchecked Sendable {
     // versions. A non-zero value is an explicit pin via `with_version`.
     config.platform_version = platformVersion
 
-    // Create the SDK with the selected provider. DAPI / quorum-URL overrides
-    // come from UserDefaults and apply on:
+    // Create the SDK with the selected provider. The DAPI override comes
+    // from UserDefaults, the quorum-URL override from `quorumURL` or, when
+    // that is nil, from UserDefaults. They apply on:
     //
     //   * Regtest unconditionally — the Rust side has no built-in DAPI
     //     defaults for it, so we must supply addresses every time
@@ -304,9 +354,9 @@ public final class SDK: @unchecked Sendable {
     //     available for network: Regtest`, which would stall orphan-
     //     mnemonic recovery if it ran from a non-regtest active state).
     //   * Devnet unconditionally — same reason; additionally needs an
-    //     explicit `quorum_url` because the default quorum endpoint
-    //     `https://quorums.devnet.<name>.networks.dash.org` is template-
-    //     interpolated from a devnet name we don't carry across FFI.
+    //     explicit `quorum_url` because the quorum endpoint depends on the
+    //     devnet's name, which the SDK config does not carry
+    //     (`devnetQuorumBaseURL(name:)` resolves it).
     //   * Mainnet/testnet only when the user opted in via
     //     `useDockerSetup` (existing dashmate-on-localhost flow). When
     //     that toggle is off, the Rust side picks the canonical seed
@@ -324,7 +374,13 @@ public final class SDK: @unchecked Sendable {
     let useOverrideAddresses = network == .regtest
         || network == .devnet
         || UserDefaults.standard.bool(forKey: "useDockerSetup")
-    let overrideQuorumURL: String? = useOverrideAddresses ? Self.platformQuorumURL : nil
+    let overrideQuorumURL: String? = useOverrideAddresses
+        ? quorumURL ?? Self.platformQuorumURL
+        : nil
+    // Rust would read only the part before a NUL, as another URL.
+    if let overrideQuorumURL, overrideQuorumURL.utf8.contains(0) {
+      throw SDKError.invalidParameter("Quorum URL must not contain a NUL character")
+    }
 
     // Resolve the DAPI address list. Two paths:
     //
@@ -767,7 +823,7 @@ public enum SDKError: Error {
   ///   (for example `DriveInternalError`, 10);
   /// - a case a call site chose after a Rust failure (the fallback of
   ///   `stateTransitionFailure(_:ffiError:otherwise:)`, or the
-  ///   `.internalError` `init(network:platformVersion:contextProvider:)`
+  ///   `.internalError` `init(network:platformVersion:contextProvider:quorumURL:)`
   ///   throws when the SDK cannot be created), which reads that case's
   ///   code whatever Rust returned;
   /// - a case Swift raised itself before Rust was asked
