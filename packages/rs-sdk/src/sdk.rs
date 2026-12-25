@@ -376,6 +376,9 @@ pub struct Sdk {
     /// between clones.
     verified_protocol_version: Arc<atomic::AtomicU32>,
 
+    /// Highest block time in fresh, signature-verified metadata, shared between clones.
+    verified_block_time_ms: Arc<atomic::AtomicU64>,
+
     /// Notified each time auto-detect ratchets the protocol version upward, so a
     /// host can persist the learned version and seed the next SDK with it.
     protocol_version_observer: Option<ProtocolVersionObserver>,
@@ -432,6 +435,7 @@ impl Clone for Sdk {
             protocol_version: Arc::clone(&self.protocol_version),
             version_pinned: self.version_pinned,
             verified_protocol_version: Arc::clone(&self.verified_protocol_version),
+            verified_block_time_ms: Arc::clone(&self.verified_block_time_ms),
             protocol_version_observer: self.protocol_version_observer.clone(),
             probe_hold: Arc::clone(&self.probe_hold),
             inside_version_probe: self.inside_version_probe,
@@ -642,6 +646,8 @@ impl Sdk {
             .inspect_err(|err| {
                 tracing::warn!(%err, method = method_name, "received response with stale metadata; try another server");
             })?;
+        self.verified_block_time_ms
+            .fetch_max(metadata.time_ms, Ordering::Relaxed);
         self.learn_verified_protocol_version(metadata.protocol_version);
         Ok(())
     }
@@ -2070,6 +2076,7 @@ impl SdkBuilder {
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
+                    verified_block_time_ms: Arc::default(),
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),
@@ -2121,6 +2128,7 @@ impl SdkBuilder {
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),
+                    verified_block_time_ms: Arc::default(),
                     probe_hold: Arc::default(),
                     inside_version_probe: false,
                     protocol_version_observer: self.protocol_version_observer.clone(),

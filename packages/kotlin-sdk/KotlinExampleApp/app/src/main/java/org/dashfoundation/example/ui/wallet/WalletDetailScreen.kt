@@ -324,8 +324,8 @@ fun WalletDetailScreen(
                     )
                     Text(
                         if (balance.isComplete) {
-                            "These credits are counted apart from the Platform Balance above. " +
-                                "Transfer and Withdraw spend both."
+                            "These credits are counted apart from the Platform Balance above. Transfer, " +
+                                "Withdraw, shielding and identity funding spend both."
                         } else {
                             "Some balances are unknown. Only proven credits are shown, apart from " +
                                 "the Platform Balance above."

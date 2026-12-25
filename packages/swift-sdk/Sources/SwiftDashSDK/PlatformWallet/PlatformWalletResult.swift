@@ -989,10 +989,26 @@ public struct PlatformPaymentClass: Equatable, Sendable {
     /// the operation again would fund a second payment). Rust decides it
     /// (the result's `retryable`); Swift only reads it.
     public let isRetryable: Bool
+    /// Whether a host shows the failure as Platform's refusal: Platform's
+    /// consensus rules refused it (the error's `consensusError` says which,
+    /// when its case carries one) and `delivery` is `.maybeSent`. The
+    /// delivery and every hold that goes with it stay: nothing proves the
+    /// signed transition never reached the network (a node's refusal as it
+    /// was sent is that node's word only; a refusal Platform made in a block
+    /// was proved and paid its fee). Show "Platform refused this" with the
+    /// consensus code, and ask the user to check before trying again. An
+    /// outcome nothing settled (code 20) is never marked, and the SDK's own
+    /// checks of the same rules before sending read as a refusal too until
+    /// the SDK tells them apart. Rust decides it
+    /// (`platform_wallet::is_platform_refusal`, the result's
+    /// `platform_refusal`); Swift only reads it. `false` for every failure
+    /// Rust did not mark.
+    public let isPlatformRefusal: Bool
 
-    public init(delivery: PlatformPaymentDelivery, isRetryable: Bool) {
+    public init(delivery: PlatformPaymentDelivery, isRetryable: Bool, isPlatformRefusal: Bool = false) {
         self.delivery = delivery
         self.isRetryable = isRetryable
+        self.isPlatformRefusal = isPlatformRefusal
     }
 
     /// A payment that may have been sent and offers no retry. Use it to
@@ -1074,10 +1090,16 @@ final class PlatformWalletResult {
         PlatformPaymentDelivery(ffi: inner.payment_delivery, heldAssetLock: inner.held_asset_lock)
     }
 
-    /// Rust's class of the failure, `nil` on success and for a failure no
-    /// wallet error classified.
+    /// Rust's class of the failure, with its Platform refusal marker, `nil`
+    /// on success and for a failure no wallet error classified.
     var paymentClass: PlatformPaymentClass? {
-        paymentDelivery.map { PlatformPaymentClass(delivery: $0, isRetryable: inner.retryable) }
+        paymentDelivery.map {
+            PlatformPaymentClass(
+                delivery: $0,
+                isRetryable: inner.retryable,
+                isPlatformRefusal: inner.platform_refusal
+            )
+        }
     }
 
     var isSuccess: Bool {
@@ -1363,6 +1385,9 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// funding (`TrackedAssetLock.hasPlatformAddressRecipients`) resumed as the
     /// wallet's own or to other addresses than it recorded: finish it with
     /// `ManagedPlatformAddressWallet.resumeFundFromAssetLockToRecordedRecipients`.
+    /// Its refund (`refundUnpayableExternalFunding`) is refused with this too
+    /// while the payment can still be made, or for other recipients than it
+    /// recorded.
     ///
     /// `payment` is Rust's class; read `delivery`, not this case: `.lockHeld`
     /// supplies the tracked lock to resume with the recorded recipient;
@@ -2021,6 +2046,15 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// decided it; see `payment`. `false` for an unclassified error.
     public var isRetryable: Bool {
         payment?.isRetryable ?? false
+    }
+
+    /// Whether a host shows this failure as Platform's refusal, as Rust
+    /// marked it (`PlatformPaymentClass.isPlatformRefusal`); see `payment`.
+    /// `delivery` stays `.maybeSent` beside it, with every hold that goes
+    /// with that. `false` for an unclassified error and for one Swift threw
+    /// itself.
+    public var isPlatformRefusal: Bool {
+        payment?.isPlatformRefusal ?? false
     }
 
     /// The `PlatformWalletResultCode` of this case: the code
@@ -2901,8 +2935,9 @@ private enum InvitationErrorDetail {
 extension PlatformWalletFFIResult {
     /// A result built from the `{ code, message }` pair alone, carrying no
     /// consensus verdict, no payment-delivery class (`None` on success,
-    /// `Unknown` otherwise), no held asset lock and no retry: the same
-    /// defaults Rust's own `ok()` / `err()` constructors fill in.
+    /// `Unknown` otherwise), no held asset lock, no retry and no Platform
+    /// refusal marker: the same defaults Rust's own `ok()` / `err()`
+    /// constructors fill in.
     ///
     /// Swift-side call sites that fabricate a result (the manager's
     /// null-pointer guard, the native call doubles in the tests) describe a
@@ -2918,7 +2953,8 @@ extension PlatformWalletFFIResult {
                 ? PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_NONE
                 : PLATFORM_WALLET_FFI_PAYMENT_DELIVERY_UNKNOWN,
             held_asset_lock: OutPointFFI(),
-            retryable: false
+            retryable: false,
+            platform_refusal: false
         )
     }
 

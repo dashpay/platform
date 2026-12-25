@@ -712,3 +712,76 @@ fn should_hold_only_a_temporary_classical_key_to_the_bounds() {
     let preview = previewed(&identity(), 2, Some(most), None, None, &master_signer()).unwrap();
     assert_eq!(preview.new_total_budget, Some(most + 1_000));
 }
+
+#[test]
+fn should_skip_temporary_bounds_for_post_quantum_and_medium_p384_keys() {
+    let (most, _) = temporary_key_bounds();
+    for (key_type, level) in [
+        (KeyType::ML_DSA_65, SecurityLevel::HIGH),
+        (KeyType::ECDSA_P384, SecurityLevel::MEDIUM),
+    ] {
+        let mut identity = identity();
+        let key = identity.public_keys_mut().get_mut(&4).unwrap();
+        key.set_key_type(key_type);
+        key.set_security_level(level);
+        previewed(
+            &identity,
+            4,
+            Some(most),
+            Some(u64::MAX),
+            None,
+            &master_signer(),
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn should_preview_temporary_bounds_at_the_proved_version_and_latest_proved_time() {
+    use crate::test_support::signing::wallet_with_signing_keys_on;
+
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::get(15).unwrap())
+        .build()
+        .unwrap();
+    sdk.mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
+        .unwrap();
+    sdk.mock_verified_block_time(NOW).unwrap();
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+    let wallet = wallet.identity();
+    {
+        let mut wm = wallet.core.wallet_manager.write().await;
+        wm.get_wallet_info_mut(&wallet.core.wallet_id)
+            .unwrap()
+            .identity_manager
+            .managed_identity_mut(&Identifier::default())
+            .unwrap()
+            .identity
+            .add_public_key(
+                authentication_key(4, SecurityLevel::HIGH)
+                    .with_limits(Some(1_000), Some(EXPIRES_AT)),
+            );
+    }
+    let (most, longest) = temporary_key_bounds();
+    let signer = KeyIdSigner(vec![1, 2]);
+    let id = Identifier::default();
+    wallet
+        .preview_identity_key_limits_update(
+            &id,
+            4,
+            Some(most - 1_000),
+            Some(NOW + longest),
+            &signer,
+        )
+        .await
+        .unwrap();
+    for (budget, expiry, reason) in [
+        (Some(most), None, "budget"),
+        (None, Some(NOW + longest + 1), "expiry"),
+    ] {
+        let result = wallet
+            .preview_identity_key_limits_update(&id, 4, budget, expiry, &signer)
+            .await;
+        assert_matches!(result, Err(PlatformWalletError::IdentityKeysUpdateRefused(message)) if message.contains("key 4") && message.contains(reason));
+    }
+}

@@ -1580,6 +1580,17 @@ pub struct PlatformWalletFFIResult {
     ///
     /// Added after `held_asset_lock`: the same kind of C ABI break.
     pub retryable: bool,
+    /// Whether hosts show this failure as Platform's refusal: Platform's consensus rules refused
+    /// it (`consensus_code` says which) and `payment_delivery` is
+    /// [`PlatformWalletFFIPaymentDelivery::MaybeSent`]. The delivery and every hold that goes with
+    /// it stay: nothing proves the signed transition never reached the network (a node's refusal
+    /// as it was sent is its word only; a refusal Platform made in a block was proved and paid).
+    /// Show "Platform refused this" with the code, and ask the user to check before trying again.
+    /// Rust decides it (`platform_wallet::is_platform_refusal`); hosts read it and never derive it.
+    /// `false` on success and for every other failure.
+    ///
+    /// Added after `retryable`: the same kind of C ABI break.
+    pub platform_refusal: bool,
 }
 
 /// The `held_asset_lock` of a result that holds none.
@@ -1609,6 +1620,7 @@ impl PlatformWalletFFIResult {
             payment_delivery: PlatformWalletFFIPaymentDelivery::None,
             held_asset_lock: NO_HELD_ASSET_LOCK,
             retryable: false,
+            platform_refusal: false,
         }
     }
 
@@ -1623,6 +1635,7 @@ impl PlatformWalletFFIResult {
             payment_delivery: PlatformWalletFFIPaymentDelivery::Unknown,
             held_asset_lock: NO_HELD_ASSET_LOCK,
             retryable: false,
+            platform_refusal: false,
         }
     }
 
@@ -1648,19 +1661,51 @@ impl PlatformWalletFFIResult {
     /// actionable family (see [`PlatformWalletFFIConsensusErrorKind::of`])
     /// leaves the result untouched, so `consensus_code == 0` always means
     /// "no rejection to branch on".
+    ///
+    /// Stamped after the payment class (as a shielded spend's refusal is),
+    /// the verdict updates `platform_refusal` too, so the two stamps may
+    /// come in either order.
     pub(crate) fn with_consensus_error(mut self, error: &ConsensusError) -> Self {
         let kind = PlatformWalletFFIConsensusErrorKind::of(error);
         if kind != PlatformWalletFFIConsensusErrorKind::None {
             self.consensus_code = error.code();
             self.consensus_kind = kind;
         }
+        self.refresh_platform_refusal();
         self
+    }
+
+    /// The wallet's payment class this result carries, or `None` before one
+    /// is stamped (success, or a failure no wallet error classified).
+    fn stamped_delivery(&self) -> Option<PaymentDelivery> {
+        match self.payment_delivery {
+            PlatformWalletFFIPaymentDelivery::NotSent => Some(PaymentDelivery::NotSent),
+            PlatformWalletFFIPaymentDelivery::MaybeSent => Some(PaymentDelivery::MaybeSent),
+            PlatformWalletFFIPaymentDelivery::LockHeld => Some(PaymentDelivery::LockHeld(
+                dashcore::OutPoint::from(&self.held_asset_lock),
+            )),
+            PlatformWalletFFIPaymentDelivery::None | PlatformWalletFFIPaymentDelivery::Unknown => {
+                None
+            }
+        }
+    }
+
+    /// Set `platform_refusal` by the wallet's rule
+    /// ([`platform_wallet::is_platform_refusal`]) from the class and the
+    /// consensus verdict this result carries now.
+    fn refresh_platform_refusal(&mut self) {
+        self.platform_refusal = self.stamped_delivery().is_some_and(|delivery| {
+            platform_wallet::is_platform_refusal(delivery, self.consensus_code != 0)
+        });
     }
 
     /// Stamp the payment class of the wallet error behind an already-built
     /// result (see [`payment_class`]): its delivery, the asset lock it holds
-    /// when that is [`PaymentDelivery::LockHeld`], and whether a retry is
-    /// allowed. Leaves `code` and `message` alone, like
+    /// when that is [`PaymentDelivery::LockHeld`], whether a retry is
+    /// allowed, and whether hosts show it as Platform's refusal
+    /// ([`platform_wallet::is_platform_refusal`] of the delivery and the
+    /// consensus verdict stamped so far; a verdict stamped later updates
+    /// it). Leaves `code` and `message` alone, like
     /// [`Self::with_consensus_error`].
     pub(crate) fn with_payment_class(
         mut self,
@@ -1672,11 +1717,13 @@ impl PlatformWalletFFIResult {
             PaymentDelivery::LockHeld(out_point) => OutPointFFI::from(&out_point),
             PaymentDelivery::NotSent | PaymentDelivery::MaybeSent => NO_HELD_ASSET_LOCK,
         };
+        self.refresh_platform_refusal();
         self
     }
 
     /// Fold `error` into `code` with `message`, keeping the error's own
-    /// payment class (delivery, held asset lock, retry). For the arms that
+    /// consensus verdict and payment class (delivery, held asset lock, retry,
+    /// Platform refusal). For the arms that
     /// report a payment's failure under a code of their own choosing, such as
     /// the shared `ErrorWalletOperation`.
     pub(crate) fn err_from_wallet_error(
@@ -1684,7 +1731,9 @@ impl PlatformWalletFFIResult {
         message: impl Into<String>,
         error: &PlatformWalletError,
     ) -> Self {
-        Self::err(code, message).with_payment_class(payment_class(error))
+        Self::err(code, message)
+            .with_consensus_of(error)
+            .with_payment_class(payment_class(error))
     }
 
     /// `code` and `message` for a payment whose wallet call succeeded but
@@ -1724,6 +1773,7 @@ impl PlatformWalletFFIResult {
             payment_delivery: PlatformWalletFFIPaymentDelivery::None,
             held_asset_lock: NO_HELD_ASSET_LOCK,
             retryable: false,
+            platform_refusal: false,
         }
     }
 }
@@ -4189,7 +4239,135 @@ mod tests {
                 result.payment_delivery,
                 PlatformWalletFFIPaymentDelivery::MaybeSent
             );
+            assert!(
+                result.platform_refusal,
+                "a settled refusal is Platform's refusal"
+            );
         }
+    }
+
+    /// `platform_refusal` reaches the C boundary as the wallet decided it: set for a possibly sent
+    /// payment Platform's rules refused, clear for an unsettled outcome (code 20), for a refusal
+    /// before anything was sent and for a failure with no verdict.
+    #[test]
+    fn should_carry_the_wallet_s_platform_refusal_marker() {
+        use dash_sdk::error::StateTransitionBroadcastError;
+        use dpp::consensus::state::token::NewTokensDestinationIdentityDoesNotExistError;
+
+        let cause: dpp::consensus::ConsensusError =
+            NewTokensDestinationIdentityDoesNotExistError::new(dpp::prelude::Identifier::from(
+                [7; 32],
+            ))
+            .into();
+        let refused_by_node =
+            || SdkError::Protocol(ProtocolError::ConsensusError(Box::new(cause.clone())));
+        let refused_in_block = || {
+            SdkError::StateTransitionBroadcastError(StateTransitionBroadcastError {
+                code: 40706,
+                message: cause.to_string(),
+                cause: Some(cause.clone()),
+            })
+        };
+        let cases = [
+            (PlatformWalletError::Sdk(refused_by_node()), true),
+            (
+                PlatformWalletError::TokenOperationFailed {
+                    operation: "config update",
+                    source: refused_in_block(),
+                },
+                true,
+            ),
+            (
+                PlatformWalletError::Sdk(SdkError::StateTransitionResultUnconfirmed(Box::new(
+                    refused_in_block(),
+                ))),
+                false,
+            ),
+            (
+                PlatformWalletError::RefusedBeforeDispatch {
+                    source: Box::new(PlatformWalletError::Sdk(refused_by_node())),
+                },
+                false,
+            ),
+            (
+                PlatformWalletError::Sdk(SdkError::Generic("no node answered".into())),
+                false,
+            ),
+        ];
+
+        for (error, marked) in cases {
+            let expected = error.is_platform_refusal();
+            let rendered = format!("{error:?}");
+            let result = PlatformWalletFFIResult::from(error);
+
+            assert_eq!(result.platform_refusal, marked, "{rendered}");
+            assert_eq!(result.platform_refusal, expected, "{rendered}");
+        }
+        assert!(!PlatformWalletFFIResult::ok().platform_refusal);
+    }
+
+    /// The marker follows the wallet's rule whichever stamp comes last: a consensus verdict
+    /// stamped after the payment class (as a shielded spend's refusal is) marks a possibly
+    /// sent result, and never a result sent nothing.
+    #[test]
+    fn should_mark_a_refusal_whose_verdict_is_stamped_after_its_class() {
+        use dpp::consensus::state::token::NewTokensDestinationIdentityDoesNotExistError;
+
+        let cause: dpp::consensus::ConsensusError =
+            NewTokensDestinationIdentityDoesNotExistError::new(dpp::prelude::Identifier::from(
+                [7; 32],
+            ))
+            .into();
+        let maybe_sent = PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed,
+            "refused",
+        )
+        .with_payment_class((PaymentDelivery::MaybeSent, false));
+        assert!(!maybe_sent.platform_refusal);
+        assert!(maybe_sent.with_consensus_error(&cause).platform_refusal);
+
+        let not_sent = PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorWalletOperation,
+            "refused",
+        )
+        .with_payment_class((PaymentDelivery::NotSent, false))
+        .with_consensus_error(&cause);
+        assert!(!not_sent.platform_refusal);
+
+        let unclassified = PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorWalletOperation,
+            "refused",
+        )
+        .with_consensus_error(&cause);
+        assert!(!unclassified.platform_refusal);
+    }
+
+    /// A wallet error folded into a code of the caller's choosing keeps its consensus verdict
+    /// and, with it, the Platform refusal marker.
+    #[test]
+    fn should_keep_the_verdict_and_marker_of_a_folded_wallet_error() {
+        use dpp::consensus::state::token::NewTokensDestinationIdentityDoesNotExistError;
+
+        let cause: dpp::consensus::ConsensusError =
+            NewTokensDestinationIdentityDoesNotExistError::new(dpp::prelude::Identifier::from(
+                [7; 32],
+            ))
+            .into();
+        let error = PlatformWalletError::Sdk(SdkError::Protocol(ProtocolError::ConsensusError(
+            Box::new(cause),
+        )));
+        let result = PlatformWalletFFIResult::err_from_wallet_error(
+            PlatformWalletFFIResultCode::ErrorWalletOperation,
+            "folded",
+            &error,
+        );
+
+        assert_eq!(result.consensus_code, 40706);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(result.platform_refusal);
     }
 
     #[test]

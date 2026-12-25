@@ -12,6 +12,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.util.PlatformAccountFunds
 import org.dashfoundation.example.util.formatCredits
+import org.dashfoundation.example.util.toHex
 
 /**
  * Resolve the live [ManagedPlatformWallet] that owns [walletId] from the
@@ -38,15 +39,18 @@ fun rememberManagedWalletFor(walletId: ByteArray?): ManagedPlatformWallet? {
 
 /**
  * The Platform payment accounts of [walletId] that hold credits, on P2PKH and
- * post-quantum addresses together, live from Room. Empty while [minInput],
+ * post-quantum addresses together, live from Room. None for a null wallet. Empty while [minInput],
  * the least an address must hold to be spent from, is not known (null).
  */
 @Composable
-fun rememberPlatformAccountFunds(walletId: ByteArray, minInput: Long? = 0L): List<PlatformAccountFunds> {
+fun rememberPlatformAccountFunds(walletId: ByteArray?, minInput: Long? = 0L): List<PlatformAccountFunds> {
     val database = LocalAppContainer.current.database
-    val classical by remember(walletId) { database.platformAddressDao().observeByWallet(walletId) }
+    // Keyed on the id's content: an array is only equal to itself.
+    val key = walletId?.toHex()
+    val id = remember(key) { walletId ?: ByteArray(0) }
+    val classical by remember(key) { database.platformAddressDao().observeByWallet(id) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val postQuantum by remember(walletId) { database.platformP2pqkhAddressDao().observeByWallet(walletId) }
+    val postQuantum by remember(key) { database.platformP2pqkhAddressDao().observeByWallet(id) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     return remember(classical, postQuantum, minInput) {
         minInput?.let { PlatformAccountFunds.of(classical, postQuantum, it) }.orEmpty()

@@ -9,6 +9,9 @@ import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationFunding
 import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController.Phase
+import org.dashfoundation.example.services.assetlock.FundingPurpose
+import org.dashfoundation.example.services.assetlock.RefundFailure
+import org.dashfoundation.example.services.assetlock.RefundNotStartedException
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.toHex
 import org.junit.Assert.assertEquals
@@ -140,7 +143,9 @@ class RecordedPayeesTest {
     /** A completed attempt leaves the coordinator after a while; its lock stays consumed. */
     @Test
     fun `a completed payment is not offered again once its attempt is gone`() {
-        assertFalse(canSubmitResume(lock(byteArrayOf(1), status = 4), loaded, phase = null))
+        for (status in listOf(4, 7)) {
+            assertFalse(canSubmitResume(lock(byteArrayOf(1), status = status), loaded, phase = null))
+        }
         for (status in listOf(0, 1, 2, 3, 5)) {
             assertTrue("status $status", canSubmitResume(lock(byteArrayOf(1), status = status), loaded, phase = null))
         }
@@ -195,8 +200,206 @@ class RecordedPayeesTest {
 
     @Test
     fun `a completed payment to someone else is not called a funded address`() {
-        assertEquals("Payment completed", completedText(Phase.Completed(null), isRecordedPayment = true))
-        assertEquals("Address funded", completedText(Phase.Completed(null), isRecordedPayment = false))
-        assertEquals("Address funded — 7 credits", completedText(Phase.Completed(7), isRecordedPayment = false))
+        assertEquals("Payment completed", completedText(Phase.Completed(null), FundingPurpose.ExternalPayment))
+        assertEquals("Address funded", completedText(Phase.Completed(null), FundingPurpose.OwnAddress))
+        assertEquals("Address funded — 7 credits", completedText(Phase.Completed(7), FundingPurpose.OwnAddress))
+    }
+
+    // ── Taking the payment back ───────────────────────────────────────
+
+    private val external = lock(byteArrayOf(1))
+
+    @Test
+    fun `the check asks about the lock and an unanswered one is no answer`() = runTest {
+        var askedAt: Pair<ByteArray, Int>? = null
+        val unpayable = checkRecordedPayment("01" + "00".repeat(31) + ":1") { txid, vout ->
+            askedAt = txid to vout
+            true
+        }
+        assertEquals(PaymentCheck.Unpayable, unpayable)
+        assertEquals("display order is reversed", 1.toByte(), askedAt!!.first[31])
+        assertEquals(1, askedAt!!.second)
+        assertEquals(PaymentCheck.Payable, checkRecordedPayment(outPointHex) { _, _ -> false })
+        assertEquals(PaymentCheck.Failed("offline"), checkRecordedPayment(outPointHex) { _, _ -> error("offline") })
+        assertTrue(checkRecordedPayment("not-an-outpoint") { _, _ -> true } is PaymentCheck.Failed)
+        val cancelled = runCatching {
+            checkRecordedPayment(outPointHex) { _, _ -> throw CancellationException("left the screen") }
+        }.exceptionOrNull()
+        assertTrue(cancelled is CancellationException)
+    }
+
+    @Test
+    fun `the money is offered back only once the wallet says the payment is impossible`() {
+        assertTrue(offersRefund(external, loaded, PaymentCheck.Unpayable))
+        for (check in listOf(PaymentCheck.Checking, PaymentCheck.Payable, PaymentCheck.Failed("offline"))) {
+            assertFalse("$check", offersRefund(external, loaded, check))
+            assertTrue("the payment stays: $check", canSubmitResume(external, loaded))
+        }
+        for (load in listOf(
+            RecordedPayeesLoad.WaitingForWallet,
+            RecordedPayeesLoad.Loading,
+            RecordedPayeesLoad.NotFound,
+            RecordedPayeesLoad.Failed("no"),
+        )) {
+            assertFalse("$load", offersRefund(external, load, PaymentCheck.Unpayable))
+        }
+        assertFalse("records no payees", offersRefund(lock(null), loaded, PaymentCheck.Unpayable))
+        assertFalse(offersRefund(null, loaded, PaymentCheck.Unpayable))
+        for (used in listOf(4, 6, 7)) {
+            assertFalse("status $used", offersRefund(lock(byteArrayOf(1), status = used), loaded, PaymentCheck.Unpayable))
+        }
+    }
+
+    /** A refund that went through but was not stored: the check then only says the lock is used. */
+    @Test
+    fun `a failed refund stays offered when the check gives no answer`() {
+        val failed = Phase.Failed(PaymentFailure.of(RuntimeException("x")))
+        fun offered(check: PaymentCheck, purpose: FundingPurpose, phase: Phase = failed) =
+            offersRefund(external, loaded, check, purpose, phase)
+        assertTrue(offered(PaymentCheck.Failed("used"), FundingPurpose.Refund))
+        assertFalse(offered(PaymentCheck.Failed("used"), FundingPurpose.ExternalPayment))
+        assertFalse(offered(PaymentCheck.Failed("used"), FundingPurpose.Refund, Phase.Completed(null)))
+        assertFalse("it can be paid after all", offered(PaymentCheck.Payable, FundingPurpose.Refund))
+    }
+
+    @Test
+    fun `a refund needs the confirmation of this very lock and these payees`() {
+        fun canRefund(confirmation: RefundConfirmation?, load: RecordedPayeesLoad = loaded) =
+            canSubmitRefund(external, load, confirmation, phase = null)
+        assertFalse(canRefund(null))
+        assertTrue(canRefund(RefundConfirmation(outPointHex, loaded.payees)))
+        assertFalse("another lock's", canRefund(RefundConfirmation("cd:0", loaded.payees)))
+        assertFalse("other payees", canRefund(RefundConfirmation(outPointHex, listOf(payee))))
+        assertFalse(canRefund(RefundConfirmation(outPointHex, loaded.payees), RecordedPayeesLoad.Loading))
+        assertFalse(canSubmitRefund(null, loaded, RefundConfirmation(outPointHex, loaded.payees), null))
+    }
+
+    @Test
+    fun `a refund may follow any failure but not a running or finished attempt`() {
+        fun canRefund(phase: Phase) =
+            canSubmitRefund(external, loaded, RefundConfirmation(outPointHex, loaded.payees), phase)
+        val unknown = Phase.Failed(PaymentFailure.of(RuntimeException("unclassified")))
+        assertTrue(canRefund(unknown))
+        assertFalse("the payment does not", canSubmitResume(external, loaded, phase = unknown))
+        assertFalse(canRefund(Phase.InFlight))
+        assertFalse(canRefund(Phase.Completed(null)))
+    }
+
+    @Test
+    fun `the refund sends exactly the confirmed payees and derives only missing addresses`() = runTest {
+        val confirmation = RefundConfirmation(outPointHex, loaded.payees)
+        for ((missing, expected) in listOf(0L to listOf("refund"), 2L to listOf("derive", "refund"))) {
+            val steps = mutableListOf<String>()
+            var sent: List<PlatformAddressDestinationFunding>? = null
+            refundConfirmedPayment(confirmation, { missing }, { steps += "derive" }) {
+                steps += "refund"
+                sent = it
+            }
+            assertEquals(expected, steps)
+            assertEquals("the remainder included, in their order", listOf(payee, remainder), sent)
+        }
+    }
+
+    private fun walletError(code: Int, delivery: Int, detail: String = "why") = DashSdkError.fromNative(
+        DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + code, detail, 0, 0, delivery, false, null),
+    )
+
+    /** The outcome of a refund whose addresses could not be derived and that then ended with [refund]. */
+    private suspend fun afterFailedDerivation(refund: () -> Unit): Pair<Int, Throwable?> {
+        var refunds = 0
+        val failure = runCatching {
+            refundConfirmedPayment(
+                RefundConfirmation(outPointHex, loaded.payees), { 1L }, { error("no mnemonic") },
+            ) {
+                refunds++
+                assertEquals(loaded.payees, it)
+                refund()
+            }
+        }.exceptionOrNull()
+        return refunds to failure
+    }
+
+    /** A refund that went through but was not stored needs no address to be stored now. */
+    @Test
+    fun `a failed derivation does not stop a refund that succeeds`() = runTest {
+        assertEquals(1 to null, afterFailedDerivation { })
+    }
+
+    @Test
+    fun `a failed derivation is the reason when the refund then sent nothing`() = runTest {
+        for (delivery in listOf(1, 3)) {
+            val (refunds, failure) = afterFailedDerivation { throw walletError(99, delivery) }
+            assertEquals(1, refunds)
+            assertTrue("$failure", failure is RefundNotStartedException)
+            val shown = RefundFailure.of(failure!!)
+            assertEquals("Nothing was sent", shown.title)
+            assertTrue(shown.message, shown.message.endsWith("of this wallet ready: no mnemonic"))
+        }
+    }
+
+    @Test
+    fun `a refund that may have been sent reports its own error after a failed derivation`() = runTest {
+        for (own in listOf(walletError(99, 2), walletError(99, 4), walletError(24, 2), IllegalStateException("closed"))) {
+            val (refunds, failure) = afterFailedDerivation { throw own }
+            assertEquals(1, refunds)
+            assertTrue("$failure", failure === own)
+        }
+    }
+
+    @Test
+    fun `a cancelled derivation or refund propagates at once`() = runTest {
+        var refunds = 0
+        val derivation = runCatching {
+            refundConfirmedPayment(
+                RefundConfirmation(outPointHex, loaded.payees), { 1L }, { throw CancellationException("gone") },
+            ) { refunds++ }
+        }.exceptionOrNull()
+        assertTrue("$derivation", derivation is CancellationException)
+        assertEquals("no refund after a cancelled derivation", 0, refunds)
+        assertTrue(afterFailedDerivation { throw CancellationException("gone") }.second is CancellationException)
+    }
+
+    /** An earlier attempt may have gone through, so no text says where the money is. */
+    @Test
+    fun `a failed refund speaks of its own attempt only`() {
+        val shown = listOf(
+            // Reported as used, whatever class came with it.
+            walletError(24, 1) to "Reported as already used",
+            walletError(24, 2) to "Reported as already used",
+            walletError(24, 3) to "Reported as already used",
+            walletError(99, 1) to "Nothing was sent",
+            walletError(61, 3) to "Nothing was sent",
+            RefundNotStartedException("The wallet is not loaded.") to "Nothing was sent",
+            walletError(99, 2) to "Refund not confirmed",
+            RuntimeException("unclassified") to "Refund not confirmed",
+        ).map { (error, title) ->
+            RefundFailure.of(error).also { assertEquals(error.toString(), title, it.title) }
+        }
+        for (failure in shown) {
+            assertTrue(failure.message, "You can try again" in failure.message)
+            assertFalse(failure.message, "still holds" in failure.message)
+            assertFalse(failure.message, "do not send it again" in failure.message)
+        }
+        val used = shown.first().message
+        assertTrue(used, used.startsWith("Platform reported this asset lock as already used."))
+        assertTrue(used, "payees may have been paid after all, or the money may have been returned already" in used)
+        assertTrue(used, "Post-Quantum Addresses" in used)
+        assertFalse("the wallet's detail contradicts Try Again", PaymentFailure.of(walletError(24, 2)).detail in used)
+    }
+
+    @Test
+    fun `a refund is never called a payment or a top-up`() {
+        assertEquals(
+            "The money was returned to this wallet",
+            completedText(Phase.Completed(null), FundingPurpose.Refund),
+        )
+        assertEquals("Returned", phaseLabel(Phase.Completed(null), FundingPurpose.Refund))
+        assertEquals("Completed", phaseLabel(Phase.Completed(null), FundingPurpose.ExternalPayment))
+        assertTrue("will be paid if you take the money back" in payeesIntro(external, offersRefund = true))
+        assertTrue("Completing it pays exactly" in payeesIntro(external, offersRefund = false))
+        assertTrue("None of these payees was paid" in payeesIntro(lock(byteArrayOf(1), status = 7), false))
+        assertTrue("was returned" in heldText(FundingPurpose.Refund, Phase.Completed(null)))
+        assertTrue("being returned" in heldText(FundingPurpose.Refund, Phase.InFlight))
+        assertTrue("not sent again" in heldText(FundingPurpose.ExternalPayment, Phase.InFlight))
     }
 }

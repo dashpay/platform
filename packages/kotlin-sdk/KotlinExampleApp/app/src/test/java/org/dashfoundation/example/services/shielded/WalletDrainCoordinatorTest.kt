@@ -21,7 +21,9 @@ import org.dashfoundation.example.services.shielded.ShieldedFundFromAssetLockCoo
 import org.dashfoundation.example.services.shielded.WalletDrainCoordinator.RowAction
 import org.dashfoundation.example.services.shielded.WalletDrainCoordinator.RowStatus
 import org.dashfoundation.example.services.shielded.WalletDrainCoordinator.StartResult
+import org.dashfoundation.example.testing.consensusRefusal
 import org.dashfoundation.example.testing.nativeWalletError
+import org.dashfoundation.example.util.PLATFORM_REFUSAL_NOTE
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.PaymentRecovery
 import org.junit.Assert.assertEquals
@@ -640,6 +642,27 @@ class WalletDrainCoordinatorTest {
                 WalletDrainOutcome(State.NotSent, null, DashSdkError.PlatformWallet.WalletOperation("x")),
             )!!.recovery,
         )
+    }
+
+    /**
+     * A drain error Rust marked as Platform's refusal keeps the marker on the
+     * attempt's error, as Swift's `WalletDrainAttemptError.payment` does, so
+     * its failure says Platform refused it and holds the slot the same way.
+     */
+    @Test
+    fun `a drain Platform refused keeps Rust's refusal marker and its hold`() = runTest {
+        val f = fixture()
+        val refused = consensusRefusal("refused", 40706, PaymentDelivery.MAYBE_SENT, platformRefusal = true)
+        val error = f.coordinator.attemptError(WalletDrainOutcome(State.Pending, outpoint, refused))!!
+        assertTrue(error.platformRefusal)
+        assertEquals(PaymentRecovery.Reconcile, error.recovery)
+        val failure = PaymentFailure.of(error)
+        assertTrue(failure.platformRefusal)
+        assertTrue(failure.holdsSlot)
+        assertTrue(failure.message, failure.message.startsWith(PLATFORM_REFUSAL_NOTE))
+
+        val unmarked = consensusRefusal("refused", 40706, PaymentDelivery.MAYBE_SENT)
+        assertFalse(f.coordinator.attemptError(WalletDrainOutcome(State.Pending, outpoint, unmarked))!!.platformRefusal)
     }
 
     /**

@@ -8,7 +8,8 @@
 
 use crate::WalletResult;
 use dash_sdk::platform::identity_keys::{
-    check_identity_create_keys, has_key_exchange_contract, IdentityCreateKeysError,
+    check_identity_create_keys, check_identity_create_keys_and_version_now,
+    has_key_exchange_contract, IdentityCreateKeysError,
 };
 use dash_sdk::Sdk;
 use dpp::data_contracts::SystemDataContract;
@@ -181,10 +182,9 @@ pub(crate) async fn refuse_keys_the_network_refuses_now<'a>(
     sdk: &Sdk,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey> + Clone,
 ) -> WalletResult<u32> {
-    let network_version = sdk.network_protocol_version_now().await.map_err(|error| {
-        identity_create_keys_refusal(IdentityCreateKeysError::NetworkVersion(Box::new(error)))
-    })?;
-    refuse_keys_the_network_refuses(network_version, keys.clone())?;
+    let network_version = check_identity_create_keys_and_version_now(sdk, keys.clone())
+        .await
+        .map_err(identity_create_keys_refusal)?;
     refuse_classical_dashpay_keys(network_version, keys.clone())?;
     refuse_keys_the_sdk_cannot_build(sdk.version().protocol_version, network_version, keys)?;
     Ok(network_version)

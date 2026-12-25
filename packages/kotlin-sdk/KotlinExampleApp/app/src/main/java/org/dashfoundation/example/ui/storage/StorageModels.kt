@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.UInt64Value
 import org.dashfoundation.dashsdk.persistence.dao.StorageCountsDao
+import org.dashfoundation.example.ui.funding.assetLockStatusLabel
 import org.dashfoundation.example.ui.shielded.storedActivityAmountText
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.formatDate
@@ -335,7 +336,8 @@ val STORAGE_MODELS: List<StorageModel> = listOf(
         countFlow = { it.countAssetLocks() },
         headline = { row -> truncateMiddle(row.text("outPointHex") ?: "(lock)", 10, 8) },
         subtitle = { row ->
-            "status ${row.long("statusRaw") ?: 0} · identity #${row.long("identityIndexRaw") ?: 0}"
+            val status = assetLockStatusLabel((row.long("statusRaw") ?: 0).toInt())
+            "$status · identity #${row.long("identityIndexRaw") ?: 0}"
         },
     ),
     StorageModel(

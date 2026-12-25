@@ -99,6 +99,9 @@ fun ClaimInvitationSheet(
     // enabling a claim of the newly typed, unvalidated URI.
     var previewedUri by remember { mutableStateOf<String?>(null) }
     var isClaiming by remember { mutableStateOf(false) }
+    // The contact request to the inviter is being sent, after the claim.
+    var isAdding by remember { mutableStateOf(false) }
+    val isBusy = isClaiming || isAdding
     var errorMessage by remember { mutableStateOf<String?>(null) }
     // Post-claim "Add <username>?" prompt payload: (username, new identity id).
     var contactPrompt by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
@@ -152,7 +155,7 @@ fun ClaimInvitationSheet(
         }
     }
 
-    val canClaim = !isClaiming && claimWallet != null &&
+    val canClaim = !isBusy && claimWallet != null &&
         previewedUri != null && previewedUri == uriText.trim()
 
     fun claim() {
@@ -242,21 +245,21 @@ fun ClaimInvitationSheet(
     fun sendContact(username: String, newIdentityId: ByteArray) {
         val wallet = claimWallet ?: return
         val mgr = manager ?: return
+        // The sheet stays until this ends: only the sheet can say how it ended.
+        isAdding = true
+        appUiState.invitationClaimInFlight.value = true
         container.applicationScope.launch {
             try {
-                // Resolve the inviter's identity id from the link's username
-                // via wallet-scoped DPNS search (exact-label match — the id
-                // is not on the wire).
-                val inviter = parseDpnsSearchResults(
-                    wallet.dashpay.searchDpnsNames(username, 10),
-                ).firstOrNull { it.label.equals(username, ignoreCase = true) }
-                if (inviter == null) {
+                // The link carries the inviter's username, not their identity
+                // id. ← Swift `ClaimInvitationSheet.sendContact`.
+                val inviterId = wallet.dashpay.resolveDpnsName(username)
+                if (inviterId == null) {
                     errorMessage = "Identity claimed, but $username couldn't be found to add."
                     return@launch
                 }
                 wallet.dashpay.sendContactRequest(
                     senderIdentityId = newIdentityId,
-                    recipientIdentityId = inviter.identityId,
+                    recipientIdentityId = inviterId,
                     signerHandle = mgr.signerHandle,
                     coreSignerHandle = mgr.mnemonicResolverHandle,
                 ).close()
@@ -276,6 +279,9 @@ fun ClaimInvitationSheet(
                     }
                     else -> t.message ?: "Sending the contact request failed."
                 }
+            } finally {
+                isAdding = false
+                appUiState.invitationClaimInFlight.value = false
             }
         }
     }
@@ -296,14 +302,14 @@ fun ClaimInvitationSheet(
             value = uriText,
             onValueChange = { uriText = it },
             label = { Text("dashpay://invite…") },
-            enabled = !isClaiming,
+            enabled = !isBusy,
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("dashpay.invite.claim.uriField"),
         )
         if (onScanRequest != null) {
             TextButton(
-                onClick = { if (!isClaiming) onScanRequest() },
-                enabled = !isClaiming,
+                onClick = { if (!isBusy) onScanRequest() },
+                enabled = !isBusy,
                 modifier = Modifier.fillMaxWidth().testTag("dashpay.invite.claim.scan"),
             ) { Text("Scan QR code") }
         }
@@ -348,13 +354,16 @@ fun ClaimInvitationSheet(
             if (isClaiming) {
                 CircularProgressIndicator(Modifier.size(18.dp))
                 Text("  Claiming…")
+            } else if (isAdding) {
+                CircularProgressIndicator(Modifier.size(18.dp))
+                Text("  Sending the contact request…")
             } else {
                 Text("Claim")
             }
         }
         TextButton(
-            onClick = { if (!isClaiming) onClose() },
-            enabled = !isClaiming,
+            onClick = { if (!isBusy) onClose() },
+            enabled = !isBusy,
             modifier = Modifier.fillMaxWidth(),
         ) { Text("Cancel") }
     }

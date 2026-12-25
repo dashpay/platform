@@ -4430,10 +4430,11 @@ class PlatformWalletPersistenceHandler(
             // transitions stay last-write-wins because non-terminal
             // statuses legitimately move both ways.
             //
-            // DrainCompleted (6) is terminal too, and outranks Consumed: it
-            // is the receipt that reports a wallet drain as finished, so a
-            // Consumed row may still become DrainCompleted, and nothing
-            // replaces a DrainCompleted one.
+            // DrainCompleted (6) and Refunded (7) are terminal too, and
+            // outrank Consumed: they are receipts that also say how the lock
+            // was used, a finished wallet drain or a payment whose recorded
+            // payees were not paid. A Consumed row may still become one, and
+            // nothing replaces it, so a refund never turns into a payment.
             val incomingStatus = status.toInt() and 0xFF
             if (existing != null &&
                 assetLockUpsertRegressesTerminal(existing.statusRaw, incomingStatus)
@@ -4615,9 +4616,9 @@ class PlatformWalletPersistenceHandler(
 
     override fun onPersistAssetLockRemoval(walletId: ByteArray, outPoint: ByteArray): Int = guarded {
         stage(walletId) { db ->
-            // The terminal rule (a Consumed or DrainCompleted row is
+            // The terminal rule (a Consumed, DrainCompleted or Refunded row is
             // retained, so a removal reaching one is a stale write) lives in
-            // the DAO's `statusRaw NOT IN (4, 6)` clause (see
+            // the DAO's `statusRaw NOT IN (4, 6, 7)` clause (see
             // `AssetLockDao.deleteByOutPointHex`), the same predicate the
             // SQLite store's DELETE carries; mirrors Swift `persistAssetLocks`
             // (PlatformWalletPersistenceHandler.swift).
@@ -4637,7 +4638,7 @@ class PlatformWalletPersistenceHandler(
      * Native sends it in one of two rounds, which the SQLite store
      * (`rs-platform-wallet-storage`, `schema::asset_locks`) treats apart:
      * - After the row's upsert in the same round: a different identity for a
-     *   terminal (Consumed or DrainCompleted) row is skipped, not refused.
+     *   terminal ([isTerminalAssetLockStatus]) row is skipped, not refused.
      *   Nothing can pay from that lock again, so a snapshot naming another
      *   identity is stale, and refusing it would fail the whole changeset.
      * - Alone, in an assignment round (`assign_identity_recipient`): a
@@ -7413,7 +7414,8 @@ class PlatformWalletPersistenceHandler(
          * Rust `AssetLockStatus` wire bytes
          * (`wallet::asset_lock::tracked`): Built 0, Broadcast 1,
          * InstantSendLocked 2, ChainLocked 3, Consumed 4,
-         * RecoveredFromChain 5. At InstantSendLocked the network has
+         * RecoveredFromChain 5, DrainCompleted 6, Refunded 7. At
+         * InstantSendLocked the network has
          * locked the funding inputs, and every status above it is a
          * strictly stronger finality claim — so the spend-visibility
          * reconcile treats the linked TXOs as spent from there on.
@@ -7436,30 +7438,40 @@ class PlatformWalletPersistenceHandler(
 
         /**
          * `AssetLockStatus::DrainCompleted`: the receipt of a finished
-         * wallet drain. Terminal, and the only status a Consumed row may
-         * still move to.
+         * wallet drain. Terminal; a Consumed row may still move to it.
          */
         private const val ASSET_LOCK_STATUS_DRAIN_COMPLETED = 6
+
+        /**
+         * `AssetLockStatus::Refunded`: the receipt of a payment that could
+         * no longer be made. The recipients the row records were not paid
+         * and the value went back to this wallet. Terminal; a Consumed row
+         * may still move to it.
+         */
+        private const val ASSET_LOCK_STATUS_REFUNDED = 7
+
+        /** Rust `AssetLockStatus::is_completion_receipt`: terminal, and says how the lock was used. */
+        private fun isAssetLockReceipt(status: Int): Boolean =
+            status == ASSET_LOCK_STATUS_DRAIN_COMPLETED || status == ASSET_LOCK_STATUS_REFUNDED
 
         /**
          * Whether upserting [incoming] over a stored [existing] status would
          * regress a terminal row, in which case the upsert is skipped. The
          * rule of Swift `persistAssetLocks` and `AssetLockChangeSet::merge`:
-         * nothing replaces DrainCompleted, and only Consumed or
-         * DrainCompleted replaces Consumed.
+         * nothing replaces a receipt (DrainCompleted or Refunded), the other
+         * receipt and Consumed included, and only a terminal status replaces
+         * Consumed.
          */
         internal fun assetLockUpsertRegressesTerminal(existing: Int, incoming: Int): Boolean =
-            when (existing) {
-                ASSET_LOCK_STATUS_DRAIN_COMPLETED -> incoming != ASSET_LOCK_STATUS_DRAIN_COMPLETED
-                ASSET_LOCK_STATUS_CONSUMED ->
-                    incoming != ASSET_LOCK_STATUS_CONSUMED &&
-                        incoming != ASSET_LOCK_STATUS_DRAIN_COMPLETED
+            when {
+                isAssetLockReceipt(existing) -> incoming != existing
+                existing == ASSET_LOCK_STATUS_CONSUMED -> !isTerminalAssetLockStatus(incoming)
                 else -> false
             }
 
-        /** Consumed or DrainCompleted: both project to SQLite's `consumed`. */
+        /** Consumed, DrainCompleted or Refunded: all project to SQLite's `consumed`. */
         internal fun isTerminalAssetLockStatus(status: Int): Boolean =
-            status == ASSET_LOCK_STATUS_CONSUMED || status == ASSET_LOCK_STATUS_DRAIN_COMPLETED
+            status == ASSET_LOCK_STATUS_CONSUMED || isAssetLockReceipt(status)
 
         private val HEX = "0123456789abcdef".toCharArray()
     }
