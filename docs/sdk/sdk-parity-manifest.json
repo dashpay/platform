@@ -9608,9 +9608,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManagerTrackedMasternodes.swift and PlatformWalletManagerMasternodeLocator.swift wrap the calls, and the handler stores the set in PersistentTrackedMasternode and attests TRACKED_MASTERNODES. SwiftExampleApp has no screen for it on this branch (TEST_PLAN CORE-42 is checked from a test); the screens are in dashpay/platform#7743. No Swift test cited here builds a manager again on the same store and reads the set back."
+          "reason": "PlatformWalletManagerTrackedMasternodes.swift and PlatformWalletManagerMasternodeLocator.swift wrap the calls, and the handler stores the set in PersistentTrackedMasternode and attests TRACKED_MASTERNODES. SwiftExampleApp has TrackedMasternodesView and TrackedMasternodeDetailView (TEST_PLAN CORE-42), reached from the Identities tab. Partial because the screens were compiled but not run on a simulator or device, and no Swift test cited here builds a manager again on the same store and reads the set back."
         },
         "kotlin": {
           "sdk": "partial",
@@ -9745,9 +9745,9 @@
       "hosts": {
         "swift": {
           "sdk": "supported",
-          "example_app": "unsupported",
+          "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.trackedMasternodeWithdraw, verifyMasternodeKey and MasternodeCapabilities(holding:) wrap the calls. SwiftExampleApp has no form for it on this branch; it is in dashpay/platform#7743."
+          "reason": "PlatformWalletManager.trackedMasternodeWithdraw, verifyMasternodeKey and MasternodeCapabilities(holding:) wrap the calls. SwiftExampleApp's withdrawal sheet on TrackedMasternodeDetailView (TEST_PLAN CORE-44) calls verifyMasternodeKey first and uses only what it throws, keeps the typed key in the sheet's state for the one attempt, and releases a hold after a possibly sent withdrawal on a successful balance read. Partial because the sheet was compiled but not run on a simulator or device and no funded withdrawal was made with this build."
         },
         "kotlin": {
           "sdk": "partial",
@@ -9787,6 +9787,29 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TrackedMasternodeTests.swift",
           "id": "testCapabilitiesFollowHeldRoles",
           "command": "swift test --package-path packages/swift-sdk --filter TrackedMasternodeTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/MasternodeCreditsTests.swift",
+          "id": "testShouldSayNothingWasSentWhenTheKeyCheckFails",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/MasternodeCreditsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/MasternodeCreditsTests.swift",
+          "id": "testShouldHoldAndSayRefreshAfterAnUnconfirmedWithdrawal",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/MasternodeCreditsTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "CORE-44",
           "covers_restart": false
         },
         {
