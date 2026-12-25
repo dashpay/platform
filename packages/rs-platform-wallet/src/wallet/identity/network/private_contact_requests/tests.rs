@@ -5948,7 +5948,7 @@ async fn should_read_the_store_again_once_an_identity_gains_a_scanning_key() {
 
     bob_wallet
         .identity()
-        .refresh_identity(&bob.id())
+        .refresh_identity(&bob.id(), None)
         .await
         .unwrap();
     view.reconcile_private_scan_keys().await.unwrap();
@@ -6332,7 +6332,7 @@ async fn should_count_a_rewound_read_by_the_height_of_the_page_reaching_the_end(
 
     bob_wallet
         .identity()
-        .refresh_identity(&bob.id())
+        .refresh_identity(&bob.id(), None)
         .await
         .unwrap();
     view.reconcile_private_scan_keys().await.unwrap();
@@ -11665,7 +11665,10 @@ async fn should_never_store_a_refresh_it_reported_as_failed() {
     let before = stored();
 
     persistence.refuse_stores(Some(PersistenceErrorKind::Transient));
-    let refused = bob_wallet.identity().refresh_identity(&bob.id()).await;
+    let refused = bob_wallet
+        .identity()
+        .refresh_identity(&bob.id(), None)
+        .await;
     persistence.refuse_stores(None);
 
     assert_matches!(

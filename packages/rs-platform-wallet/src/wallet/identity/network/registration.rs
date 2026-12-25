@@ -340,15 +340,21 @@ impl IdentityWallet {
                         settings,
                         None,
                         "identity registration",
-                        |proof, s| {
-                            placeholder.put_to_platform_and_wait_for_response_with_signer(
-                                &self.core.sdk,
-                                proof,
-                                &path,
-                                asset_lock_signer,
-                                identity_signer,
-                                s,
-                            )
+                        asset_lock_signer,
+                        |proof, s, asset_lock_signer| {
+                            let (placeholder, path) = (&placeholder, &path);
+                            async move {
+                                placeholder
+                                    .put_to_platform_and_wait_for_response_with_signer(
+                                        &self.core.sdk,
+                                        proof,
+                                        path,
+                                        &*asset_lock_signer,
+                                        identity_signer,
+                                        s,
+                                    )
+                                    .await
+                            }
                         },
                     )
                     .await?;
@@ -1068,14 +1074,20 @@ impl IdentityWallet {
                         settings,
                         None,
                         "identity top-up",
-                        |proof, s| {
-                            identity.top_up_identity_with_signer_with_metadata(
-                                &self.core.sdk,
-                                proof,
-                                &path,
-                                asset_lock_signer,
-                                s,
-                            )
+                        asset_lock_signer,
+                        |proof, s, asset_lock_signer| {
+                            let path = &path;
+                            async move {
+                                identity
+                                    .top_up_identity_with_signer_with_metadata(
+                                        &self.core.sdk,
+                                        proof,
+                                        path,
+                                        &*asset_lock_signer,
+                                        s,
+                                    )
+                                    .await
+                            }
                         },
                     )
                     .await?;

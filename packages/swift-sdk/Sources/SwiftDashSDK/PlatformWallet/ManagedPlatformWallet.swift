@@ -2798,27 +2798,10 @@ extension ManagedPlatformWallet {
     ///   key is needed, or when the network's version could not be proved
     ///   (99).
     public func identityNeedsKeyExchangeKeys(identityId: Identifier) async throws -> Bool {
-        guard identityId.count == 32 else {
-            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
-        }
-        let handle = self.handle
-        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
-            Array(UnsafeBufferPointer(start: ptr, count: 32))
-        }
-        return try await Task.detached(priority: .userInitiated) { [self] () -> Bool in
-            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
-            try withExtendedLifetime(self) {
-                var needs = false
-                try idBytes.withUnsafeBufferPointer { idBp in
-                    try platform_wallet_identity_needs_key_exchange_keys(
-                        handle,
-                        idBp.baseAddress!,
-                        &needs
-                    ).check()
-                }
-                return needs
-            }
-        }.value
+        try await identityNeedsKeys(
+            identityId: identityId,
+            asking: platform_wallet_identity_needs_key_exchange_keys
+        )
     }
 
     /// Derive the keys the identity `identityId` of this wallet lacks for key
@@ -2892,6 +2875,134 @@ extension ManagedPlatformWallet {
         keychain: KeychainManager = .shared,
         storage: WalletStorage = WalletStorage()
     ) async throws -> [IdentityPubkey] {
+        try await prePersistAddedKeys(
+            identityId: identityId,
+            keychain: keychain,
+            storage: storage,
+            export: "key_exchange_keys",
+            from: platform_wallet_key_exchange_keys
+        )
+    }
+
+    /// Whether the identity `identityId` of this wallet has yet to add a
+    /// classical DashPay key: an enabled secp256k1 key it can send a
+    /// `contactRequest` or a `privateContactRequest` with, or one such a
+    /// request can be encrypted to. Bridges
+    /// `platform_wallet_identity_needs_classical_dashpay_keys`: Rust answers
+    /// (`IdentityWallet::identity_needs_classical_dashpay_keys`) on the
+    /// identity as the network holds it, the same at every protocol version.
+    /// An identity created from version 16 lacks both. No seed is read.
+    /// ``prePersistClassicalDashPayKeys(identityId:keychain:storage:)`` gives
+    /// the keys it lacks.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor.
+    ///
+    /// - Throws: As ``identityNeedsKeyExchangeKeys(identityId:)`` does.
+    public func identityNeedsClassicalDashPayKeys(identityId: Identifier) async throws -> Bool {
+        try await identityNeedsKeys(
+            identityId: identityId,
+            asking: platform_wallet_identity_needs_classical_dashpay_keys
+        )
+    }
+
+    /// Derive the classical DashPay keys the identity `identityId` of this
+    /// wallet lacks, store each private key in the Keychain, and return the
+    /// keys, ready for the identity update that adds them. Bridges
+    /// `platform_wallet_classical_dashpay_keys`.
+    ///
+    /// Rust decides (`IdentityWallet::classical_dashpay_key_slot`) which of
+    /// the two secp256k1 keys it lacks, ENCRYPTION and DECRYPTION, their key
+    /// ids and their bounds to DashPay's `contactRequest` type. Pass the rows
+    /// to `updateIdentity(identityId:addPublicKeys:signer:)` unchanged. `[]`
+    /// means none is needed: do not call `updateIdentity` then. The keys are
+    /// stored, and the mnemonic read, as
+    /// ``prePersistKeyExchangeKeys(identityId:keychain:storage:)`` does it.
+    ///
+    /// An identity that also lacks its keys for key exchanges is offered the
+    /// same key ids by both calls until one update has landed: add one kind,
+    /// then ask for the other.
+    ///
+    /// - Parameters:
+    ///   - identityId: The identity to add the keys to; this wallet must hold it.
+    ///   - keychain: Where the private keys are stored. Defaults to
+    ///     `KeychainManager.shared`, which the update's `KeychainSigner` reads.
+    ///   - storage: Where the resolver reads the mnemonic. Defaults to a
+    ///     fresh `WalletStorage()`.
+    /// - Returns: One [`IdentityPubkey`] per key, in key id order, or `[]`.
+    /// - Throws: As ``prePersistKeyExchangeKeys(identityId:keychain:storage:)``
+    ///   does, and `.identityKeysUpdateRefused` (119) where Platform, at the
+    ///   protocol version the network proves, would refuse the keys in an
+    ///   identity update: nothing was derived and the mnemonic was not read.
+    ///   Nothing is sent by this call.
+    public func prePersistClassicalDashPayKeys(
+        identityId: Identifier,
+        keychain: KeychainManager = .shared,
+        storage: WalletStorage = WalletStorage()
+    ) async throws -> [IdentityPubkey] {
+        try await prePersistAddedKeys(
+            identityId: identityId,
+            keychain: keychain,
+            storage: storage,
+            export: "classical_dashpay_keys",
+            from: platform_wallet_classical_dashpay_keys
+        )
+    }
+
+    /// An export that says whether an identity lacks keys of one kind.
+    private typealias IdentityNeedsKeysExport = @Sendable (
+        Handle, UnsafePointer<UInt8>?, UnsafeMutablePointer<Bool>?
+    ) -> PlatformWalletFFIResult
+
+    /// An export that gives the keys of one kind an identity lacks, their
+    /// private keys to the persister.
+    private typealias AddedKeysExport = @Sendable (
+        Handle,
+        UnsafePointer<UInt8>?,
+        UnsafeMutablePointer<MnemonicResolverHandle>?,
+        UnsafeMutablePointer<IdentityKeyPersisterHandle>?,
+        UnsafeMutablePointer<NewIdentityKeysFFI>?
+    ) -> PlatformWalletFFIResult
+
+    /// Asks `needsKeys` about the identity `identityId`, off the caller's
+    /// actor.
+    private func identityNeedsKeys(
+        identityId: Identifier,
+        asking needsKeys: @escaping IdentityNeedsKeysExport
+    ) async throws -> Bool {
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
+        }
+        let handle = self.handle
+        let idBytes: [UInt8] = try identityId.withFFIBytes { ptr in
+            Array(UnsafeBufferPointer(start: ptr, count: 32))
+        }
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Bool in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var needs = false
+                try idBytes.withUnsafeBufferPointer { idBp in
+                    try needsKeys(
+                        handle,
+                        idBp.baseAddress!,
+                        &needs
+                    ).check()
+                }
+                return needs
+            }
+        }.value
+    }
+
+    /// The keys `addedKeys` gives for the identity `identityId`, each private
+    /// key in the Keychain, off the caller's actor. `export` names the export
+    /// in the message of a broken FFI contract.
+    private func prePersistAddedKeys(
+        identityId: Identifier,
+        keychain: KeychainManager,
+        storage: WalletStorage,
+        export: String,
+        from addedKeys: @escaping AddedKeysExport
+    ) async throws -> [IdentityPubkey] {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
         }
@@ -2909,7 +3020,7 @@ extension ManagedPlatformWallet {
             try withExtendedLifetime((self, resolver, persister)) {
                 var out = NewIdentityKeysFFI()
                 let result = idBytes.withUnsafeBufferPointer { idBp in
-                    platform_wallet_key_exchange_keys(
+                    addedKeys(
                         handle,
                         idBp.baseAddress!,
                         resolver.handle,
@@ -2920,25 +3031,29 @@ extension ManagedPlatformWallet {
                 defer { platform_wallet_new_identity_keys_free(&out) }
                 try result.check()
 
-                let pubkeys = try Self.keyExchangePubkeys(fromKeys: out)
+                let pubkeys = try Self.addedPubkeys(fromKeys: out, export: export)
                 try Self.requireEveryKeyPersisted(
                     persister.persistedKeys.map(\.keyId),
                     keys: pubkeys,
-                    export: "key_exchange_keys"
+                    export: export
                 )
                 return pubkeys
             }
         }.value
     }
 
-    /// The [`IdentityPubkey`] rows of `keys`, as
-    /// `platform_wallet_key_exchange_keys` returns them: none when Rust gave
-    /// no rows (the identity needs no key for key exchanges), otherwise each
-    /// row as ``identityPubkeys(fromNewIdentityKeys:)`` reads it, with its key
-    /// id and its `keyExchange` bounds, in order.
-    static func keyExchangePubkeys(fromKeys keys: NewIdentityKeysFFI) throws -> [IdentityPubkey] {
+    /// The [`IdentityPubkey`] rows of `keys`, as `export`
+    /// (`platform_wallet_key_exchange_keys` or
+    /// `platform_wallet_classical_dashpay_keys`) returns them: none when Rust
+    /// gave no rows (the identity lacks none), otherwise each row as
+    /// ``identityPubkeys(fromNewIdentityKeys:)`` reads it, with its key id and
+    /// its bounds, in order.
+    static func addedPubkeys(
+        fromKeys keys: NewIdentityKeysFFI,
+        export: String
+    ) throws -> [IdentityPubkey] {
         guard keys.count > 0 else { return [] }
-        return try identityPubkeys(fromNewIdentityKeys: keys, export: "key_exchange_keys")
+        return try identityPubkeys(fromNewIdentityKeys: keys, export: export)
     }
 
     /// The credits an asset lock funding a new identity of this wallet must
@@ -5395,17 +5510,31 @@ extension ManagedPlatformWallet {
     /// added or changed on another client are taken in, a node behind what
     /// the wallet already holds cannot roll an update back, and changed key
     /// rows are handed to the persist-identity-keys callback. A failed
-    /// store there is thrown and leaves the wallet's copy as it was, so a
-    /// retry still includes those keys.
-    public func refreshIdentity(identityId: Identifier) async throws {
+    /// store of those rows is thrown and leaves the wallet's copy as it was,
+    /// so a retry still includes those keys.
+    ///
+    /// Rust reads the wallet's seed through `storage` when the identity
+    /// holds a key no refresh has checked since the wallet was loaded. A key
+    /// added on another device with the same recovery phrase is then stored
+    /// with its derivation path, and this device can sign with it. The seed
+    /// is read without a prompt; when it cannot be read, the refresh still
+    /// succeeds and the next one tries again. A failed store of these paths
+    /// is thrown after the wallet took the refresh in, and the next refresh
+    /// checks the keys again.
+    public func refreshIdentity(
+        identityId: Identifier,
+        storage: WalletStorage = WalletStorage()
+    ) async throws {
         guard identityId.count == 32 else {
             throw PlatformWalletError.invalidParameter("identityId must be 32 bytes")
         }
         let idBytes = [UInt8](identityId)
+        let resolver = MnemonicResolver(storage: storage)
         try await Task.detached(priority: .userInitiated) { [self] in
-            try withExtendedLifetime(self) {
+            // The resolver is called back through a raw pointer for the whole call.
+            try withExtendedLifetime((self, resolver)) {
                 let result = idBytes.withUnsafeBufferPointer { idBp in
-                    platform_wallet_refresh_identity(handle, idBp.baseAddress!)
+                    platform_wallet_refresh_identity(handle, idBp.baseAddress!, resolver.handle)
                 }
                 try result.check()
             }

@@ -1,8 +1,5 @@
 use super::*;
 use crate::test_support::{platform_wallet_with_sdk_and_persister, RecordingPersister};
-use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaSignature};
-use key_wallet::bip32::{DerivationPath, ExtendedPubKey};
-use key_wallet::signer::{ExtendedPubKeySigner, Signer as CoreSigner, SignerMethod};
 
 struct CountingSigner {
     signer: WalletSigner,

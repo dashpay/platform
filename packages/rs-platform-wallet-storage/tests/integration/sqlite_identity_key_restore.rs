@@ -548,7 +548,10 @@ async fn should_store_a_key_a_refresh_finds_so_it_survives_a_restart() {
         .discover_from_seed(scan_from_zero(), &seed(MNEMONIC_A))
         .await
         .expect("restore");
-    iw.identity().refresh_identity(&id).await.expect("refresh");
+    iw.identity()
+        .refresh_identity(&id, None)
+        .await
+        .expect("refresh");
     assert_eq!(held_key_ids(&manager, &w, &id).await, vec![0, 1, 2, 3]);
     let rows = disk.key_rows(&w, &id);
     assert!(rows.contains_key(&3), "the refreshed key has a row");
@@ -617,7 +620,10 @@ async fn should_store_a_key_core_re_enabled_so_it_survives_a_restart() {
         .await
         .expect("restore");
     assert!(disk.key_rows(&w, &id)[&2].public_key.is_disabled());
-    iw.identity().refresh_identity(&id).await.expect("refresh");
+    iw.identity()
+        .refresh_identity(&id, None)
+        .await
+        .expect("refresh");
     let rows = disk.key_rows(&w, &id);
     assert!(
         !rows[&2].public_key.is_disabled(),

@@ -2,6 +2,8 @@ import { Listr } from 'listr2';
 import Config from '../../../src/config/Config.js';
 import ResetCommand from '../../../src/commands/reset.js';
 import HomeDir from '../../../src/config/HomeDir.js';
+import MuteOneLineError from '../../../src/oclif/errors/MuteOneLineError.js';
+import declinePrompt from '../../fixtures/declinePrompt.js';
 import createPlatformSetupConfigs from '../../fixtures/platformSetupConfigs.js';
 import renderNodeKeyBackup from '../../../src/config/renderNodeKeyBackup.js';
 
@@ -100,5 +102,17 @@ describe('Reset command', () => {
     await reset(setUp('testnet', { masternode: true, evo: false }), { platform: true, hard: true });
 
     expect(stderr).to.not.include('node-key');
+  });
+
+  it('should say on the terminal that the reset was declined', async function it() {
+    const config = setUp('testnet', { masternode: true });
+
+    const { error, output } = await declinePrompt(this.sinon, () => (
+      reset(config, { platform: true, hard: true, force: false })
+    ));
+
+    expect(output).to.include('Reset operation was declined');
+    expect(error).to.be.instanceOf(MuteOneLineError);
+    expect(resetNodeTask).to.not.have.been.called();
   });
 });

@@ -7,6 +7,7 @@ use crate::wallet::identity::network::identity_handle::derive_identity_key_from_
 use async_trait::async_trait;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::address_funds::AddressWitness;
+use dpp::consensus::codes::ErrorWithCode;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
@@ -935,6 +936,40 @@ fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash
     }
 }
 
+/// An update Platform refused, as a node took it or in a block a receipt proved, keeps the
+/// consensus code and is marked as Platform's refusal. It stays possibly sent: a block's refusal
+/// charged its fee.
+#[test]
+fn should_keep_platform_s_verdict_of_a_refused_update() {
+    for shape in [0, 1] {
+        let error = identity_update_failure(revision_refusal(Identifier::default(), 5, shape));
+
+        assert_eq!(
+            error.consensus_error().map(ErrorWithCode::code),
+            Some(40203),
+            "shape {shape}: {error:?}"
+        );
+        assert!(error.is_platform_refusal(), "shape {shape}: {error:?}");
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    }
+}
+
+/// An outcome nothing settled stays unconfirmed, with no verdict, and any other failure keeps
+/// its context as text.
+#[test]
+fn should_report_no_verdict_of_an_update_nothing_settled() {
+    let unconfirmed = identity_update_failure(dash_sdk::Error::StateTransitionResultUnconfirmed(
+        Box::new(revision_refusal(Identifier::default(), 5, 0)),
+    ));
+    assert_matches!(&unconfirmed, PlatformWalletError::Sdk(source)
+        if source.is_state_transition_result_unconfirmed());
+    assert!(!unconfirmed.is_platform_refusal(), "{unconfirmed:?}");
+
+    let failed = identity_update_failure(dash_sdk::Error::Generic("no node answered".into()));
+    assert_matches!(&failed, PlatformWalletError::InvalidIdentityData(message)
+        if message == "Failed to broadcast identity update: SDK error: no node answered");
+}
+
 #[tokio::test]
 async fn should_take_drives_revision_from_an_update_refused_for_its_revision() {
     let identity_id = Identifier::default();
@@ -1117,9 +1152,9 @@ fn should_refuse_to_add_a_temporary_key_with_a_budget_beyond_its_bound() {
         Some(PROVED_TIME),
         latest,
     );
-    assert_keys_update_refused(&above, &format!("at most {most} credits, got {}", most + 1));
+    assert_keys_update_refused(&above, "at most 10 DASH, not 10.00000000001 DASH");
     let without = refused_added(limited_key(None, expires_at), Some(PROVED_TIME), latest);
-    assert_keys_update_refused(&without, &format!("at most {most} credits, it has none"));
+    assert_keys_update_refused(&without, "at most 10 DASH, and it has none");
 }
 
 /// The block that takes the update is no earlier than the last one the wallet proved, and the
@@ -1137,6 +1172,10 @@ fn should_refuse_to_add_a_key_that_has_expired_by_the_proved_block_time() {
             latest,
         );
         assert_keys_update_refused(&result, "already expired");
+        assert_keys_update_refused(&result, &{
+            let (expires_at, proved_time) = utc_text_pair(expires_at, PROVED_TIME);
+            format!("expires at {expires_at}, which is not later than {proved_time}")
+        });
     }
     refused_added(
         limited_key(Some(most), Some(PROVED_TIME + 1)),

@@ -929,7 +929,7 @@ impl IdentityWallet {
     /// Best-effort identity refresh after a trade moved credits or ownership: failures are logged,
     /// never propagated — the trade already executed on Platform and must be reported as such.
     async fn refresh_identity_after_trade(&self, identity_id: &Identifier, context: &str) {
-        if let Err(e) = self.refresh_identity(identity_id).await {
+        if let Err(e) = self.refresh_identity(identity_id, None).await {
             tracing::warn!(
                 identity = %identity_id,
                 "post-{context} identity refresh failed (will self-heal on next sync): {e}"

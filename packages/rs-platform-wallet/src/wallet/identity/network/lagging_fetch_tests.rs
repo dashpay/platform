@@ -229,7 +229,7 @@ async fn run_fetch(wallet: &IdentityWallet, fetch: Fetch) {
         }
         Fetch::Refresh => {
             wallet
-                .refresh_identity(&Identifier::default())
+                .refresh_identity(&Identifier::default(), None)
                 .await
                 .unwrap();
         }
