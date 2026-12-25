@@ -40,6 +40,11 @@ use dpp::{
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
 
+// Admission checks the full registration fee even when block execution
+// will reject the schema. Updates must cover it again after publication.
+const CREATE_DUFFS: u64 = 30_000_000;
+const UPDATE_DUFFS: u64 = 55_000_000;
+
 pub fn cases() -> Vec<Case> {
     vec![
         case!(
@@ -51,7 +56,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             requires: &[Requirement::Faucet, Requirement::MinProtocol(15)],
             core_blocks: 1,
-            funding: &[Funding::AssetLock(30_000_000)],
+            funding: &[Funding::AssetLock(CREATE_DUFFS)],
             steps: &["publish", "fetch and compare"],
             ..case!(
                 "contracts::should_publish_and_fetch_a_data_contract",
@@ -74,7 +79,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             requires: &[Requirement::Faucet, Requirement::MinProtocol(15)],
             core_blocks: 1,
-            funding: &[Funding::AssetLock(1_000_000)],
+            funding: &[Funding::AssetLock(CREATE_DUFFS)],
             ..case!(
                 "contracts::should_refuse_a_contract_with_non_contiguous_property_positions",
                 Full,
@@ -85,7 +90,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             requires: &[Requirement::Faucet, Requirement::MinProtocol(15)],
             core_blocks: 1,
-            funding: &[Funding::AssetLock(40_000_000)],
+            funding: &[Funding::AssetLock(UPDATE_DUFFS)],
             steps: &[
                 "refuse a skipped version",
                 "refuse an incompatible schema",
@@ -103,7 +108,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             requires: &[Requirement::Faucet, Requirement::MinProtocol(16)],
             core_blocks: 1,
-            funding: &[Funding::AssetLock(30_000_000)],
+            funding: &[Funding::AssetLock(UPDATE_DUFFS)],
             ..case!(
                 "contracts::should_charge_archive_fees_for_a_refused_contract_update",
                 Full,
@@ -125,7 +130,7 @@ async fn absent(ctx: Arc<CaseContext>) -> Result<()> {
 
 async fn publish(ctx: Arc<CaseContext>) -> Result<()> {
     ctx.step("publish")?;
-    let owner = ctx.new_identity(30_000_000).await?;
+    let owner = ctx.new_identity(CREATE_DUFFS).await?;
     let sdk = &ctx.e2e().sdk;
     let expected = nice_documents(owner.identity.id(), 1, sdk.version())?;
     let contract = ctx.publish_contract(&expected, &owner).await?;
@@ -206,7 +211,7 @@ fn invalid_positions(
 }
 
 async fn positions(ctx: Arc<CaseContext>) -> Result<()> {
-    let owner = ctx.new_identity(1_000_000).await?;
+    let owner = ctx.new_identity(CREATE_DUFFS).await?;
     let id = owner.identity.id();
     let nonce = ctx.next_identity_nonce(id).await?;
     let pv = ctx.e2e().sdk.version();
@@ -222,7 +227,8 @@ async fn positions(ctx: Arc<CaseContext>) -> Result<()> {
         None,
     )
     .await?;
-    let refusal = submit_expecting_refusal(&ctx, &transition, RefusalStage::Admission).await?;
+    // Only full validation in the block checks property positions.
+    let refusal = submit_expecting_refusal(&ctx, &transition, RefusalStage::PaidExecution).await?;
     refusal.expect_code(10411)?;
     ensure!(
         refusal.cause.to_string()
@@ -283,7 +289,7 @@ async fn refused_update(
 }
 
 async fn update(ctx: Arc<CaseContext>) -> Result<()> {
-    let owner = ctx.new_identity(40_000_000).await?;
+    let owner = ctx.new_identity(UPDATE_DUFFS).await?;
     let sdk = &ctx.e2e().sdk;
     let pv = sdk.version();
     let original = nice_documents(owner.identity.id(), 1, pv)?;
@@ -298,11 +304,7 @@ async fn update(ctx: Arc<CaseContext>) -> Result<()> {
     let mut incompatible = ctx
         .eventually("contract after skipped version", fetch)
         .await?;
-    let mut schema = incompatible.document_schemas()["withByteArrays"].clone();
-    schema
-        .get_mut_value_at_path("properties")?
-        .remove("identifierField")?;
-    incompatible.set_document_schema("withByteArrays", schema, true, &mut vec![], pv)?;
+    remove_identifier_field(&mut incompatible, pv)?;
     incompatible.increment_version();
     refused_update(&ctx, &owner, incompatible, 10246).await?;
 
@@ -371,6 +373,24 @@ async fn update(ctx: Arc<CaseContext>) -> Result<()> {
             "Contract history mismatch at {time}"
         );
     }
+    Ok(())
+}
+
+fn remove_identifier_field(
+    contract: &mut DataContract,
+    platform_version: &PlatformVersion,
+) -> Result<()> {
+    let mut schema = contract.document_schemas()["withByteArrays"].clone();
+    schema
+        .get_mut_value_at_path("properties")?
+        .remove("identifierField")?;
+    contract.set_document_schema(
+        "withByteArrays",
+        schema,
+        true,
+        &mut vec![],
+        platform_version,
+    )?;
     Ok(())
 }
 
@@ -458,7 +478,7 @@ fn padded_update(
 }
 
 async fn archive(ctx: Arc<CaseContext>) -> Result<()> {
-    let owner = ctx.new_identity(30_000_000).await?;
+    let owner = ctx.new_identity(UPDATE_DUFFS).await?;
     let sdk = &ctx.e2e().sdk;
     let id = owner.identity.id();
     let contract = ctx

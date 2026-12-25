@@ -5,7 +5,7 @@ use dpp::{
         config::v0::DataContractConfigSettersV0,
         serialized_version::DataContractInSerializationFormat,
     },
-    identity::IdentityV0,
+    identity::{convert_duffs_to_credits, IdentityV0},
     serialization::PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
     state_transition::{
         data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0,
@@ -13,6 +13,70 @@ use dpp::{
     },
 };
 use rand::{rngs::StdRng, SeedableRng};
+
+// CheckTx requires the entire registration cost again for each update, even
+// if block execution will refuse it. Only a successful write spends that fee.
+fn assert_registration_budget(legacy: &str, versions: &[&DataContract], pv: &PlatformVersion) {
+    let case = cases()
+        .into_iter()
+        .find(|c| c.legacy.contains(&legacy))
+        .unwrap();
+    let &[Funding::AssetLock(duffs)] = case.funding else {
+        panic!("Expected one asset lock for {}", case.name);
+    };
+    let required: u64 = versions
+        .iter()
+        .map(|contract| {
+            DataContractInSerializationFormat::try_from_data_contract_for_transition(contract, pv)
+                .unwrap()
+                .registration_cost(pv)
+                .unwrap()
+        })
+        .sum();
+    assert!(
+        convert_duffs_to_credits(duffs).unwrap() > required,
+        "{} needs more than {required} credits, declared {duffs} duffs",
+        case.name
+    );
+}
+
+#[test]
+fn should_cover_registration_before_rejecting_invalid_positions() {
+    for pv in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
+        let mut contract = nice_documents(Identifier::from([42; 32]), 1, pv).unwrap();
+        invalid_positions(&mut contract, pv).unwrap();
+        assert_registration_budget("DataContract#2", &[&contract], pv);
+    }
+}
+
+#[test]
+fn should_cover_publication_and_registration_of_each_update() {
+    for pv in [PlatformVersion::get(15).unwrap(), PlatformVersion::latest()] {
+        let original = nice_documents(Identifier::from([42; 32]), 1, pv).unwrap();
+        assert_registration_budget("DataContract#3", &[&original], pv);
+        let mut skipped = original.clone();
+        skipped.set_version(original.version() + 2);
+        assert_registration_budget("DataContract#5", &[&original, &skipped], pv);
+        let mut incompatible = original.clone();
+        remove_identifier_field(&mut incompatible, pv).unwrap();
+        incompatible.increment_version();
+        assert_registration_budget("DataContract#7", &[&original, &incompatible], pv);
+        let mut updated = original.clone();
+        updated.increment_version();
+        add_document_type(&mut updated, pv).unwrap();
+        assert_registration_budget("DataContract#8", &[&original, &updated], pv);
+    }
+}
+
+#[test]
+fn should_cover_publication_and_registration_of_each_padded_update() {
+    let pv = PlatformVersion::latest();
+    let original = nice_documents(Identifier::from([42; 32]), 1, pv).unwrap();
+    for length in [1_000, 90_000] {
+        let update = padded_update(original.clone(), length, pv).unwrap();
+        assert_registration_budget("DataContract#6", &[&original, &update], pv);
+    }
+}
 
 #[test]
 fn should_reject_a_published_contract_with_changed_configuration() {
