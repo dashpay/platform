@@ -77,6 +77,7 @@ struct ClaimInvitationSheet: View {
     @State private var isClaiming = false
     @State private var errorMessage: String?
     @State private var contactPrompt: ContactPrompt?
+    @FocusState private var linkFieldFocused: Bool
 
     /// Post-claim "establish contact with <sender>?" prompt payload. Carries the
     /// inviter's DPNS username (`du`) rather than an identity id — the legacy link
@@ -175,7 +176,12 @@ struct ClaimInvitationSheet: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .lineLimit(2...4)
+                .focused($linkFieldFocused)
                 .disabled(isClaiming)
+                // A scrolled vertical field that loses focus reports a first
+                // baseline moved down by its scroll offset. The form row aligns
+                // on it and grows by that much, past the line limit.
+                .alignmentGuide(.firstTextBaseline) { $0[.top] }
                 .accessibilityIdentifier("dashpay.invite.claim.uriField")
         } header: {
             Text("Paste an invitation link")
@@ -255,6 +261,8 @@ struct ClaimInvitationSheet: View {
         // submits exactly what was previewed (the field is also disabled while
         // claiming, so this is belt-and-suspenders coherence).
         let submittedURI = trimmedURI
+        // Closes the keyboard, which would cover the reason of a refusal.
+        linkFieldFocused = false
         isClaiming = true
         // Published so DashPayTabView defers a second invite link instead of
         // re-presenting (and thereby recreating) this sheet mid-claim.
