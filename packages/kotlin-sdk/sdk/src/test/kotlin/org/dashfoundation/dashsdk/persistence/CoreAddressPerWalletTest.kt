@@ -73,10 +73,10 @@ class CoreAddressPerWalletTest {
         }
     }
 
-    private fun receive(walletId: ByteArray, address: String) = assertEquals(
+    private fun receive(walletId: ByteArray, address: String, fundingTxid: ByteArray = txid) = assertEquals(
         0,
         handler.onWalletChangesetUtxoAdded(
-            walletId, txid, 0, 1_000, address, ByteArray(25), 7, false, true, false, false,
+            walletId, fundingTxid, 0, 1_000, address, ByteArray(25), 7, false, true, false, false,
         ),
     )
 
@@ -102,6 +102,35 @@ class CoreAddressPerWalletTest {
         handler.deleteWalletData(testnetWallet)
         assertEquals(listOf("y0", "y1", "y2"), addressesOf(devnetWallet))
         assertEquals("the coin on a shared address stays too", 1, restoredCoins(devnetWallet))
+    }
+
+    /** The account screen's queries find an output by its address, which both wallets hold. */
+    @Test
+    fun shouldGiveEachAccountOnlyItsOwnWalletsOutputsAndTransactions() = runTest {
+        import(devnetWallet, DEVNET)
+        import(testnetWallet, TESTNET)
+        val onDevnet = ByteArray(32) { 11 }
+        val onTestnet = listOf(ByteArray(32) { 12 }, ByteArray(32) { 13 })
+        receive(devnetWallet, "y0", onDevnet)
+        onTestnet.forEach { receive(testnetWallet, "y0", it) }
+
+        assertAccountHolds(devnetWallet, listOf(onDevnet))
+        assertAccountHolds(testnetWallet, onTestnet)
+
+        handler.deleteWalletData(testnetWallet)
+        assertAccountHolds(devnetWallet, listOf(onDevnet))
+    }
+
+    private suspend fun assertAccountHolds(walletId: ByteArray, txids: List<ByteArray>) {
+        val accountId = db.accountDao().observeByWallet(walletId).first().single().id
+        assertEquals(
+            txids.map { it.toHex() },
+            db.txoDao().observeByAccount(walletId, accountId).first().map { it.txid!!.toHex() }.sorted(),
+        )
+        assertEquals(
+            txids.size,
+            db.transactionDao().countAccountTransactions(walletId, accountId).first(),
+        )
     }
 
     /** The row's used flag speaks for one network. */
