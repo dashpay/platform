@@ -56,6 +56,26 @@ exit "$STATUS"
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("Internal error", result.stdout)
 
+    def test_should_make_earlier_key_files_private(self):
+        files = [self.root / "logs/mint.log", self.root / "packages/bench-suite/.env"]
+        for file in files:
+            file.write_text("old")
+            file.chmod(0o644)
+        result = self.mint("  • Address: sample-address\n  • Private key: sample-key\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for file in files:
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600, file)
+
+    def test_should_refuse_ambiguous_mint_output(self):
+        good = "  • Address: sample-address\n  • Private key: sample-key\n"
+        for extra in ("  • Address: other-address\n", "  • Private key: other-key\n"):
+            with self.subTest(extra=extra):
+                env_file = self.root / "packages/bench-suite/.env"
+                result = self.mint(extra + good)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Internal error", result.stdout)
+                self.assertFalse(env_file.exists())
+
     def test_should_propagate_mint_failure(self):
         for sourced in (False, True):
             with self.subTest(sourced=sourced):

@@ -14,19 +14,28 @@
   # configure_dotenv.sh reads this log for wallet-lib and js-dash-sdk.
   # Neither stream is safe to echo, even when the mint fails.
   log="$root/logs/mint.log"
+  env_file="$root/packages/bench-suite/.env"
+  # Truncating an earlier file would keep its mode, which may be readable.
+  rm -f "$log" "$env_file"
   yarn dashmate wallet mint --verbose --config="$miner" 50 > "$log" 2>/dev/null || {
     status=$?
     echo "Faucet mint failed (exit $status). See logs/mint.log." >&2
     exit "$status"
   }
-  address=$(awk '/Address:/ {print $3; exit}' "$log")
-  key=$(awk '/Private key:/ {print $4; exit}' "$log")
-  if [[ -z "$address" || -z "$key" ]]; then
-    echo "Internal error. Missing faucet address or private key."
+  # A second address or key line could pair a key with an unfunded address.
+  if ! read -r address key < <(awk '
+    /(^|[[:space:]])Address:/ { a++; address=$NF }
+    /(^|[[:space:]])Private key:/ { k++; key=$NF }
+    END {
+      if (a != 1 || k != 1 || address !~ /^[A-Za-z0-9_-]+$/ || key !~ /^[A-Za-z0-9_-]+$/) exit 1
+      print address, key
+    }
+  ' "$log"); then
+    echo "Internal error. Expected exactly one faucet address and private key."
     exit 1
   fi
 
-  cat > "$root/packages/bench-suite/.env" <<EOF
+  cat > "$env_file" <<EOF
 DAPI_SEED=127.0.0.1:2443:self-signed
 FAUCET_ADDRESS=$address
 FAUCET_PRIVATE_KEY=$key
