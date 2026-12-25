@@ -53,8 +53,8 @@ pub(crate) fn lacks_platform_quorum_key(network: Network, error: &Error) -> bool
 ///   A second node naming the same type and hash lifts the ban
 ///   ([`crate::sync::ban_unless_quorum_is_shared`]). An impossible Core height
 ///   or a type that signs no Platform blocks always incurs a ban. Block queries
-///   can need older keys, so a missing key for this network's Platform type
-///   never incurs a health ban there.
+///   and subscriptions can need older keys, so a missing key for this network's
+///   Platform type never incurs a health ban there.
 /// * no answer: [`ContextProviderError::QuorumSourceUnavailable`]. It is not retryable,
 ///   so the node is not banned for the source's failure; [`crate::sync::retry`] only
 ///   steps over it briefly to ask another one;

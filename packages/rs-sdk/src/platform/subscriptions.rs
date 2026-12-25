@@ -79,6 +79,12 @@
 //! quorum signed the block that executed it, so no node can send one this SDK reads, and the
 //! SDK must be upgraded.
 //!
+//! A missing Platform quorum key also moves the stream off its node without a ban.
+//! If no reachable node's signing key is available, the SDK can keep reopening at
+//! the same height indefinitely. An opening checkpoint can reset the failure count
+//! even without progress, so `Interrupted` may never arrive. If checkpoints stop
+//! advancing, catch up with a proved read and resume from the following height.
+//!
 //! The place to resume from only moves up, and so do the checkpoints an app is given, which
 //! makes them safe to save. A node whose chain has not reached that place starts the stream
 //! at its own tip, below it: its transitions from the subscription's start on are delivered,
@@ -131,7 +137,9 @@
 use crate::error::ContextProviderError;
 use crate::platform::types::epoch::current_epoch_probe_query;
 use crate::platform::{Fetch, ProtocolRequirement, Query, QuerySettings};
-use crate::sdk::quorum_key::{verify_fetching_quorum_keys, KeyFetchFailure};
+use crate::sdk::quorum_key::{
+    lacks_platform_quorum_key, verify_fetching_quorum_keys, KeyFetchFailure,
+};
 use crate::sync::ban_unless_quorum_is_shared;
 use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::subscribe_to_events_response::subscribe_to_events_response_v0::{
@@ -150,6 +158,7 @@ use dash_platform_queries::subscriptions::{
 };
 use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::dashcore::hashes::sha256;
+use dpp::dashcore::Network;
 use dpp::platform_value::DEFAULT_MAX_VALUE_DECODE_DEPTH;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
@@ -1180,9 +1189,10 @@ impl Source {
 
     /// Ban the node, or when banning is disabled, only move the next stream off it.
     ///
-    /// A message signed by a quorum this client has no key for bans the node only while no
-    /// other node has named the same quorum, in a stream or in an answer to a request
-    /// ([`ban_unless_quorum_is_shared`]).
+    /// For a missing key of this network's Platform type, `verified_header` returns
+    /// `AskAnotherNode` before reaching this method. A different network's Platform
+    /// type can still reach [`ban_unless_quorum_is_shared`], which lifts the ban
+    /// when a second node names the same quorum at a possible Core height.
     fn blame(&self, address: Option<&Address>, cause: &Error) {
         let Some(address) = address else {
             return;
@@ -1207,9 +1217,16 @@ impl Source {
             .map_or(FirstMessage::Sent, |stream| stream.first_message);
         let provider = self.sdk.prove().then(|| self.sdk.context_provider_arc());
         let filters = self.filters.len();
+        let network = self.sdk.network;
         self.verifying = Some(Box::pin(async move {
-            let verified =
-                verify_message(&response, first_message, filters, provider.as_deref()).await;
+            let verified = verify_message(
+                &response,
+                first_message,
+                filters,
+                network,
+                provider.as_deref(),
+            )
+            .await;
             (response, verified, provider.is_some())
         }));
     }
@@ -1294,6 +1311,7 @@ async fn verify_message(
     response: &SubscribeToEventsResponse,
     first_message: FirstMessage,
     filters: usize,
+    network: Network,
     provider: Option<&dyn ContextProvider>,
 ) -> Result<(), Refusal> {
     let Some(Version::V0(response)) = &response.version else {
@@ -1315,10 +1333,10 @@ async fn verify_message(
     }
     match &response.responses {
         Some(Responses::Checkpoint(checkpoint)) => {
-            verify_checkpoint(checkpoint, first_message, provider).await
+            verify_checkpoint(checkpoint, first_message, network, provider).await
         }
         Some(Responses::StateTransition(matched)) => {
-            verify_transition(matched, filters, provider).await
+            verify_transition(matched, filters, network, provider).await
         }
         None => Err(node_fault("unknown response kind").into()),
     }
@@ -1331,6 +1349,7 @@ async fn verify_message(
 async fn verify_checkpoint(
     checkpoint: &Checkpoint,
     first_message: FirstMessage,
+    network: Network,
     provider: Option<&dyn ContextProvider>,
 ) -> Result<(), Refusal> {
     let Some(provider) = provider else {
@@ -1343,7 +1362,7 @@ async fn verify_checkpoint(
         }
         return Err(node_fault("a checkpoint without the proof of its block").into());
     };
-    let header = verified_header(provider, proof).await?;
+    let header = verified_header(network, provider, proof).await?;
     check_checkpoint(header, checkpoint.block_height).map_err(block_proof_fault)
 }
 
@@ -1352,6 +1371,7 @@ async fn verify_checkpoint(
 async fn verify_transition(
     matched: &StateTransitionMatch,
     filters: usize,
+    network: Network,
     provider: Option<&dyn ContextProvider>,
 ) -> Result<(), Refusal> {
     let state_transition_hash = sha256::Hash::hash(&matched.state_transition).to_byte_array();
@@ -1373,7 +1393,7 @@ async fn verify_transition(
         .block_proof
         .as_ref()
         .ok_or_else(|| node_fault("a transition without the proof of its block"))?;
-    let header = verified_header(provider, proof).await?;
+    let header = verified_header(network, provider, proof).await?;
     check_state_transition_match(header, matched).map_err(block_proof_fault)
 }
 
@@ -1485,6 +1505,7 @@ fn node_fault(message: &str) -> Error {
 /// The key of a quorum the provider has not cached is fetched and the proof verified again,
 /// as for every other proved read.
 async fn verified_header<'a>(
+    network: Network,
     provider: &dyn ContextProvider,
     proof: &'a TenderdashBlockProof,
 ) -> Result<&'a Header, Refusal> {
@@ -1492,6 +1513,9 @@ async fn verified_header<'a>(
     match verify_fetching_quorum_keys(provider, 1, verify).await {
         Ok(header) => Ok(header),
         Err(KeyFetchFailure::Refused(error)) => Err(proof_refusal(Error::from(*error))),
+        Err(KeyFetchFailure::Decided(error)) if lacks_platform_quorum_key(network, &error) => {
+            Err(Refusal::AskAnotherNode(*error))
+        }
         Err(KeyFetchFailure::Decided(error)) => Err(proof_refusal(*error)),
     }
 }
@@ -1501,12 +1525,12 @@ fn block_proof_fault(error: BlockProofError) -> Refusal {
     Refusal::NodeFault(Error::from(drive_proof_verifier::Error::from(error)))
 }
 
-/// How a block proof whose signature does not verify is taken, as for any other proved
-/// answer: when the context provider cannot give the quorum's key, that is this SDK's own
-/// setup, which ends the subscription, unless the provider's quorum source is only
-/// unavailable for now. Any other failure is the node's, a quorum the provider's source
-/// does not know included: that one bans the node only while no other node names the same
-/// quorum (`Source::blame`).
+/// Block queries and subscriptions can need retired keys. A missing key for
+/// this network's Platform type never incurs a health ban in either case.
+/// `verified_header` handles that case directly. Here, a source outage also
+/// warrants another node. A setup error ends the stream. Invalid proofs count
+/// against the responder. For another network's Platform type, `Source::blame`
+/// applies the same two-node rule as current reads and waits.
 fn proof_refusal(error: Error) -> Refusal {
     match error {
         error @ Error::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(_)) => {
@@ -1520,6 +1544,7 @@ fn proof_refusal(error: Error) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SdkBuilder;
     use dapi_grpc::platform::v0::subscribe_to_events_request::Version as RequestVersion;
     use dapi_grpc::platform::v0::subscribe_to_events_response::SubscribeToEventsResponseV0;
     use dash_context_provider::{ContextProvider, QuorumKeyFuture};
@@ -1641,7 +1666,10 @@ mod tests {
 
     /// A mock SDK that verifies proofs against the test quorum.
     fn verifying_sdk() -> Sdk {
-        let sdk = Sdk::new_mock();
+        let sdk = SdkBuilder::new_mock()
+            .with_network(Network::Regtest)
+            .build()
+            .unwrap();
         sdk.set_context_provider(TestQuorum::new())
             .expect("the test provider states no requirements");
         sdk
@@ -2049,7 +2077,7 @@ mod tests {
     #[test]
     fn should_end_on_an_unproved_transition_it_cannot_decode_without_naming_the_cause() {
         let mut subscription = opened(42);
-        subscription.sdk = crate::SdkBuilder::new_mock()
+        subscription.sdk = SdkBuilder::new_mock()
             .with_proofs(false)
             .build()
             .expect("a mock SDK");
@@ -3566,6 +3594,85 @@ mod tests {
         assert!(opens(&opened).is_empty(), "the stream was kept");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn should_move_a_subscription_off_a_node_whose_quorum_this_client_lacks() {
+        for message in [
+            Responses::Checkpoint(subscription_checkpoint(45)),
+            Responses::StateTransition(transition(transfer())),
+        ] {
+            let mut source = opened(42);
+            source
+                .sdk
+                .set_context_provider(NoQuorumKeys(|| {
+                    ContextProviderError::QuorumHistoryNotCovered(1)
+                }))
+                .unwrap();
+            assert!(matches!(
+                accepted(&mut source, response(message.clone())),
+                Err(Refusal::AskAnotherNode(_))
+            ));
+            assert_eq!(source.resume_height(), 42);
+
+            let mut wrong_type = message.clone();
+            let proof = match &mut wrong_type {
+                Responses::Checkpoint(checkpoint) => &mut checkpoint.block_proof,
+                Responses::StateTransition(matched) => &mut matched.block_proof,
+            };
+            proof.as_mut().unwrap().quorum_type = 1;
+            assert!(matches!(
+                accepted(&mut source, response(wrong_type)),
+                Err(Refusal::NodeFault(_))
+            ));
+            source
+                .sdk
+                .set_context_provider(NoQuorumKeys(|| {
+                    ContextProviderError::Config("missing provider".into())
+                }))
+                .unwrap();
+            assert!(matches!(
+                accepted(&mut source, response(message.clone())),
+                Err(Refusal::Ends(_))
+            ));
+            assert_eq!(source.resume_height(), 42);
+
+            let first = ending(vec![unproved_checkpoint(41), Ok(message.clone())]);
+            let later = silent(vec![checkpoint(41), Ok(message)]);
+            let (mut source, recorded) = subscription(42, first, vec![later]);
+            source
+                .sdk
+                .set_context_provider(NoQuorumKeys(|| {
+                    ContextProviderError::Generic("missing quorum".into())
+                }))
+                .unwrap();
+            let mut addresses = source.sdk.address_list().clone();
+            addresses.add(node());
+            let mut addresses = addresses.with_active_set_size(1);
+            assert_eq!(addresses.get_live_address(), Some(node()));
+            addresses.add(node_at(2));
+            assert!(matches!(
+                source.next().await,
+                Ok(SubscriptionEvent::Checkpoint { block_height: 41 })
+            ));
+            assert!(source.step().await.unwrap().is_none());
+            assert!(source.stream.is_none());
+            assert_eq!(source.resume_height(), 42);
+            assert!(!addresses.is_banned(&node()));
+            assert_ne!(addresses.get_live_address(), Some(node()));
+
+            source.sdk.set_context_provider(TestQuorum::new()).unwrap();
+            assert!(matches!(
+                source.next().await,
+                Ok(SubscriptionEvent::Checkpoint { block_height: 41 })
+            ));
+            assert_eq!(opens(&recorded), vec![Some(42)]);
+            assert!(matches!(
+                source.next().await,
+                Ok(SubscriptionEvent::Checkpoint { block_height: 45 }
+                    | SubscriptionEvent::StateTransition(_))
+            ));
+        }
+    }
+
     /// A context provider that cannot give the key of any quorum.
     struct NoQuorumKeys(fn() -> ContextProviderError);
 
@@ -3602,10 +3709,10 @@ mod tests {
         }
     }
 
-    /// A block signed by a quorum the provider's source does not know is the node's fault
-    /// while one node alone names that quorum. Once a second node names it, in a stream or
-    /// in an answer to a request, the source is behind the network: neither node is banned,
-    /// and the first one's ban is taken back. Any other fault still bans.
+    /// Call `proof_refusal` directly to exercise the rule for another network's
+    /// Platform type. A second node naming the same quorum lifts the first ban.
+    /// For this network's Platform type, a missing key would have returned
+    /// `AskAnotherNode` before `blame`. Other proof faults still ban.
     #[test]
     fn should_ban_for_a_quorum_without_a_key_only_the_node_that_alone_names_it() {
         let subscription = opened(42);
