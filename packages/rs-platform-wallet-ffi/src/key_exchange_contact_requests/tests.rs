@@ -48,6 +48,7 @@ fn assert_empty(
 fn should_marshal_a_report_with_its_counts() {
     let report = PrivateContactRequestV2SyncReport {
         buckets_read: vec![3, 9, 201],
+        buckets_read_to: BTreeMap::from([(201, 7)]),
         entries_read: 40,
         requests_opened: 4,
         requests_rejected: 1,
@@ -191,6 +192,172 @@ fn should_refuse_a_call_inside_the_runtime() {
     unsafe {
         dash_sdk_key_exchange_secret_store_destroy(store as *mut KeyExchangeSecretStoreHandle);
         rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver as *mut MnemonicResolverHandle);
+    }
+}
+
+#[test]
+fn should_number_the_routes_as_hosts_read_them() {
+    for (route, number) in [
+        (ContactRequestRoute::Classical, 0),
+        (ContactRequestRoute::KeyExchange, 1),
+        (ContactRequestRoute::KeyExchangeKeysMissing, 2),
+    ] {
+        assert_eq!(ContactRequestRouteFFI::from(route) as u8, number);
+    }
+}
+
+#[test]
+fn should_refuse_a_route_query_it_cannot_answer_and_leave_the_output() {
+    let mut route = 9u8;
+    let ask = |id: *const u8, contact: *const u8, uri: *const c_char, route: *mut u8| unsafe {
+        platform_wallet_get_contact_request_route(NULL_HANDLE, id, contact, uri, route).code
+    };
+    let query = |id: *const u8, route: *mut u8| ask(id, null(), null(), route);
+    assert_eq!(
+        query(OWNER.as_ptr(), null_mut()),
+        PlatformWalletFFIResultCode::ErrorNullPointer
+    );
+    assert_ne!(
+        query(null(), &mut route),
+        PlatformWalletFFIResultCode::Success
+    );
+    assert_eq!(
+        query(OWNER.as_ptr(), &mut route),
+        PlatformWalletFFIResultCode::NotFound
+    );
+    let uri = c"dash:?du=bob&dapk=key";
+    for (contact, uri, code) in [
+        (
+            OWNER.as_ptr(),
+            null(),
+            PlatformWalletFFIResultCode::NotFound,
+        ),
+        (null(), uri.as_ptr(), PlatformWalletFFIResultCode::NotFound),
+        (
+            OWNER.as_ptr(),
+            uri.as_ptr(),
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+        ),
+        (
+            null(),
+            c"\xff".as_ptr(),
+            PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+        ),
+    ] {
+        assert_eq!(ask(OWNER.as_ptr(), contact, uri, &mut route), code);
+    }
+    assert_eq!(route, 9);
+}
+
+/// The code of a call refused before the wallet was asked to pay.
+#[cfg(feature = "shielded")]
+fn refused_as_not_sent(result: PlatformWalletFFIResult) -> PlatformWalletFFIResultCode {
+    assert_eq!(
+        result.payment_delivery,
+        PlatformWalletFFIPaymentDelivery::NotSent
+    );
+    result.code
+}
+
+/// Every pointer a send or an accept takes is refused when it is null, and an unknown manager
+/// after them, each with a null handle in the output.
+#[cfg(feature = "shielded")]
+#[test]
+fn should_refuse_a_send_or_an_accept_with_a_null_pointer_or_an_unknown_manager() {
+    let resolver = test_mnemonic_resolver();
+    let store = locked_key_exchange_store();
+    let wallet = [3u8; 32];
+    let uri = c"dash:?du=alice&dapk=00";
+    type Refusal<'a> = Box<
+        dyn Fn(
+                *const u8,
+                *mut MnemonicResolverHandle,
+                *const KeyExchangeSecretStoreHandle,
+                *mut Handle,
+            ) -> PlatformWalletFFIResultCode
+            + 'a,
+    >;
+    let calls: [Refusal<'_>; 3] = [
+        Box::new(|wallet, resolver, store, out| unsafe {
+            refused_as_not_sent(platform_wallet_manager_send_private_contact_request_v2(
+                NULL_HANDLE,
+                wallet,
+                resolver,
+                store,
+                0,
+                OWNER.as_ptr(),
+                OTHER.as_ptr(),
+                null(),
+                out,
+            ))
+        }),
+        Box::new(|wallet, resolver, store, out| unsafe {
+            refused_as_not_sent(
+                platform_wallet_manager_send_private_contact_request_v2_from_qr(
+                    NULL_HANDLE,
+                    wallet,
+                    resolver,
+                    store,
+                    0,
+                    OWNER.as_ptr(),
+                    uri.as_ptr(),
+                    out,
+                ),
+            )
+        }),
+        Box::new(|wallet, resolver, store, out| {
+            let request = CONTACT_REQUEST_STORAGE.insert(ContactRequest::new(
+                Identifier::from(OTHER),
+                Identifier::from(OWNER),
+                0,
+                0,
+                0,
+                Vec::new(),
+                0,
+                1,
+            ));
+            let code = unsafe {
+                refused_as_not_sent(platform_wallet_manager_accept_contact_request_v2(
+                    NULL_HANDLE,
+                    wallet,
+                    resolver,
+                    store,
+                    0,
+                    request,
+                    out,
+                ))
+            };
+            contact_request_destroy(request);
+            code
+        }),
+    ];
+    for call in calls {
+        for (wallet, resolver, store) in [
+            (null(), resolver, store.cast_const()),
+            (wallet.as_ptr(), null_mut(), store.cast_const()),
+            (wallet.as_ptr(), resolver, null()),
+        ] {
+            let mut out: Handle = 77;
+            assert_eq!(
+                call(wallet, resolver, store, &mut out),
+                PlatformWalletFFIResultCode::ErrorNullPointer
+            );
+            assert_eq!(out, NULL_HANDLE);
+        }
+        assert_eq!(
+            call(wallet.as_ptr(), resolver, store, null_mut()),
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        let mut out: Handle = 77;
+        assert_eq!(
+            call(wallet.as_ptr(), resolver, store, &mut out),
+            PlatformWalletFFIResultCode::ErrorInvalidHandle
+        );
+        assert_eq!(out, NULL_HANDLE);
+    }
+    unsafe {
+        dash_sdk_key_exchange_secret_store_destroy(store);
+        rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver);
     }
 }
 

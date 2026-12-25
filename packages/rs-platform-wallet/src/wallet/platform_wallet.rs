@@ -9,7 +9,11 @@ mod binding;
 mod funding;
 mod identity_withdrawal;
 #[cfg(feature = "shielded")]
+mod private_contact_requests_v2;
+#[cfg(feature = "shielded")]
 mod private_payments;
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) use private_contact_requests_v2::{ContactRequestSources, ContactRequestToSend};
 mod resync;
 #[cfg(feature = "shielded")]
 mod shield_from_p2pqkh;
@@ -99,12 +103,14 @@ use dpp::version::PlatformVersion;
 use {
     super::identity::network::{
         dashpay_contract, restore_journaled_private_payments, seed_verified_key_ids,
-        JournaledPrivatePayment, KeyExchangeSource, KeyExchangeToSend, KeyExchangeWriteSource,
+        ExchangeToWriteUnder, JournaledPrivatePayment, KeyExchangeSource, KeyExchangeToSend,
+        KeyExchangeWriteSource, PrivateContactRequestV2Source, ReplyOutcome,
+        POST_SEND_READ_BACK_ATTEMPTS, POST_SEND_READ_BACK_RETRY_DELAY,
     },
     super::shielded::operations::{
         discharge_read_back_private_payments, private_document_create_from_pool_with_metadata,
-        token_purchase_from_pool, token_shielded_transfer, token_unshield, PrivateDocumentPurpose,
-        ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
+        token_purchase_from_pool, token_shielded_transfer, token_unshield, PrivateDocumentAppend,
+        PrivateDocumentPurpose, ShieldedTokenPurchaseOutcome, ShieldedTokenSpendOutcome,
     },
     super::shielded::store::{
         PendingRedrive, PrivateContactPayment, PrivatePaymentEntry, PrivatePaymentRecord,
@@ -123,13 +129,15 @@ use {
         ShieldedBalanceSource, ShieldedLocalBalanceState, ShieldedStore,
     },
     crate::util::now_ms,
+    crate::wallet::identity::StoredKeyExchange,
     crate::{
         AutoAcceptProofSource, ContactCryptoProvider, ContactRequest, EstablishedContact,
         KeyExchangeSendOutcome, KeyExchangeWriterCryptoProvider, NewPrivateDocumentEntry,
         PaymentStarted, PrivateDocumentEntryCreated,
     },
     dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
-    dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+    dash_sdk::platform::dashpay::PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+    dash_sdk::platform::key_exchange::{KeyExchangeProvedAt, KEY_EXCHANGE_DOCUMENT_TYPE_NAME},
     dpp::address_funds::OrchardAddress,
     dpp::balances::credits::TokenAmount,
     dpp::data_contract::accessors::v0::DataContractV0Getters,
@@ -141,6 +149,7 @@ use {
     dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::{
         PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0, PrivateDocumentEntriesTargetRef,
     },
+    dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget,
     dpp::state_transition::StateTransition,
     dpp::system_data_contracts::key_exchange_contract,
     sha2::{Digest, Sha256},
@@ -2198,57 +2207,76 @@ where
     ))
 }
 
-/// The `keyExchange` entries the saved transitions `redrives` carry, each with
-/// the bucket its transition names; each record comes with the account whose
-/// notes its spend consumes. A record that is not a private document create for
-/// the key exchange contract's `keyExchange` type carries none. One whose
-/// transition does not decode, or names a bucket past the 256 the type has, may
-/// be an exchange nothing here can read: it fails the read
-/// ([`PlatformWalletError::ShieldedRecoveryCorrupted`]) instead of being passed
-/// over.
+/// The `keyExchange` entries the saved transitions `redrives` carry
+/// ([`redrive_entries_of`]). A record naming a bucket past the 256 the type
+/// has may be an exchange nothing here can read, and fails the read too.
 #[cfg(feature = "shielded")]
 fn key_exchange_redrive_entries<'a>(
     redrives: impl IntoIterator<Item = (u32, &'a PendingRedrive)>,
 ) -> WalletResult<Vec<(u8, Vec<u8>)>> {
-    let unreadable =
-        |account_index: u32, reason: String| PlatformWalletError::ShieldedRecoveryCorrupted {
-            account_index: Some(account_index),
-            reason,
-        };
+    let mut exchanges = Vec::new();
+    for (account_index, redrive) in redrives {
+        for (bucket, entry) in redrive_entries_of(
+            [(account_index, redrive)],
+            key_exchange_contract::ID,
+            KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+        )? {
+            let bucket = u8::try_from(bucket).map_err(|_| {
+                PlatformWalletError::ShieldedRecoveryCorrupted {
+                    account_index: Some(account_index),
+                    reason: format!(
+                        "a saved, unconfirmed key exchange names bucket {bucket}, which the \
+                         type does not have"
+                    ),
+                }
+            })?;
+            exchanges.push((bucket, entry));
+        }
+    }
+    Ok(exchanges)
+}
+
+/// The entries of the private type `document_type_name` of
+/// `data_contract_id` that the saved transitions `redrives` carry, each with
+/// the bucket its transition names; each record comes with the account whose
+/// notes its spend consumes. A record that is not a private document create
+/// for that type carries none. One whose transition does not decode may carry
+/// an entry nothing here can read: it fails the read
+/// ([`PlatformWalletError::ShieldedRecoveryCorrupted`]) instead of being
+/// passed over.
+#[cfg(feature = "shielded")]
+fn redrive_entries_of<'a>(
+    redrives: impl IntoIterator<Item = (u32, &'a PendingRedrive)>,
+    data_contract_id: Identifier,
+    document_type_name: &str,
+) -> WalletResult<Vec<(u16, Vec<u8>)>> {
     let mut entries = Vec::new();
     for (account_index, redrive) in redrives {
         let transition = match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
             Ok(StateTransition::PrivateDocumentCreateFromShieldedPool(transition)) => transition,
             Ok(_) => continue,
             Err(error) => {
-                return Err(unreadable(
-                    account_index,
-                    format!(
-                        "a saved, unconfirmed payment does not decode, and may be a key \
-                         exchange: {error}"
+                return Err(PlatformWalletError::ShieldedRecoveryCorrupted {
+                    account_index: Some(account_index),
+                    reason: format!(
+                        "a saved, unconfirmed payment does not decode, and may be a \
+                         {document_type_name}: {error}"
                     ),
-                ))
+                })
             }
         };
-        // A transition may append to several stores: every one of the key exchange type's
-        // carries exchanges, and the others carry none
+        // A transition may append to several stores
         for target in transition.targets() {
-            if target.data_contract_id != key_exchange_contract::ID
-                || target.document_type_name != KEY_EXCHANGE_DOCUMENT_TYPE_NAME
+            if target.data_contract_id == data_contract_id
+                && target.document_type_name == document_type_name
             {
-                continue;
+                entries.extend(
+                    target
+                        .entries
+                        .iter()
+                        .map(|entry| (target.bucket, entry.to_vec())),
+                );
             }
-            let bucket = u8::try_from(target.bucket).map_err(|_| {
-                unreadable(
-                    account_index,
-                    format!(
-                        "a saved, unconfirmed key exchange names bucket {}, which the type \
-                         does not have",
-                        target.bucket
-                    ),
-                )
-            })?;
-            entries.extend(target.entries.iter().map(|entry| (bucket, entry.to_vec())));
         }
     }
     Ok(entries)

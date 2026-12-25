@@ -52,7 +52,7 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr;
 
-fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]> {
+pub(crate) fn read_id32(env: &mut JNIEnv, arr: &JByteArray, field: &str) -> Option<[u8; 32]> {
     // throw_sdk_exception hits DashSDKException's (Int, String) ctor — a
     // bare throw_new would look for a (String) ctor that does not exist
     // and surface as NoSuchMethodError instead of a DashSdkError.
@@ -1000,7 +1000,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_setCont
 /// pathological non-null input into a null pointer would wipe (contact
 /// info) or drop (profile merge) existing metadata instead of failing the
 /// write. `field` names the argument in the thrown message.
-fn opt_jstring_to_cstring(
+pub(crate) fn opt_jstring_to_cstring(
     env: &mut JNIEnv,
     field: &str,
     s: &JString,

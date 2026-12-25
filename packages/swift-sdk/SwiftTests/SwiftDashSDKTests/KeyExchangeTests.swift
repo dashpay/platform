@@ -409,6 +409,176 @@ final class KeyExchangeTests: XCTestCase {
         }
     }
 
+    func testShouldMapContactRequestRouteFromNativeValuesAndRejectUnknown() throws {
+        XCTAssertEqual(try ContactRequestRoute(ffi: 0), .classical)
+        XCTAssertEqual(try ContactRequestRoute(ffi: 1), .keyExchange)
+        XCTAssertEqual(try ContactRequestRoute(ffi: 2), .keyExchangeKeysMissing)
+
+        for raw in [UInt8(3), UInt8(255)] {
+            XCTAssertThrowsError(try ContactRequestRoute(ffi: raw), "raw \(raw)") { error in
+                guard case PlatformWalletError.deserialization = error else {
+                    return XCTFail("expected deserialization error for \(raw), got \(error)")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testShouldHoldTheManagersAdmissionForReadingContactRequestRoute() async {
+        let identityId = self.walletId
+        await assertHoldsTheManagersAdmission(
+            handle: 0x7FFF_FD44, "contactRequestRoute"
+        ) { wallet, _ in
+            _ = try await wallet.contactRequestRoute(identityId: identityId)
+        }
+    }
+
+    func testShouldRefuseWrongLengthIdsForContactRequestRoute() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        let goodId = Data(repeating: 1, count: 32)
+        for badId in [Data(), Data(repeating: 1, count: 31), Data(repeating: 1, count: 33)] {
+            for (identityId, contactId) in [(badId, nil), (goodId, badId)] as [(Data, Data?)] {
+                do {
+                    _ = try await wallet.contactRequestRoute(
+                        identityId: identityId, contactId: contactId)
+                    XCTFail("expected invalidParameter for length \(badId.count)")
+                } catch {
+                    guard case PlatformWalletError.invalidParameter = error else {
+                        return XCTFail("expected invalidParameter, got \(error)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testShouldAskRustForTheRouteToAContactAndToAScannedQR() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        let id = Data(repeating: 1, count: 32)
+        for read in [
+            { try await wallet.contactRequestRoute(identityId: id, contactId: id) },
+            { try await wallet.contactRequestRoute(identityId: id, qrURI: "dash:?du=bob&dapk=key") },
+        ] as [() async throws -> ContactRequestRoute] {
+            do {
+                _ = try await read()
+                XCTFail("expected notFound for an unknown wallet handle")
+            } catch {
+                guard case PlatformWalletError.notFound = error else {
+                    return XCTFail("expected notFound, got \(error)")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testShouldRefuseKeyExchangeContactRequestCallsWhenManagerIsNotConfigured() async throws {
+        let manager = PlatformWalletManager()
+        let resolver = MnemonicResolver()
+        let store = KeyExchangeSecretStore(storage: ScriptedWrappingKeyStorage())
+        let walletId = self.walletId
+        let otherId = Data(repeating: 0x42, count: 32)
+        let request = ContactRequest(handle: try makeRequest())
+
+        await assertThrowsInvalidHandle("sendKeyExchangeContactRequest") {
+            _ = try await manager.sendKeyExchangeContactRequest(
+                walletId: walletId,
+                resolver: resolver,
+                secretStore: store,
+                senderIdentityId: walletId,
+                recipientIdentityId: otherId
+            )
+        }
+        await assertThrowsInvalidHandle("sendKeyExchangeContactRequestFromQR") {
+            _ = try await manager.sendKeyExchangeContactRequest(
+                walletId: walletId,
+                resolver: resolver,
+                secretStore: store,
+                senderIdentityId: walletId,
+                qrURI: "dash:?du=alice&dapk=abc"
+            )
+        }
+        await assertThrowsInvalidHandle("acceptContactRequestThroughKeyExchange") {
+            _ = try await manager.acceptContactRequestThroughKeyExchange(
+                walletId: walletId,
+                resolver: resolver,
+                secretStore: store,
+                request: request
+            )
+        }
+    }
+
+    @MainActor
+    func testShouldRefuseKeyExchangeContactRequestCallsWithWrongWalletIdLength() async throws {
+        let manager = makeManager(handle: 0x7FFF_FD45)
+        let admitted = Recorded<String>()
+        manager.nativeOpAdmissionObserver = { admitted.values.append($0) }
+        let resolver = MnemonicResolver()
+        let store = KeyExchangeSecretStore(storage: ScriptedWrappingKeyStorage())
+        let senderId = self.walletId
+        let otherId = Data(repeating: 0x42, count: 32)
+        let request = ContactRequest(handle: try makeRequest())
+
+        for badWalletId in [Data(), Data(repeating: 0x41, count: 31), Data(repeating: 0x41, count: 33)] {
+            await assertThrowsInvalidParameter("send length \(badWalletId.count)") {
+                _ = try await manager.sendKeyExchangeContactRequest(
+                    walletId: badWalletId,
+                    resolver: resolver,
+                    secretStore: store,
+                    senderIdentityId: senderId,
+                    recipientIdentityId: otherId
+                )
+            }
+            await assertThrowsInvalidParameter("sendFromQR length \(badWalletId.count)") {
+                _ = try await manager.sendKeyExchangeContactRequest(
+                    walletId: badWalletId,
+                    resolver: resolver,
+                    secretStore: store,
+                    senderIdentityId: senderId,
+                    qrURI: "dash:?du=alice&dapk=abc"
+                )
+            }
+            await assertThrowsInvalidParameter("accept length \(badWalletId.count)") {
+                _ = try await manager.acceptContactRequestThroughKeyExchange(
+                    walletId: badWalletId,
+                    resolver: resolver,
+                    secretStore: store,
+                    request: request
+                )
+            }
+        }
+        XCTAssertEqual(admitted.values, [], "invalid arguments must fail before admission")
+        await manager.shutdown()
+    }
+
+    @MainActor
+    private func assertThrowsInvalidHandle(
+        _ name: String,
+        _ call: @MainActor () async throws -> Void
+    ) async {
+        do {
+            try await call()
+            XCTFail("\(name): expected invalidHandle")
+        } catch {
+            guard case PlatformWalletError.invalidHandle = error else {
+                return XCTFail("\(name): expected invalidHandle, got \(error)")
+            }
+        }
+    }
+
+    @MainActor
+    private func assertThrowsInvalidParameter(
+        _ name: String,
+        _ call: @MainActor () async throws -> Void
+    ) async {
+        do {
+            try await call()
+            XCTFail("\(name): expected invalidParameter")
+        } catch {
+            guard case PlatformWalletError.invalidParameter = error else {
+                return XCTFail("\(name): expected invalidParameter, got \(error)")
+            }
+        }
+    }
+
     @MainActor
     private func assertHoldsTheManagersAdmission(
         handle: Handle,

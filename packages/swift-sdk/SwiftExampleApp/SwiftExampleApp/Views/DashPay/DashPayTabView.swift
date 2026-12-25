@@ -992,12 +992,37 @@ private struct AddViaQRSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var uri = ""
+    @State private var routeState: ContactRequestRouteState = .loading
     @State private var isSending = false
     @State private var errorMessage: String?
+    @State private var pendingAlert: (title: String, message: String)?
+
+    private var canSend: Bool {
+        // The route shown is the identity's own: the QR's owner may take another.
+        guard case .loaded = routeState else { return false }
+        return !uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !isSending
+            && pendingAlert == nil
+    }
 
     var body: some View {
         NavigationStack {
             Form {
+                if case .failed(let message) = routeState {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(message)
+                                .font(.caption)
+                                .foregroundColor(.red)
+                                .accessibilityIdentifier("dashpay.qr.routeError")
+                            Button("Retry") {
+                                Task { await loadRoute() }
+                            }
+                            .font(.caption)
+                            .accessibilityIdentifier("dashpay.qr.routeRetry")
+                        }
+                    }
+                }
                 Section {
                     TextField("dash:?du=…&dapk=…", text: $uri, axis: .vertical)
                         .textInputAutocapitalization(.never)
@@ -1007,10 +1032,21 @@ private struct AddViaQRSheet: View {
                 } header: {
                     Text("Paste an auto-accept QR URI")
                 } footer: {
-                    Text(
-                        "From another user's “Add me (DIP-15 QR)”. They auto-accept "
-                            + "your request for as long as their QR is valid."
-                    )
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(
+                            "From another user's “Add me (DIP-15 QR)”. They auto-accept "
+                                + "your request for as long as their QR is valid. A request that "
+                                + "goes through a key exchange is paid from your shielded balance."
+                        )
+                        if case .loaded(.keyExchange) = routeState {
+                            Text(ContactRequestSubmissionOutcome.keyExchangeFooterMessage)
+                                .accessibilityIdentifier("dashpay.qr.keyExchangeNote")
+                        } else if case .loaded(.keyExchangeKeysMissing) = routeState {
+                            Text(ContactRequestSubmissionOutcome.keyExchangeKeysMissingMessage)
+                                .foregroundColor(.orange)
+                                .accessibilityIdentifier("dashpay.qr.keyExchangeNote")
+                        }
+                    }
                 }
                 if let errorMessage {
                     Text(errorMessage)
@@ -1020,20 +1056,49 @@ private struct AddViaQRSheet: View {
             }
             .navigationTitle("Add via QR")
             .navigationBarTitleDisplayMode(.inline)
+            .task { await loadRoute() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .disabled(isSending)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if isSending {
                         ProgressView()
                     } else {
                         Button("Send") { send() }
-                            .disabled(uri.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(!canSend)
                             .accessibilityIdentifier("dashpay.qr.send")
                     }
                 }
             }
+            .alert(
+                pendingAlert?.title ?? "",
+                isPresented: .constant(pendingAlert != nil)
+            ) {
+                Button("Done") { dismiss() }
+            } message: {
+                if let message = pendingAlert?.message {
+                    Text(message)
+                }
+            }
+        }
+    }
+
+    private func loadRoute() async {
+        routeState = .loading
+        do {
+            guard let walletId = identity.wallet?.walletId,
+                  let wallet = walletManager.wallet(for: walletId) else {
+                routeState = .failed("No wallet loaded for this identity.")
+                return
+            }
+            let route = try await wallet.contactRequestRoute(identityId: identity.identityId)
+            guard !Task.isCancelled else { return }
+            routeState = .loaded(route)
+        } catch {
+            guard !Task.isCancelled else { return }
+            routeState = .failed(PlatformRefusalText.describe(error))
         }
     }
 
@@ -1044,22 +1109,77 @@ private struct AddViaQRSheet: View {
         errorMessage = nil
         Task { @MainActor in
             defer { isSending = false }
+            var submittedRoute: ContactRequestRoute?
             do {
                 guard let walletId = identity.wallet?.walletId,
                       let wallet = walletManager.wallet(for: walletId) else {
                     errorMessage = "No wallet loaded for this identity."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
-                _ = try await wallet.sendContactRequestFromQR(
-                    senderIdentityId: identity.identityId,
-                    uri: trimmed,
-                    signer: signer
-                )
+                let route = try await wallet.contactRequestRoute(
+                    identityId: identity.identityId, qrURI: trimmed)
+                submittedRoute = route
+                switch route {
+                case .classical:
+                    let signer = KeychainSigner(
+                        modelContainer: modelContext.container,
+                        network: identity.network
+                    )
+                    _ = try await wallet.sendContactRequestFromQR(
+                        senderIdentityId: identity.identityId,
+                        uri: trimmed,
+                        signer: signer
+                    )
+                case .keyExchange:
+                    let credentials = makeKeyExchangeCredentials()
+                    _ = try await walletManager.sendKeyExchangeContactRequest(
+                        walletId: wallet.walletId,
+                        resolver: credentials.resolver,
+                        secretStore: credentials.secretStore,
+                        senderIdentityId: identity.identityId,
+                        qrURI: trimmed
+                    )
+                case .keyExchangeKeysMissing:
+                    errorMessage = ContactRequestSubmissionOutcome.keyExchangeKeysMissingMessage
+                    return
+                }
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
-                errorMessage = PlatformRefusalText.describe(error)
+                if submittedRoute == nil {
+                    errorMessage = PlatformRefusalText.describe(error)
+                    return
+                }
+                switch ContactRequestSubmissionOutcome.of(error) {
+                case .mayHaveGoneThrough:
+                    kickDashPaySync(walletManager)
+                    pendingAlert = (
+                        "Submitted",
+                        ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage
+                    )
+                case .publicRequestUnconfirmed:
+                    kickDashPaySync(walletManager)
+                    pendingAlert = (
+                        "Submitted",
+                        ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage
+                    )
+                case .privateRequestPending:
+                    pendingAlert = (
+                        "Pending",
+                        ContactRequestSubmissionOutcome.privateRequestPendingMessage
+                    )
+                case .keyExchangePending:
+                    pendingAlert = (
+                        "Pending",
+                        ContactRequestSubmissionOutcome.keyExchangePendingMessage
+                    )
+                case .privatePaymentsNotRestored:
+                    errorMessage = ContactRequestSubmissionOutcome.settingUpPrivatePaymentsMessage
+                case .privateStoreNotRead:
+                    errorMessage = ContactRequestSubmissionOutcome.privateStoreNotReadMessage
+                case .failed(let message):
+                    errorMessage = message
+                }
             }
         }
     }

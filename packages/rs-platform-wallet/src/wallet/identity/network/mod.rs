@@ -149,6 +149,13 @@ mod key_exchange_wrap;
 // DashPay's private contact requests through a key exchange, read under the kept exchanges.
 mod private_contact_requests_v2;
 pub use private_contact_requests_v2::PrivateContactRequestV2SyncReport;
+// Writing one, under an exchange kept or together with a new one.
+#[cfg(feature = "shielded")]
+mod private_contact_request_v2_send;
+#[cfg(feature = "shielded")]
+pub(crate) use private_contact_request_v2_send::ExchangeToWriteUnder;
+#[cfg(feature = "shielded")]
+pub(crate) use private_contact_requests_v2::PrivateContactRequestV2Source;
 // The contact requests and contacts those make.
 mod key_exchange_contacts;
 mod payment_handler;
@@ -167,6 +174,10 @@ pub(crate) use private_contact_requests::{
 };
 pub use private_contact_requests::{
     PaymentStarted, PrivateContactReadiness, PrivateContactSyncReport,
+};
+#[cfg(feature = "shielded")]
+pub(crate) use private_contact_requests::{
+    POST_SEND_READ_BACK_ATTEMPTS, POST_SEND_READ_BACK_RETRY_DELAY,
 };
 mod private_documents;
 pub use private_documents::{
@@ -193,11 +204,13 @@ pub(crate) use signing_key::credit_signing_key;
 mod tokens;
 
 pub use contact_info::ContactInfoPublishOutcome;
+#[cfg(feature = "shielded")]
+pub(crate) use contact_requests::ReplyOutcome;
 #[cfg(test)]
 pub(crate) use contact_requests::SeedCryptoProvider;
 pub use contact_requests::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
-    ContactSyncReport,
+    ContactRequestRoute, ContactSyncReport,
 };
 pub use contacts::{ExternalAccountRegistration, RegisterExternalError};
 pub use dashpay_view::DashPayView;

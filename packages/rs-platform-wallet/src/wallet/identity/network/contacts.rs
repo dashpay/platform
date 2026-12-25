@@ -27,7 +27,10 @@ pub(super) fn receiving_scan_checkpoint(
         return birth_checkpoint;
     };
     let dashpay = managed.dashpay();
-    let tracked = dashpay.outgoing_request(contact);
+    // One through a key exchange gave the contact no key of this account, and names no height
+    let tracked = dashpay
+        .outgoing_request(contact)
+        .filter(|request| !request.came_through_key_exchange());
     let checkpoint = match (dashpay.earliest_sent_core_height(contact), tracked) {
         (Some(earliest), tracked) => tracked.map_or(earliest, |request| {
             earliest.min(request.core_height_created_at)

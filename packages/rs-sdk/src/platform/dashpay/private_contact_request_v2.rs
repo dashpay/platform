@@ -26,7 +26,8 @@
 //!   ([`private_contact_request_v2_root_to_pay`]).
 //!
 //! The `OP_2 <root>` output is not active on mainnet or testnet yet (dashpay/dips#202): until it
-//! is, a request carries nothing payable there in `addressRoots`, and a client must not pay
+//! is, a request carries nothing payable there in `addressRoots`
+//! ([`PRIVATE_CONTACT_REQUEST_V2_NO_ADDRESS_ROOTS`]), and a client must not pay
 //! them. A request's optional `shieldedAddress` is a separate destination, paid on Platform from
 //! the shielded pool, and does not wait for it.
 //!
@@ -36,6 +37,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::key::rand::{CryptoRng, RngCore};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
@@ -54,7 +56,9 @@ use crate::platform::private_document_exchange::{
     seal_private_document_with_exchange, ExchangeChannelId, ExchangeDocumentReader,
     ExchangeDocumentRequest, ExchangeDocumentSealError, ExchangeSecret, ExchangeTagKey,
 };
-use crate::platform::private_document_scan::read_private_document_payload;
+use crate::platform::private_document_scan::{
+    read_private_document_payload, validate_private_document_properties,
+};
 use crate::platform::{Fetch, ProtocolRequirement};
 use crate::{Error, Sdk};
 
@@ -64,6 +68,13 @@ pub const PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME: &str = "privateContactR
 pub const PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS: usize = 16;
 /// The bytes of one script tree root.
 pub const PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN: usize = 32;
+
+/// The `addressRoots` of a sender that has no Core addresses to give: every root all zero. No
+/// leaf hashes to it, so an output paying one could never be spent. A client pays a request's
+/// roots only when [`PrivateContactRequestV2::has_address_roots`].
+pub const PRIVATE_CONTACT_REQUEST_V2_NO_ADDRESS_ROOTS: [AddressRoot;
+    PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS] =
+    [[0; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN]; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS];
 
 const ACCOUNT_REFERENCE: &str = "accountReference";
 const ADDRESS_ROOTS: &str = "addressRoots";
@@ -106,6 +117,14 @@ impl fmt::Debug for PrivateContactRequestV2 {
 }
 
 impl PrivateContactRequestV2 {
+    /// Whether every root is one an address can have: a request with an all-zero root
+    /// ([`PRIVATE_CONTACT_REQUEST_V2_NO_ADDRESS_ROOTS`]) gives no Core address to pay.
+    pub fn has_address_roots(&self) -> bool {
+        self.address_roots
+            .iter()
+            .all(|root| *root != [0; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOT_LEN])
+    }
+
     /// The request as the type's properties. Their bounds are the schema's, which sealing
     /// checks with dpp's document validation.
     pub fn to_properties(&self) -> BTreeMap<String, Value> {
@@ -129,6 +148,21 @@ impl PrivateContactRequestV2 {
             properties.insert(SHIELDED_ADDRESS.to_string(), Value::Bytes(address.to_vec()));
         }
         properties
+    }
+
+    /// Checks the request against the type's schema in `contract`, as sealing does: for a writer
+    /// that signs or pays for something else before it seals. The reason is given when refused.
+    pub fn validate(
+        &self,
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), String> {
+        validate_private_document_properties(
+            contract,
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+            &self.to_properties(),
+            platform_version,
+        )
     }
 
     /// The request the type's `properties` hold: exactly 16 roots, a `shieldedAddress` of 43
@@ -393,8 +427,9 @@ pub fn add_private_contact_request_v2_channels(
 /// seen paid to the contact's addresses, its own payments and any other. `rng` must be a
 /// cryptographically secure random number generator.
 ///
-/// The `OP_2 <root>` output is not active on mainnet or testnet yet (dashpay/dips#202): until
-/// it is, there is nothing to pay there.
+/// Only for a request that gives roots ([`PrivateContactRequestV2::has_address_roots`]). The
+/// `OP_2 <root>` output is not active on mainnet or testnet yet (dashpay/dips#202): until it is,
+/// there is nothing to pay there.
 pub fn private_contact_request_v2_root_to_pay<R: RngCore + CryptoRng>(
     paid: &[bool; PRIVATE_CONTACT_REQUEST_V2_ADDRESS_ROOTS],
     rng: &mut R,
@@ -415,6 +450,9 @@ impl Sdk {
     /// page's proof (`total_count`). A reader reads on from the position after the page's last
     /// entry until it reaches that count.
     ///
+    /// It comes with the block it is proved at: it holds every entry appended up to that block
+    /// that its positions reach.
+    ///
     /// The page is verified against the contract the context provider holds; a provider that
     /// holds none with the type is given it first ([`Sdk::fetch_private_document_contract`]).
     /// Below protocol version 16, where the type does not exist yet, the call is refused with
@@ -431,7 +469,7 @@ impl Sdk {
         contract_id: Identifier,
         bucket: u16,
         start_position: u64,
-    ) -> Result<PrivateDocumentEntries, Error> {
+    ) -> Result<(PrivateDocumentEntries, ResponseMetadata), Error> {
         self.establish_protocol_requirement(
             ProtocolRequirement {
                 protocol_version: KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION,
@@ -452,14 +490,15 @@ impl Sdk {
             start_position,
         )
         .in_bucket(bucket);
-        PrivateDocumentEntries::fetch(self, query)
-            .await?
-            .ok_or_else(|| {
-                Error::Generic(format!(
-                    "no page of bucket {bucket} of the private contact requests through a key \
-                     exchange from position {start_position}"
-                ))
-            })
+        let (page, metadata) =
+            PrivateDocumentEntries::fetch_with_metadata(self, query, None).await?;
+        let page = page.ok_or_else(|| {
+            Error::Generic(format!(
+                "no page of bucket {bucket} of the private contact requests through a key \
+                 exchange from position {start_position}"
+            ))
+        })?;
+        Ok((page, metadata))
     }
 }
 

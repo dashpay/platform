@@ -14,6 +14,7 @@ use dash_sdk::platform::key_exchange::{
     key_exchange_initiator_keys, key_exchange_recipient_keys, key_exchange_recipient_public_key,
     key_exchange_signing_public_key,
 };
+use dash_sdk::platform::Fetch;
 use dash_sdk::Sdk;
 use dashcore::OutPoint;
 use dpp::data_contracts::SystemDataContract;
@@ -34,8 +35,12 @@ use crate::error::PlatformWalletError;
 use crate::util::now_ms;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::crypto::{identity_key_derivation, takes_a_derivation_breadcrumb};
+use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 
-use super::contact_requests::{select_own_encryption_key, select_recipient_key_index};
+use super::contact_requests::{
+    select_own_encryption_key, select_recipient_key_index, ContactRequestRoute,
+    CONTACT_REQUEST_DOCUMENT_TYPE_NAME,
+};
 use super::identity_handle::{
     derive_ecdsa_identity_auth_keypair_from_master, derive_identity_key_from_seed_for_key,
     identity_key_derivation_path, master_key_from_seed, IdentityWallet,
@@ -44,6 +49,7 @@ use super::key_admission::{
     identity_create_keys_refusal, network_has_key_exchanges_at, refuse_keys_the_network_refuses,
     refuse_keys_the_sdk_cannot_build, DASHPAY_KEYS_DOCUMENT_TYPE,
 };
+use super::private_contact_requests::PRIVATE_RECIPIENT_LOOKUP;
 use super::update::refuse_added_keys_the_network_refuses;
 
 /// How many keys the classical set of a new identity holds ([`classical_new_identity_keys`]).
@@ -1150,6 +1156,124 @@ impl IdentityWallet {
             .before_dispatch());
         }
         Ok(())
+    }
+
+    /// How `identity_id`, an identity of this wallet, sends a contact request to `contact_id`
+    /// now, or replies to one from it ([`ContactRequestRoute`]). Hosts choose what to offer from
+    /// it, and hold no protocol version of their own.
+    ///
+    /// DashPay's older types come first wherever they work, because only they give the contact a
+    /// key Core can pay. They work when the network's DashPay contract takes new ones (read and
+    /// proved on every call), the identity holds a key to encrypt one with and the contact a key
+    /// to encrypt one to. Otherwise the request goes through a key exchange, where the network
+    /// has those; whether the contact holds a key an exchange is written to is left to the send,
+    /// which refuses with [`PlatformWalletError::KeyExchangeRecipientKeyMissing`].
+    ///
+    /// Two identities the wallet tracks a request through a key exchange between stay with that.
+    /// After one it sent, the contact would pass over an older one (`freshness`). One it received
+    /// is answered the way it came, not over secp256k1 alone.
+    ///
+    /// Without a `contact_id` the contact's side is not judged: ask again once it is known.
+    pub async fn contact_request_route(
+        &self,
+        identity_id: &Identifier,
+        contact_id: Option<&Identifier>,
+    ) -> WalletResult<ContactRequestRoute> {
+        let network_version = network_protocol_version_now(&self.core.sdk).await?;
+        if !network_has_key_exchanges_at(network_version)? {
+            return Ok(ContactRequestRoute::Classical);
+        }
+        if !self
+            .has_request_through_key_exchange(identity_id, contact_id)
+            .await?
+            && self
+                .older_request_works(identity_id, contact_id)
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?
+        {
+            return Ok(ContactRequestRoute::Classical);
+        }
+        if self.identity_needs_key_exchange_keys(identity_id).await? {
+            Ok(ContactRequestRoute::KeyExchangeKeysMissing)
+        } else {
+            Ok(ContactRequestRoute::KeyExchange)
+        }
+    }
+
+    /// [`Self::contact_request_route`] to the identity whose auto-accept QR `uri` was scanned.
+    pub async fn contact_request_route_from_qr(
+        &self,
+        identity_id: &Identifier,
+        uri: &str,
+    ) -> WalletResult<ContactRequestRoute> {
+        let (contact_id, _) = self
+            .dashpay()
+            .contact_request_of_qr(uri)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        self.contact_request_route(identity_id, Some(&contact_id))
+            .await
+    }
+
+    async fn has_request_through_key_exchange(
+        &self,
+        identity_id: &Identifier,
+        contact_id: Option<&Identifier>,
+    ) -> WalletResult<bool> {
+        let info = self
+            .core
+            .ledger()
+            .read()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let dashpay = info
+            .identity_manager
+            .managed_identity(identity_id)
+            .ok_or_else(|| PlatformWalletError::IdentityNotFound(*identity_id).before_dispatch())?
+            .dashpay();
+        Ok(contact_id.is_some_and(|contact_id| {
+            [
+                dashpay.outgoing_request(contact_id),
+                dashpay.incoming_request(contact_id),
+            ]
+            .into_iter()
+            .flatten()
+            .any(ContactRequest::came_through_key_exchange)
+        }))
+    }
+
+    async fn older_request_works(
+        &self,
+        identity_id: &Identifier,
+        contact_id: Option<&Identifier>,
+    ) -> WalletResult<bool> {
+        match self
+            .dashpay()
+            .refuse_dashpay_type_closed_to_new_documents(CONTACT_REQUEST_DOCUMENT_TYPE_NAME)
+            .await
+        {
+            Ok(()) => {}
+            Err(PlatformWalletError::DocumentTypeClosedToNewDocuments { .. }) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        if select_own_encryption_key(&self.refresh_identity(identity_id).await?).is_err() {
+            return Ok(false);
+        }
+        let Some(contact_id) = contact_id else {
+            return Ok(true);
+        };
+        // As a private request looks its recipient up: the route may turn out to be one
+        let (contact, _) = Identity::fetch_with_metadata(
+            &self.core.sdk,
+            *contact_id,
+            Some(PRIVATE_RECIPIENT_LOOKUP),
+        )
+        .await
+        .map_err(PlatformWalletError::identity_failure(
+            "Failed to fetch the contact's identity",
+        ))?;
+        let contact = contact.ok_or(PlatformWalletError::IdentityNotFound(*contact_id))?;
+        Ok(select_recipient_key_index(&contact).is_ok())
     }
 
     /// [`new_identity_takes_classical_dashpay_keys`] at the protocol version the network runs as

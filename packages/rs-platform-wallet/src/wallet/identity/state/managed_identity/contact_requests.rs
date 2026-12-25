@@ -34,7 +34,7 @@ pub(crate) enum SentContactRequestOutcome {
     /// Already the request tracked for its recipient, by its account
     /// reference: nothing was written.
     AlreadyTracked,
-    /// Older than the request tracked for its recipient ([`predates`]),
+    /// Older than the request tracked for its recipient ([`sent_before`]),
     /// which stays the one tracked: nothing was written.
     Superseded,
 }
@@ -45,12 +45,15 @@ pub(crate) fn predates(candidate: &ContactRequest, tracked: &ContactRequest) -> 
 
 /// What orders two requests of one sender to one recipient, the newer one greater. A request
 /// through a key exchange is newer than one of DashPay's older types, whatever version its
-/// account reference carries and whenever either was sent. The older types still take new
-/// requests at protocol version 16, so one sent after a request through a key exchange stays
-/// behind it; whether it should replace it is to be settled with the sending of requests
-/// through a key exchange, which no wallet does yet. Two of those are ordered by their blocks'
-/// times alone, which the chain sets; the wallet orders those of one block by their entries
-/// (`key_exchange_contacts`).
+/// account reference carries and whenever either was sent, though both older types still take
+/// new requests at protocol version 16. Their blocks' times cannot decide it: anyone can append
+/// a `privateContactRequest` entry again, so a later block would let an old one bring back a
+/// replaced key, and the older types order by version before time, so a third kind ordered by
+/// time alone would give no order at all. The wallet therefore refuses an older request to a
+/// contact it tracks one it sent through a key exchange to
+/// (`DashPayView::prepare_contact_request`). Two
+/// requests through a key exchange are ordered by their blocks' times alone, which the chain
+/// sets; the wallet orders those of one block by their entries (`key_exchange_contacts`).
 pub(crate) fn freshness(request: &ContactRequest) -> (bool, u32, u64, u32) {
     if request.came_through_key_exchange() {
         return (true, 0, request.created_at, 0);
@@ -61,6 +64,23 @@ pub(crate) fn freshness(request: &ContactRequest) -> (bool, u32, u64, u32) {
         request.created_at,
         request.account_reference,
     )
+}
+
+/// Whether `a` and `b`, of one sender to one recipient, are the same request. An account reference
+/// of one of DashPay's older types says nothing of a request through a key exchange.
+fn same_request(a: &ContactRequest, b: &ContactRequest) -> bool {
+    a.account_reference == b.account_reference
+        && a.came_through_key_exchange() == b.came_through_key_exchange()
+}
+
+/// Whether `candidate`, which this wallet sent, is older than `tracked`, which it sent too. The
+/// wallet counts its requests through a key exchange up by one, and their blocks do not order them:
+/// the contact can append an old one again.
+fn sent_before(candidate: &ContactRequest, tracked: &ContactRequest) -> bool {
+    if candidate.came_through_key_exchange() && tracked.came_through_key_exchange() {
+        return candidate.account_reference < tracked.account_reference;
+    }
+    predates(candidate, tracked)
 }
 
 impl ManagedIdentity {
@@ -79,11 +99,29 @@ impl ManagedIdentity {
             })
     }
 
+    /// Whether `contact` may hold a key of the Core account kept to receive from it. A request of
+    /// DashPay's older types gives one, one through a key exchange does not, and which of them a
+    /// tracked request replaced is not kept. An identity that never held a secp256k1 key, as those
+    /// registered from protocol version 16, cannot have sent an older one: keys are disabled,
+    /// never removed. One whose keys are not loaded may have.
+    pub(crate) fn may_have_given_receiving_key(&self, contact: &Identifier) -> bool {
+        self.dashpay
+            .outgoing_request(contact)
+            .is_some_and(|request| !request.came_through_key_exchange())
+            || self.identity.public_keys().is_empty()
+            || self.identity.public_keys().values().any(|key| {
+                matches!(
+                    key.key_type(),
+                    KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160
+                )
+            })
+    }
+
     #[cfg(any(feature = "shielded", test))]
     pub(crate) fn other_sent_account_references(
         &self,
         recipient: &Identifier,
-    ) -> Vec<(Identifier, u32)> {
+    ) -> Vec<(Identifier, u64)> {
         self.dashpay
             .sent_contact_requests
             .values()
@@ -93,12 +131,12 @@ impl ManagedIdentity {
                     .values()
                     .map(|contact| &contact.outgoing_request),
             )
-            .map(|request| (request.recipient_id, request.account_reference))
+            .map(|request| (request.recipient_id, request.shielded_address_reference()))
             .chain(
                 self.dashpay
                     .unconfirmed_public_requests
                     .iter()
-                    .map(|(to, request)| (*to, request.account_reference)),
+                    .map(|(to, request)| (*to, u64::from(request.account_reference))),
             )
             .filter(|(to, _)| to != recipient)
             .collect()
@@ -133,20 +171,20 @@ impl ManagedIdentity {
     ) -> Result<SentContactRequestOutcome, crate::changeset::PersistenceError> {
         let owner_id = self.id();
         let recipient_id = request.recipient_id;
+        let gives_core_account = !request.came_through_key_exchange();
 
         if self
             .dashpay
             .outgoing_request(&recipient_id)
             .is_some_and(|tracked| {
-                tracked.account_reference != request.account_reference
-                    && predates(&request, tracked)
+                !same_request(&request, tracked) && sent_before(&request, tracked)
             })
         {
             return Ok(SentContactRequestOutcome::Superseded);
         }
 
         if let Some(existing) = self.dashpay.established_contacts.get(&recipient_id) {
-            if existing.outgoing_request.account_reference == request.account_reference {
+            if same_request(&existing.outgoing_request, &request) {
                 return Ok(SentContactRequestOutcome::AlreadyTracked);
             }
             let mut updated = existing.clone();
@@ -167,11 +205,14 @@ impl ManagedIdentity {
             // outgoing request alone, so a new one invalidates its rescan
             // guard. Incoming-side changes never touch the guard: the contact
             // must not be able to force rescans of our receiving account.
-            self.dashpay.rescan_triggered.remove(&recipient_id);
+            // Nor does a request that gives no key of that account.
+            if gives_core_account {
+                self.dashpay.rescan_triggered.remove(&recipient_id);
+            }
             return Ok(SentContactRequestOutcome::Recorded);
         }
         if let Some(existing) = self.dashpay.sent_contact_requests.get(&recipient_id) {
-            if existing.account_reference == request.account_reference {
+            if same_request(existing, &request) {
                 return Ok(SentContactRequestOutcome::AlreadyTracked);
             }
             let mut cs = ContactChangeSet::default();
@@ -188,7 +229,9 @@ impl ManagedIdentity {
             self.dashpay
                 .sent_contact_requests
                 .insert(recipient_id, request);
-            self.dashpay.rescan_triggered.remove(&recipient_id);
+            if gives_core_account {
+                self.dashpay.rescan_triggered.remove(&recipient_id);
+            }
             return Ok(SentContactRequestOutcome::Recorded);
         }
 

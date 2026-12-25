@@ -37,6 +37,9 @@ sealed interface ContactRequestSubmissionOutcome {
     /** The wallet holds the pair for a private request; nothing was sent. */
     data object PrivateRequestPending : ContactRequestSubmissionOutcome
 
+    /** An earlier key exchange with this contact is paid for and unconfirmed; nothing was sent. */
+    data object KeyExchangePending : ContactRequestSubmissionOutcome
+
     /**
      * The wallet holds the pair for a public request whose outcome is not
      * proved yet (code 76); nothing was signed. A public contact request
@@ -111,6 +114,37 @@ sealed interface ContactRequestSubmissionOutcome {
             "version private contact requests need. Raise or remove the SDK's protocol " +
             "version pin."
 
+        const val KEY_EXCHANGE_RECIPIENT_UNAVAILABLE_MESSAGE =
+            "This contact has no key exchange keys yet, or their identity was not found. They " +
+                "need to add the keys before this identity can send them a contact request."
+
+        const val ROUTE_CHANGED_MESSAGE =
+            "How this contact request is sent has changed. Nothing was sent. Check the form and " +
+                "send again."
+
+        const val KEY_EXCHANGE_KEYS_MISSING_MESSAGE =
+            "This identity needs key exchange keys before it can send or accept this contact " +
+                "request. Add them on the DashPay tab first."
+
+        const val KEY_EXCHANGE_NO_SHIELDED_FUNDS_MESSAGE =
+            "No shielded funds are available to pay for this contact request. Shield funds into " +
+                "this wallet, or wait for pending shielded spends to settle."
+
+        const val KEY_EXCHANGE_SHIELDED_BALANCE_NOT_KNOWN_MESSAGE =
+            "This wallet's shielded balance is not known yet. Run a shielded sync, then try again."
+
+        const val KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE =
+            "Could not finish checking key exchanges on the network. Nothing was sent; try again " +
+                "in a moment."
+
+        const val KEY_EXCHANGE_PENDING_MESSAGE =
+            "A key exchange with this contact is already pending. Wait for the shielded sync to " +
+                "settle it, then refresh Requests."
+
+        const val KEY_EXCHANGE_SIGNING_TURNED_OFF_MESSAGE =
+            "Key exchange signing is turned off on this network, so contact requests cannot be " +
+                "sent right now."
+
         /** The wallet's last restoration of its private payments failed. */
         fun restoreFailedMessage(reason: String): String =
             "Restoring this wallet's private payments failed: $reason. Contact requests " +
@@ -145,6 +179,7 @@ sealed interface ContactRequestSubmissionOutcome {
          */
         fun of(error: Throwable): ContactRequestSubmissionOutcome = when {
             error is DashSdkError.PlatformWallet.PrivateContactRequestPending -> PrivateRequestPending
+            error is DashSdkError.PlatformWallet.KeyExchangePending -> KeyExchangePending
             error is DashSdkError.PlatformWallet.PublicContactRequestUnconfirmed -> PublicRequestUnconfirmed
             else -> when ((error as? DashSdkError)?.delivery) {
                 PaymentDelivery.MAYBE_SENT, PaymentDelivery.LOCK_HELD -> MayHaveGoneThrough
@@ -164,6 +199,18 @@ sealed interface ContactRequestSubmissionOutcome {
             is DashSdkError.PlatformWallet.PrivateContactRecoveryUnsupported ->
                 Failed(RECOVERY_UNSUPPORTED_MESSAGE)
             is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion -> Failed(SDK_PINNED_MESSAGE)
+            is DashSdkError.PlatformWallet.KeyExchangeRecipientUnavailable ->
+                Failed(KEY_EXCHANGE_RECIPIENT_UNAVAILABLE_MESSAGE)
+            is DashSdkError.PlatformWallet.KeyExchangeSigningKeyMissing ->
+                Failed(KEY_EXCHANGE_KEYS_MISSING_MESSAGE)
+            is DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds ->
+                Failed(KEY_EXCHANGE_NO_SHIELDED_FUNDS_MESSAGE)
+            is DashSdkError.PlatformWallet.KeyExchangeShieldedBalanceNotKnown ->
+                Failed(KEY_EXCHANGE_SHIELDED_BALANCE_NOT_KNOWN_MESSAGE)
+            is DashSdkError.PlatformWallet.KeyExchangeReadNotSettled ->
+                Failed(KEY_EXCHANGE_READ_NOT_SETTLED_MESSAGE)
+            is DashSdkError.PlatformWallet.KeyExchangeSigningTurnedOff ->
+                Failed(KEY_EXCHANGE_SIGNING_TURNED_OFF_MESSAGE)
             else -> Failed(error.message ?: "unknown error")
         }
 
@@ -171,9 +218,9 @@ sealed interface ContactRequestSubmissionOutcome {
          * The message a request row shows: the restoring notice while the
          * wallet's private payments are not restored, the being-checked
          * notice while a request to the contact awaits its outcome, the
-         * pending notice while the wallet holds the pair for a private
-         * request, the unavailable notice while the wallet could not be
-         * read, and whatever error an earlier attempt left otherwise.
+         * pending notice while the wallet holds the pair for a key exchange or
+         * private request, the unavailable notice while the wallet could not
+         * be read, and whatever error an earlier attempt left otherwise.
          */
         fun rowMessage(
             pending: Boolean,
@@ -182,10 +229,12 @@ sealed interface ContactRequestSubmissionOutcome {
             restoreFailure: String? = null,
             shieldedStoreFailure: String? = null,
             unavailable: Boolean = false,
+            keyExchangePending: Boolean = false,
             error: String?,
         ): String? = when {
             restoring -> restoringMessage(restoreFailure, shieldedStoreFailure)
             awaitingOutcome -> PUBLIC_REQUEST_UNCONFIRMED_MESSAGE
+            keyExchangePending -> KEY_EXCHANGE_PENDING_MESSAGE
             pending -> PRIVATE_REQUEST_PENDING_MESSAGE
             unavailable -> PrivateRepliesPendingSnapshot.UNAVAILABLE_MESSAGE
             else -> error
@@ -246,6 +295,8 @@ data class PrivateRepliesPendingSnapshot(
     val restoreFailure: String? = null,
     /** Set by a code 72 refusal; cleared only by a readiness read that says restored. */
     val restoringRefused: Boolean = false,
+    /** Contacts held for a pending key exchange (code 124) until the next key exchange sync. */
+    val keyExchangePending: Set<String> = emptySet(),
 ) {
     /** Whether the last read failed. */
     val isUnavailable: Boolean get() = !available
@@ -281,6 +332,7 @@ data class PrivateRepliesPendingSnapshot(
     fun withOutcome(outcome: ContactRequestSubmissionOutcome, contactId: String): PrivateRepliesPendingSnapshot =
         when (outcome) {
             ContactRequestSubmissionOutcome.PrivateRequestPending -> withRefusal(contactId)
+            ContactRequestSubmissionOutcome.KeyExchangePending -> withKeyExchangePending(contactId)
             ContactRequestSubmissionOutcome.MayHaveGoneThrough,
             ContactRequestSubmissionOutcome.PublicRequestUnconfirmed,
             -> copy(awaitingOutcome = awaitingOutcome + contactId)
@@ -292,6 +344,13 @@ data class PrivateRepliesPendingSnapshot(
 
     /** This snapshot after a send or accept to [contactId] was refused as pending (code 71). */
     fun withRefusal(contactId: String): PrivateRepliesPendingSnapshot = copy(refused = refused + contactId)
+
+    /** This snapshot after a send or accept to [contactId] met a pending key exchange (code 124). */
+    fun withKeyExchangePending(contactId: String): PrivateRepliesPendingSnapshot =
+        copy(keyExchangePending = keyExchangePending + contactId)
+
+    /** Clear pending key exchange marks after a key exchange sync runs. */
+    fun clearKeyExchangePending(): PrivateRepliesPendingSnapshot = copy(keyExchangePending = emptySet())
 
     /** This snapshot after a send or accept refused because the private payments are not restored (code 72). */
     fun withRestoringRefusal(): PrivateRepliesPendingSnapshot = copy(restoringRefused = true)
@@ -330,6 +389,9 @@ data class PrivateRepliesPendingSnapshot(
      */
     fun isPending(contactId: String): Boolean = contactId in pending || contactId in refused
 
+    /** Whether a key exchange with [contactId] is pending (code 124). */
+    fun isKeyExchangePending(contactId: String): Boolean = contactId in keyExchangePending
+
     /**
      * Whether a request to [contactId] awaits its outcome: the last
      * successful read found the pair held for a public request awaiting it,
@@ -341,10 +403,11 @@ data class PrivateRepliesPendingSnapshot(
 
     /**
      * Whether a send or reply to [contactId] may be offered: a successful
-     * read covered it and found the pair free of both holds.
+     * read covered it and found the pair free of all holds.
      */
     fun allowsSubmission(contactId: String): Boolean =
         available && contactId in covered && !isPending(contactId) &&
+            !isKeyExchangePending(contactId) &&
             !isAwaitingOutcome(contactId) && !isRestoringPrivatePayments
 
     companion object {
@@ -511,13 +574,16 @@ enum class CollisionAccept {
 
     /** Reply the way the request came. */
     ReplyInKind,
+
+    /** Reply through a key exchange, paid from the shielded balance (protocol version 16). */
+    KeyExchange,
     ;
 
     /** The dialog's accept button. */
     val buttonTitle: String
         get() = when (this) {
             PrivateReply -> "Accept privately"
-            ReplyInKind -> "Accept"
+            ReplyInKind, KeyExchange -> "Accept"
         }
 
     /** The dialog's message. */
@@ -528,33 +594,58 @@ enum class CollisionAccept {
                     "instead? The reply is paid from this wallet's shielded balance, and no " +
                     "public request names you as its sender."
             ReplyInKind -> "This person already sent you a request. Accept it instead?"
+            KeyExchange ->
+                "This person already sent you a request. Accept it instead? The reply is " +
+                    "private and paid from this wallet's shielded balance."
         }
 
     companion object {
-        fun of(sendPrivately: Boolean): CollisionAccept = if (sendPrivately) PrivateReply else ReplyInKind
+        fun of(
+            sendPrivately: Boolean,
+            route: Dashpay.ContactRequestRoute = Dashpay.ContactRequestRoute.CLASSICAL,
+        ): CollisionAccept = when (route) {
+            Dashpay.ContactRequestRoute.KEY_EXCHANGE -> KeyExchange
+            Dashpay.ContactRequestRoute.CLASSICAL,
+            Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING,
+            -> if (sendPrivately) PrivateReply else ReplyInKind
+        }
     }
+}
+
+/** How Add Contact's route lookup stands. */
+internal sealed interface ContactRequestRouteState {
+    /** Asking the wallet how this network takes contact requests. */
+    data object Loading : ContactRequestRouteState
+
+    /** The wallet answered with [route]. */
+    data class Loaded(val route: Dashpay.ContactRequestRoute) : ContactRequestRouteState
+
+    /** The route could not be read; the user may retry and nothing is submitted. */
+    data class Failed(val message: String) : ContactRequestRouteState
 }
 
 /**
  * What Add Contact submits, fixed when Send Request is tapped: the
- * recipient, whether "Send privately" was on, the account label and the DPNS
- * name the recipient was found by. The local lookup for a request they
- * already sent runs after the tap, and the collision dialog waits on the
- * user; both must act on the choice made at the tap, never on the form as it
- * reads later, or a request submitted privately could go out publicly.
+ * recipient, whether "Send privately" was on, the account label, the DPNS
+ * name the recipient was found by, and the route read for this identity. The
+ * local lookup for a request they already sent runs after the tap, and the
+ * collision dialog waits on the user; both must act on the choice made at the
+ * tap, never on the form as it reads later, or a request submitted privately
+ * could go out publicly.
  */
 class ContactRequestSubmission(
     val recipient: ByteArray,
     val sendPrivately: Boolean,
     val accountLabel: String?,
     val dpnsLabel: String?,
+    val route: Dashpay.ContactRequestRoute = Dashpay.ContactRequestRoute.CLASSICAL,
 ) {
     /** How the collision dialog accepts the request the recipient already sent. */
-    val collisionAccept: CollisionAccept get() = CollisionAccept.of(sendPrivately)
+    val collisionAccept: CollisionAccept get() = CollisionAccept.of(sendPrivately, route)
 
     /** The Submitted notice for a send that may have gone through. */
     val mayHaveGoneThroughMessage: String
-        get() = if (sendPrivately) {
+        get() = if (route == Dashpay.ContactRequestRoute.KEY_EXCHANGE || sendPrivately) {
             ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
         } else {
             ContactRequestSubmissionOutcome.MAY_HAVE_GONE_THROUGH_MESSAGE
@@ -567,7 +658,9 @@ class ContactRequestSubmission(
      */
     val acceptMayHaveGoneThroughMessage: String
         get() = when (collisionAccept) {
-            CollisionAccept.PrivateReply -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
+            CollisionAccept.PrivateReply,
+            CollisionAccept.KeyExchange,
+            -> ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
             CollisionAccept.ReplyInKind -> ContactRequestSubmissionOutcome.IN_KIND_MAY_HAVE_GONE_THROUGH_MESSAGE
         }
 
@@ -578,11 +671,13 @@ class ContactRequestSubmission(
             sendPrivately: Boolean,
             accountLabel: String,
             dpnsLabel: String?,
+            route: Dashpay.ContactRequestRoute = Dashpay.ContactRequestRoute.CLASSICAL,
         ): ContactRequestSubmission = ContactRequestSubmission(
             recipient = recipient.copyOf(),
             sendPrivately = sendPrivately,
             accountLabel = accountLabel.trim().ifEmpty { null },
             dpnsLabel = dpnsLabel,
+            route = route,
         )
     }
 }

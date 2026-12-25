@@ -8,15 +8,21 @@
 //! implements over the Android Keystore. Mirrors Swift's
 //! `KeyExchangeContactRequests.swift` and `KeyExchangeSecretStore.swift`.
 
-use crate::dashpay::release_contact_request_handles;
+#[cfg(feature = "shielded")]
+use crate::dashpay::opt_jstring_to_cstring;
+use crate::dashpay::{read_id32, release_contact_request_handles};
+#[cfg(feature = "shielded")]
+use crate::support::throw_sdk_exception;
 use crate::support::{guard, take_pwffi_error, JVM};
-use jni::objects::{GlobalRef, JClass, JObject};
+#[cfg(feature = "shielded")]
+use jni::objects::JString;
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject};
 use jni::sys::{jint, jlong, jlongArray};
 use jni::JNIEnv;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
     dash_sdk_key_exchange_secret_store_create, dash_sdk_key_exchange_secret_store_destroy,
-    platform_wallet_forget_key_exchange_wrapping_key,
+    platform_wallet_forget_key_exchange_wrapping_key, platform_wallet_get_contact_request_route,
     platform_wallet_sync_private_contact_requests_v2, ContactRequestHandleArray,
     KeyExchangeSecretStoreHandle, KeyExchangeSecretStoreVTable,
     PrivateContactRequestV2SyncReportFFI, KEY_EXCHANGE_SECRET_STORE_FAILED,
@@ -253,6 +259,213 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sy
     })
 }
 
+/// How `identityId` sends a contact request to `contactId`, or to the identity
+/// of the auto-accept QR `qrUri`, now, as `ContactRequestRouteFFI` numbers it
+/// (bridges `platform_wallet_get_contact_request_route`; both may be null).
+/// Blocking (network). -1 with an exception pending.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_contactRequestRoute(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+    contact_id: JByteArray,
+    qr_uri: JString,
+) -> jint {
+    guard(&mut env, -1, |env| {
+        let Some(identity) = read_id32(env, &identity_id, "identityId") else {
+            return -1;
+        };
+        let contact = if contact_id.is_null() {
+            None
+        } else {
+            let Some(contact) = read_id32(env, &contact_id, "contactId") else {
+                return -1;
+            };
+            Some(contact)
+        };
+        let Ok(uri) = opt_jstring_to_cstring(env, "qrUri", &qr_uri) else {
+            return -1;
+        };
+        let mut route = 0u8;
+        let result = unsafe {
+            platform_wallet_get_contact_request_route(
+                wallet_handle as Handle,
+                identity.as_ptr(),
+                contact.as_ref().map_or(ptr::null(), |id| id.as_ptr()),
+                uri.as_ref().map_or(ptr::null(), |uri| uri.as_ptr()),
+                &mut route,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return -1;
+        }
+        jint::from(route)
+    })
+}
+
+/// Send a contact request through a key exchange, paid from `account`'s
+/// shielded notes (bridges
+/// `platform_wallet_manager_send_private_contact_request_v2`). Blocks for the
+/// Halo 2 proof; returns the created `ContactRequest` handle (destroy via
+/// `TokensNative.contactRequestDestroy`).
+#[cfg(feature = "shielded")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    secret_store_handle: jlong,
+    account: jint,
+    sender_identity_id: JByteArray,
+    recipient_identity_id: JByteArray,
+    account_label: JString,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(account) = read_account(env, account) else {
+            return 0;
+        };
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return 0;
+        };
+        let Some(sender) = read_id32(env, &sender_identity_id, "senderIdentityId") else {
+            return 0;
+        };
+        let Some(recipient) = read_id32(env, &recipient_identity_id, "recipientIdentityId") else {
+            return 0;
+        };
+        let Ok(label) = opt_jstring_to_cstring(env, "accountLabel", &account_label) else {
+            return 0;
+        };
+        let mut out_handle: Handle = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_send_private_contact_request_v2(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                resolver_handle as *mut MnemonicResolverHandle,
+                secret_store_handle as *const KeyExchangeSecretStoreHandle,
+                account,
+                sender.as_ptr(),
+                recipient.as_ptr(),
+                label.as_ref().map_or(ptr::null(), |label| label.as_ptr()),
+                &mut out_handle,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        out_handle as jlong
+    })
+}
+
+/// [`Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequest`]
+/// to the identity whose auto-accept QR text is `uri` (bridges
+/// `platform_wallet_manager_send_private_contact_request_v2_from_qr`).
+#[cfg(feature = "shielded")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_sendContactRequestFromQr(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    secret_store_handle: jlong,
+    account: jint,
+    sender_identity_id: JByteArray,
+    uri: JString,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(account) = read_account(env, account) else {
+            return 0;
+        };
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return 0;
+        };
+        let Some(sender) = read_id32(env, &sender_identity_id, "senderIdentityId") else {
+            return 0;
+        };
+        let Ok(uri) = opt_jstring_to_cstring(env, "uri", &uri) else {
+            return 0;
+        };
+        let mut out_handle: Handle = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_send_private_contact_request_v2_from_qr(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                resolver_handle as *mut MnemonicResolverHandle,
+                secret_store_handle as *const KeyExchangeSecretStoreHandle,
+                account,
+                sender.as_ptr(),
+                uri.as_ref().map_or(ptr::null(), |uri| uri.as_ptr()),
+                &mut out_handle,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        out_handle as jlong
+    })
+}
+
+/// Accept the incoming contact request `requestHandle`, of any type, with a
+/// request through a key exchange paid from `account`'s shielded notes
+/// (bridges `platform_wallet_manager_accept_contact_request_v2`). Blocks for
+/// the Halo 2 proof; returns the `EstablishedContact` handle (destroy via
+/// `TokensNative.establishedContactDestroy`).
+#[cfg(feature = "shielded")]
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_KeyExchangesNative_acceptContactRequest(
+    mut env: JNIEnv,
+    _class: JClass,
+    manager_handle: jlong,
+    wallet_id: JByteArray,
+    resolver_handle: jlong,
+    secret_store_handle: jlong,
+    account: jint,
+    request_handle: jlong,
+) -> jlong {
+    guard(&mut env, 0, |env| {
+        let Some(account) = read_account(env, account) else {
+            return 0;
+        };
+        let Some(wid) = read_id32(env, &wallet_id, "walletId") else {
+            return 0;
+        };
+        let mut out_handle: Handle = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_manager_accept_contact_request_v2(
+                manager_handle as Handle,
+                wid.as_ptr(),
+                resolver_handle as *mut MnemonicResolverHandle,
+                secret_store_handle as *const KeyExchangeSecretStoreHandle,
+                account,
+                request_handle as Handle,
+                &mut out_handle,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        out_handle as jlong
+    })
+}
+
+/// `account` as the FFI takes it, or `None` with an exception pending for a
+/// negative one.
+#[cfg(feature = "shielded")]
+fn read_account(env: &mut JNIEnv, account: jint) -> Option<u32> {
+    let read = u32::try_from(account).ok();
+    if read.is_none() {
+        throw_sdk_exception(env, 1, "account must be non-negative");
+    }
+    read
+}
+
 /// Drop the wrapping key Rust holds for the wallet's session (bridges
 /// `platform_wallet_forget_key_exchange_wrapping_key`): the next read asks the
 /// secure store for it again.
@@ -303,6 +516,36 @@ mod tests {
         assert_eq!(
             signature("syncContactRequests"),
             (longs(3), "LongArray?".to_string())
+        );
+        let types = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            signature("contactRequestRoute"),
+            (
+                types(&["Long", "ByteArray", "ByteArray?", "String?"]),
+                "Int".to_string()
+            )
+        );
+        let paid =
+            |rest: &[&str]| types(&[&["Long", "ByteArray", "Long", "Long", "Int"], rest].concat());
+        assert_eq!(
+            signature("sendContactRequest"),
+            (
+                paid(&["ByteArray", "ByteArray", "String?"]),
+                "Long".to_string()
+            )
+        );
+        assert_eq!(
+            signature("sendContactRequestFromQr"),
+            (paid(&["ByteArray", "String"]), "Long".to_string())
+        );
+        assert_eq!(
+            signature("acceptContactRequest"),
+            (paid(&["Long"]), "Long".to_string())
         );
         assert_eq!(
             signature("forgetWrappingKey"),

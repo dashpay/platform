@@ -86,6 +86,17 @@ struct ClaimInvitationSheet: View {
         let id = UUID()
         let newIdentityId: Identifier
         let username: String
+        /// How the request goes out, nil when that could not be read.
+        let route: ContactRequestRoute?
+
+        var paymentNote: String {
+            switch route {
+            case .classical: return ""
+            case .none: return " It may be paid from your shielded balance."
+            case .keyExchange, .keyExchangeKeysMissing:
+                return " It is private and paid from your shielded balance."
+            }
+        }
     }
 
     init(walletId: Data, network: Network, initialURI: String = "") {
@@ -148,8 +159,11 @@ struct ClaimInvitationSheet: View {
             ) { prompt in
                 Button("Add") { sendContact(prompt) }
                 Button("Not now", role: .cancel) { dismiss() }
-            } message: { _ in
-                Text("Send a contact request to the person who invited you.")
+            } message: { prompt in
+                Text(
+                    "Send a contact request to the person who invited you."
+                        + prompt.paymentNote
+                )
             }
         }
     }
@@ -323,10 +337,18 @@ struct ClaimInvitationSheet: View {
                 // identity id is resolved from the username via DPNS when the
                 // request is sent, not from the link.
                 if preview.hasInviter, let username = preview.inviterUsername {
-                    contactPrompt = ContactPrompt(
-                        newIdentityId: newIdentityId,
-                        username: username
-                    )
+                    // A route that cannot be read is read again on Add.
+                    let route = try? await wallet.contactRequestRoute(identityId: newIdentityId)
+                    if route == .keyExchangeKeysMissing {
+                        errorMessage = "Identity claimed. "
+                            + ContactRequestSubmissionOutcome.keyExchangeKeysMissingMessage
+                    } else {
+                        contactPrompt = ContactPrompt(
+                            newIdentityId: newIdentityId,
+                            username: username,
+                            route: route
+                        )
+                    }
                 } else {
                     dismiss()
                 }
@@ -355,12 +377,33 @@ struct ClaimInvitationSheet: View {
                     errorMessage = "Identity claimed, but \(prompt.username) couldn't be found to add."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
-                _ = try await wallet.sendContactRequest(
-                    senderIdentityId: prompt.newIdentityId,
-                    recipientIdentityId: inviterId,
-                    signer: signer
-                )
+                let route = try await wallet.contactRequestRoute(
+                    identityId: prompt.newIdentityId, contactId: inviterId)
+                switch route {
+                case .classical:
+                    let signer = KeychainSigner(
+                        modelContainer: modelContext.container,
+                        network: network
+                    )
+                    _ = try await wallet.sendContactRequest(
+                        senderIdentityId: prompt.newIdentityId,
+                        recipientIdentityId: inviterId,
+                        signer: signer
+                    )
+                case .keyExchange:
+                    let credentials = makeKeyExchangeCredentials()
+                    _ = try await walletManager.sendKeyExchangeContactRequest(
+                        walletId: wallet.walletId,
+                        resolver: credentials.resolver,
+                        secretStore: credentials.secretStore,
+                        senderIdentityId: prompt.newIdentityId,
+                        recipientIdentityId: inviterId
+                    )
+                case .keyExchangeKeysMissing:
+                    errorMessage = "Identity claimed, but the contact request was not sent: "
+                        + ContactRequestSubmissionOutcome.keyExchangeKeysMissingMessage
+                    return
+                }
                 kickDashPaySync(walletManager)
                 dismiss()
             } catch {
@@ -368,16 +411,31 @@ struct ClaimInvitationSheet: View {
                 // is non-fatal. Surface it but keep the sheet so the user sees
                 // the outcome. One that may have gone through (18, 20), or that
                 // the wallet refused while an earlier one awaits its outcome
-                // (76), is not a failure: the sync settles it.
+                // (76) or is pending (71, 124), is not a failure: a sync
+                // settles it.
                 switch ContactRequestSubmissionOutcome.of(error) {
-                case .mayHaveGoneThrough, .publicRequestUnconfirmed:
+                case .mayHaveGoneThrough:
+                    kickDashPaySync(walletManager)
+                    errorMessage = "Identity claimed. "
+                        + ContactRequestSubmissionOutcome.mayHaveGoneThroughMessage
+                case .publicRequestUnconfirmed:
                     kickDashPaySync(walletManager)
                     errorMessage = "Identity claimed. "
                         + ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage
+                case .keyExchangePending:
+                    errorMessage = "Identity claimed. "
+                        + ContactRequestSubmissionOutcome.keyExchangePendingMessage
+                case .privateRequestPending:
+                    errorMessage = "Identity claimed. "
+                        + ContactRequestSubmissionOutcome.privateRequestPendingMessage
+                case .privatePaymentsNotRestored:
+                    errorMessage = "Identity claimed, but the contact request was not sent: "
+                        + ContactRequestSubmissionOutcome.settingUpPrivatePaymentsMessage
+                case .privateStoreNotRead:
+                    errorMessage = "Identity claimed, but the contact request was not sent: "
+                        + ContactRequestSubmissionOutcome.privateStoreNotReadMessage
                 case .failed(let message):
                     errorMessage = "Identity claimed, but the contact request was not sent: \(message)"
-                default:
-                    errorMessage = "Identity claimed, but the contact request failed: \(error.localizedDescription)"
                 }
             }
         }

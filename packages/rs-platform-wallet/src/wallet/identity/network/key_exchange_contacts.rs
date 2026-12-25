@@ -17,9 +17,12 @@
 //! - The label and the shielded address it carries are kept with it, in the one changeset that
 //!   tracks it (`ManagedIdentity::track_request_through_key_exchange`).
 //!
-//! Only requests written to the identity are taken. One in the identity's own direction is not
-//! proof that the identity sent it: the counterparty holds the exchange's secret too, and can
-//! write in either direction ([`StoredPrivateContactRequestV2::is_outgoing`]).
+//! A request in the identity's own direction is taken as one it sent only when it carries the
+//! shielded address the wallet derives for that contact and account reference
+//! (`IdentityWallet::is_own_contact_address`): the counterparty holds the exchange's secret too,
+//! and can write in either direction ([`StoredPrivateContactRequestV2::is_outgoing`]), but
+//! cannot compute that address. So a wallet restored from its seed finds what it sent. While the
+//! identity's shielded account is not bound nothing can be told, and a later read tells it.
 
 use std::collections::BTreeMap;
 
@@ -57,11 +60,14 @@ struct ReceivedRequest {
     shielded_address: Option<[u8; 43]>,
 }
 
-/// The newest requests one of the wallet's identities received, and the book they come from.
+/// The newest requests one of the wallet's identities received and sent, and the book they come
+/// from.
 pub(super) struct ReceivedByIdentity {
     owner_id: Identifier,
     book: BookIncarnation,
     received: Vec<ReceivedRequest>,
+    /// The request with the highest account reference it sent to each contact.
+    sent: Vec<ContactRequest>,
 }
 
 /// `request`, which `owner_id` received as `stored`, as a contact request. It has no encrypted
@@ -127,6 +133,55 @@ fn newest_received(owner_id: Identifier, book: &KeyExchangeBook) -> Vec<Received
         .collect()
 }
 
+/// Every request `book` holds in `owner_id`'s own direction with a shielded address, as a contact
+/// request `owner_id` sent and that address: the highest account reference first, and of one
+/// reference the entry appended first. A contact can append an address it was given before again,
+/// so neither the latest entry nor a later one of a reference says anything.
+#[cfg(feature = "shielded")]
+fn outgoing_by_reference(
+    owner_id: Identifier,
+    book: &KeyExchangeBook,
+) -> Vec<(ContactRequest, [u8; 43])> {
+    let mut outgoing: Vec<_> = book
+        .private_contact_requests_v2()
+        .values()
+        .filter(|stored| stored.is_outgoing(&owner_id))
+        .filter_map(|stored| {
+            let PrivateContactRequestV2Contents::Request(request) = &stored.contents else {
+                return None;
+            };
+            let recipient_id = book
+                .exchange(&stored.initiator_id, &stored.exchange_id)?
+                .counterparty(&owner_id);
+            Some((stored, request, recipient_id, request.shielded_address?))
+        })
+        .collect();
+    outgoing.sort_by_key(|(stored, request, ..)| {
+        (
+            std::cmp::Reverse(request.account_reference),
+            stored.block_height,
+            stored.bucket,
+            stored.position,
+        )
+    });
+    outgoing
+        .into_iter()
+        .map(|(stored, request, recipient_id, address)| {
+            let record = ContactRequest::new(
+                owner_id,
+                recipient_id,
+                0,
+                0,
+                request.account_reference,
+                Vec::new(),
+                0,
+                stored.block_time_ms,
+            );
+            (record, address)
+        })
+        .collect()
+}
+
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Tracks the newest request each counterparty wrote to each of the wallet's identities (see
     /// the module's rules). Reads the identities' books only, and changes nothing where they hold
@@ -143,6 +198,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     async fn requests_received_through_key_exchanges(
         &self,
     ) -> Result<Vec<ReceivedByIdentity>, PlatformWalletError> {
+        #[cfg(feature = "shielded")]
+        let mut outgoing = Vec::new();
         let mut identities: Vec<ReceivedByIdentity> = {
             let info = self.core.ledger().read().await?;
             info.identity_manager
@@ -150,15 +207,48 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .map(|managed| {
                     let owner_id = managed.id();
                     let book = managed.key_exchanges();
+                    #[cfg(feature = "shielded")]
+                    if let Some(account) = managed.identity_index.and_then(|index| {
+                        crate::wallet::shielded::shielded_identity_account_index(index).ok()
+                    }) {
+                        outgoing.push((account, outgoing_by_reference(owner_id, book)));
+                    }
                     ReceivedByIdentity {
                         owner_id,
                         book: book.incarnation().clone(),
                         received: newest_received(owner_id, book),
+                        sent: Vec::new(),
                     }
                 })
-                .filter(|identity| !identity.received.is_empty())
                 .collect()
         };
+        #[cfg(feature = "shielded")]
+        for (account, requests) in outgoing {
+            let mut taken = std::collections::BTreeSet::new();
+            for (record, address) in requests {
+                let (owner_id, contact_id) = (record.sender_id, record.recipient_id);
+                if !taken.contains(&contact_id)
+                    && self
+                        .is_own_contact_address(
+                            &owner_id,
+                            &contact_id,
+                            record.account_reference,
+                            account,
+                            &address,
+                        )
+                        .await
+                {
+                    taken.insert(contact_id);
+                    if let Some(identity) = identities
+                        .iter_mut()
+                        .find(|identity| identity.owner_id == owner_id)
+                    {
+                        identity.sent.push(record);
+                    }
+                }
+            }
+        }
+        identities.retain(|identity| !identity.received.is_empty() || !identity.sent.is_empty());
         // Before the write lock: telling the wallet's own addresses waits on its viewing keys
         for request in identities
             .iter_mut()
@@ -187,6 +277,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             owner_id,
             book,
             received,
+            sent,
         } in identities
         {
             if !info.identity_manager.holds_key_exchange_book(
@@ -203,6 +294,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             else {
                 continue;
             };
+            // Before the received ones, which bring a contact these complete up to date
+            for record in sent {
+                let contact = record.recipient_id;
+                if let Err(error) = managed.track_sent_contact_request(record, &self.persister) {
+                    tracing::error!(owner = %owner_id, %contact, %error,
+                        "a contact request sent through a key exchange not stored; the next sync \
+                         stores it");
+                    contacts.unpersisted_identities.push(owner_id);
+                }
+            }
             for ReceivedRequest {
                 record,
                 account_label,

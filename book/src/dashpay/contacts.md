@@ -191,9 +191,33 @@ every request recorded today, with a post-quantum one. The pieces:
   `contactRequest` or a `privateContactRequest` to one that holds it too, and a contact
   made that way can be paid on Core. A contact made with a `privateContactRequestV2` can be
   paid only at the shielded address it carries until Core pays `addressRoots`.
-- **Two writes for a first contact, both from the shielded pool**: the exchange, then the
-  request. A wallet needs shielded funds to make a contact, and an identity balance alone
-  does not pay for either.
+- **Which one the reference wallet sends.** `contact_request_route` answers for an identity
+  and a contact, and an accept follows it too: an older type where DashPay takes it and both
+  identities hold the classical pair, because only that gives a key Core can pay, and a key
+  exchange otherwise.
+- **A pair that used a key exchange stays with it.** A `privateContactRequestV2` ranks above
+  every older request of the same sender, whenever each was sent. Block times cannot decide
+  it: anyone can append an old `privateContactRequest` entry again, and a later block would
+  then bring back a replaced key. So the wallet refuses to send an older type to a contact it
+  knows it sent a `privateContactRequestV2`, which the contact would pass over. A wallet
+  restored from its seed knows after it has read its requests
+  (`sync_private_contact_requests_v2`).
+- **One payment from the shielded pool, also for a first contact.** The first request to an
+  identity goes out in one transition with the exchange it is written under: both land in one
+  block or neither does, for one bundle's fee. Later requests to it are written under the same
+  exchange. A wallet needs shielded funds to make or accept a contact this way, and an
+  identity balance alone pays for neither.
+- **The shielded address is what a contact pays for now.** The Core addresses below are not
+  active, so the reference wallet writes 16 all-zero `addressRoots`, which no client may pay,
+  and refuses to send a request without a `shieldedAddress`. Sending another request to the
+  same contact is a rotation: it gives them a new address. Once Core has the output type, a
+  wallet gives its contacts Core addresses the same way.
+- **A request you sent is known by its address.** Both parties hold the exchange's secret, so
+  either can write in either direction. The reference wallet takes an entry in its own
+  direction as one it sent only when it carries the shielded address it derives for that
+  contact, which is also how a wallet restored from its seed finds its sent requests. A
+  contact can repeat an address it was given, so the request with the highest
+  `accountReference` is the latest one, not the one appended last.
 - **Sixteen addresses, not a key.** A payer pays the lowest of the 16 addresses it has seen
   no payment to, and once all 16 have been paid picks one at random for each payment. The
   receiver watches all 16 for as long as the contact lasts.
@@ -212,7 +236,9 @@ integrator should check the state of the SDK it targets. As this page is written
 | Writing a key exchange (`send_key_exchange`) | In the Rust wallet and the Swift SDK. Not yet exposed to Kotlin or JavaScript |
 | Reading key exchanges and the `privateContactRequestV2` written under them (`sync_private_contact_requests_v2`) | In the Rust wallet and the Swift and Kotlin SDKs. Not yet exposed to JavaScript |
 | Tracking a received `privateContactRequestV2` as a contact request, with the `shieldedAddress` it carries | In the Rust wallet and the Swift and Kotlin SDKs |
-| Sending a `privateContactRequestV2`, which accepting one needs too | Not built yet |
+| Sending and accepting with a `privateContactRequestV2`, sending one again to rotate, and sending from an auto-accept QR (`send_private_contact_request_v2`, `accept_contact_request_v2`) | In the Rust wallet and the Swift and Kotlin SDKs. Not yet exposed to React Native or JavaScript |
+| Which request type an identity sends a contact now (`contact_request_route`) | In the Rust wallet and the Swift and Kotlin SDKs |
+| Accepting on its own a request that carries a valid auto-accept proof | Not built yet for this type: the user accepts it |
 | Paying `addressRoots` | Waits on Core: the output type they use is not active on mainnet or testnet ([dashpay/dips#202](https://github.com/dashpay/dips/pull/202)). Until it is, a client must not pay them. A request's `shieldedAddress` does not wait for it |
 
 The work is tracked in

@@ -39,6 +39,7 @@ fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
     );
 }
 use super::*;
+use crate::wallet::shielded::operations::PrivateDocumentAppend;
 use dpp::platform_value::BinaryData;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentEntriesTarget;
 
@@ -168,6 +169,53 @@ fn should_price_a_private_document_create_naming_its_targets_without_an_amount()
         assert_eq!(fee_for(SpendAmount::Net(u64::MAX / 4)), fee);
         assert_eq!(fee_for(SpendAmount::Gross(u64::MAX / 4)), fee);
     }
+}
+
+/// A key exchange and the first contact request under it, in one payment: the notes reserved
+/// cover what consensus charges for the two stores, which is less than two payments cost.
+#[test]
+fn should_reserve_one_payments_fee_for_an_exchange_and_the_request_under_it() {
+    let platform_version = PlatformVersion::latest();
+    let target = |name: &str, size: usize| PrivateDocumentEntriesTarget {
+        data_contract_id: Identifier::new([4; 32]),
+        document_type_name: name.to_string(),
+        bucket: 0x6C,
+        entries: vec![BinaryData::from(vec![1; size])],
+    };
+    let targets = [
+        target("keyExchange", 1_371),
+        target("privateContactRequestV2", 784),
+    ];
+    let fee_of = |targets: &[PrivateDocumentEntriesTarget]| {
+        let append = PrivateDocumentAppend::ToTargets(targets.to_vec());
+        SelectionFee(append.fee_kind().unwrap(), Some(append.spend()))
+            .fee(2, SpendAmount::Net(0), platform_version)
+            .unwrap()
+    };
+    let flat =
+        compute_private_document_create_targets_fee(2, &[(1, 1_371), (1, 784)], platform_version)
+            .unwrap();
+    let together = PoolSpend::DocumentTargets(&targets)
+        .quote(
+            2,
+            flat,
+            SpendAmount::Net(0),
+            StateTransitionForm::Legacy,
+            platform_version,
+        )
+        .unwrap()
+        .fee;
+    assert_eq!(fee_of(&targets), together);
+    assert!(together < fee_of(&targets[..1]) + fee_of(&targets[1..]));
+
+    let append = PrivateDocumentAppend::ToTargets(targets.to_vec());
+    let kind = SelectionFee(append.fee_kind().unwrap(), Some(append.spend()));
+    let notes = vec![test_note(together, 0), test_note(together - 1, 1)];
+    let (selected, total, exact_fee) =
+        select_priced_notes(&notes, 0, 2, kind, platform_version).unwrap();
+    assert_eq!((selected.len(), total, exact_fee), (1, together, together));
+    let five = PrivateDocumentAppend::ToTargets(vec![targets[0].clone(); 5]);
+    assert!(five.fee_kind().is_err());
 }
 
 #[test]

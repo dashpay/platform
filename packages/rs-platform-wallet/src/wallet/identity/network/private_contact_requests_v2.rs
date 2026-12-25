@@ -46,7 +46,8 @@
 //! contact request (`key_exchange_contacts`), also when the read ended early: what was kept
 //! before then does not wait for the next one.
 //!
-//! Not done here: sending a request and checking an auto-accept proof.
+//! Not done here: checking an auto-accept proof. Sending is
+//! `private_contact_request_v2_send`'s.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -85,13 +86,14 @@ use crate::wallet::identity::{
 /// the SDK, or a test's canned pages.
 #[async_trait::async_trait]
 pub(crate) trait PrivateContactRequestV2Source: Send + Sync {
-    /// A proved page of `bucket` of the store of `contract_id`, from `start_position`.
+    /// A proved page of `bucket` of the store of `contract_id`, from `start_position`, and the
+    /// height of the block it is proved at.
     async fn page(
         &self,
         contract_id: Identifier,
         bucket: u16,
         start_position: u64,
-    ) -> Result<PrivateDocumentEntries, PlatformWalletError>;
+    ) -> Result<(PrivateDocumentEntries, u64), PlatformWalletError>;
 }
 
 #[async_trait::async_trait]
@@ -101,10 +103,11 @@ impl PrivateContactRequestV2Source for dash_sdk::Sdk {
         contract_id: Identifier,
         bucket: u16,
         start_position: u64,
-    ) -> Result<PrivateDocumentEntries, PlatformWalletError> {
-        Ok(self
+    ) -> Result<(PrivateDocumentEntries, u64), PlatformWalletError> {
+        let (page, metadata) = self
             .fetch_private_contact_request_v2_page(contract_id, bucket, start_position)
-            .await?)
+            .await?;
+        Ok((page, metadata.height))
     }
 }
 
@@ -113,6 +116,11 @@ impl PrivateContactRequestV2Source for dash_sdk::Sdk {
 pub struct PrivateContactRequestV2SyncReport {
     /// The buckets whose pages were read.
     pub buckets_read: Vec<u16>,
+    /// Per bucket read to its end, the block it was proved at: no entry appended up to that
+    /// block is left, but those an identity's exchanges are not read to (`entries_not_yet`). A
+    /// bucket in `entries_not_served`, or read up to an entry whose exchange's secret is not had,
+    /// is not here.
+    pub buckets_read_to: BTreeMap<u16, u64>,
     /// Entries read, over all pages.
     pub entries_read: u64,
     /// Requests opened and kept, one per identity that kept one: not a copy of one kept, nor one
@@ -382,8 +390,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             let mut stopped: BTreeMap<usize, u64> = BTreeMap::new();
             // The most entries a page of this walk proved the bucket to hold
             let mut proved_count = 0u64;
+            let mut proved_at = 0u64;
+            let mut stopped_at_unopened = false;
             loop {
-                let page = source.page(contract.id(), bucket, position).await?;
+                let (page, page_proved_at) = source.page(contract.id(), bucket, position).await?;
+                proved_at = proved_at.max(page_proved_at);
                 proved_count = proved_count.max(page.total_count);
                 if page.entries.is_empty() {
                     if position < proved_count {
@@ -461,6 +472,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             Ok(secret) => secret,
                             Err(PlatformWalletError::WalletLocked) => {
                                 stopped.insert(index, entry.position);
+                                stopped_at_unopened = true;
                                 report.entries_not_yet += 1;
                                 report.wrapping_key_unavailable = true;
                                 continue;
@@ -470,6 +482,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                     "a private contact request whose exchange's secret is not \
                                      had; left for a later read");
                                 stopped.insert(index, entry.position);
+                                stopped_at_unopened = true;
                                 report.entries_not_yet += 1;
                                 continue;
                             }
@@ -598,6 +611,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     break;
                 }
                 position = page_end;
+            }
+            if !stopped_at_unopened && !report.entries_not_served.contains_key(&bucket) {
+                report.buckets_read_to.insert(bucket, proved_at);
             }
         }
         // Also one replaced while the last page was read

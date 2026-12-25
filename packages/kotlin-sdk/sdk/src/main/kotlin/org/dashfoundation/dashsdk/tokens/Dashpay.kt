@@ -12,6 +12,7 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.ffi.DashpayNative
+import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.NativeCleaner
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.TokensNative
@@ -519,6 +520,68 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 )
             }
         }
+    }
+
+    /**
+     * How an identity sends a contact request to a contact now, or accepts one
+     * from it, as Rust decides it (`ContactRequestRouteFFI`).
+     * ← Swift `ContactRequestRoute`.
+     */
+    enum class ContactRequestRoute(val raw: Int) {
+        /**
+         * DashPay's older request types, public or private: the only ones that
+         * give the contact a key Core can pay.
+         */
+        CLASSICAL(0),
+
+        /** Through a key exchange, paid from shielded notes. */
+        KEY_EXCHANGE(1),
+
+        /**
+         * The request has to go through a key exchange, and the identity
+         * lacks a key for one. Add its key exchange keys first.
+         */
+        KEY_EXCHANGE_KEYS_MISSING(2),
+        ;
+
+        internal companion object {
+            /** The route for the code `KeyExchangesNative.contactRequestRoute` returns. */
+            fun of(raw: Int): ContactRequestRoute =
+                checkNotNull(entries.firstOrNull { it.raw == raw }) {
+                    "unknown contact request route: $raw"
+                }
+        }
+    }
+
+    /**
+     * How [identityId], an identity of this wallet, sends a contact request to
+     * [contactId] now, or accepts one from it. Rust reads the network's DashPay
+     * contract and both identities, proved, on every call. Without a
+     * [contactId] only the identity's own side is judged: ask again once the
+     * contact is known.
+     * ← Swift `ManagedPlatformWallet.contactRequestRoute(identityId:contactId:)`.
+     */
+    suspend fun contactRequestRoute(
+        identityId: ByteArray,
+        contactId: ByteArray? = null,
+    ): ContactRequestRoute = readContactRequestRoute(identityId, contactId, qrUri = null)
+
+    /**
+     * [contactRequestRoute] to the identity whose auto-accept QR text is [uri].
+     * ← Swift `ManagedPlatformWallet.contactRequestRoute(identityId:qrURI:)`.
+     */
+    suspend fun contactRequestRouteFromQr(identityId: ByteArray, uri: String): ContactRequestRoute =
+        readContactRequestRoute(identityId, contactId = null, qrUri = uri)
+
+    private suspend fun readContactRequestRoute(
+        identityId: ByteArray,
+        contactId: ByteArray?,
+        qrUri: String?,
+    ): ContactRequestRoute = gate.op {
+        val raw = mapNativeErrors {
+            KeyExchangesNative.contactRequestRoute(walletHandle, identityId, contactId, qrUri)
+        }
+        ContactRequestRoute.of(raw)
     }
 
     /**

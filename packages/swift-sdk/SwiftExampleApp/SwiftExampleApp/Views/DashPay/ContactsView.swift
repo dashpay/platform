@@ -289,6 +289,12 @@ func syncPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> String
     }
 }
 
+/// The Keychain-backed mnemonic resolver and secret store a send or an accept
+/// through a key exchange takes.
+func makeKeyExchangeCredentials() -> (resolver: MnemonicResolver, secretStore: KeyExchangeSecretStore) {
+    (MnemonicResolver(), KeyExchangeSecretStore())
+}
+
 /// Read the contact requests written through a key exchange (protocol version
 /// 16) for `wallet`, which tracks what it finds, so the lists show it from
 /// their stored rows. Returns what the refresh should tell the user, or nil.
