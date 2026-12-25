@@ -651,6 +651,7 @@ private struct DpnsMarketplaceActionSheet: View {
 
     private func submit() {
         guard canSubmit, PaymentFailure.permitsFreshPayment(after: failure) else { return }
+        Keyboard.close()
         // Snapshot mutable form state before starting the asynchronous request.
         // `canSubmit` guarantees the fallback values are never sent, while the
         // snapshot also prevents an early return from leaving the sheet stuck

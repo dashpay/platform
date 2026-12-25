@@ -205,8 +205,7 @@ struct LoadIdentityView: View {
                     .foregroundColor(.secondary)
                 SecureField("Hex or WIF", text: $votingPrivateKeyInput)
                     .textFieldStyle(RoundedBorderTextFieldStyle())
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                    .secretTextEntry()
             }
         } header: {
             Text("Masternode Keys")
@@ -237,7 +236,7 @@ struct LoadIdentityView: View {
 
                         TextField("Hex (64 characters)", text: $privateKeys[index])
                             .textFieldStyle(RoundedBorderTextFieldStyle())
-                            .machineTextEntry()
+                            .secretTextEntry()
                     }
 
                     if privateKeys.count > 1 {

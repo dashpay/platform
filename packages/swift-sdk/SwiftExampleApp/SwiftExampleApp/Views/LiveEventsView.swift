@@ -20,13 +20,17 @@ struct LiveEventsView: View {
 
     @EnvironmentObject var appState: AppState
     @EnvironmentObject var walletManager: PlatformWalletManager
-    @Environment(\.modelContext) private var modelContext
+    /// Every stored Platform address, of all wallets: the active wallet can change.
+    @Query(sort: \PersistentPlatformAddress.addressIndex)
+    private var storedClassical: [PersistentPlatformAddress]
+    @Query private var storedPostQuantum: [PersistentPlatformP2pqkhAddress]
 
     @StateObject private var model = LiveEventsViewModel()
     @State private var filterKind: FilterKind = .contract
     @State private var contractIdText = ""
     @State private var documentTypeText = ""
-    @State private var walletAddresses: [String] = []
+    /// What was read, and what it was read for (`postQuantum`).
+    @State private var postQuantumRead: (request: PostQuantumRequest, list: PostQuantumAddressList)?
     @State private var inputError: String?
 
     var body: some View {
@@ -38,8 +42,8 @@ struct LiveEventsView: View {
         }
         .navigationTitle("Live Events")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { loadWalletAddresses() }
-        .onChange(of: walletManager.firstWallet?.walletId) { _, _ in loadWalletAddresses() }
+        // Read again when a stored one is added or removed; a balance write changes nothing here.
+        .task(id: postQuantumRequest) { await readPostQuantumAddresses() }
         // A subscription runs on the SDK it was opened on: stop it when the app replaces that
         // SDK (another network) or leaves the screen.
         .onChange(of: appState.sdkGeneration) { _, _ in model.stop() }
@@ -72,33 +76,42 @@ struct LiveEventsView: View {
                     .accessibilityIdentifier("liveEvents.documentTypeField")
                     .disabled(model.isRunning)
             case .walletAddresses:
-                Text(walletAddresses.isEmpty
-                     ? "The active wallet has no platform addresses yet"
-                     : "\(walletAddresses.count) platform address\(walletAddresses.count == 1 ? "" : "es") of the active wallet")
+                Text(walletAddressesText)
                     .font(.callout)
                     .accessibilityIdentifier("liveEvents.walletAddressesText")
+                let notes = walletAddressNotes
+                if !notes.isEmpty {
+                    Text(notes.joined(separator: "\n"))
+                        .font(.callout)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("liveEvents.walletAddressesNote")
+                }
             }
         } header: {
             Text("Filter")
         } footer: {
             Text(filterKind == .walletAddresses
-                 ? "Names every listed address to the nodes streamed from, so they learn the addresses belong together."
+                 ? "Names every listed address to the nodes streamed from, so they learn the addresses belong together. A saved height counts for this very list of addresses only."
                  : "Every document transition on the contract, or on one document type of it.")
         }
     }
 
     private var controlsSection: some View {
-        Section {
+        let target = currentTarget
+        return Section {
             Button {
                 start(fromSaved: false)
             } label: {
                 Label("Start live", systemImage: "dot.radiowaves.left.and.right")
                     .frame(maxWidth: .infinity)
             }
-            .disabled(model.isRunning || appState.sdk == nil)
+            .disabled(
+                model.isRunning || appState.sdk == nil
+                    || (filterKind == .walletAddresses && target == nil)
+            )
             .accessibilityIdentifier("liveEvents.startButton")
 
-            let saved = currentTarget.flatMap(model.savedHeight(for:))
+            let saved = target.flatMap(model.savedHeight(for:))
             Button {
                 start(fromSaved: true)
             } label: {
@@ -205,18 +218,14 @@ struct LiveEventsView: View {
             guard !contractId.isEmpty else { return nil }
             let documentType = documentTypeText.trimmingCharacters(in: .whitespaces)
             return LiveEventsViewModel.Target(
-                filter: .documents(DocumentEventFilter(
+                filters: [.documents(DocumentEventFilter(
                     dataContractId: contractId,
-                    documentTypeName: documentType.isEmpty ? nil : documentType)),
+                    documentTypeName: documentType.isEmpty ? nil : documentType))],
                 key: "\(network)/documents/\(contractId)/\(documentType)")
         case .walletAddresses:
-            guard let walletId = walletManager.firstWallet?.walletId, !walletAddresses.isEmpty else {
-                return nil
-            }
-            let walletHex = walletId.map { String(format: "%02x", $0) }.joined()
-            return LiveEventsViewModel.Target(
-                filter: .addresses(AddressEventFilter(addresses: walletAddresses)),
-                key: "\(network)/addresses/\(walletHex)")
+            // Not without the post-quantum ones: such a stream would miss every credit.
+            guard let walletId = walletManager.firstWallet?.walletId else { return nil }
+            return watchedAddresses?.target(network: network, walletId: walletId)
         }
     }
 
@@ -227,9 +236,8 @@ struct LiveEventsView: View {
             return
         }
         guard let target = currentTarget else {
-            inputError = filterKind == .contract
-                ? "Enter a data contract id"
-                : "The active wallet has no platform addresses yet"
+            // Start is off while there are no wallet addresses to watch.
+            inputError = "Enter a data contract id"
             return
         }
         model.start(
@@ -238,15 +246,75 @@ struct LiveEventsView: View {
             fromBlockHeight: fromSaved ? model.savedHeight(for: target) : nil)
     }
 
-    /// The active wallet's platform addresses, bech32m, as the wallet persisted them.
-    private func loadWalletAddresses() {
-        guard let walletId = walletManager.firstWallet?.walletId else {
-            walletAddresses = []
-            return
+    // MARK: - The active wallet's addresses
+
+    private struct PostQuantumRequest: Equatable {
+        let networkRaw: UInt32
+        let walletId: Data?
+        let stored: Set<Data>
+    }
+
+    private var postQuantumRequest: PostQuantumRequest {
+        let walletId = walletManager.firstWallet?.walletId
+        let networkRaw = appState.currentNetwork.rawValue
+        return PostQuantumRequest(
+            networkRaw: networkRaw,
+            walletId: walletId,
+            stored: Set(storedPostQuantum
+                .filter { $0.walletId == walletId && $0.networkRaw == networkRaw }
+                .map(\.addressHash)))
+    }
+
+    /// The active wallet's list. One read for another wallet or network, or before an address was
+    /// added, is not it: the new read has not ended yet.
+    private var postQuantum: PostQuantumAddressList {
+        guard let postQuantumRead, postQuantumRead.request == postQuantumRequest else { return .reading }
+        return postQuantumRead.list
+    }
+
+    /// The addresses a subscription watches, `nil` until the post-quantum ones were read.
+    private var watchedAddresses: WatchedAddresses? {
+        guard let walletId = walletManager.firstWallet?.walletId,
+              case .read(let addresses) = postQuantum
+        else { return nil }
+        return WatchedAddresses(
+            postQuantum: addresses,
+            classical: storedClassical.filter { $0.walletId == walletId }.map(\.address))
+    }
+
+    private var walletAddressesText: String {
+        guard walletManager.firstWallet != nil else { return "No wallet is loaded" }
+        if postQuantum == .reading { return "Reading the active wallet's platform addresses…" }
+        guard let watched = watchedAddresses else { return "Platform addresses unknown" }
+        let count = watched.all.count
+        guard count > 0 else { return "The active wallet has no platform addresses yet" }
+        return "\(count) platform address\(count == 1 ? "" : "es") of the active wallet "
+            + "(\(watched.postQuantum.count) post-quantum, \(watched.classical.count) P2PKH)"
+    }
+
+    private var walletAddressNotes: [String] {
+        var earlierListSize: Int?
+        // Not while the addresses are being read; also when the wallet was removed.
+        if model.isRunning, let running = model.watching, running.addressCount > 0,
+           walletManager.firstWallet == nil || watchedAddresses != nil,
+           // The key names the list whatever its order, which changes when an address is used.
+           running.key != currentTarget?.key {
+            earlierListSize = running.addressCount
         }
-        let descriptor = FetchDescriptor<PersistentPlatformAddress>(
-            predicate: PersistentPlatformAddress.predicate(walletId: walletId),
-            sortBy: [SortDescriptor(\.addressIndex)])
-        walletAddresses = ((try? modelContext.fetch(descriptor)) ?? []).map(\.address)
+        guard walletManager.firstWallet != nil else {
+            return PostQuantumAddressList.reading.notes(watched: nil, earlierListSize: earlierListSize)
+        }
+        return postQuantum.notes(watched: watchedAddresses, earlierListSize: earlierListSize)
+    }
+
+    private func readPostQuantumAddresses() async {
+        let request = postQuantumRequest
+        guard let wallet = walletManager.firstWallet else { return }
+        let list = await PostQuantumAddressList.readUntilComplete(stored: request.stored) {
+            try wallet.platformAddressWallet().p2pqkhAddresses().map {
+                (hash: $0.address.hash, bech32m: $0.address.bech32m, isUsed: $0.isUsed)
+            }
+        }
+        if let list, !Task.isCancelled { postQuantumRead = (request, list) }
     }
 }

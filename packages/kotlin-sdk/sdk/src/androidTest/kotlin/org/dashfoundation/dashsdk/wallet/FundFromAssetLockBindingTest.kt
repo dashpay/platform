@@ -48,6 +48,14 @@ class FundFromAssetLockBindingTest {
         put(0); put(ByteArray(20) { 0x0A }); put(0); putLong(0L)
     }.array()
 
+    /** The recorded recipients a refund confirms: a payee and the remainder, typed rows. */
+    private val confirmedBlob: ByteArray = encodeDestinationFundings(
+        listOf(
+            PlatformAddressDestinationFunding(PlatformAddressDestination(ByteArray(21) { if (it == 0) 0 else 0x0B }), 500L),
+            PlatformAddressDestinationFunding(PlatformAddressDestination(ByteArray(21) { if (it == 0) 0 else 0x0A }), null),
+        ),
+    )
+
     /** Claims two rows but carries only one. */
     private val truncatedBlob: ByteArray = validBlob.copyOfRange(0, 4 + 30)
 
@@ -107,8 +115,8 @@ class FundFromAssetLockBindingTest {
     }
 
     /**
-     * The two calls that name no recipients: reading the ones a lock recorded
-     * and resuming to them. A bad outpoint stops at JNI, a well-formed one
+     * The calls on a lock that recorded its recipients: reading them, resuming
+     * to them, asking whether they can still be paid, and the refund. A bad outpoint stops at JNI, a well-formed one
      * crosses into the FFI and fails there on the dead handle.
      */
     @Test
@@ -120,6 +128,10 @@ class FundFromAssetLockBindingTest {
             { txid, vout ->
                 WalletManagerNative.walletResumeFundFromAssetLockToRecordedRecipients(0L, txid, vout, 0L, 0L)
             },
+            { txid, vout -> WalletManagerNative.walletExternalFundingIsUnpayable(0L, txid, vout) },
+            { txid, vout ->
+                WalletManagerNative.walletRefundUnpayableExternalFunding(0L, txid, vout, confirmedBlob, 0L, 0L)
+            },
         )
         for (call in calls) {
             fun failure(txid: ByteArray, vout: Int) =
@@ -127,6 +139,16 @@ class FundFromAssetLockBindingTest {
             assertJniRejection(failure(ByteArray(31), 0), "outPointTxid")
             assertJniRejection(failure(ByteArray(32), -1), "outPointVout")
             assertReachedFfi(failure(ByteArray(32), 0))
+        }
+    }
+
+    @Test
+    fun shouldRejectACutListOfConfirmedRecipientsBeforeTheFfi() {
+        for (blob in listOf(ByteArray(0), confirmedBlob.copyOf(confirmedBlob.size - 1))) {
+            val refusal = assertThrows(DashSDKException::class.java) {
+                WalletManagerNative.walletRefundUnpayableExternalFunding(0L, ByteArray(32), 0, blob, 0L, 0L)
+            }
+            assertJniRejection(refusal, "confirmed recipients blob")
         }
     }
 

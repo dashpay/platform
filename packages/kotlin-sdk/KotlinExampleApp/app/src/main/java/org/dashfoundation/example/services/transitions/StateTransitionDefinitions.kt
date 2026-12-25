@@ -56,6 +56,8 @@ data class TransitionInput(
     val help: String? = null,
     val defaultValue: String? = null,
     val options: List<SelectOption> = emptyList(),
+    /** The field takes a private key, so screenshots are blocked while it is there. */
+    val isPrivateKey: Boolean = false,
 )
 
 /** One transition definition. ← Swift `TransitionDefinition`. */
@@ -357,6 +359,7 @@ object StateTransitionDefinitions {
                 placeholder = "64 hex chars",
                 help = "The ECDSA_HASH160 voting key + signer derive from this " +
                     "Rust-side; the bytes are not stored",
+                isPrivateKey = true,
             ),
         ),
         executable = true,

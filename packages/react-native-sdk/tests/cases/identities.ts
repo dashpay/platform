@@ -226,6 +226,21 @@ export const cases = [
   // Credits
   forward('topUpIdentityFromAddresses', [M, W, I, inputs], 'topUpIdentityFromAddresses', [M, W, I, inputs], '15000'),
   forward(
+    'topUpIdentityFromAccountAddresses',
+    [M, W, I, { accountIndex: 0, amountCredits: '100000' }],
+    'topUpIdentityFromAccountAddresses',
+    [M, W, I, { accountIndex: 0, amountCredits: '100000' }],
+    '115000',
+    'reserve omitted',
+  ),
+  forward(
+    'topUpIdentityFromAccountAddresses',
+    [M, W, I, { accountIndex: 1, amountCredits: '100000', feeReserveCredits: '5000' }],
+    'topUpIdentityFromAccountAddresses',
+    [M, W, I, { accountIndex: 1, amountCredits: '100000', feeReserveCredits: '5000' }],
+    '115000',
+  ),
+  forward(
     'topUpIdentityFromCore',
     [M, W, I, { amountDuffs: '100000', accountIndex: 0 }],
     'topUpIdentityFromCore',

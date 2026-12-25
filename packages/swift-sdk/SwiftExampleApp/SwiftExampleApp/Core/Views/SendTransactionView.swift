@@ -531,6 +531,7 @@ struct SendTransactionView: View {
     /// The "Send" button's action. Everything before the `Task` runs
     /// synchronously at the tap.
     private func sendTapped() {
+        Keyboard.close()
         // The estimator reads the SDK's live platform
         // version on every call, and the SDK can ratchet
         // that version from ANY proof-verified query's
