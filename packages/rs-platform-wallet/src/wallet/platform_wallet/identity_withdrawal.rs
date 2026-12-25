@@ -246,8 +246,14 @@ impl PlatformWallet {
     fn free_withdrawal_nonce(&self, operation: OperationId, last_send: LastSend) {
         let record = match self.outbox().store().get(operation) {
             Ok(Some(record)) => record,
-            // Gone, or not readable now: a later look asks again.
-            Ok(None) | Err(_) => return,
+            // Closed or purged since it was resolved.
+            Ok(None) => return,
+            // A later look asks again.
+            Err(error) => {
+                tracing::warn!(%operation, %error,
+                    "an open withdrawal could not be read, so its nonce stays unused for now");
+                return;
+            }
         };
         let withdrawal = match &record.kind {
             OperationKind::IdentityCreditWithdrawal(withdrawal) => withdrawal,
@@ -273,9 +279,16 @@ impl PlatformWallet {
             }
         }
         let Some(signed) = signed_withdrawal(&record) else {
+            tracing::error!(%operation, identity = %withdrawal.identity_id,
+                "the stored bytes of a withdrawal do not decode to a withdrawal, so its nonce \
+                 stays unused");
             return;
         };
         if signed.identity_id() != withdrawal.identity_id {
+            tracing::error!(%operation, identity = %withdrawal.identity_id,
+                signed_for = %signed.identity_id(),
+                "the stored bytes of a withdrawal are another identity's, so its nonce stays \
+                 unused");
             return;
         }
         tracing::debug!(%operation, identity = %withdrawal.identity_id, nonce = signed.nonce(),
