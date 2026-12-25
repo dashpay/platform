@@ -64,6 +64,12 @@ enum IdentityKeyRefresher {
             throw SDKError.invalidState("The wallet holding this identity is not loaded; open the wallet and refresh again.")
         }
 
+        // The screen stays open over a network switch, and the same id can be
+        // another identity's state there.
+        guard sdk.network == identity.network else {
+            throw SDKError.invalidState("This identity belongs to another network. Switch back to refresh it.")
+        }
+
         let fetchedIdentity = try await sdk.identityGet(
             identityId: identity.identityIdBase58
         )

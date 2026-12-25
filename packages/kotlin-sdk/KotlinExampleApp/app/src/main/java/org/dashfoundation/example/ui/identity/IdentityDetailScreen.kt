@@ -190,6 +190,13 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                     IconButton(
                         onClick = {
                             val activeSdk = sdk ?: return@IconButton
+                            // The screen stays open over a network switch, and the same id can
+                            // be another identity's state there.
+                            val fetchNetwork = activeSdk.network.ffiValue
+                            if (identity?.let { it.networkRaw != fetchNetwork } == true) {
+                                refreshError = "This identity belongs to another network. Switch back to refresh it."
+                                return@IconButton
+                            }
                             isRefreshing = true
                             scope.launch {
                                 try {
@@ -198,14 +205,12 @@ fun IdentityDetailScreen(identityIdHex: String, navController: NavHostController
                                         val now = System.currentTimeMillis()
                                         val dao = container.database.identityDao()
                                         dao.updateBalance(idBytes, fetchedIdentityLong(json, "balance"), now)
-                                        identity?.let {
-                                            dao.raiseRevision(
-                                                idBytes,
-                                                it.networkRaw,
-                                                fetchedIdentityLong(json, "revision"),
-                                                now,
-                                            )
-                                        }
+                                        dao.raiseRevision(
+                                            idBytes,
+                                            fetchNetwork,
+                                            fetchedIdentityLong(json, "revision"),
+                                            now,
+                                        )
                                     }
                                 } catch (e: Exception) {
                                     // A manual refresh failing (DAPI/network
