@@ -1,0 +1,100 @@
+package org.dashfoundation.example.ui.credits
+
+import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.example.testing.broadcastUnconfirmed
+import org.dashfoundation.example.testing.nativeWalletError
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** The payment of a form: never two at once, and never a second one after one that may have gone through. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class PaymentFormViewModelTest {
+    private val saved = SavedStateHandle()
+    private val form = PaymentFormViewModel(saved)
+
+    @Before
+    fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun tearDown() = Dispatchers.resetMain()
+
+    @Test
+    fun `should keep a second payment out while one runs`() {
+        val running = CompletableDeferred<Unit>()
+        form.submit { running.await() }
+        assertTrue(form.isSubmitting)
+        assertFalse(form.permitsPayment)
+        form.submit { error("a second payment ran") }
+        running.complete(Unit)
+        assertTrue(form.isDone)
+        assertTrue(form.permitsPayment)
+        assertNull(form.error)
+    }
+
+    @Test
+    fun `should hold a payment that may have gone through until the user releases it`() {
+        form.submit { throw broadcastUnconfirmed("no answer") }
+        assertFalse(form.permitsPayment)
+        assertTrue(form.error!!.contains("no answer"))
+        form.dismissError()
+        form.submit { error("paid again") }
+        assertNull("nothing ran", form.error)
+        form.release()
+        assertTrue(form.permitsPayment)
+        // The release is kept over a process death too.
+        assertTrue(PaymentFormViewModel(saved).permitsPayment)
+    }
+
+    @Test
+    fun `should allow a corrected payment after one that was not sent`() {
+        form.submit { throw nativeWalletError(6, "refused", PaymentDelivery.NOT_SENT) }
+        assertTrue(form.permitsPayment)
+        assertFalse(form.isDone)
+        assertEquals(1, form.attempts)
+        form.submit { }
+        assertTrue(form.isDone)
+        assertNull(form.failure)
+    }
+
+    @Test
+    fun `should pay nothing when the check refuses`() {
+        form.submit(check = { "the fee changed" }) { error("paid") }
+        assertEquals("the fee changed", form.error)
+        assertTrue(form.permitsPayment)
+        assertEquals("the figures shown are read again", 1, form.attempts)
+    }
+
+    @Test
+    fun `should hold a payment the process died in or after`() {
+        form.submit { CompletableDeferred<Unit>().await() }
+        val restored = PaymentFormViewModel(saved)
+        assertFalse("its outcome is not known", restored.permitsPayment)
+        assertTrue(restored.failure!!.releasableAfterReconciliation)
+
+        val other = SavedStateHandle()
+        PaymentFormViewModel(other).submit { throw broadcastUnconfirmed("no answer") }
+        assertFalse(PaymentFormViewModel(other).permitsPayment)
+
+        val sent = SavedStateHandle()
+        PaymentFormViewModel(sent).submit { }
+        assertTrue(PaymentFormViewModel(sent).permitsPayment)
+    }
+
+    @Test
+    fun `should hold nothing for a check the process died in`() {
+        form.submit(check = { CompletableDeferred<String?>().await() }) { }
+        assertTrue(PaymentFormViewModel(saved).permitsPayment)
+    }
+}

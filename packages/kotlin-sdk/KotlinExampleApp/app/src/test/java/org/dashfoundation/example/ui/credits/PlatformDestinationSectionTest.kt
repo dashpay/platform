@@ -6,6 +6,7 @@ import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
 import org.dashfoundation.example.util.OwnFundingRecipient
 import org.dashfoundation.example.util.destination
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,5 +47,17 @@ class PlatformDestinationSectionTest {
     fun `should offer no address while Rust gave none`() {
         assertTrue(ownDestinations(OwnFundingRecipient.Asking, rows).isEmpty())
         assertTrue(ownDestinations(OwnFundingRecipient.Unavailable("offline", false), rows).isEmpty())
+    }
+
+    @Test
+    fun `should take a used address off the screen while Rust is asked for the next one`() {
+        val hash = ByteArray(32) { 3 }
+        val shown = OwnFundingRecipient.PostQuantum(
+            P2pqkhAddress(hash, PlatformAddressDestination(byteArrayOf(2) + hash), "tdash1qown"),
+        )
+        assertTrue(shown.staysShownWhileAsking(setOf("04".repeat(32))))
+        assertFalse(shown.staysShownWhileAsking(setOf("03".repeat(32))))
+        assertTrue(OwnFundingRecipient.Classical.staysShownWhileAsking(emptySet()))
+        assertFalse(OwnFundingRecipient.Unavailable("offline", false).staysShownWhileAsking(emptySet()))
     }
 }
