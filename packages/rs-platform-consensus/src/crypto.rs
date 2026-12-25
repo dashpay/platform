@@ -296,10 +296,12 @@ fn recover_threshold_public_key(
         .map(|(_, key)| PublicKey::key_validate(key).map_err(|_| failed()))
         .collect::<Result<Vec<_>, _>>()?;
     let weights = weights_at_zero(shares.iter().map(|(id, _)| id)).ok_or_else(failed)?;
-    Ok(points
+    let recovered = points
         .mult(&weights, SCALAR_BITS)
         .to_public_key()
-        .to_bytes())
+        .to_bytes();
+    PublicKey::key_validate(&recovered).map_err(|_| failed())?;
+    Ok(recovered)
 }
 
 const SCALAR_BITS: usize = 255;
