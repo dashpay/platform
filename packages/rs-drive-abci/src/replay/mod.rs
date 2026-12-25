@@ -19,6 +19,8 @@ use crate::verify;
 use cli::SkipSelector;
 use core_answers::CoreAnswers;
 use dpp::block::extended_block_info::v0::ExtendedBlockInfoV0Getters;
+use dpp::version::PlatformVersion;
+use drive::drive::Drive;
 use log_ingest::LogRequestStream;
 use report::{DatabaseAt, ReplayChecks};
 use runner::{
@@ -41,7 +43,7 @@ pub fn run(
 ) -> Result<(), Box<dyn Error>> {
     core_answers_need_unwinding(cfg!(panic = "unwind"), &args)?;
     config.db_path = database_directory(&config, &args)?;
-    let db_is_new = database_is_new(&config.db_path)?;
+    let db_is_new = database_is_new(&config)?;
 
     if db_is_new {
         // A new database has no platform state yet for a verification to read
@@ -107,11 +109,11 @@ pub fn run(
     };
 
     // A replay of a new database that was cancelled while it read its files makes no
-    // database: a directory GroveDB was opened in once is not taken for a new database
-    // again, and it would hold no block to go on from. A database that has blocks was opened
-    // by its verification above, and its replay is cancelled where the requests are
-    if db_is_new && cancel.is_cancelled() {
+    // database. A database that has blocks was opened by its verification above, and its
+    // replay is cancelled where the requests are
+    if let (Some(checks), true) = (&checks_of_new_database, cancel.is_cancelled()) {
         tracing::info!("replay interrupted by cancellation before its database was made");
+        checks.interrupted()?;
         return Ok(());
     }
 
@@ -206,16 +208,30 @@ fn database_directory(
     })
 }
 
-/// Whether the database at `path` has yet to be made: its directory is missing, or is there
-/// and empty.
-fn database_is_new(path: &Path) -> Result<bool, Box<dyn Error>> {
+/// Whether the replay's database has yet to be made: its directory is missing, is empty, or
+/// holds a GroveDB nothing was ever committed to. The last is what a replay leaves that ended
+/// before its first block was committed, since the genesis is committed with that block.
+fn database_is_new(config: &PlatformConfig) -> Result<bool, Box<dyn Error>> {
+    let path = &config.db_path;
     if !path.exists() {
         return Ok(true);
     }
     if !path.is_dir() {
         return Err(format!("{} exists but is not a directory", path.display()).into());
     }
-    Ok(fs::read_dir(path)?.next().is_none())
+    if fs::read_dir(path)?.next().is_none() {
+        return Ok(true);
+    }
+    // Opening GroveDB in a directory that holds no RocksDB database would make one there
+    if !path.join("CURRENT").is_file() {
+        return Ok(false);
+    }
+    let (drive, platform_version) = Drive::open(path, Some(config.drive.clone()))?;
+    if platform_version.is_some() {
+        return Ok(false);
+    }
+    let grove_version = &PlatformVersion::latest().drive.grove_version;
+    Ok(drive.grove.root_hash(None, grove_version).value? == [0; 32])
 }
 
 /// Where `path` leads: every part of it that exists with its links followed, and the parts
@@ -321,7 +337,8 @@ fn open_core_rpc(
 /// replay that reaches its stop height or the end of the stream directly after a block that
 /// was executed and not committed does not end well: its database is not at the block it
 /// stopped after. One that is cancelled there says the same in a warning, and ends as a
-/// cancelled replay does.
+/// cancelled replay does: well, unless it was to be held against another report and did not
+/// come to its stop height (`ReplayChecks::interrupted`).
 fn replay_requests<C: CoreRPCLike>(
     app: &FullAbciApplication<C>,
     stream: &mut LogRequestStream,
@@ -396,6 +413,9 @@ fn replay_requests<C: CoreRPCLike>(
         tracing::info!("replay interrupted by cancellation");
         if let Some(not_committed) = not_committed {
             tracing::warn!("{}", not_committed);
+        }
+        if !stop_height_reached(args.stop_height, *known_height) {
+            checks.interrupted()?;
         }
     } else if let Some(not_committed) = not_committed {
         return Err(not_committed.into());
@@ -633,6 +653,8 @@ mod tests {
     use super::*;
     use crate::test::helpers::setup::TestPlatformBuilder;
     use chain_answer::{ChainProposalAnswer, LoggedAnswer, TxOutcome};
+    use drive::grovedb::{Element, GroveDb};
+    use drive::grovedb_path::SubtreePath;
     use runner::LoadedRequest;
     use std::io::Write;
     use std::iter;
@@ -1433,6 +1455,11 @@ mod tests {
     #[test]
     fn should_take_a_missing_or_an_empty_directory_for_a_new_database() {
         let dir = tempfile::tempdir().unwrap();
+        let database_is_new = |path: &Path| {
+            let mut config = PlatformConfig::default_testnet();
+            config.db_path = path.to_path_buf();
+            super::database_is_new(&config)
+        };
 
         let missing = dir.path().join("missing");
         assert!(database_is_new(&missing).unwrap());
@@ -1443,8 +1470,34 @@ mod tests {
         assert!(ensure_db_directory(&missing).unwrap());
         assert!(database_is_new(&missing).unwrap());
 
-        fs::write(missing.join("CURRENT"), "MANIFEST-000001").unwrap();
+        // One that ended before its first block was committed leaves GroveDB's files, and
+        // nothing in them
+        drop(GroveDb::open(&missing).unwrap());
+        assert!(missing.join("CURRENT").is_file());
+        assert!(database_is_new(&missing).unwrap());
+
+        // Whatever was committed is not thrown away as a new database
+        let grove = GroveDb::open(&missing).unwrap();
+        grove
+            .insert(
+                SubtreePath::empty(),
+                b"key",
+                Element::empty_tree(),
+                None,
+                None,
+                &PlatformVersion::latest().drive.grove_version,
+            )
+            .value
+            .unwrap();
+        drop(grove);
         assert!(!database_is_new(&missing).unwrap());
+
+        // Files of something else are left as they are
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("notes.txt"), "").unwrap();
+        assert!(!database_is_new(&other).unwrap());
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
 
         let file = dir.path().join("file");
         fs::write(&file, "").unwrap();
@@ -1478,8 +1531,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("db");
         fs::create_dir(&db).unwrap();
-        fs::write(db.join("CURRENT"), "a database").unwrap();
-        // A database that is there, named through a directory that is not: making the
+        fs::write(db.join("notes.txt"), "").unwrap();
+        // A directory that is there and not empty, named through a directory that is not: making the
         // directories leads to it, so it is not a new database
         let named = dir.path().join("new").join("..").join("db");
         let args = ReplayArgs {
@@ -1489,7 +1542,9 @@ mod tests {
         let config = PlatformConfig::default_testnet();
         let opened = database_directory(&config, &args).unwrap();
         assert_eq!(opened, fs::canonicalize(&db).unwrap());
-        assert!(!database_is_new(&opened).unwrap());
+        let mut config = PlatformConfig::default_testnet();
+        config.db_path = opened;
+        assert!(!database_is_new(&config).unwrap());
 
         // Without the option it is the configuration's
         let args = replay_args(Path::new("abci.jsonl"));
@@ -1689,8 +1744,18 @@ mod tests {
         assert_eq!(replay(Some(5), None, false).unwrap_err(), goes_on);
         // One it reached is the bound it was given
         replay(Some(5), Some(5), false).unwrap();
-        // A replay that was cancelled ends as it did
-        replay(None, None, true).unwrap();
+        // One that was cancelled before it came to its bound was not held against the rest
+        for stop_height in [None, Some(5)] {
+            assert_eq!(
+                replay(stop_height, None, true).unwrap_err(),
+                format!(
+                    "the replay was cancelled, and report {} was held against it only up to there",
+                    other.display()
+                )
+            );
+        }
+        // One that was cancelled at its bound has nothing left to hold
+        replay(Some(5), Some(5), true).unwrap();
     }
 
     #[test]
@@ -1776,8 +1841,52 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
         run(config, args, cancel).unwrap();
-        // No directory that a second start would not take for a new database
         assert!(!db.exists());
+    }
+
+    /// Both starts end in `InitChain`, the first with the database made and no block in it.
+    #[test]
+    fn should_start_again_on_a_database_that_holds_no_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("abci.jsonl");
+        fs::write(&log, format!("{}\n", request_line(INIT_CHAIN))).unwrap();
+        let answers = dir.path().join("core-answers.jsonl");
+        let db = dir.path().join("db");
+        let args = ReplayArgs {
+            db_path: Some(db.clone()),
+            core_answers: Some(answers.clone()),
+            report: Some(dir.path().join("report.jsonl")),
+            ..replay_args(&log)
+        };
+        let start_with = |recorded: &str| {
+            let format = r#"{"format":"drive-abci core answers","version":1}"#;
+            fs::write(&answers, format!("{format}\n{recorded}")).unwrap();
+            run(
+                PlatformConfig::default_testnet(),
+                args.clone(),
+                CancellationToken::new(),
+            )
+            .unwrap_err()
+            .to_string()
+        };
+
+        // The file has no answer to the first thing the genesis asks
+        let error = start_with("");
+        assert!(error.contains("getdeploymentinfo"), "{error}");
+        assert!(db.join("CURRENT").is_file());
+
+        // The next start is not refused for the state that left. Its recorded Core has not
+        // activated the fork the chain starts at and never will, so it ends and does not wait
+        let error = start_with(concat!(
+            r#"{"method":"getdeploymentinfo","params":[],"result":{"hash":"0000000000000000000000000000000000000000000000000000000000000001","height":1,"#,
+            r#""deployments":{"mn_rr":{"type":"buried","active":false,"height":9}}}}"#,
+            "\n"
+        ));
+        assert!(
+            error.starts_with("the recorded Core cannot start the chain of "),
+            "{error}"
+        );
+        assert!(error.contains("InitializationForkNotActive"), "{error}");
     }
 
     #[test]

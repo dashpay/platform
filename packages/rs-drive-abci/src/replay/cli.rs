@@ -82,7 +82,8 @@ pub struct ReplayArgs {
     pub core_answers_record: Option<PathBuf>,
 
     /// Answer every request to Dash Core from this file, recorded by `--core-answers-record`,
-    /// and ask no Core node. A request the file has no answer to stops the replay. Both
+    /// and ask no Core node. A request the file has no answer to stops the replay, and so
+    /// does a recording of a Core the chain could not start beside yet. Both
     /// options need a build that unwinds on a panic, which the node's builds do.
     #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     pub core_answers: Option<PathBuf>,
@@ -98,7 +99,11 @@ pub struct ReplayArgs {
     /// written from a new database on. For a database that has blocks the report has to be its
     /// own: one block after the other, ending at the block the database is at with its app
     /// hash. The file is locked while a replay writes it or is held against it, and may not be
-    /// inside the database directory.
+    /// inside the database directory. A line is written after its block is committed, so a
+    /// replay that is killed (SIGKILL, a power loss) between the two leaves a database one
+    /// block ahead of its report. The line cannot be written afterwards: begin again from a new
+    /// database and a new report, or go on without a report. Cancelling a replay (SIGINT,
+    /// SIGTERM) leaves no such gap.
     #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     pub report: Option<PathBuf>,
 
@@ -110,8 +115,9 @@ pub struct ReplayArgs {
     /// height is executed, so a file that has none stops the replay before that, and before
     /// the block is finalized (a PrepareProposal of the height that comes earlier in the log
     /// has been executed by then); and where the log ends, the file has to end too, unless
-    /// `--stop-height` was reached. The file is locked while a replay is held against it: one
-    /// that another replay is still writing is refused.
+    /// `--stop-height` was reached. A replay that is cancelled before either ends with an
+    /// error, since the rest was not compared. The file is locked while a replay is held
+    /// against it: one that another replay is still writing is refused.
     #[arg(
         long,
         value_name = "FILE",

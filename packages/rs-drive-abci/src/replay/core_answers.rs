@@ -275,6 +275,8 @@ struct EndedBeforeCommit;
 
 #[derive(Debug)]
 struct Shared {
+    /// Whether the file is answered from, and not recorded
+    served: bool,
     path: PathBuf,
     state: Mutex<State>,
 }
@@ -791,7 +793,7 @@ impl CoreAnswers {
             (loaded.held, loaded.end)
         };
 
-        let shared = Self::shared(path, file, held, end);
+        let shared = Self::shared(false, path, file, held, end);
         let client = jsonrpc::Client::with_transport(Recording {
             core,
             shared: Arc::clone(&shared),
@@ -812,15 +814,22 @@ impl CoreAnswers {
             .into());
         }
 
-        let shared = Self::shared(path, file, loaded.held, loaded.end);
+        let shared = Self::shared(true, path, file, loaded.held, loaded.end);
         let client = jsonrpc::Client::with_transport(Serving {
             shared: Arc::clone(&shared),
         });
         Ok((CoreAnswers { shared }, client))
     }
 
-    fn shared(path: &Path, file: File, held: HashMap<Digest, Held>, end: u64) -> Arc<Shared> {
+    fn shared(
+        served: bool,
+        path: &Path,
+        file: File,
+        held: HashMap<Digest, Held>,
+        end: u64,
+    ) -> Arc<Shared> {
         Arc::new(Shared {
+            served,
             path: path.to_path_buf(),
             state: Mutex::new(State {
                 file,
@@ -832,6 +841,11 @@ impl CoreAnswers {
                 finalizing: None,
             }),
         })
+    }
+
+    /// Whether the answers come from the file, so that asking again changes nothing.
+    pub(super) fn served(&self) -> bool {
+        self.shared.served
     }
 
     /// Why this run's answers can no longer be trusted, if they cannot: a request the file
@@ -863,11 +877,9 @@ impl CoreAnswers {
     /// other unwinding, a panic of the node's code, goes on from here untouched.
     ///
     /// What this keeps is that the block's transaction is not committed. For the replay to
-    /// be started again on the same database, more is needed. The database has to hold a
-    /// block that was committed before: before its first block it holds no platform state,
-    /// and a directory that was opened once is not taken for a new database again. And the
-    /// block must have written nothing outside its transaction: on mainnet below height
-    /// 32329 the node removes votes outside it, as the chain did then.
+    /// be started again on the same database, the block must also have written nothing
+    /// outside its transaction: on mainnet below height 32329 the node removes votes outside
+    /// it, as the chain did then.
     pub(super) fn finalizing<T>(&self, finalize: impl FnOnce() -> T) -> Result<T, String> {
         self.shared.lock().finalizing = Some(thread::current().id());
         let outcome = panic::catch_unwind(AssertUnwindSafe(finalize));

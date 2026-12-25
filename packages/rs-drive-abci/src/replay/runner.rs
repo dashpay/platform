@@ -265,6 +265,12 @@ fn comes_between_proposal_and_finalization(request: &LoadedRequest) -> bool {
     )
 }
 
+/// The height of the block a logged request is of. A log is a file, and may say anything.
+fn block_height_of(height: i64, origin: &str) -> Result<u64, Box<dyn Error>> {
+    u64::try_from(height)
+        .map_err(|_| logged_error(format!("{} has the negative height {}", origin, height)))
+}
+
 pub(super) fn execute_request<C>(
     app: &FullAbciApplication<C>,
     item: ReplayItem,
@@ -284,6 +290,16 @@ where
     match item.request {
         LoadedRequest::InitChain(request) => {
             tracing::debug!("executing init_chain from {}", origin);
+            if checks.core_answers_are_served() {
+                app.platform
+                    .check_core_is_ready_for_genesis(&request)
+                    .map_err(|err| {
+                        logged_error(format!(
+                            "the recorded Core cannot start the chain of {}: {:?}",
+                            origin, err
+                        ))
+                    })?;
+            }
             let response = app.init_chain(request).map_err(|err| {
                 logged_error(format!("init_chain failed for {}: {:?}", origin, err))
             })?;
@@ -361,6 +377,7 @@ where
                 request.witnesses_omitted = true;
             }
             let height = request.height;
+            let block_height = block_height_of(height, &origin)?;
             let round = request.round;
             let core_height = request.core_chain_locked_height;
             let block_hash = request.hash.clone();
@@ -374,14 +391,12 @@ where
             // is called: the execution of a proposal may write outside the block's
             // transaction. A `PrepareProposal` of the height that came before this request
             // has been executed
-            checks
-                .block_begins(u64::try_from(height)?)
-                .map_err(|reason| {
-                    logged_error(format!(
-                        "replay stops before process_proposal for {}{}:\n{}",
-                        origin, context, reason
-                    ))
-                })?;
+            checks.block_begins(block_height).map_err(|reason| {
+                logged_error(format!(
+                    "replay stops before process_proposal for {}{}:\n{}",
+                    origin, context, reason
+                ))
+            })?;
             let response = app.process_proposal(request).map_err(|err| {
                 logged_error(format!(
                     "process_proposal failed for {}{}: {:?}",
@@ -402,7 +417,7 @@ where
             checks
                 .proposal_answered(
                     Proposed {
-                        height: u64::try_from(height)?,
+                        height: block_height,
                         round: u32::try_from(round)?,
                         block_hash: &block_hash,
                         core_height,
@@ -419,6 +434,7 @@ where
         }
         LoadedRequest::Finalize(request) => {
             let height = request.height;
+            let block_height = block_height_of(height, &origin)?;
             let round = request.round;
             let context = format_height_round(Some(height), Some(round));
             tracing::debug!(
@@ -436,14 +452,12 @@ where
                 .map_or(0, |data| data.txs.len());
 
             // Read at the block's `ProcessProposal`, and here for a block that had none
-            checks
-                .block_begins(u64::try_from(height)?)
-                .map_err(|reason| {
-                    logged_error(format!(
-                        "replay stops before finalize_block for {}{}:\n{}",
-                        origin, context, reason
-                    ))
-                })?;
+            checks.block_begins(block_height).map_err(|reason| {
+                logged_error(format!(
+                    "replay stops before finalize_block for {}{}:\n{}",
+                    origin, context, reason
+                ))
+            })?;
             // Where the chain went on from a block that was not committed: the block the
             // store holds before the request, to hold what it holds afterwards against
             let stored_before = if grove_root_may_differ_from_app_hash(&app.platform.config, height)
@@ -524,12 +538,8 @@ where
                         }
                         _ => None,
                     };
-                    let store = match stored {
-                        Some((before, after)) => {
-                            Some(store_after_block(u64::try_from(height)?, before, after))
-                        }
-                        None => None,
-                    };
+                    let store = stored
+                        .map(|(before, after)| store_after_block(block_height, before, after));
                     match root_after_block(expected_hash, &grove_hash, store) {
                         RootAfterBlock::AppHash => {}
                         RootAfterBlock::NotCommitted => tracing::warn!(
@@ -562,7 +572,7 @@ where
                         }
                     }
                 }
-                (Some(_), None) => {
+                (_, None) => {
                     return Err(logged_error(format!(
                         "finalize_block executed for {}{} but platform state did not expose app_hash",
                         origin, context
@@ -575,18 +585,11 @@ where
                         context
                     );
                 }
-                (None, None) => {
-                    tracing::warn!(
-                        "could not extract expected app_hash from request or state for {}{}",
-                        origin,
-                        context
-                    );
-                }
             }
             checks
                 .block_finalized(
                     Finalized {
-                        height: u64::try_from(height)?,
+                        height: block_height,
                         round: u32::try_from(round)?,
                         block_hash: &block_hash,
                         transactions,
@@ -607,13 +610,11 @@ where
                     ))
                 })?;
             if let Some(reporter) = progress {
-                if let Ok(block_height) = u64::try_from(height) {
-                    if let Some(hash) = actual_hash.as_deref().or(expected.as_deref()) {
-                        reporter.record(block_height, hash);
-                    }
+                if let Some(hash) = actual_hash.as_deref() {
+                    reporter.record(block_height, hash);
                 }
             }
-            committed_height = u64::try_from(height).ok();
+            committed_height = Some(block_height);
         }
         LoadedRequest::ExtendVote(request) => {
             let context = format_height_round(Some(request.height), Some(request.round));
@@ -1456,6 +1457,17 @@ mod tests {
     #[test]
     fn stop_height_reached_above_limit() {
         assert!(stop_height_reached(Some(100), Some(101)));
+    }
+
+    // ---- block_height_of ----
+
+    #[test]
+    fn should_name_the_request_whose_height_is_negative() {
+        assert_eq!(block_height_of(7, "line 3").unwrap(), 7);
+        assert_eq!(
+            block_height_of(-7, "line 3").unwrap_err().to_string(),
+            "line 3 has the negative height -7"
+        );
     }
 
     // ---- format_height_round ----

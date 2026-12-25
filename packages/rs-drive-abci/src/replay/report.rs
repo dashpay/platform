@@ -734,6 +734,11 @@ impl ReplayChecks {
             .filter(|height| self.summary.last_height == Some(*height))
     }
 
+    /// Whether Core's answers come from a file (`CoreAnswers::served`).
+    pub(super) fn core_answers_are_served(&self) -> bool {
+        self.core_answers.as_ref().is_some_and(CoreAnswers::served)
+    }
+
     /// Executes `FinalizeBlock` through `finalize` so that a failure of Core's answers ends
     /// it before the block is committed (`CoreAnswers::finalizing`). After an error the
     /// replay has to end.
@@ -743,6 +748,19 @@ impl ReplayChecks {
                 .finalizing(finalize)
                 .map_err(|failure| format!("Core's answers failed the replay: {failure}")),
             None => Ok(finalize()),
+        }
+    }
+
+    /// Called where the replay was cancelled before it came to its stop height or the end of
+    /// its log. Nothing after that was held against the other report, so a replay that has one
+    /// does not end well: it would say that the two runs are alike.
+    pub(super) fn interrupted(&self) -> Result<(), String> {
+        match &self.other {
+            Some(other) => Err(format!(
+                "the replay was cancelled, and report {} was held against it only up to there",
+                other.path.display()
+            )),
+            None => Ok(()),
         }
     }
 
