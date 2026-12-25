@@ -21,7 +21,7 @@ use key_wallet::{
         transaction_record::{OutputRole, TransactionRecord},
         ManagedCoreFundsAccount,
     },
-    WalletCoreBalance,
+    Seed, WalletCoreBalance,
 };
 use key_wallet_manager::WalletEvent;
 use std::sync::Mutex;
@@ -475,8 +475,8 @@ impl PlatformWalletPersistence for RecordStorePersister {
 
 fn seed_signer(seed: [u8; 64]) -> WalletSigner {
     WalletSigner::for_wallet(
-        key_wallet::wallet::Wallet::from_seed_bytes(
-            seed,
+        key_wallet::wallet::Wallet::from_seed(
+            Seed::new(seed),
             Network::Testnet,
             WalletAccountCreationOptions::None,
         )
@@ -537,8 +537,8 @@ fn test_receiving_xpub(
 
 fn contact_keys(owner: &Identifier, contact: &Identifier) -> ContactXpubData {
     let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
-    let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
-        *seed,
+    let wallet = key_wallet::wallet::Wallet::from_seed(
+        Seed::new(*seed),
         Network::Testnet,
         WalletAccountCreationOptions::None,
     )
@@ -7212,8 +7212,8 @@ async fn legacy_key_id_and_purpose_survive_the_whole_external_build() {
     assert_eq!(ours.as_slice(), theirs.as_slice());
 
     let compact = {
-        let w = key_wallet::wallet::Wallet::from_seed_bytes(
-            *seed,
+        let w = key_wallet::wallet::Wallet::from_seed(
+            Seed::new(*seed),
             Network::Testnet,
             WalletAccountCreationOptions::None,
         )
@@ -8063,8 +8063,8 @@ async fn contact_payment_funds_from_a_dashpay_receiving_account() {
     let shared_key = [0x55u8; 32];
     let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
     let compact = {
-        let w = key_wallet::wallet::Wallet::from_seed_bytes(
-            *seed,
+        let w = key_wallet::wallet::Wallet::from_seed(
+            Seed::new(*seed),
             Network::Testnet,
             WalletAccountCreationOptions::None,
         )

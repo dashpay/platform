@@ -7,6 +7,7 @@ use crate::test_support::prelude::*;
 use dashcore::{Block, Transaction};
 use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::wallet::ManagedWalletInfo;
+use key_wallet::Seed;
 use key_wallet::Wallet;
 use key_wallet_manager::WalletInterface;
 
@@ -40,8 +41,8 @@ fn seed() -> [u8; 64] {
 }
 
 fn receiving_xpub() -> ExtendedPubKey {
-    let wallet = Wallet::from_seed_bytes(
-        seed(),
+    let wallet = Wallet::from_seed(
+        Seed::new(seed()),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
@@ -95,8 +96,8 @@ fn stored_wallet(
     accounts: &[AccountType],
     index: Option<u32>,
 ) -> ClientStartState {
-    let mut wallet = Wallet::from_seed_bytes(
-        seed(),
+    let mut wallet = Wallet::from_seed(
+        Seed::new(seed()),
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )

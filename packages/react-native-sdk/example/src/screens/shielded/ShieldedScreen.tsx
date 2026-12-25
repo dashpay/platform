@@ -388,7 +388,7 @@ export function ShieldedScreen() {
 
       <Action
         call="shieldFromPlatformAddress"
-        note="Uses managerId and walletId."
+        note="Uses managerId and walletId. Rust picks the account's Platform addresses, post-quantum ones included."
         run={() =>
           shieldFromPlatformAddress(
             managerId,

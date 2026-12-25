@@ -132,6 +132,11 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
   [_impl topUpIdentityFromAddresses:managerId walletId:walletId identityId:identityId inputs:inputs resolve:resolve reject:reject];
 }
 
+- (void)topUpIdentityFromAccountAddresses:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl topUpIdentityFromAccountAddresses:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];
+}
+
 - (void)topUpIdentityFromCore:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl topUpIdentityFromCore:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];

@@ -46,11 +46,13 @@ data class AssetLockEntity(
     /**
      * `AssetLockStatus` discriminant: 0 Built, 1 Broadcast,
      * 2 InstantSendLocked, 3 ChainLocked, 4 Consumed,
-     * 5 RecoveredFromChain, 6 DrainCompleted.
+     * 5 RecoveredFromChain, 6 DrainCompleted, 7 Refunded.
      *
-     * `4` and `6` are terminal (`6` is the receipt of a finished wallet
-     * drain, and the only status that reports its operation as completed);
-     * `5` is NOT, its higher discriminant
+     * `4`, `6` and `7` are terminal (`6` is the receipt of a finished wallet
+     * drain, and the only status that reports its operation as completed;
+     * `7` says that the recipients in [platformAddressRecipients] were not
+     * paid and the value went back to this wallet, so never show it as
+     * paid); `5` is NOT, its higher discriminant
      * notwithstanding. `5` means Core finality is proven while
      * Platform-side consumption is unknown — what the restore scan and the
      * chainlock-promotion path write — so it belongs in every "still
