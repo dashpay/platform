@@ -121,6 +121,25 @@ internal fun documentTypeCapabilities(
     )
 
 /**
+ * Whether a document type declares `permissions` (protocol version 16): rules that decide who may
+ * act on its documents, the owner included, an empty object granting nothing. Only the keyword's
+ * presence is read here. Platform judges the rules.
+ */
+internal fun hasPermissionRules(schema: JsonObject?): Boolean = schema?.containsKey("permissions") == true
+
+/**
+ * Whether the app offers [actingBase58] a replace, delete or transfer of a document owned by
+ * [ownerBase58], null while no document is loaded. On a type without permission rules only the
+ * owner may act. On a type with them anyone is offered the action, for Platform to judge.
+ */
+internal fun mayOfferDocumentAction(
+    schema: JsonObject?,
+    ownerBase58: String?,
+    actingBase58: String?,
+): Boolean = ownerBase58 != null && actingBase58 != null &&
+    (ownerBase58 == actingBase58 || hasPermissionRules(schema))
+
+/**
  * The per-property immutability a mutable document type declares (protocol
  * version 14): [immutable] lists the top-level properties frozen at document
  * creation, [allowSetting] the subset a replace may still set while the
