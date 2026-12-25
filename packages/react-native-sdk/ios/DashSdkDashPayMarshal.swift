@@ -110,6 +110,24 @@ enum DashSdkDashPayMarshal {
         ]
     }
 
+    /// `KeyExchangeContactSyncReport`. The Swift SDK returns the requests the
+    /// read newly tracked; `newRequestCount` is how many there are.
+    static func keyExchangeSyncReport(_ result: KeyExchangeContactRequestsResult) -> [String: Any] {
+        [
+            "newRequestCount": NSNumber(value: result.requests.count),
+            "entriesRead": DashSdkMarshal.decimal(result.entriesRead),
+            "requestsOpened": DashSdkMarshal.decimal(result.requestsOpened),
+            "requestsRejected": DashSdkMarshal.decimal(result.requestsRejected),
+            "entriesNotYet": DashSdkMarshal.decimal(result.entriesNotYet),
+            "entriesNotServed": DashSdkMarshal.decimal(result.entriesNotServed),
+            "bucketsReadCount": NSNumber(value: result.bucketsReadCount),
+            "identitiesWaitingCount": NSNumber(value: result.identitiesWaitingCount),
+            "unpersistedIdentityCount": NSNumber(value: result.unpersistedIdentityCount),
+            "identitiesReplacedCount": NSNumber(value: result.identitiesReplacedCount),
+            "wrappingKeyUnavailable": result.wrappingKeyUnavailable,
+        ]
+    }
+
     /// `DashPayPaymentSent`. The Swift SDK returns the txid in wire order;
     /// it is written in display order (`DashSdkMarshal.displayHex`), the
     /// order of the payments list's `txid` and of block explorers.
