@@ -279,14 +279,18 @@ impl LiveNetwork {
             record: Arc::default(),
             ..signer()
         };
-        let seed_guard = Guard::open(
-            Box::new(disks()) as Box<_>,
-            Box::new(seed_signer) as Box<_>,
-            &self.genesis.chain.chain_id,
-            member.pro_tx_hash,
-            now(),
-        )
-        .map_err(|error| error.to_string())?;
+        let (seed_disks, chain_id) = (disks(), self.genesis.chain.chain_id.clone());
+        let pro_tx_hash = member.pro_tx_hash;
+        let seed_guard = Box::new(move || {
+            Guard::open(
+                Box::new(seed_disks.clone()) as Box<_>,
+                Box::new(seed_signer.clone()) as Box<_>,
+                &chain_id,
+                pro_tx_hash,
+                now(),
+            )
+            .map_err(|error| error.to_string())
+        });
         let state_sync =
             (self.settings.late_start == LateStart::Snapshot && has_blocks).then(|| {
                 StateSyncSettings {

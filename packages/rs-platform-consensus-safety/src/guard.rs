@@ -430,6 +430,7 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             self.keep(record)?;
         }
         debug!(?position, digest = hex::encode(digest), "signing");
+        let timeout = PATIENCE.max(Duration::from_nanos(timeout.max(0) as u64));
         Ok(self.ask(bls, quorum, &requests, timeout))
     }
 
@@ -488,6 +489,7 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
             }
         }
         debug!(height, digest = hex::encode(digest), "signing a seed");
+        let timeout = Duration::from_nanos(timeout.max(0) as u64);
         Ok(self.ask(bls, quorum, &requests, timeout))
     }
 
@@ -496,10 +498,10 @@ impl<R: RecordStore, S: QuorumSigner> Guard<R, S> {
         bls: &dyn SignatureScheme,
         quorum: &Quorum,
         requests: &[SigningRequest],
-        timeout: i64,
+        timeout: Duration,
     ) -> Result<Signatures, Refusal> {
         let mut signatures = Vec::with_capacity(requests.len());
-        let deadline = Instant::now() + PATIENCE.max(Duration::from_nanos(timeout.max(0) as u64));
+        let deadline = Instant::now() + timeout;
         for request in requests {
             let left = deadline.saturating_duration_since(Instant::now());
             let timeout = i64::try_from(left.as_nanos()).unwrap_or(i64::MAX);

@@ -95,6 +95,7 @@ impl<C: CoreRPCLike + Send + Sync> Application for DriveApplication<C> {
             height: info.last_block_height,
             app_hash: info.last_block_app_hash,
             app_version: info.app_version,
+            seed_required: false,
         })
     }
 

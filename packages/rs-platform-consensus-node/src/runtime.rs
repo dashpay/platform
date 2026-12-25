@@ -26,7 +26,7 @@ use tracing::{debug, info, warn};
 
 use crate::app::{Application, Genesis};
 use crate::archive::{archive_channels, run_archive, Archive, SnapshotSource};
-use crate::block_seed::{SeedGuard, SeedWave};
+use crate::block_seed::{OpenSeedGuard, SeedWave};
 use crate::engine::{run_engine, run_liveness, StepDone};
 use crate::evidence::Verdict;
 use crate::follower::{ApplyError, Follower, TrustAnchor};
@@ -103,7 +103,7 @@ pub struct RuntimeParts {
     /// conflict.
     pub validator: Option<(Validator, Box<dyn QuorumSigner + Send>)>,
     /// How this validator signs the seeds of blocks. Without it, it takes them from the others.
-    pub seed_guard: Option<SeedGuard>,
+    pub seed_guard: Option<OpenSeedGuard>,
     /// How many of the last blocks to collect seeds for: [`SEED_WINDOW`](crate::SEED_WINDOW) on a
     /// chain whose blocks wait for the seed before them.
     pub seed_window: i64,

@@ -121,6 +121,7 @@ impl Application for RecordedApp {
             height: height as i64,
             app_hash,
             app_version: 1,
+            seed_required: false,
         })
     }
 

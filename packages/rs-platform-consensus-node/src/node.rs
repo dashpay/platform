@@ -128,7 +128,9 @@ impl Node {
     /// Lets the node release the seeds of the blocks that it decides from here on, and that of the last
     /// one.
     pub(crate) fn release_seeds(&mut self, seeds: SeedWave) -> Result<(), NodeError> {
-        seeds.resume(&self.host.chain).map_err(halt)?;
+        let is_required = self.host.chain.params.releases_seeds()
+            && self.host.app.info().map_err(halt)?.seed_required;
+        seeds.resume(&self.host.chain, is_required).map_err(halt)?;
         self.host.seeds = Some(seeds);
         Ok(())
     }

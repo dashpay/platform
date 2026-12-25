@@ -92,6 +92,8 @@ pub struct Disk {
 pub struct AppDisk {
     pub height: i64,
     pub app_hash: Vec<u8>,
+    /// Whether it needs the seed of its last block.
+    pub needs_seed: bool,
     /// The state after each height that it committed or restored.
     pub past: Vec<(i64, Vec<u8>)>,
     /// The snapshot that it restores.
@@ -103,6 +105,8 @@ impl AppDisk {
         self.past.push((height, app_hash.clone()));
         self.height = height;
         self.app_hash = app_hash;
+        // A snapshot does not say so here.
+        self.needs_seed = false;
     }
 }
 
@@ -115,6 +119,7 @@ impl Disk {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Disks {
     pub(super) disk: Disk,
     pub(super) fate: Fate,
@@ -288,6 +293,7 @@ pub(super) fn check_signatures(
 }
 
 /// Signs whatever it is asked to, as Dash Core does.
+#[derive(Clone)]
 pub(super) struct Signer {
     pub(super) world: Arc<Mutex<World>>,
     pub(super) member: [u8; 32],
@@ -333,14 +339,14 @@ pub(super) struct SimulatedApp {
     pub(super) life: u64,
     /// The blocks that nodes committed, with their hashes.
     pub(super) committed: Committed,
-    pub(super) ran: Option<(i64, i32, Vec<u8>, Vec<u8>)>,
+    pub(super) ran: Option<(RequestProcessProposal, ResponseProcessProposal)>,
 }
 
 impl SimulatedApp {
     fn knows(&self, height: i64, round: i32, hash: &[u8]) -> bool {
-        self.ran
-            .as_ref()
-            .is_some_and(|(h, r, block, _)| (*h, *r, block.as_slice()) == (height, round, hash))
+        self.ran.as_ref().is_some_and(|(ran, _)| {
+            (ran.height, ran.round, ran.hash.as_slice()) == (height, round, hash)
+        })
     }
 }
 
@@ -351,6 +357,7 @@ impl Application for SimulatedApp {
             height: disk.height,
             app_hash: disk.app_hash.clone(),
             app_version: 7,
+            seed_required: disk.needs_seed,
         })
     }
 
@@ -387,14 +394,8 @@ impl Application for SimulatedApp {
         for result in &mut response.tx_results {
             result.info = format!("life {}", self.life);
         }
-        self.ran = (response.status() == ProposalStatus::Accept).then(|| {
-            (
-                request.height,
-                request.round,
-                request.hash.clone(),
-                response.app_hash.clone(),
-            )
-        });
+        let is_good = response.status() == ProposalStatus::Accept;
+        self.ran = is_good.then(|| (request, response.clone()));
         Ok(response)
     }
 
@@ -437,15 +438,18 @@ impl Application for SimulatedApp {
         &mut self,
         request: RequestFinalizeBlock,
     ) -> Result<ResponseFinalizeBlock, String> {
-        let Some((height, round, hash, app_hash)) = self.ran.clone() else {
+        let Some((ran, response)) = self.ran.clone() else {
             return Err("asked to commit a proposal it does not know".to_string());
         };
-        if (height, round, &hash) != (request.height, request.round, &request.hash) {
+        if !self.knows(request.height, request.round, &request.hash) {
             return Err("asked to commit another proposal than it ran".to_string());
         }
         self.fate.run(|| {
-            lock(&self.committed).push((height, hash));
-            lock(&self.disk).commit(height, app_hash);
+            lock(&self.committed).push((ran.height, ran.hash));
+            let mut disk = lock(&self.disk);
+            disk.commit(ran.height, response.app_hash);
+            disk.needs_seed = response.seed_required;
+            drop(disk);
             self.app.finalize(&request)
         })
     }

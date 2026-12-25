@@ -442,6 +442,9 @@ message ResponseInfo {
   uint64 app_version         = 3;  // The application protocol version.
   int64  last_block_height   = 4;  // Last height persisted by FinalizeBlock.
   bytes  last_block_app_hash = 5;  // Application hash at the last persisted height. 32 bytes.
+  // Whether the application needs the seed of the block at last_block_height,
+  // as seed_required said when it was processed.
+  bool last_block_seed_required = 6;
 }
 
 message ResponseInitChain {

@@ -18,7 +18,7 @@ use platform_consensus::{
     BlockSeed, ChainState, Commit, ConsensusParams, SeedShare, SignatureScheme, Validator,
     ValidatorSet, MILLISECOND, SECOND, VALIDATOR_POWER,
 };
-use platform_consensus_safety::{Guard, Quorum, QuorumSigner, RecordStore};
+use platform_consensus_safety::{Guard, Quorum, QuorumSigner, RecordStore, Refusal};
 use tokio::sync::Notify;
 use tracing::{debug, error, warn};
 
@@ -30,10 +30,13 @@ use crate::store::Store;
 /// it, and has a record of its own.
 pub type SeedGuard = Guard<Box<dyn RecordStore + Send>, Box<dyn QuorumSigner + Send>>;
 
+/// Opens it. Nothing asks for this before the first block that needs a seed, and it is asked again
+/// after a failure.
+pub type OpenSeedGuard = Box<dyn FnMut() -> Result<SeedGuard, String> + Send>;
+
 /// How many of the last blocks a node collects seeds for.
 pub const SEED_WINDOW: i64 = 1;
-/// The shares that are kept unverified for the next block, before this node has it.
-const MAX_EARLY: usize = 100;
+/// The shares of each member that are kept unverified for the next block, before this node has it.
 const MAX_EARLY_OF_MEMBER: usize = 2;
 /// The shares and seeds that all peers together, and each of them, make this node verify in a second
 /// and at once.
@@ -43,8 +46,12 @@ const PEER_OFFERS: (f64, f64) = (300.0, 300.0);
 /// connection, so none makes this node verify many.
 const TOGETHER: usize = 128;
 const OF_PEER: usize = 8;
-/// The least time between two sends of the same share, in milliseconds.
+/// How many shares a peer is sent at once, so that they leave room for the steps of the rounds.
+const AT_ONCE: usize = 16;
+/// The bounds of the time between two sends of the same share, in milliseconds. The propose timeout
+/// can be far longer than a message takes.
 const MIN_INTERVAL: i64 = 250;
+const MAX_INTERVAL: i64 = 1000;
 /// How long to wait before a signer that failed is asked again, in milliseconds.
 const FIRST_PAUSE: i64 = 250;
 const MAX_PAUSE: i64 = 2000;
@@ -74,8 +81,10 @@ impl Offered {
 
 struct Counted {
     share: SeedShare,
-    /// When it was passed on last.
+    /// When it was passed on last, and how long it is not passed on again. Every copy that a node
+    /// passes on can set off others, so this doubles.
     passed_on: i64,
+    gap: i64,
 }
 
 /// What became of this validator's own share.
@@ -106,8 +115,11 @@ struct Target {
     failed_with: usize,
     own: Own,
     seed: Option<BlockSeed>,
-    /// The peers that have the seed.
+    /// The peers that have the seed, as they sent it.
     holders: BTreeSet<String>,
+    /// When the others are sent it again, and how long to wait after that. They forget one that
+    /// comes before their block.
+    sent: BTreeMap<String, (i64, i64)>,
 }
 
 impl Target {
@@ -154,8 +166,9 @@ struct State {
     struck: BTreeSet<u64>,
     /// The peers to condemn.
     faults: Vec<u64>,
-    /// The shares to pass on.
+    /// The shares to pass on, and those that wait for room in the queue of a peer.
     relays: Vec<SeedShare>,
+    waiting: BTreeMap<String, VecDeque<SeedShare>>,
     is_closed: bool,
 }
 
@@ -172,6 +185,7 @@ impl State {
             struck: BTreeSet::new(),
             faults: Vec::new(),
             relays: Vec::new(),
+            waiting: BTreeMap::new(),
             is_closed: false,
         }
     }
@@ -252,8 +266,9 @@ impl State {
         if let Some(counted) = target.shares.get_mut(&member) {
             // A validator sends its share again until it knows the seed, and what this node passed
             // on may have been lost.
-            if now - counted.passed_on >= target.interval / 2 {
+            if now - counted.passed_on >= counted.gap {
                 counted.passed_on = now;
+                counted.gap *= 2;
                 self.relays.push(counted.share.clone());
             }
         } else if has_key {
@@ -263,11 +278,11 @@ impl State {
     }
 
     /// Keeps a share for the next block. Two of one member can differ, and one of them is made up:
-    /// whoever sends that one first must gain nothing.
+    /// whoever sends that one first must gain nothing. So one peer cannot take both places.
     fn keep_early(&mut self, peer: u64, share: SeedShare) {
         let Some(early) = &mut self.early else { return };
         let is_member = early.validators.index_of(&share.pro_tx_hash).is_some();
-        if early.height != share.height || !is_member || early.shares.len() >= MAX_EARLY {
+        if early.height != share.height || !is_member {
             return;
         }
         let of_member = early
@@ -277,7 +292,7 @@ impl State {
         if of_member.clone().count() < MAX_EARLY_OF_MEMBER
             && of_member
                 .clone()
-                .all(|(_, kept)| kept.signature != share.signature)
+                .all(|(of, kept)| *of != peer && kept.signature != share.signature)
         {
             early.shares.push((peer, share));
         }
@@ -380,6 +395,7 @@ impl State {
         let counted = Counted {
             share: share.clone(),
             passed_on: now,
+            gap: target.interval / 2,
         };
         target.shares.insert(share.pro_tx_hash, counted);
     }
@@ -418,7 +434,9 @@ impl State {
         self.struck.remove(&peer);
         for target in self.targets.values_mut() {
             target.holders.remove(id);
+            target.sent.remove(id);
         }
+        self.waiting.remove(id);
     }
 
     /// Sends the shares that are due to the members, and the seeds to whoever needs them.
@@ -441,15 +459,33 @@ impl State {
             let Some(target) = self.targets.get(&share.height) else {
                 continue;
             };
-            let message = Sum::SeedShare(pb::SeedShare {
-                share: Some(share.to_proto()),
-            });
             for (id, pro_tx_hash, _) in peers.clone() {
                 if target.member(pro_tx_hash).is_some() {
-                    wire.send(id, STATE_CHANNEL, message.clone());
+                    let waiting = self.waiting.entry(id.to_string()).or_default();
+                    if !waiting.contains(&share) {
+                        waiting.push_back(share.clone());
+                    }
                 }
             }
         }
+        let targets = &self.targets;
+        self.waiting.retain(|id, shares| {
+            shares.retain(|share| {
+                let target = targets.get(&share.height);
+                target.is_some_and(|target| target.seed.is_none())
+            });
+            for _ in 0..AT_ONCE {
+                let Some(share) = shares.front() else { break };
+                let message = Sum::SeedShare(pb::SeedShare {
+                    share: Some(share.to_proto()),
+                });
+                if !wire.send(id, STATE_CHANNEL, message) {
+                    break;
+                }
+                shares.pop_front();
+            }
+            !shares.is_empty()
+        });
         for target in self.targets.values_mut() {
             let Some(seed) = &target.seed else { continue };
             let message = Sum::BlockSeed(pb::BlockSeed {
@@ -460,11 +496,15 @@ impl State {
                 // Others do not have the block yet, and would not know what to do with it.
                 let has_block = at.height > seed.height
                     || (at.height == seed.height && at.step == Step::ApplyCommit as u32);
-                if has_block
-                    && !target.holders.contains(id)
-                    && wire.send(id, STATE_CHANNEL, message.clone())
-                {
-                    target.holders.insert(id.to_string());
+                // One that sent it is told once that this node has it too.
+                let has_seed = target.holders.contains(id);
+                let (is_due, gap) = match target.sent.get(id) {
+                    None => (has_block || has_seed, MIN_INTERVAL),
+                    Some((next, gap)) => (has_block && !has_seed && *next <= now, *gap),
+                };
+                if is_due && wire.send(id, STATE_CHANNEL, message.clone()) {
+                    let next = (now + gap, (2 * gap).min(MAX_PAUSE));
+                    target.sent.insert(id.to_string(), next);
                 }
             }
         }
@@ -483,7 +523,7 @@ struct Shared {
     news: Notify,
     newsroom: Newsroom,
     /// The way to this validator's signature, until the thread that signs starts.
-    guard: Mutex<Option<Option<SeedGuard>>>,
+    guard: Mutex<Option<Option<OpenSeedGuard>>>,
     start: Instant,
 }
 
@@ -619,7 +659,8 @@ impl Shared {
         });
     }
 
-    fn sign_all(&self, mut guard: SeedGuard) {
+    fn sign_all(&self, mut open: OpenSeedGuard) {
+        let mut guard: Option<SeedGuard> = None;
         loop {
             let (commit, validators, quorum, index) = {
                 let mut state = lock(&self.state);
@@ -666,7 +707,16 @@ impl Shared {
                 commit: &commit,
                 validators: &validators,
             };
-            let signed = guard.sign(self.bls.as_ref(), &quorum, request, SIGN_TIME);
+            if guard.is_none() {
+                match open() {
+                    Ok(opened) => guard = Some(opened),
+                    Err(error) => error!(height, %error, "this node cannot sign seeds now"),
+                }
+            }
+            let signed = match &mut guard {
+                Some(guard) => guard.sign(self.bls.as_ref(), &quorum, request, SIGN_TIME),
+                None => Ok(Err(Refusal::Invalid("no signer".to_string()))),
+            };
             let now = self.now();
             let signature = match signed {
                 Ok(Ok(signatures)) => signatures.signature.as_slice().try_into().ok(),
@@ -675,9 +725,10 @@ impl Shared {
                     None
                 }
                 Err(error) => {
-                    // Without its record it must not sign.
-                    error!(height, %error, "this node signs no seeds any more");
-                    return;
+                    // Without its record it must not sign, and starts from the one on disk.
+                    error!(height, %error, "this node cannot sign seeds now");
+                    guard = None;
+                    None
                 }
             };
             let mut state = lock(&self.state);
@@ -715,7 +766,7 @@ impl Shared {
 
 /// The time between two sends of this validator's share, in milliseconds.
 fn interval(params: &ConsensusParams) -> i64 {
-    (params.propose_timeout(0) / MILLISECOND / 8).max(MIN_INTERVAL)
+    (params.propose_timeout(0) / MILLISECOND / 8).clamp(MIN_INTERVAL, MAX_INTERVAL)
 }
 
 impl SeedWave {
@@ -726,7 +777,7 @@ impl SeedWave {
         newsroom: Newsroom,
         window: i64,
         own: Option<[u8; 32]>,
-        guard: Option<SeedGuard>,
+        guard: Option<OpenSeedGuard>,
     ) -> Self {
         Self(Arc::new(Shared {
             chain_id,
@@ -768,6 +819,7 @@ impl SeedWave {
             own: Own::None,
             seed,
             holders: BTreeSet::new(),
+            sent: BTreeMap::new(),
         };
         let is_member = self.0.own.is_some_and(|own| target.member(&own).is_some());
         if is_member && target.seed.is_none() {
@@ -783,25 +835,42 @@ impl SeedWave {
         Ok(())
     }
 
-    /// Goes on with the last blocks after a start.
-    pub(crate) fn resume(&self, chain: &ChainState) -> io::Result<()> {
+    /// Goes on with the last blocks after a start. `is_required` is whether the application says that
+    /// it needs the seed of the last one. A node that took over a snapshot knows it from there only.
+    pub(crate) fn resume(&self, chain: &ChainState, is_required: bool) -> io::Result<()> {
         let window = lock(&self.0.state).window;
         let store = &self.0.store;
         let first = (chain.last_height - window + 1).max(chain.initial_height);
         for height in first..=chain.last_height {
-            let is_due = store
-                .response(height)?
-                .is_some_and(|response| response.seed_required);
-            let Some(params) = store.params(height)?.filter(|_| is_due) else {
-                continue;
+            let is_last = height == chain.last_height;
+            let answer = store.response(height)?.map(|answer| answer.seed_required);
+            let params = match store.params(height)? {
+                None if is_last => chain.params.clone(),
+                None => continue,
+                Some(params) => params,
             };
-            if !params.releases_seeds() || store.seen_commit(height)?.is_none() {
+            if !params.releases_seeds() {
                 continue;
             }
-            let validators = store.validators(self.0.bls.as_ref(), height)?;
-            let next = match height == chain.last_height {
-                true => Some(chain.validators.clone()),
-                false => store.validators(self.0.bls.as_ref(), height + 1)?,
+            if let Some(answer) = answer.filter(|answer| is_last && *answer != is_required) {
+                return Err(io::Error::other(format!(
+                    "the application says that it needs the seed of block {height}: {is_required}, \
+                     and said when it ran it: {answer}"
+                )));
+            }
+            let is_due = answer.unwrap_or(is_last && is_required);
+            if !is_due || store.seen_commit(height)?.is_none() {
+                continue;
+            }
+            let (validators, next) = match is_last {
+                true => (
+                    Some(chain.last_validators.clone()),
+                    Some(chain.validators.clone()),
+                ),
+                false => (
+                    store.validators(self.0.bls.as_ref(), height)?,
+                    store.validators(self.0.bls.as_ref(), height + 1)?,
+                ),
             };
             if let Some((validators, next)) = validators.zip(next) {
                 self.begin(height, &params, &validators, &next)?;
@@ -970,6 +1039,7 @@ mod tests {
                 own: Own::None,
                 seed: None,
                 holders: BTreeSet::new(),
+                sent: BTreeMap::new(),
             }
         }
 
@@ -1030,41 +1100,36 @@ mod tests {
 
         // Nothing was verified so far. It is as soon as the block is there.
         state.begin(members.target(HEIGHT));
-        assert_eq!(settle(&mut state, 0), 2);
+        assert_eq!(settle(&mut state, 0), 3);
         assert_eq!(state.faults, [1]);
         let counted: Vec<_> = state.targets[&HEIGHT].shares.keys().copied().collect();
-        assert_eq!(counted, [[3; 32]]);
-        // The member sends its share again.
-        state.offer_share(2, good, 1).unwrap();
-        settle(&mut state, 1);
-        assert_eq!(state.targets[&HEIGHT].shares.len(), 2);
+        assert_eq!(counted, [[2; 32], [3; 32]]);
         // By now it is known who the members are.
         let fault = state.offer_share(2, of_nobody, 1);
         assert!(matches!(fault, Err(Fault::Odd(_))));
     }
 
     #[test]
-    fn should_bound_what_all_shares_before_the_block_take() {
+    fn should_keep_the_shares_of_others_when_a_peer_makes_up_one_of_each_member() {
         let members = Members::new();
         let mut state = members.waiting(HEIGHT);
-        let early = state.early.as_mut().unwrap();
-        let validator = early.validators.validators[0].clone();
-        early.validators.validators = (0..100)
-            .map(|number| Validator {
-                pro_tx_hash: [number; 32],
-                ..validator.clone()
-            })
-            .collect();
-        for number in 0..100 {
-            for byte in 1..=2 {
-                let share = SeedShare {
-                    pro_tx_hash: [number; 32],
-                    ..forged(&members.share(0, HEIGHT), byte)
-                };
-                state.offer_share(u64::from(byte), share, 0).unwrap();
+        for member in 0..4 {
+            for number in 1..=3 {
+                let made_up = forged(&members.share(member, HEIGHT), number);
+                state.offer_share(1, made_up, 0).unwrap();
             }
         }
-        assert_eq!(state.early.unwrap().shares.len(), MAX_EARLY);
+        for member in 0..4 {
+            let peer = member as u64 + 2;
+            let good = members.share(member, HEIGHT);
+            state.offer_share(peer, good.clone(), 0).unwrap();
+            state.offer_share(9, forged(&good, 9), 0).unwrap();
+        }
+        assert_eq!(state.early.as_ref().unwrap().shares.len(), 8);
+        state.begin(members.target(HEIGHT));
+        settle(&mut state, 0);
+        assert_eq!(state.faults, [1]);
+        assert_eq!(state.targets[&HEIGHT].shares.len(), 4);
     }
 
     #[test]
@@ -1126,8 +1191,124 @@ mod tests {
         assert!(state.relays.is_empty());
         state.offer_share(1, share.clone(), 200).unwrap();
         state.offer_share(2, share.clone(), 201).unwrap();
-        assert_eq!(state.relays, [share]);
+        assert_eq!(state.relays, std::slice::from_ref(&share));
         assert_eq!(settle(&mut state, 201), 0);
+        // The time in between doubles.
+        state.relays.clear();
+        for (now, relays) in [(599, 0), (600, 1), (1399, 1), (1400, 2)] {
+            state.offer_share(1, share.clone(), now).unwrap();
+            assert_eq!(state.relays.len(), relays, "{now}");
+        }
+    }
+
+    /// Takes a few messages, until somebody makes room.
+    struct Narrow {
+        room: usize,
+        sent: Vec<(String, Sum)>,
+    }
+
+    impl Wire for Narrow {
+        fn send(&mut self, peer: &str, _: u8, message: Sum) -> bool {
+            let has_room = self.room > 0;
+            if has_room {
+                self.room -= 1;
+                self.sent.push((peer.to_string(), message));
+            }
+            has_room
+        }
+    }
+
+    #[test]
+    fn should_send_shares_later_when_a_peer_has_no_room() {
+        let members = Members::new();
+        let mut state = State::new(1, 0);
+        state.begin(members.target(HEIGHT));
+        let at = PeerRound::at_height(HEIGHT);
+        let member = members.set.validators[0].pro_tx_hash;
+        let peers = || [("a", member.as_slice(), &at)].into_iter();
+        let mut wire = Narrow {
+            room: 2,
+            sent: Vec::new(),
+        };
+        for number in 0..3 {
+            state.count(members.share(number, HEIGHT), 0);
+        }
+        state.send(0, peers(), &mut wire);
+        assert_eq!(wire.sent.len(), 2);
+        wire.room = 5;
+        state.send(0, peers(), &mut wire);
+        state.send(0, peers(), &mut wire);
+        assert_eq!(wire.sent.len(), 3);
+        assert!(state.waiting.is_empty());
+    }
+
+    #[test]
+    fn should_send_a_seed_until_the_peer_shows_that_it_has_it() {
+        let members = Members::new();
+        let mut state = State::new(1, 0);
+        state.begin(members.target(HEIGHT));
+        let seed = BlockSeed {
+            height: HEIGHT,
+            signature: members.key.sign(&members.sign_hash(HEIGHT)),
+        };
+        state.learn(&seed).unwrap();
+        let before = PeerRound::at_height(HEIGHT);
+        let after = PeerRound::at_height(HEIGHT + 1);
+        let sends = |state: &mut State, now: i64, id: &str, at: &PeerRound| {
+            let mut sent = Sent::default();
+            state.send(now, [(id, &[][..], at)].into_iter(), &mut sent);
+            sent.0.len()
+        };
+        assert_eq!(sends(&mut state, 0, "a", &before), 0);
+        // The first one can come before the peer has the block, and is lost then.
+        let times = [(0, 1), (249, 0), (250, 1), (749, 0), (750, 1)];
+        for (now, count) in times {
+            assert_eq!(sends(&mut state, now, "a", &after), count, "{now}");
+        }
+        state.offer_seed((1, "a"), seed.clone(), &[5; 32], 751);
+        assert_eq!(sends(&mut state, 60_000, "a", &after), 0);
+        // One that sent its own first is told once.
+        state.offer_seed((2, "b"), seed, &[5; 32], 60_000);
+        assert_eq!(sends(&mut state, 60_000, "b", &after), 1);
+        assert_eq!(sends(&mut state, 90_000, "b", &after), 0);
+    }
+
+    #[test]
+    fn should_go_on_with_the_last_block_of_a_snapshot() {
+        let bench = Bench::new();
+        let params = ConsensusParams {
+            consensus_version: 4,
+            ..ConsensusParams::default()
+        };
+        let chain = ChainState {
+            chain_id: CHAIN.to_string(),
+            initial_height: 1,
+            last_height: HEIGHT,
+            last_block_id: bench.members.commit(HEIGHT).block_id,
+            last_block_time: Time(0).into(),
+            last_core_chain_locked_height: 1,
+            last_validators: bench.members.set.clone(),
+            validators: bench.members.set.clone(),
+            params,
+            last_app_version: 0,
+            last_app_hash: Vec::new(),
+            last_results_hash: Vec::new(),
+            previous: None,
+        };
+        let commit = bench.members.commit(HEIGHT);
+        for index in 0..2 {
+            bench.stores[index].save_seen_commit(&commit).unwrap();
+        }
+        bench.waves[0].resume(&chain, true).unwrap();
+        assert!(lock(&bench.waves[0].0.state).targets.contains_key(&HEIGHT));
+        bench.waves[1].resume(&chain, false).unwrap();
+        assert!(lock(&bench.waves[1].0.state).targets.is_empty());
+
+        // What the application said when it ran the block has to agree.
+        let (store, wave) = (&bench.stores[1], &bench.waves[1]);
+        store.save_response(HEIGHT, &Default::default()).unwrap();
+        wave.resume(&chain, false).unwrap();
+        assert!(wave.resume(&chain, true).is_err());
     }
 
     #[test]
@@ -1253,20 +1434,22 @@ mod tests {
             let own = self.members.set.validators.get(index);
             let own = own.map(|member| member.pro_tx_hash);
             let guard = own.map(|own| {
-                let signer = Signer {
-                    key: self.members.shares[index].clone(),
-                    failures,
-                    requests: self.requests.clone(),
-                };
-                let record = Box::new(self.records[index].clone());
-                Guard::open(
-                    record as Box<_>,
-                    Box::new(signer) as Box<_>,
-                    CHAIN,
-                    own,
-                    Time(0),
-                )
-                .unwrap()
+                let key = self.members.shares[index].clone();
+                let (requests, record) = (self.requests.clone(), self.records[index].clone());
+                let mut is_ready = false;
+                Box::new(move || {
+                    if !std::mem::replace(&mut is_ready, true) {
+                        return Err("not yet".to_string());
+                    }
+                    let signer: Box<dyn QuorumSigner + Send> = Box::new(Signer {
+                        key: key.clone(),
+                        failures,
+                        requests: requests.clone(),
+                    });
+                    let record: Box<dyn RecordStore + Send> = Box::new(record.clone());
+                    Guard::open(record, signer, CHAIN, own, Time(0))
+                        .map_err(|error| error.to_string())
+                }) as OpenSeedGuard
             });
             SeedWave::new(
                 CHAIN.to_string(),
