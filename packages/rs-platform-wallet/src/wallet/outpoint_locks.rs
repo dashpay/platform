@@ -54,7 +54,21 @@ pub(crate) async fn track_masternode_collaterals(
     wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
     tracked: &BTreeSet<OutPoint>,
 ) -> BTreeMap<WalletId, Vec<OutPoint>> {
-    let mut wm = wallet_manager.write().await;
+    track_collaterals_in(&mut *wallet_manager.write().await, tracked)
+}
+
+/// [`track_masternode_collaterals`] for a caller outside the async runtime.
+pub(crate) fn track_masternode_collaterals_blocking(
+    wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
+    tracked: &BTreeSet<OutPoint>,
+) -> BTreeMap<WalletId, Vec<OutPoint>> {
+    track_collaterals_in(&mut wallet_manager.blocking_write(), tracked)
+}
+
+fn track_collaterals_in(
+    wm: &mut WalletManager<PlatformWalletInfo>,
+    tracked: &BTreeSet<OutPoint>,
+) -> BTreeMap<WalletId, Vec<OutPoint>> {
     let wallet_ids: Vec<_> = wm.list_wallets().into_iter().copied().collect();
     let mut added = BTreeMap::new();
     for wallet_id in wallet_ids {

@@ -5,6 +5,7 @@ use dashcore::sml::masternode_list_entry::net_info::NetInfoPurpose;
 use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
 
 use super::list::socket_address;
+use crate::wallet::outpoint_locks::named_collateral;
 
 pub(crate) fn provider_hash_to_32(bytes: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
@@ -16,6 +17,16 @@ pub(crate) fn provider_hash_to_20(bytes: &[u8]) -> [u8; 20] {
     let mut out = [0u8; 20];
     out.copy_from_slice(bytes);
     out
+}
+
+/// The collateral outpoint `named` in the ProRegTx `pro_tx_hash`, for display: an all-zero txid
+/// there means an output of the ProRegTx itself.
+pub(crate) fn resolved_collateral(
+    pro_tx_hash: &[u8; 32],
+    named: ([u8; 32], u32),
+) -> ([u8; 32], u32) {
+    let outpoint = named_collateral(pro_tx_hash, named);
+    (provider_hash_to_32(outpoint.txid.as_ref()), outpoint.vout)
 }
 
 /// Render a ProUpServTx service address as `"ip:port"`, collapsing an IPv4-mapped IPv6 address to
@@ -68,7 +79,8 @@ pub struct ProviderPayloadFields {
     /// ProUpServTx registration linkage. `None` for ProRegTx (its own
     /// txid is the proTxHash).
     pub pro_tx_hash: Option<[u8; 32]>,
-    /// ProRegTx collateral outpoint (`txid` wire bytes, `vout`).
+    /// ProRegTx collateral outpoint (`txid` wire bytes, `vout`), its own txid when it creates the
+    /// collateral itself.
     pub collateral: Option<([u8; 32], u32)>,
     /// ProRegTx owner / voting key hashes (hash160, 20 bytes).
     pub owner_key_hash: Option<[u8; 20]>,
@@ -90,9 +102,12 @@ pub fn provider_payload_fields(tx: &dashcore::Transaction) -> ProviderPayloadFie
                 .primary_service_address()
                 .map(|address| address.to_string()),
             pro_tx_hash: None,
-            collateral: Some((
-                provider_hash_to_32(p.collateral_outpoint.txid.as_ref()),
-                p.collateral_outpoint.vout,
+            collateral: Some(resolved_collateral(
+                &provider_hash_to_32(tx.txid().as_ref()),
+                (
+                    provider_hash_to_32(p.collateral_outpoint.txid.as_ref()),
+                    p.collateral_outpoint.vout,
+                ),
             )),
             owner_key_hash: Some(provider_hash_to_20(p.owner_key_hash.as_ref())),
             voting_key_hash: Some(provider_hash_to_20(p.voting_key_hash.as_ref())),
@@ -194,7 +209,8 @@ pub struct MasternodeRecord {
     /// while the latest one names no single payout script (see `owner_payout_script`).
     pub payout_script: Option<Vec<u8>>,
     pub(crate) payout_height: u32,
-    /// Collateral outpoint (`txid` wire bytes, `vout`) from the ProRegTx.
+    /// Collateral outpoint (`txid` wire bytes, `vout`) from the ProRegTx, the ProRegTx's own txid
+    /// when it creates the collateral itself.
     pub collateral: Option<([u8; 32], u32)>,
     /// A ProUpRevTx was seen ⇒ the masternode was revoked ("previously
     /// had"). `revocation_reason` keeps the latest reason for reference.
@@ -317,9 +333,12 @@ where
                 agg.registration_height = height;
                 agg.is_evonode = p.masternode_type == ProviderMasternodeType::HighPerformance;
                 agg.owner_key_hash = Some(provider_hash_to_20(p.owner_key_hash.as_ref()));
-                agg.collateral = Some((
-                    provider_hash_to_32(p.collateral_outpoint.txid.as_ref()),
-                    p.collateral_outpoint.vout,
+                agg.collateral = Some(resolved_collateral(
+                    &key,
+                    (
+                        provider_hash_to_32(p.collateral_outpoint.txid.as_ref()),
+                        p.collateral_outpoint.vout,
+                    ),
                 ));
                 if agg.service_address.is_none() || height >= agg.service_height {
                     agg.service_address = p

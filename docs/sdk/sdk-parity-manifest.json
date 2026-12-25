@@ -9769,7 +9769,7 @@
           "host": "shared",
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/tracked_masternode.rs",
-          "id": "withdraw_rejects_bad_roles_and_keys_before_handles",
+          "id": "should_report_a_withdrawal_refused_at_the_boundary_as_not_sent",
           "command": "cargo test -p platform-wallet-ffi --lib tracked_masternode",
           "covers_restart": false
         },

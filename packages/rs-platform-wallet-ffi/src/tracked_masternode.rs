@@ -7,9 +7,11 @@
 use std::ffi::{c_char, CStr};
 
 use platform_wallet::masternode::locator::parse_secret_for_role;
+use platform_wallet::masternode::tracked::TrackedMasternodes;
 use platform_wallet::masternode::{
     capabilities_for_roles, LocatorSecret, MasternodeKeyRole, MasternodeRecord,
 };
+use zeroize::Zeroizing;
 
 use crate::core_wallet_types::{masternode_entry_v2_ffi, MasternodeEntryV2FFI};
 use crate::error::*;
@@ -161,6 +163,11 @@ pub unsafe extern "C" fn platform_wallet_manager_set_tracked_masternode_label(
 /// is unavailable). Sorted by when they were tracked. Free with
 /// [`crate::wallet::platform_wallet_manager_free_masternodes_v2`].
 ///
+/// Errors: `ErrorPersisterLoadTransient` / `ErrorPersisterLoadFatal` while the
+/// stored set cannot be read. Every call here that needs the set (track,
+/// untrack, rename, refresh, withdraw) reads it first when it was not read
+/// yet, and answers the same when that fails, with nothing changed.
+///
 /// # Safety
 /// `out_entries` / `out_count` must be writable.
 #[no_mangle]
@@ -179,7 +186,8 @@ pub unsafe extern "C" fn platform_wallet_manager_list_tracked_masternodes(
     let Some((service, network)) = option else {
         return invalid_handle();
     };
-    write_records(service.list_blocking(), network, out_entries, out_count);
+    let records = unwrap_result_or_return!(service.list_blocking());
+    write_records(records, network, out_entries, out_count);
     PlatformWalletFFIResult::ok()
 }
 
@@ -269,7 +277,9 @@ pub unsafe extern "C" fn platform_wallet_masternode_capabilities(
 /// Returns the identity's new balance in credits.
 ///
 /// Ambiguous outcomes surface as `ErrorMasternodeWithdrawalUnconfirmed`
-/// with the same do-not-retry contract as the wallet-scoped withdraw.
+/// with the same do-not-retry contract as the wallet-scoped withdraw. A
+/// refusal of the arguments (an unknown role or handle, text that is not a
+/// key of this network) is `NotSent`, as every refusal before the broadcast.
 ///
 /// # Safety
 /// `pro_tx_hash` must point at 32 readable bytes; `key_text` must be a
@@ -285,61 +295,109 @@ pub unsafe extern "C" fn platform_wallet_manager_tracked_masternode_withdraw(
     destination: *const c_char,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(pro_tx_hash);
-    check_ptr!(key_text);
-    check_ptr!(out_new_balance);
-    *out_new_balance = 0;
-
-    let target: [u8; 32] = std::ptr::read(pro_tx_hash as *const [u8; 32]);
-    let Some(role) = MasternodeKeyRole::from_u8(role) else {
-        return PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorInvalidParameter,
-            format!("unknown masternode key role {role}"),
-        );
-    };
-    let key_text = unwrap_result_or_return!(CStr::from_ptr(key_text).to_str()).to_string();
-    let destination = match optional_string(destination) {
-        Ok(destination) => destination,
-        Err(e) => return e,
+    if !out_new_balance.is_null() {
+        *out_new_balance = 0;
+    }
+    let arguments = match read_withdrawal_arguments(
+        manager_handle,
+        pro_tx_hash,
+        role,
+        key_text,
+        destination,
+        out_new_balance,
+    ) {
+        Ok(arguments) => arguments,
+        Err(refusal) => return refusal.refused_before_submission(),
     };
 
-    let option = PLATFORM_WALLET_MANAGER_STORAGE.with_item(manager_handle, |manager| {
-        (manager.tracked_masternodes_service(), manager.sdk().network)
-    });
-    let Some((service, network)) = option else {
-        return invalid_handle();
-    };
-
-    // Decode the key host-side of the await so parse errors return typed
-    // messages without touching the network.
-    let secret = match parse_secret_for_role(&key_text, role, network) {
-        Ok(LocatorSecret::Ecdsa { secret, .. }) => secret,
-        Ok(_) => {
-            return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorInvalidParameter,
-                "a withdrawal key is a secp256k1 key (WIF or 64-char hex)",
-            )
-        }
-        Err(e) => {
-            return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorInvalidParameter,
-                e.to_string(),
-            )
-        }
-    };
-
+    // From here on the outcome and its delivery class are the wallet's.
     let new_balance = unwrap_result_or_return!(block_on_worker(async move {
-        service
-            .withdraw(&target, amount_credits, role, &secret, destination)
+        arguments
+            .service
+            .withdraw(
+                &arguments.pro_tx_hash,
+                amount_credits,
+                arguments.role,
+                &arguments.secret,
+                arguments.destination,
+            )
             .await
     }));
     *out_new_balance = new_balance;
     PlatformWalletFFIResult::ok()
 }
 
+/// The arguments of a tracked withdrawal, read and accepted.
+struct WithdrawalArguments {
+    service: TrackedMasternodes,
+    pro_tx_hash: [u8; 32],
+    role: MasternodeKeyRole,
+    secret: Zeroizing<[u8; 32]>,
+    destination: Option<String>,
+}
+
+/// Read the arguments of [`platform_wallet_manager_tracked_masternode_withdraw`]. Local: it builds
+/// and sends nothing, so every refusal it returns came before the payment.
+///
+/// # Safety
+/// As the export's, with null accepted (and refused) for every pointer.
+unsafe fn read_withdrawal_arguments(
+    manager_handle: Handle,
+    pro_tx_hash: *const u8,
+    role: u8,
+    key_text: *const c_char,
+    destination: *const c_char,
+    out_new_balance: *const u64,
+) -> Result<WithdrawalArguments, PlatformWalletFFIResult> {
+    let refused = |message: String| {
+        PlatformWalletFFIResult::err(PlatformWalletFFIResultCode::ErrorInvalidParameter, message)
+    };
+    for (name, is_null) in [
+        ("pro_tx_hash", pro_tx_hash.is_null()),
+        ("key_text", key_text.is_null()),
+        ("out_new_balance", out_new_balance.is_null()),
+    ] {
+        if is_null {
+            return Err(PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorNullPointer,
+                format!("{name} ptr is null"),
+            ));
+        }
+    }
+    let role = MasternodeKeyRole::from_u8(role)
+        .ok_or_else(|| refused(format!("unknown masternode key role {role}")))?;
+    let key_text = CStr::from_ptr(key_text).to_str()?;
+    let destination = optional_string(destination)?;
+    let (service, network) = PLATFORM_WALLET_MANAGER_STORAGE
+        .with_item(manager_handle, |manager| {
+            (manager.tracked_masternodes_service(), manager.sdk().network)
+        })
+        .ok_or_else(invalid_handle)?;
+    let secret = match parse_secret_for_role(key_text, role, network) {
+        Ok(LocatorSecret::Ecdsa { secret, .. }) => secret,
+        Ok(_) => {
+            return Err(refused(
+                "a withdrawal key is a secp256k1 key (WIF or 64-char hex)".to_string(),
+            ))
+        }
+        Err(e) => return Err(refused(e.to_string())),
+    };
+    Ok(WithdrawalArguments {
+        service,
+        pro_tx_hash: std::ptr::read(pro_tx_hash as *const [u8; 32]),
+        role,
+        secret,
+        destination,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_fixtures::mock_manager;
+    use dashcore::{Network, PrivateKey};
+    use std::ffi::CString;
+    use std::ptr;
 
     #[test]
     fn unknown_handles_are_invalid_handles() {
@@ -398,25 +456,94 @@ mod tests {
         unsafe { platform_wallet_ffi_result_free(&mut r) };
     }
 
+    /// Every check that runs before the wallet is asked to withdraw. A host holds its form for a
+    /// failure without a class, so each of these has to say that nothing was sent.
     #[test]
-    fn withdraw_rejects_bad_roles_and_keys_before_handles() {
-        let hash = [0u8; 32];
-        let key = std::ffi::CString::new("xyz").unwrap();
-        let mut balance = 7u64;
-        // Unknown role.
-        let mut r = unsafe {
-            platform_wallet_manager_tracked_masternode_withdraw(
-                0,
-                hash.as_ptr(),
-                1,
-                42,
-                key.as_ptr(),
-                std::ptr::null(),
-                &mut balance,
-            )
+    fn should_report_a_withdrawal_refused_at_the_boundary_as_not_sent() {
+        use PlatformWalletFFIResultCode::*;
+
+        let manager = PLATFORM_WALLET_MANAGER_STORAGE.insert(mock_manager());
+        let hash = [7u8; 32];
+        let key = CString::new("11".repeat(32)).unwrap();
+        let not_a_key = CString::new("xyz").unwrap();
+        let mainnet_key = PrivateKey::from_byte_array(&[0x11; 32], Network::Mainnet)
+            .unwrap()
+            .to_wif();
+        let mainnet_key = CString::new(mainnet_key).unwrap();
+        let not_utf8 = CString::new([0xFF]).unwrap();
+        let owner = MasternodeKeyRole::Owner.as_u8();
+        let operator = MasternodeKeyRole::Operator.as_u8();
+        let withdraw = |manager, hash: *const u8, role, key: *const c_char, destination| {
+            let mut balance = 0;
+            unsafe {
+                platform_wallet_manager_tracked_masternode_withdraw(
+                    manager,
+                    hash,
+                    1,
+                    role,
+                    key,
+                    destination,
+                    &mut balance,
+                )
+            }
         };
-        assert_eq!(r.code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
-        assert_eq!(balance, 0);
-        unsafe { platform_wallet_ffi_result_free(&mut r) };
+        let (hash, key, null) = (hash.as_ptr(), key.as_ptr(), ptr::null());
+
+        for (case, result, code) in [
+            (
+                "no hash",
+                withdraw(manager, ptr::null(), owner, key, null),
+                ErrorNullPointer,
+            ),
+            (
+                "no key",
+                withdraw(manager, hash, owner, null, null),
+                ErrorNullPointer,
+            ),
+            (
+                "an unknown role",
+                withdraw(manager, hash, 42, key, null),
+                ErrorInvalidParameter,
+            ),
+            (
+                "a key that is not UTF-8",
+                withdraw(manager, hash, owner, not_utf8.as_ptr(), null),
+                ErrorUtf8Conversion,
+            ),
+            (
+                "a destination that is not UTF-8",
+                withdraw(manager, hash, owner, key, not_utf8.as_ptr()),
+                ErrorUtf8Conversion,
+            ),
+            (
+                "an unknown manager",
+                withdraw(0, hash, owner, key, null),
+                ErrorInvalidHandle,
+            ),
+            (
+                "text that is not a key",
+                withdraw(manager, hash, owner, not_a_key.as_ptr(), null),
+                ErrorInvalidParameter,
+            ),
+            (
+                "a key of another network",
+                withdraw(manager, hash, owner, mainnet_key.as_ptr(), null),
+                ErrorInvalidParameter,
+            ),
+            (
+                "a key of another curve",
+                withdraw(manager, hash, operator, key, null),
+                ErrorInvalidParameter,
+            ),
+        ] {
+            assert_eq!(result.code, code, "{case}");
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent,
+                "{case}"
+            );
+            assert!(!result.retryable, "{case}");
+        }
+        drop(PLATFORM_WALLET_MANAGER_STORAGE.remove(manager));
     }
 }

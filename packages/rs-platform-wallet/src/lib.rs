@@ -41,8 +41,8 @@ pub use outbox::view::{
 
 pub use error::{
     handback_failure_payment_class, is_platform_refusal, panicked_payment_class,
-    pending_batch_recovery_failure_payment_class, PaymentDelivery, PlatformWalletError,
-    ShieldedFreshSelection,
+    pending_batch_recovery_failure_payment_class, refused_before_submission_payment_class,
+    PaymentDelivery, PlatformWalletError, ShieldedFreshSelection,
 };
 pub use events::{PlatformEventHandler, PlatformEventManager};
 pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;

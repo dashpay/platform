@@ -29,9 +29,8 @@ class TrackedMasternodeSupportTest {
         nativeWalletError(42, "the withdrawal was sent but its result was not proved", delivery)
 
     /**
-     * `ErrorInvalidParameter` (2) as the FFI builds it for key text it cannot
-     * read or a role it does not know: refused at the boundary, before any
-     * wallet error exists, so it carries no class.
+     * `ErrorInvalidParameter` (2) as the local key check reports text it
+     * cannot read: no payment is behind that call, so it carries no class.
      */
     private fun refusedAtTheBoundary() = nativeWalletError(2, "not a valid private key", delivery = null)
 
