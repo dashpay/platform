@@ -777,41 +777,8 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
             return Ok((keys, mtd.clone(), proof.clone()));
         }
 
-        let (request_type, identity_id, limit, offset) =
-            match request.version.ok_or(Error::EmptyVersion)? {
-                get_identity_keys_request::Version::V0(v0) => {
-                    let request_type = v0.request_type;
-                    let identity_id = Identifier::from_bytes(&v0.identity_id)
-                        .map_err(|e| Error::ProtocolError {
-                            error: e.to_string(),
-                        })?
-                        .into_buffer();
-                    let limit = v0.limit.map(try_u32_to_u16).transpose()?;
-                    let offset = v0.offset.map(try_u32_to_u16).transpose()?;
-                    (request_type, identity_id, limit, offset)
-                }
-                // Any V1 request but one for all keys is answered as V0 answers it.
-                get_identity_keys_request::Version::V1(v1) => {
-                    let request_type = v1.request_type;
-                    let identity_id = Identifier::from_bytes(&v1.identity_id)
-                        .map_err(|e| Error::ProtocolError {
-                            error: e.to_string(),
-                        })?
-                        .into_buffer();
-                    let limit = v1.limit.map(try_u32_to_u16).transpose()?;
-                    let offset = v1.offset.map(try_u32_to_u16).transpose()?;
-                    (request_type, identity_id, limit, offset)
-                }
-            };
-
-        let request_type = parse_key_request_type(&request_type)?;
-
-        let key_request = IdentityKeysRequest {
-            identity_id,
-            request_type,
-            limit,
-            offset,
-        };
+        let key_request = identity_keys_request(request, platform_version)?;
+        let identity_id = key_request.identity_id;
 
         tracing::debug!(?identity_id, "checking proof of identity keys");
 
@@ -854,6 +821,65 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
 
         Ok((maybe_keys, mtd.clone(), proof.clone()))
     }
+}
+
+/// The keys a request asks for, other than one for a page of all keys, as the node that answers
+/// it reads them.
+fn identity_keys_request(
+    request: platform::GetIdentityKeysRequest,
+    platform_version: &PlatformVersion,
+) -> Result<IdentityKeysRequest, Error> {
+    let (request_type, identity_id, limit, offset) =
+        match request.version.ok_or(Error::EmptyVersion)? {
+            get_identity_keys_request::Version::V0(v0) => {
+                (v0.request_type, v0.identity_id, v0.limit, v0.offset)
+            }
+            get_identity_keys_request::Version::V1(v1) => {
+                if let Some(platform::KeyRequestType {
+                    request: Some(key_request_type::Request::SearchKey(search)),
+                }) = v1.request_type
+                {
+                    let entries = search
+                        .purpose_map
+                        .into_iter()
+                        .flat_map(|(purpose, levels)| {
+                            levels
+                                .security_level_map
+                                .into_iter()
+                                .map(move |(level, kind)| (purpose, level, kind))
+                        });
+                    return IdentityKeysRequest::keys_of_kinds_from_request_entries(
+                        identity_id_of_keys_request(&v1.identity_id)?,
+                        entries,
+                        v1.limit,
+                        v1.offset,
+                        platform_version,
+                    )
+                    .map_err(|e| Error::RequestError {
+                        error: e.to_string(),
+                    });
+                }
+                // A V1 request for specific keys is answered as V0 answers it.
+                (v1.request_type, v1.identity_id, v1.limit, v1.offset)
+            }
+        };
+    let identity_id = identity_id_of_keys_request(&identity_id)?;
+    let limit = limit.map(try_u32_to_u16).transpose()?;
+    let offset = offset.map(try_u32_to_u16).transpose()?;
+    Ok(IdentityKeysRequest {
+        identity_id,
+        request_type: parse_key_request_type(&request_type)?,
+        limit,
+        offset,
+    })
+}
+
+fn identity_id_of_keys_request(identity_id: &[u8]) -> Result<[u8; 32], Error> {
+    Identifier::from_bytes(identity_id)
+        .map(|identity_id| identity_id.into_buffer())
+        .map_err(|e| Error::ProtocolError {
+            error: e.to_string(),
+        })
 }
 
 fn parse_key_request_type(request: &Option<GrpcKeyType>) -> Result<KeyRequestType, Error> {
@@ -3942,6 +3968,62 @@ mod tests {
             }
             other => panic!("expected RequestError, got: {other:?}"),
         }
+    }
+
+    #[test]
+    fn should_read_a_v1_search_as_one_of_the_key_index_and_a_v0_search_as_before() {
+        use dapi_grpc::platform::v0::get_identity_keys_request::{
+            GetIdentityKeysRequestV0, GetIdentityKeysRequestV1,
+        };
+        use dapi_grpc::platform::v0::{SearchKey, SecurityLevelMap};
+        let platform_version = PlatformVersion::latest();
+        let search = |purpose| GrpcKeyType {
+            request: Some(key_request_type::Request::SearchKey(SearchKey {
+                purpose_map: [(
+                    purpose,
+                    SecurityLevelMap {
+                        security_level_map: [(0, 0), (2, 1)].into(),
+                    },
+                )]
+                .into(),
+            })),
+        };
+        let v1 = |purpose, limit| GetIdentityKeysRequestV1 {
+            identity_id: vec![7; 32],
+            request_type: Some(search(purpose)),
+            limit,
+            offset: None,
+            prove: true,
+            start_after_key_id: None,
+        };
+
+        let read = identity_keys_request(v1(0, None).into(), platform_version).expect("a search");
+        assert_eq!(read.identity_id, [7; 32]);
+        assert_eq!(
+            read.limit,
+            Some(platform_version.drive_abci.query.max_returned_elements)
+        );
+        assert!(
+            matches!(read.request_type, KeyRequestType::KeysOfKinds(kinds) if kinds.len() == 2)
+        );
+        // What the node refuses is refused here too.
+        for refused in [v1(1, None), v1(0, Some(0)), v1(0, Some(101))] {
+            assert!(matches!(
+                identity_keys_request(refused.into(), platform_version),
+                Err(Error::RequestError { .. })
+            ));
+        }
+
+        let v0 = GetIdentityKeysRequestV0 {
+            identity_id: vec![7; 32],
+            request_type: Some(search(0)),
+            limit: Some(5),
+            offset: None,
+            prove: true,
+        };
+        let read = identity_keys_request(v0.into(), platform_version).expect("a search");
+        assert!(matches!(read.request_type, KeyRequestType::SearchKey(_)));
+        assert_eq!(read.limit, Some(5));
     }
 
     #[test]

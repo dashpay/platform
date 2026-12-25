@@ -807,7 +807,7 @@ with the identity's balance and revision and those keys.
 | `getIdentity` | V1 | V0: every key |
 | `getIdentityByPublicKeyHash` | V1 | V0: every key |
 | `getIdentityByNonUniquePublicKeyHash` | V2, one proof as V1 | V0 and V1: every key |
-| `getIdentityKeys` | V1: a request for all keys names the key its page starts after | V0: offset, without a proof only |
+| `getIdentityKeys` | V1: a request for all keys names the key its page starts after, and a search by purpose and security level finds keys | V0: offset, without a proof only. A search is refused |
 
 The earlier requests are still accepted at protocol version 16 and still answered
 with every key, because a client sends them until a verified answer shows it a
@@ -840,6 +840,26 @@ is the order of the ids below 128. Past it, 128 is followed by 256, 384 and
   For any other it is the key whose encoded id sorts last.
 - A page of all keys is continued after the *last key of the page*, which the
   answer names (`next_start_after_key_id`), not after its largest id.
+
+**Searching by purpose and security level.** A `SearchKey` request of
+`getIdentityKeys` V1 names kinds of keys and, for each, whether to return its last
+key (`CURRENT_KEY_OF_KIND_REQUEST`) or every key (`ALL_KEYS_OF_KIND_REQUEST`). It is
+answered from the `IdentityTreeKeyReferences` tree, so it reaches the kinds that tree
+holds, and "last" means what it means above. TRANSFER keys are searched for at
+CRITICAL and VOTING keys at HIGH, the only levels they have; another level is
+refused, as is a purpose outside the tree.
+
+`limit`, from 1 to 100 and 100 when not set, applies to each kind on its own. A kind
+answered with fewer keys is answered with every key of it, which the proof shows. A
+kind answered with as many may have more: read those in pages of all keys.
+
+A V0 search was answered with no key, whatever keys the identity had, and the proof
+of that verified. The query cannot change, since the clients that sent it verify the
+proof against it, so from protocol version 16 a node refuses a V0 search.
+
+In the Rust SDK `fetch_filtered_identity_keys` with `IdentityKeysFilter::Kinds`
+returns the keys of the named kinds on every network. It has the node search when
+that gives exactly those keys, and otherwise reads every key and chooses from them.
 
 **A disabled key keeps its place.** Disabling a key marks it and leaves it where
 it is, in the key index and as the current bound key of its contract. The last

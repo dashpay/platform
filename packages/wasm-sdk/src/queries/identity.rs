@@ -197,8 +197,9 @@ export type IdentityKeysRequest =
     }
   | {
       /**
-       * Search keys by purpose and security level. Every key of the identity is read with
-       * a proof, and the ones asked for are chosen from those.
+       * Search keys by purpose and security level, with a proof. From protocol version 16 the
+       * node searches; before it, every key of the identity is read and the ones asked for are
+       * chosen from those.
        */
       type: 'search';
 

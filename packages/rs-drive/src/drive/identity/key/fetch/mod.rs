@@ -9,12 +9,19 @@ use {
             key::fetch::KeyKindRequestType::{AllKeysOfKindRequest, CurrentKeyOfKindRequest},
             key::fetch::KeyRequestType::{
                 AllKeys, ContractBoundKey, ContractDocumentTypeBoundKey, ContractGroupBoundKey,
-                SearchKey, SpecificKeys,
+                KeysOfKinds, SearchKey, SpecificKeys,
             },
+            key::selection::IdentityKeyKind,
+            IdentityRootStructure,
         },
+        drive::RootTree,
+        error::{query::QuerySyntaxError, Error},
         query::{Query, QueryItem},
     },
-    dpp::identity::{KeyID, Purpose, SecurityLevel},
+    dpp::{
+        identity::{KeyID, Purpose, SecurityLevel},
+        version::PlatformVersion,
+    },
     grovedb::{PathQuery, SizedQuery},
     integer_encoding::VarInt,
     std::collections::{BTreeMap, BTreeSet},
@@ -25,10 +32,9 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 
 #[cfg(feature = "server")]
 use {
-    crate::error::{drive::DriveError, fee::FeeError, identity::IdentityError, Error},
+    crate::error::{drive::DriveError, fee::FeeError, identity::IdentityError},
     dpp::{
         fee::Credits, identity::IdentityPublicKey, serialization::PlatformDeserializableTrusted,
-        version::PlatformVersion,
     },
     grovedb::{
         query_result_type::{
@@ -82,8 +88,15 @@ pub enum KeyRequestType {
     AllKeys,
     /// Get specific keys for an identity
     SpecificKeys(Vec<KeyID>),
-    /// Search for keys on an identity
+    /// Search for keys on an identity, as request V0 asks for it. The query selects nothing,
+    /// so the answer holds no key, whatever keys the identity has. It cannot change: a client
+    /// that sent V0 verifies the proof against it. [`KeyRequestType::KeysOfKinds`] is the
+    /// search that finds keys.
     SearchKey(BTreeMap<PurposeU8, BTreeMap<SecurityLevelU8, KeyKindRequestType>>),
+    /// The keys of these kinds, read from the identity's key index: the last entry of a kind,
+    /// or the first entries, as many as the limit. The limit is one of each kind. Answered in
+    /// the order of the kinds, then in storage order.
+    KeysOfKinds(BTreeMap<IdentityKeyKind, KeyKindRequestType>),
     /// Recent withdrawal keys
     RecentWithdrawalKeys,
     /// Search for contract bound keys
@@ -695,7 +708,7 @@ impl IdentityKeysRequest {
                     .fee_version
                     .processing
                     .fetch_single_identity_key_processing_cost),
-            SearchKey(_) => Err(Error::Fee(FeeError::OperationNotAllowed(
+            SearchKey(_) | KeysOfKinds(_) => Err(Error::Fee(FeeError::OperationNotAllowed(
                 "You can not get costs for requesting search key",
             ))),
             ContractBoundKey(_, _, key_kind)
@@ -902,6 +915,67 @@ impl IdentityKeysRequest {
     }
 
     #[cfg(any(feature = "server", feature = "verify"))]
+    /// Reads a search by purpose and security level off the entries of a request: a purpose, a
+    /// security level and whether to return the last key of the kind or every key, each number
+    /// as the request carries it.
+    ///
+    /// The node and the verifier both read a request here, so they refuse the same ones and
+    /// use the same limit: `max_returned_elements` when the request sets none. The limit is one
+    /// of each kind, so a kind answered with fewer keys is answered with every key of it.
+    pub fn keys_of_kinds_from_request_entries(
+        identity_id: [u8; 32],
+        entries: impl IntoIterator<Item = (u32, u32, i32)>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, Error> {
+        let max = platform_version.drive_abci.query.max_returned_elements;
+        let limit = match limit {
+            None => max,
+            Some(limit) => u16::try_from(limit)
+                .ok()
+                .filter(|limit| (1..=max).contains(limit))
+                .ok_or_else(|| {
+                    Error::Query(QuerySyntaxError::InvalidLimit(format!(
+                        "limit {limit} out of bounds of [1, {max}]"
+                    )))
+                })?,
+        };
+        if offset.is_some_and(|offset| offset > 0) {
+            return Err(Error::Query(QuerySyntaxError::InvalidParameter(
+                "a search for keys does not support offsets".to_string(),
+            )));
+        }
+        let kinds = entries
+            .into_iter()
+            .map(|(purpose, security_level, key_kind)| {
+                let kind = IdentityKeyKind::try_from_search_entry(purpose, security_level)?;
+                let key_kind = match key_kind {
+                    0 => CurrentKeyOfKindRequest,
+                    1 => AllKeysOfKindRequest,
+                    unknown => {
+                        return Err(Error::Query(QuerySyntaxError::InvalidKeyParameter(
+                            format!("unknown key kind request type {unknown}"),
+                        )))
+                    }
+                };
+                Ok((kind, key_kind))
+            })
+            .collect::<Result<BTreeMap<_, _>, Error>>()?;
+        if kinds.is_empty() {
+            return Err(Error::Query(QuerySyntaxError::InvalidKeyParameter(
+                "a search for keys must name a purpose and a security level".to_string(),
+            )));
+        }
+        Ok(IdentityKeysRequest {
+            identity_id,
+            request_type: KeysOfKinds(kinds),
+            limit: Some(limit),
+            offset: None,
+        })
+    }
+
+    #[cfg(any(feature = "server", feature = "verify"))]
     /// Create the path query for the request
     pub fn into_path_query(self) -> PathQuery {
         let IdentityKeysRequest {
@@ -943,6 +1017,22 @@ impl IdentityKeysRequest {
                         limit,
                         offset,
                     },
+                }
+            }
+            KeysOfKinds(kinds) => {
+                // The query starts at the identities, so that it is answered with nothing for
+                // an identity that does not exist, where a path into it could not be read.
+                let mut query = Query::new_single_key(identity_id.to_vec());
+                query.set_subquery_path(vec![vec![
+                    IdentityRootStructure::IdentityTreeKeyReferences as u8,
+                ]]);
+                query.set_subquery(Self::keys_of_kinds_query(&kinds, limit));
+                PathQuery {
+                    path: vec![vec![RootTree::Identities as u8]],
+                    // The limit is one of each kind, not of the answer: GroveDB takes a kind
+                    // without a key off a shared limit, which would then leave out a key while
+                    // the answer holds fewer keys than the limit.
+                    query: SizedQuery::new(query, None, None),
                 }
             }
             // A contract id and a contract group id are both 32-byte group keys of the same
@@ -1061,6 +1151,39 @@ impl IdentityKeysRequest {
             query.insert_key(key_id.encode_var_vec());
         }
         query
+    }
+
+    #[cfg(any(feature = "server", feature = "verify"))]
+    /// The entries of `kinds` in the key index of an identity. The index holds AUTHENTICATION
+    /// keys by security level, and keys of any other purpose directly under the purpose.
+    fn keys_of_kinds_query(
+        kinds: &BTreeMap<IdentityKeyKind, KeyKindRequestType>,
+        limit_of_each_kind: Option<u16>,
+    ) -> Query {
+        let mut purposes = Query::new();
+        let mut security_levels = Query::new();
+        for (kind, key_kind) in kinds {
+            let mut entries = Query::new_range_full();
+            match key_kind {
+                CurrentKeyOfKindRequest => {
+                    entries.left_to_right = false;
+                    entries.limit = Some(1);
+                }
+                AllKeysOfKindRequest => entries.limit = limit_of_each_kind,
+            }
+            let (tree, key) = match kind.security_level() {
+                Some(security_level) => (&mut security_levels, security_level as u8),
+                None => (&mut purposes, kind.purpose() as u8),
+            };
+            tree.insert_key(vec![key]);
+            tree.add_conditional_subquery(QueryItem::Key(vec![key]), None, Some(entries));
+        }
+        if !security_levels.items.is_empty() {
+            let key = vec![Purpose::AUTHENTICATION as u8];
+            purposes.insert_key(key.clone());
+            purposes.add_conditional_subquery(QueryItem::Key(key), None, Some(security_levels));
+        }
+        purposes
     }
 
     #[cfg(any(feature = "server", feature = "verify"))]
