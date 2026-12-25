@@ -69,6 +69,13 @@ interface AssetLockDao {
      * the funding transaction has not been broadcast; `4` (Consumed) is the
      * terminal tombstone that Rust's `resume_asset_lock` rejects outright.
      *
+     * A lock that records the Platform addresses it pays
+     * ([AssetLockEntity.platformAddressRecipients]) is listed at Built too:
+     * its row is stored before it is sent, so a payment interrupted there
+     * has no later status to surface it, and the resume to its recorded
+     * recipients sends the same transaction. Such a row is a payment to
+     * someone else, not a top-up of this wallet.
+     *
      * `5` (RecoveredFromChain) is not a gap in the ordering — it is a
      * distinct status written by the restore scan and by the chainlock
      * promotion path for a lock whose Core finality is proven but whose
@@ -79,7 +86,8 @@ interface AssetLockDao {
     @Query(
         "SELECT * FROM asset_locks WHERE walletId = :walletId " +
             "AND fundingTypeRaw = 4 " +
-            "AND ((statusRaw >= 1 AND statusRaw <= 3) OR statusRaw = 5)"
+            "AND ((statusRaw >= 1 AND statusRaw <= 3) OR statusRaw = 5 " +
+            "OR (statusRaw = 0 AND platformAddressRecipients IS NOT NULL))"
     )
     fun observeResumableAddressTopUps(walletId: ByteArray): Flow<List<AssetLockEntity>>
 
@@ -100,7 +108,8 @@ interface AssetLockDao {
     @Query(
         "SELECT * FROM asset_locks WHERE walletId = :walletId " +
             "AND fundingTypeRaw = :fundingTypeRaw " +
-            "AND ((statusRaw >= 1 AND statusRaw <= 3) OR statusRaw = 5)"
+            "AND ((statusRaw >= 1 AND statusRaw <= 3) OR statusRaw = 5 " +
+            "OR (statusRaw = 0 AND platformAddressRecipients IS NOT NULL))"
     )
     fun observeResumableTopUpsByFundingType(
         walletId: ByteArray,
@@ -209,6 +218,18 @@ interface AssetLockDao {
             "WHERE outPointHex = :outPointHex"
     )
     suspend fun setIdentityRecipient(outPointHex: String, identityId: ByteArray): Int
+
+    /**
+     * Associate the opaque Platform-address [recipients] of an external
+     * funding with the lock at [outPointHex]
+     * (`onPersistAssetLockPlatformAddressRecipients`). Returns the number of
+     * rows changed.
+     */
+    @Query(
+        "UPDATE asset_locks SET platformAddressRecipients = :recipients " +
+            "WHERE outPointHex = :outPointHex"
+    )
+    suspend fun setPlatformAddressRecipients(outPointHex: String, recipients: ByteArray): Int
 
     @Upsert
     suspend fun upsert(assetLock: AssetLockEntity)

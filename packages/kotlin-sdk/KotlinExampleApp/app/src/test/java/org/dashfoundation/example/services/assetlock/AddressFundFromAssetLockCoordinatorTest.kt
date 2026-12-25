@@ -15,6 +15,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.DashSDKException
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.example.util.PaymentFailure
 import org.junit.Test
 
@@ -255,6 +256,32 @@ class AddressFundFromAssetLockCoordinatorTest {
     }
 
     /**
+     * A Dismiss tapped on the failure, but handled once a retry runs, must
+     * not free the slot: a second funding could then run beside the first
+     * (← Swift `testShouldNotDismissAFundingInFlight`).
+     */
+    @Test
+    fun `dismiss keeps a funding that is in flight again`() = runTest {
+        val coordinator = coordinator()
+        val recipient = ByteArray(20) { 9 }
+        val controller = coordinator.startFunding(walletA, 0, recipient, 0) {
+            throw walletError(delivery = 1, retryable = true)
+        }
+        advanceUntilIdle()
+        assertTrue(controller.phase.value is Phase.Failed)
+
+        val finish = CompletableDeferred<Long>()
+        assertSame(controller, coordinator.startFunding(walletA, 0, recipient, 0) { finish.await() })
+        runCurrent()
+        assertTrue(controller.phase.value is Phase.InFlight)
+        assertFalse(coordinator.dismiss(walletA, 0, recipient))
+        assertSame(controller, coordinator.controller(walletA, 0, recipient))
+
+        finish.complete(1L)
+        advanceUntilIdle()
+    }
+
+    /**
      * Release drops a failed controller only when its failure holds the slot
      * without a lock (may have left, or no class), after which a fresh
      * payment runs; it refuses a held lock (resumed instead) and a NOT_SENT
@@ -286,6 +313,98 @@ class AddressFundFromAssetLockCoordinatorTest {
             advanceUntilIdle()
             assertTrue("a fresh funding runs after a release", ran)
         }
+    }
+
+    /**
+     * A payment to someone else picks no address of this wallet, so it is
+     * keyed by its lock: two locks are two payments, a second tap on one
+     * pays once, and neither takes the slot of a funding of this wallet.
+     */
+    @Test
+    fun `payments to someone else are keyed by their lock and pick no address`() = runTest {
+        val coordinator = coordinator()
+        val lockA = PaymentFailure.outPoint(ByteArray(32) { 7 }, 0)
+        val lockB = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
+        val gateB = CompletableDeferred<Unit>()
+        var paidA = 0
+
+        val a = coordinator.completeRecordedPayment(walletA, lockA) { paidA++ }
+        runCurrent()
+        assertEquals("no payee's balance is reported", Phase.Completed(null), a.phase.value)
+        assertNull(a.recipientHash)
+        assertNull(a.platformAccountIndex)
+        assertSame(a, coordinator.completeRecordedPayment(walletA, lockA) { paidA++ })
+        runCurrent()
+        assertEquals(1, paidA)
+
+        val b = coordinator.completeRecordedPayment(walletA, lockB) { gateB.await() }
+        val own = coordinator.startFunding(walletA, 0, recipient0, 0) { 9L }
+        runCurrent()
+        assertEquals(Phase.InFlight, b.phase.value)
+        assertEquals(Phase.Completed(9L), own.phase.value)
+        assertEquals(3, coordinator.controllers.value.keys.size)
+        assertEquals(3, setOf(a.slotRowId, b.slotRowId, own.slotRowId).size)
+        assertSame(a, coordinator.recordedPayment(walletA, lockA.outPointHex))
+        assertSame(b, coordinator.recordedPayment(walletA, lockB.outPointHex))
+        assertNull(coordinator.recordedPayment(walletB, lockA.outPointHex))
+
+        gateB.complete(Unit)
+        advanceUntilIdle()
+    }
+
+    /**
+     * A payment to someone else whose outcome is unknown is not sent again by
+     * a tap: it stays failed until the user reconciled it. One the wallet
+     * says still holds its lock is resumed with that very lock, and one that
+     * was not sent may simply run again.
+     */
+    @Test
+    fun `an unknown outcome never pays someone else again`() = runTest {
+        val coordinator = coordinator()
+        val held = PaymentFailure.outPoint(ByteArray(32) { 7 }, 1)
+        for ((index, case) in listOf(
+            walletError(delivery = 2, retryable = false) to false,
+            RuntimeException("unclassified") to false,
+            walletError(delivery = 3, retryable = false, held = heldRaw) to true,
+            walletError(delivery = 1, retryable = false) to true,
+        ).withIndex()) {
+            val (error, runsAgain) = case
+            val wallet = ByteArray(32) { index.toByte() }
+            var runs = 0
+            val first = coordinator.completeRecordedPayment(wallet, held) { runs++; throw error }
+            advanceUntilIdle()
+            assertTrue(first.phase.value is Phase.Failed)
+
+            coordinator.completeRecordedPayment(wallet, held) { runs++ }
+            advanceUntilIdle()
+            assertEquals(error.toString(), if (runsAgain) 2 else 1, runs)
+            if (runsAgain) continue
+
+            assertTrue(coordinator.releaseRecordedPayment(wallet, held.outPointHex))
+            assertNull(coordinator.recordedPayment(wallet, held.outPointHex))
+            coordinator.completeRecordedPayment(wallet, held) { runs++ }
+            advanceUntilIdle()
+            assertEquals("runs only once released", 2, runs)
+        }
+    }
+
+    /**
+     * A result without an update for the picked address (a sync already
+     * applied it) completes without a balance instead of a false 0.
+     */
+    @Test
+    fun `the reported balance is the picked address update or none`() = runTest {
+        val picked = ManagedPlatformWallet.UpdatedBalance(0, recipient0, 5_000L)
+        val other = ManagedPlatformWallet.UpdatedBalance(0, recipient1, 7L)
+        fun reported(vararg updates: ManagedPlatformWallet.UpdatedBalance) =
+            AddressFundFromAssetLockController.reportedBalance(recipient0, updates.toList())
+        assertEquals(5_000L, reported(other, picked))
+        assertNull(reported(other))
+
+        val coordinator = coordinator()
+        val controller = coordinator.startFunding(walletA, 0, recipient0, 0) { reported() }
+        advanceUntilIdle()
+        assertEquals(Phase.Completed(null), controller.phase.value)
     }
 
     @Test
