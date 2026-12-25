@@ -453,6 +453,11 @@ impl Gossip {
         no_negatives(message.height, message.round)?;
         let vote_type = VoteType::try_from(message.r#type)?;
         let block_id = BlockId::from_proto(message.block_id.as_ref())?;
+        if !block_id.is_nil() && !block_id.is_complete() {
+            return Err(Fault::Invalid(
+                "a claim for an incomplete block".to_string(),
+            ));
+        }
         let (height, round) = (message.height, message.round);
         let Some(view) = self
             .view
@@ -760,7 +765,7 @@ impl Turn<'_> {
     fn repeat_round_votes(&mut self) {
         let view = self.view;
         let at = &self.peer.at;
-        let is_far_behind = at.round + 1 < view.state.round;
+        let is_far_behind = at.round.saturating_add(1) < view.state.round;
         let may_be_stuck = view.skips_rounds() || is_far_behind;
         if !may_be_stuck || at.height != view.state.height || at.round < 0 {
             return;
