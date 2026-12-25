@@ -78,6 +78,8 @@
 //!
 // TODO re-enable when docs are complete
 // #![warn(missing_docs)]
+#![forbid(async_fn_in_trait)]
+#![forbid(unsafe_code)]
 #![allow(rustdoc::private_intra_doc_links)]
 #![allow(clippy::result_large_err)]
 

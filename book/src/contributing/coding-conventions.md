@@ -618,6 +618,47 @@ view that iterated the gap limit, built the DIP-9 path, and pulled the mnemonic
 across the FFI twice to do what one `preview_identity_registration_keys` call
 now does.
 
+### SDK and wallet futures are `Send`
+
+A host runs SDK and wallet calls on tasks it spawns. So a future a host can
+reach from `rs-sdk`, `rs-dapi-client` or `platform-wallet` is `Send`, on every
+target, whenever everything the caller puts into it is: the values it moves
+in, the callbacks and futures it passes, the references it lends. The crates
+add nothing of their own that is not `Send`. Spawning also needs the future to
+own what it uses and its output to be `Send`; that stays the caller's side.
+
+The compiler derives the proof wherever the future is used. When a library
+leaves it underivable, the library still builds and the error appears in the
+host, against whatever the host's future happens to hold; a generic associated
+type with a lifetime in the address scan did exactly that to every host that
+spawned a sync.
+
+- An async method of a public trait declares its future `Send`: `#[async_trait]`
+  when the trait is used as `dyn` or implemented by hosts, otherwise
+  `fn f(..) -> impl Future<Output = T> + Send`, which an impl satisfies with a
+  plain `async fn`. The three crates compile with
+  `#![forbid(async_fn_in_trait)]`, so a bare `async fn` in a public trait does
+  not build and an `#[allow]` cannot bring it back.
+- The lint does not see a `-> impl Future` that lost its `+ Send`. A trait
+  written that way has a test function, generic over the trait, that hands the
+  method's future to `tokio::spawn` or to an `assert_send`.
+- A value held across an `.await` does not have a type with a lifetime-generic
+  associated type in it (`type Context<'a> where Self: 'a`). Make the state a
+  struct and implement the trait on it.
+- No `unsafe impl Send` to make a future `Send`, and no `tracing` span guard
+  (`.entered()`) across an `.await`; use `.instrument(span)`.
+- A future that is deliberately not `Send` belongs to a crate-private item whose
+  doc comment says why.
+- A generic function's future is `Send` when its caller's types are. Do not add
+  `Send` bounds to an existing public signature to make that unconditional.
+
+`packages/rs-sdk/tests/spawn.rs` and `packages/rs-platform-wallet/tests/spawn.rs`
+hand the entry points a host spawns to `tokio::spawn`; add a new long-running
+entry point there. The wallet file compiles under a lowered `recursion_limit`:
+rustc walks every type a future holds, a host's own wrappers count against the
+same limit, and the lowered number keeps room for them. A host that still runs
+out puts a `Box::pin` on the await at its dispatch boundary.
+
 ## Commits, pull requests, and what to run before pushing
 
 - **Conventional Commits, with the repository's own scope list.** Types and

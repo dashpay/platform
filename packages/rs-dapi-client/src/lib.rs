@@ -1,6 +1,7 @@
 //! This crate provides [DapiClient] --- transport layer for a decentralized API for Dash.
 
 #![deny(missing_docs)]
+#![forbid(async_fn_in_trait)]
 
 mod address_ban_info;
 mod address_list;

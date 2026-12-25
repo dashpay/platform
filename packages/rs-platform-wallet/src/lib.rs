@@ -1,5 +1,6 @@
 //! Platform wallet with identity management
 
+#![forbid(async_fn_in_trait)]
 #![allow(clippy::result_large_err)]
 #![allow(clippy::large_enum_variant)]
 #![cfg_attr(test, allow(clippy::bool_assert_comparison))]

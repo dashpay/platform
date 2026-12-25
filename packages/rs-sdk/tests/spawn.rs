@@ -74,15 +74,16 @@ fn spawn_fetch_many(sdk: Arc<Sdk>, id: Identifier) -> JoinHandle<Result<(), Erro
     tokio::spawn(async move { DataContract::fetch_many(&sdk, vec![id]).await.map(drop) })
 }
 
-/// A document query that reads its contract first.
+/// A document query that reads its contract first, built by any implementor of the trait:
+/// only the trait's own signature can make this future `Send`.
 #[cfg_attr(not(feature = "mocks"), allow(dead_code))]
-fn spawn_document_query(
+fn spawn_document_query<D: DocumentQuerySdk + 'static>(
     sdk: Arc<Sdk>,
     id: Identifier,
     document_type: String,
 ) -> JoinHandle<Result<(), Error>> {
     tokio::spawn(async move {
-        DocumentQuery::new_with_data_contract_id(&sdk, id, &document_type)
+        D::new_with_data_contract_id(&sdk, id, &document_type)
             .await
             .map(drop)
     })
@@ -108,6 +109,6 @@ async fn should_run_sdk_calls_on_spawned_tasks() {
         .expect("the fetch many task ran to its end")
         .is_err());
 
-    let query = spawn_document_query(sdk, id, "note".to_owned()).await;
+    let query = spawn_document_query::<DocumentQuery>(sdk, id, "note".to_owned()).await;
     assert!(query.expect("the query task ran to its end").is_err());
 }
