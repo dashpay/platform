@@ -9,6 +9,7 @@ import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
 import org.dashfoundation.dashsdk.wallet.ShieldedTipRecipient
 import org.dashfoundation.dashsdk.wallet.ShieldedTipSource
+import org.dashfoundation.dashsdk.wallet.shieldedShieldWithP2pqkh
 
 /**
  * The Android side of `@dashevo/react-native-sdk`: the codegen spec of
@@ -392,11 +393,11 @@ class DashSdkModule(reactContext: ReactApplicationContext) :
         null
     }
 
-    /** `PlatformWalletManager.shieldedShield(walletId, amount, shieldedAccount, paymentAccount)`. */
+    /** `PlatformWalletManager.shieldedShieldWithP2pqkh(walletId, amount, shieldedAccount, paymentAccount)`, with no fee limit. */
     override fun shieldFromPlatformAddress(managerId: String?, args: ReadableMap?, promise: Promise) = call(promise) {
         val manager = manager(managerId)
         val shield = Args.of(args, "args")
-        manager.shieldedShield(
+        manager.shieldedShieldWithP2pqkh(
             walletId = shield.hex("walletId", ByteLength.WALLET_ID),
             amount = shield.decimal("amount"),
             shieldedAccount = shield.count("shieldedAccount"),
