@@ -111,3 +111,11 @@ export function addressList(text: string): string[] {
     .map(part => part.trim())
     .filter(part => part !== '');
 }
+
+/** How many post-quantum addresses the fill-in found, and why there may be none. */
+export function postQuantumFound(count: number): string {
+  const found = `${count} post-quantum platform addresses`;
+  return count > 0
+    ? found
+    : `${found}: only a manager opened with storesPostQuantumAddresses true stores them, and from protocol version 16 only they are credited`;
+}

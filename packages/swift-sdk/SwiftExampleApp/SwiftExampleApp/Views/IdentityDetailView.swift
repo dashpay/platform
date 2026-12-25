@@ -163,6 +163,14 @@ struct IdentityDetailView: View {
                         .fontWeight(.medium)
                 }
 
+                HStack {
+                    Label("Revision", systemImage: "clock.arrow.circlepath")
+                    Spacer()
+                    Text(String(UInt64(bitPattern: identity.revision)))
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("identityDetail.revision")
+                }
+
                 // Top-up entry point. Hidden for identities whose
                 // owning wallet isn't loaded into the manager — that
                 // path would just surface a confusing error from the

@@ -45,8 +45,8 @@ internal object WalletResults {
         "standardTag" to row.standardTag,
         "registrationIndex" to row.registrationIndex,
         "keyClass" to row.keyClass,
-        "userIdentityId" to hexOrNull(row.userIdentityId),
-        "friendIdentityId" to hexOrNull(row.friendIdentityId),
+        "userIdentityId" to idOrNull(row.userIdentityId),
+        "friendIdentityId" to idOrNull(row.friendIdentityId),
     )
 
     /** `StoredAccount` from an `AccountEntity` row. */
@@ -234,6 +234,10 @@ internal object WalletResults {
     }
 
     private fun millis(date: Date): String = date.time.toString()
+
+    /** An account's identity id. The Kotlin SDK stores 32 zero bytes for an account that has none. */
+    private fun idOrNull(bytes: ByteArray?): String? =
+        hexOrNull(bytes?.takeIf { id -> id.any { it != 0.toByte() } })
 
     private fun hexOrNull(bytes: ByteArray?): String? =
         if (bytes == null || bytes.isEmpty()) null else Marshal.hex(bytes)

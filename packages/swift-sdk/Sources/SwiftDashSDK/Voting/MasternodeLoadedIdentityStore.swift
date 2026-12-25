@@ -210,6 +210,9 @@ extension KeychainManager {
             alias: alias,
             in: modelContext
         )
+        if row.wallet == nil {
+            row.raiseRevision(toFetched: identityObject)
+        }
         try Self.save(modelContext)
 
         guard let votingPrivateKey else { return .saved(key: nil) }

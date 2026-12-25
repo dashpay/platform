@@ -27,7 +27,24 @@ enum PlatformRecipientInput {
         if let hash = hash20(fromHex: trimmed) {
             return p2pkhStorageBytes(hash: hash)
         }
-        guard case .platform(let storageBytes) = DashAddress.parse(trimmed, network: network).type
+        return addressBytes(trimmed, network: network)
+    }
+
+    /// The storage bytes `text` names on `network`, given as a bech32m address
+    /// or as the storage bytes themselves in hex; Rust judges both.
+    ///
+    /// A bare hash is refused: next to storage bytes it could as well be
+    /// storage bytes with the last characters missing, a different recipient.
+    static func storageBytesOfFullAddress(from text: String, network: Network) -> Data? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if AddressValidator.validateRecipientAddressHex(trimmed) {
+            return Data(hexString: trimmed)
+        }
+        return addressBytes(trimmed, network: network)
+    }
+
+    private static func addressBytes(_ text: String, network: Network) -> Data? {
+        guard case .platform(let storageBytes) = DashAddress.parse(text, network: network).type
         else { return nil }
         return storageBytes
     }

@@ -32,18 +32,11 @@ struct TokenUpdateMaxSupplyActionView: View {
     @State private var removeCap: Bool = false
     @State private var publicNote: String = ""
     @State private var isSubmitting: Bool = false
-    @State private var submitError: AlertMessage?
-    /// Shown after a confirmed update whose contract could not be stored.
-    @State private var refreshNotice: AlertMessage?
+    @State private var formAlert: FormAlert?
     /// Generation counter so a late `MainActor.run` from a previous
     /// `submit()` Task can't write back to a re-entered view instance
     /// after the user pops + repushes mid-broadcast.
     @State private var submitGeneration: Int = 0
-
-    private struct AlertMessage: Identifiable {
-        let id = UUID()
-        let message: String
-    }
 
     var body: some View {
         Form {
@@ -112,20 +105,7 @@ struct TokenUpdateMaxSupplyActionView: View {
         }
         .navigationTitle("Update Max Supply")
         .navigationBarTitleDisplayMode(.inline)
-        .alert(item: $submitError) { msg in
-            Alert(
-                title: Text("Update failed"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK"))
-            )
-        }
-        .alert(item: $refreshNotice) { msg in
-            Alert(
-                title: Text("Max supply updated"),
-                message: Text(msg.message),
-                dismissButton: .default(Text("OK")) { dismiss() }
-            )
-        }
+        .formAlert($formAlert) { dismiss() }
     }
 
     // MARK: - Derived state
@@ -185,7 +165,7 @@ struct TokenUpdateMaxSupplyActionView: View {
 
     private func submit() {
         guard let wallet = managedWallet else {
-            submitError = .init(message: "The wallet that owns this identity isn't loaded.")
+            formAlert = FormAlert(title: "Update failed", message: "The wallet that owns this identity isn't loaded.")
             return
         }
 
@@ -194,21 +174,21 @@ struct TokenUpdateMaxSupplyActionView: View {
             change = .maxSupply(newValue: nil)
         } else {
             guard let parsed = parsedNewMaxSupply, parsed > 0 else {
-                submitError = .init(message: "New max supply is invalid.")
+                formAlert = FormAlert(title: "Update failed", message: "New max supply is invalid.")
                 return
             }
             change = .maxSupply(newValue: parsed)
         }
 
         guard let position = UInt16(exactly: token.position) else {
-            submitError = .init(message: "Invalid token position.")
+            formAlert = FormAlert(title: "Update failed", message: "Invalid token position.")
             return
         }
 
         let groupAction: GroupActionMode
         if let rawGroupPosition = inferredGroupPosition {
             guard let groupPosition = UInt16(exactly: rawGroupPosition) else {
-                submitError = .init(message: "Group position is out of range.")
+                formAlert = FormAlert(title: "Update failed", message: "Group position is out of range.")
                 return
             }
             groupAction = .propose(position: groupPosition)
@@ -250,10 +230,12 @@ struct TokenUpdateMaxSupplyActionView: View {
                         network: network,
                         modelContext: modelContext
                     ) {
-                        self.refreshNotice = .init(
+                        self.formAlert = FormAlert(
+                            title: "Max supply updated",
                             message: "The update was confirmed, but the updated contract could not be "
                                 + "saved on this device (\(reason)). It keeps showing the old max "
-                                + "supply until the contract is refreshed."
+                                + "supply until the contract is refreshed.",
+                            closesForm: true
                         )
                     } else {
                         self.dismiss()
@@ -262,7 +244,7 @@ struct TokenUpdateMaxSupplyActionView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.submitError = .init(message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Update failed", message: error.localizedDescription)
                     self.isSubmitting = false
                 }
             }

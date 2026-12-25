@@ -200,9 +200,23 @@ private struct FetchedContractBounds {
     }
 }
 
-// MARK: - Merging fetched keys into an identity
+// MARK: - Merging a fetched identity into its row
 
 extension PersistentIdentity {
+    /// Store the `revision` of `identityJSON`, a Platform fetch of this
+    /// identity (`SDK.identityGet`), when it is higher than the stored one.
+    /// A lower one is an older answer: a revision never goes down, and the
+    /// SDK accepts a proof one block behind the latest. One that cannot be
+    /// read changes nothing.
+    ///
+    /// For identities no wallet holds only, like
+    /// `mergeFetchedPublicKeys(_:)`. Does not save.
+    public func raiseRevision(toFetched identityJSON: [String: Any]) {
+        guard let fetched = UInt64(jsonValue: identityJSON["revision"]),
+              fetched > UInt64(bitPattern: revision) else { return }
+        updateRevision(Int64(bitPattern: fetched))
+    }
+
     /// Bring this identity's public-key rows in line with `fetched`, the
     /// rows `PersistentPublicKey.fromFetchedIdentity(_:identityId:)` built
     /// from a Platform fetch of the same identity. Call it only with a list
