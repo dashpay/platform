@@ -270,6 +270,60 @@ async fn should_settle_the_others_when_one_lock_cannot_be_read() {
 }
 
 #[tokio::test]
+async fn should_settle_the_others_when_a_lock_is_gone_before_its_answer_arrives() {
+    for swept in [true, false] {
+        let mut restored = Restored::wallet().await;
+        let mut locks = Vec::new();
+        for nonce in 0..2 {
+            locks.push(restored.scan_finds(AssetLockAddressTopUp, nonce).await);
+        }
+        locks.sort();
+        restored.platform_proves(locks[0], NotPresent).await;
+        restored.platform_proves(locks[1], FullyConsumed).await;
+
+        // No read is answered while the mock is held.
+        let mut sdk = restored.sdk.clone();
+        let answers = sdk.mock();
+        tokio::join!(restored.pass(START), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if swept {
+                let mut wallets = restored.wallet.wallet_manager().write().await;
+                wallets
+                    .info_mut(&restored.wallet.wallet_id())
+                    .tracked_asset_locks
+                    .remove(&locks[0]);
+            } else {
+                restored.edit(locks[0], |lock| lock.status = Consumed).await;
+            }
+            assert_eq!(restored.status(locks[1]).await, RecoveredFromChain);
+            drop(answers);
+        });
+
+        assert_eq!(restored.status(locks[1]).await, Consumed, "swept: {swept}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_wait_from_when_a_slow_read_failed() {
+    let (sdk, _node) = test_sdks::cold_sdk_without_answers();
+    let restored = Restored::wallet_on(sdk).await;
+    restored.scan_finds(AssetLockAddressTopUp, 0).await;
+
+    let began = tokio::time::Instant::now();
+    restored.pass(START).await;
+    let took = began.elapsed().as_secs();
+    assert!(took >= 1, "precondition: the read is slow");
+
+    let wait = ResumePolicy::DEFAULT.check_delay(0);
+    let reads = restored
+        .manager
+        .pending_operations_resume()
+        .recovered_locks();
+    assert!(!reads.is_due(START + wait));
+    assert!(reads.is_due(START + took + wait));
+}
+
+#[tokio::test]
 async fn should_read_a_long_list_of_locks_over_several_passes() {
     let mut restored = Restored::wallet().await;
     let mut locks = Vec::new();

@@ -26,6 +26,7 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use dash_async::ThreadRegistry;
 use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::time::Instant;
 
 use crate::changeset::PlatformWalletPersistence;
 use crate::error::PlatformWalletError;
@@ -155,6 +156,7 @@ impl PendingOperationsManager {
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return;
         };
+        let began = Instant::now();
         let mut open = OpenOperations::default();
         for wallet in self.snapshot() {
             open.add(
@@ -164,11 +166,12 @@ impl PendingOperationsManager {
             );
         }
         open.prune(&self.schedule);
-        self.settle_recovered_locks(now).await;
+        self.settle_recovered_locks(|| now.saturating_add(began.elapsed().as_secs()))
+            .await;
         self.sync.record_completed(SyncLoop::unix_now());
     }
 
-    async fn settle_recovered_locks(&self, now: u64) {
+    async fn settle_recovered_locks(&self, clock: impl Fn() -> u64) {
         let asset_locks: Vec<_> = self
             .snapshot()
             .iter()
@@ -176,7 +179,7 @@ impl PendingOperationsManager {
             .collect();
         // A drain waits for this pass for less time than a read of an unreachable network takes.
         tokio::select! {
-            () = self.recovered_locks.settle(&asset_locks, &self.policy, now) => {}
+            () = self.recovered_locks.settle(&asset_locks, &self.policy, clock) => {}
             () = self.drain_begins() => {}
         }
     }

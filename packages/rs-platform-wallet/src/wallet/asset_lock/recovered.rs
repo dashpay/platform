@@ -8,7 +8,8 @@
 //!
 //! One answer settles a lock for good: used up, it becomes `Consumed`; with value left, it becomes
 //! `ChainLocked` and stays offered. Both are stored, so a settled wallet asks nothing, after a
-//! restart too. A read without a verified answer leaves the lock as it is.
+//! restart too, unless the store failed: the lock is then asked about again after the restart. A
+//! read without a verified answer leaves the lock as it is.
 //!
 //! [`PendingOperationsManager`]: crate::manager::pending_operations::PendingOperationsManager
 
@@ -79,20 +80,24 @@ impl RecoveredLockReads {
         pace.unanswered.insert(out_point);
     }
 
-    /// One pass at `now`, in seconds since the Unix epoch: ask about the locks of `wallets` that
-    /// need it ([`AssetLockManager::recovered_locks_to_settle`]), at most [`READS_PER_PASS`] of
-    /// them. The first read without an answer ends the pass, since the next would most likely wait
-    /// for the same timeouts.
+    /// One pass: ask about the locks of `wallets` that need it
+    /// ([`AssetLockManager::recovered_locks_to_settle`]), at most [`READS_PER_PASS`] of them. The
+    /// first read without an answer ends the pass, since the next would most likely wait for the
+    /// same timeouts.
     ///
-    /// May be dropped at any point: a lock's status is written and stored without an await in
-    /// between, so a lock is settled in both or in neither.
+    /// `clock` gives the time in seconds since the Unix epoch. It is asked again when a read
+    /// fails, so that the wait for the next one starts there and not where the pass began.
+    ///
+    /// May be dropped at any point: no await separates the write of a lock's live status from the
+    /// attempt to store it. If the store fails, the live lock stays settled, and a restart asks
+    /// again.
     pub(crate) async fn settle<B: TransactionBroadcaster + ?Sized>(
         &self,
         wallets: &[Arc<AssetLockManager<B>>],
         policy: &ResumePolicy,
-        now: u64,
+        clock: impl Fn() -> u64,
     ) {
-        if !self.is_due(now) {
+        if !self.is_due(clock()) {
             return;
         }
         let mut locks = Vec::new();
@@ -106,20 +111,16 @@ impl RecoveredLockReads {
             locks.sort_by_key(|(_, out_point)| pace.unanswered.contains(out_point));
         }
         for (wallet, out_point) in locks.into_iter().take(READS_PER_PASS) {
-            let answered = match wallet.reconcile_with_outpoint(&out_point).await {
-                Ok(LockReconciliation::Consumed { .. } | LockReconciliation::Unconsumed) => true,
-                Ok(LockReconciliation::ReadFailed | LockReconciliation::NotServed) => false,
-                // The wallet was removed or the lock swept meanwhile: the next pass does not list
-                // it. Whatever else it is, asking again is bounded as for a failed read.
-                Err(error) => {
-                    tracing::warn!(outpoint = %out_point, %error,
-                        "an asset lock found on the chain could not be settled");
-                    false
+            match wallet.reconcile_with_outpoint(&out_point).await {
+                Ok(LockReconciliation::Consumed { .. } | LockReconciliation::Unconsumed) => {}
+                Ok(LockReconciliation::ReadFailed | LockReconciliation::NotServed) => {
+                    self.unanswered(out_point, policy, clock());
+                    return;
                 }
-            };
-            if !answered {
-                self.unanswered(out_point, policy, now);
-                return;
+                // Platform answered, and there was no lock left to settle: its wallet was removed,
+                // or it was swept or used up during the read. No later pass lists it.
+                Err(error) => tracing::info!(outpoint = %out_point, %error,
+                    "an asset lock found on the chain was gone before it could be settled"),
             }
             self.answered(&out_point);
         }
