@@ -157,20 +157,21 @@ pub async fn run(planned: Vec<Planned>, ctx: Arc<E2eContext>, opts: &RunOptions)
             );
             running.insert(handle.id(), (context, start));
         }
-        if opts.stopped() {
+        let join = if opts.stopped() {
             report.cancelled = true;
-            break;
-        }
-        if tasks.is_empty() {
-            break;
-        }
-        let join = tokio::select! {
-            biased;
-            _ = opts.cancelled() => {
-                report.cancelled = true;
+            // Preserve any result that was already ready when cancellation won.
+            let Some(result) = tasks.try_join_next_with_id() else {
                 break;
+            };
+            result
+        } else if tasks.is_empty() {
+            break;
+        } else {
+            tokio::select! {
+                biased;
+                _ = opts.cancelled() => continue,
+                result = tasks.join_next_with_id() => result.expect("the set is nonempty"),
             }
-            result = tasks.join_next_with_id() => result.expect("the set is nonempty"),
         };
         let (id, outcome) = match join {
             Ok(pair) => pair,
@@ -182,8 +183,9 @@ pub async fn run(planned: Vec<Planned>, ctx: Arc<E2eContext>, opts: &RunOptions)
         bail |= opts.bail && outcome.failed(opts);
         report.record(CaseResult::finished(&context, start.elapsed(), outcome));
     }
-    // Dropping the JoinSet alone does not wait for task destructors.
-    tasks.shutdown().await;
+    // Drain cooperative tasks, but a worker inside a synchronous SDK call
+    // cannot observe its abort until the call returns.
+    let _ = timeout(Duration::from_secs(5), tasks.shutdown()).await;
     for (_, (context, start)) in running {
         report.record(CaseResult::finished(
             &context,

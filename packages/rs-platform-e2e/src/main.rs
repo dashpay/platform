@@ -11,7 +11,7 @@ use platform_e2e::{
     },
     sdk::build_sdk,
 };
-use std::{path::PathBuf, process, sync::Arc, time::Duration};
+use std::{path::PathBuf, process, sync::Arc, thread::available_parallelism, time::Duration};
 use tokio::{runtime::Builder, time::Instant};
 use tracing_subscriber::prelude::*;
 
@@ -94,7 +94,11 @@ fn execute(args: Args) -> i32 {
             jobs > 0 && args.timeout_scale.is_finite() && args.timeout_scale > 0.,
             "Jobs and timeout scale must be positive"
         );
+        // Quorum key lookups can block a worker per case. Keep timers and
+        // cancellation responsive even when every active case is blocked.
+        let cores = available_parallelism().map_or(1, usize::from);
         let rt = Builder::new_multi_thread()
+            .worker_threads(cores.max(jobs.min(selected.len()) + 2))
             .thread_stack_size(16 * 1024 * 1024)
             .enable_all()
             .build()?;

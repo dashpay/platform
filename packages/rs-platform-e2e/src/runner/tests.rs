@@ -13,7 +13,7 @@ use std::{
     process::Command,
     sync::{
         atomic::{AtomicUsize, Ordering::SeqCst},
-        Arc,
+        Arc, OnceLock,
     },
     time::Duration,
 };
@@ -21,6 +21,7 @@ use tokio::{
     runtime::Builder,
     time::{sleep, Instant},
 };
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::prelude::*;
 use Outcome::*;
 use Planned::{Run, Skip as Missing};
@@ -177,6 +178,58 @@ async fn should_abort_and_drain_before_returning() {
     assert_eq!(r.results[0].outcome, Timeout);
     assert_eq!(r.results[1].outcome, NotRun);
     assert!(opts.cancel.is_cancelled());
+}
+
+#[test]
+fn should_bound_shutdown_when_a_runtime_worker_blocks() {
+    let rt = Builder::new_multi_thread()
+        .worker_threads(3)
+        .enable_all()
+        .build()
+        .unwrap();
+    let case = Case {
+        steps: &["quorum key"],
+        run: |ctx| {
+            Box::pin(async move {
+                ctx.step("quorum key")?;
+                // The SDK can block a runtime worker directly during proof verification.
+                std::thread::sleep(SECOND * 12);
+                Ok(())
+            })
+        },
+        ..pass()
+    };
+    let start = Instant::now();
+    let opts = RunOptions {
+        deadline: Some(start + Duration::from_millis(500)),
+        ..serial()
+    };
+    let r = rt.block_on(run(vec![Run(case)], offline(16), &opts));
+    rt.shutdown_background();
+    assert!(start.elapsed() < SECOND * 10);
+    assert_eq!(exit_code(&r, &opts), 4);
+    assert_eq!(r.results[0].outcome, Timeout);
+    assert_eq!(r.results[0].reached, ["quorum key"]);
+}
+
+#[tokio::test]
+async fn should_keep_a_failure_ready_at_cancellation() {
+    static CANCEL: OnceLock<CancellationToken> = OnceLock::new();
+    let opts = serial();
+    CANCEL.set(opts.cancel.clone()).unwrap();
+    let case = Case {
+        run: |_| {
+            Box::pin(async {
+                CANCEL.get().unwrap().cancel();
+                bail!("completed failure")
+            })
+        },
+        ..pass()
+    };
+    let report = run(vec![Run(case), Run(pass())], offline(16), &opts).await;
+    assert_eq!(exit_code(&report, &opts), 4);
+    assert_eq!(report.results[0].outcome, Fail("completed failure".into()));
+    assert_eq!(report.results[1].outcome, NotRun);
 }
 
 #[test]
