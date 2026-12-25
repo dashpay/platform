@@ -17,8 +17,9 @@ use dpp::core_types::validator_set::{v0::ValidatorSetV0, ValidatorSet};
 use dpp::dashcore::hashes::Hash;
 use dpp::dashcore::{BlockHash, ChainLock};
 use rand::{rngs::StdRng, SeedableRng};
+use std::fs;
 use std::io::Write;
-use tempfile::NamedTempFile;
+use tempfile::{tempdir, NamedTempFile};
 use tenderdash_abci::proto::abci::{
     request::Value, response_process_proposal::ProposalStatus, Request, RequestInitChain,
     RequestPrepareProposal, RequestProcessProposal,
@@ -149,7 +150,7 @@ struct ReplayCommand {
     args: ReplayArgs,
 }
 
-fn replay(file: &NamedTempFile, flags: &[&str]) -> Vec<([u8; 32], [u8; 32])> {
+fn replay(file: &NamedTempFile, flags: &[&str]) -> (Vec<([u8; 32], [u8; 32])>, String) {
     let args = ReplayCommand::parse_from(
         ["replay", "--log", file.path().to_str().unwrap()]
             .into_iter()
@@ -160,7 +161,9 @@ fn replay(file: &NamedTempFile, flags: &[&str]) -> Vec<([u8; 32], [u8; 32])> {
     let app = FullAbciApplication::new(&p);
     let mut stream = LogRequestStream::open(&args.log).unwrap();
     let mut validator = RequestSequenceValidator::new(args.log);
-    let mut checks = ReplayChecks::default();
+    let dir = tempdir().unwrap();
+    let report = dir.path().join("report.jsonl");
+    let mut checks = ReplayChecks::open(Some(&report), None, None).unwrap();
     let mut roots = vec![];
     while let Some(item) = stream.next_item().unwrap() {
         validator.observe(&item).unwrap();
@@ -204,7 +207,7 @@ fn replay(file: &NamedTempFile, flags: &[&str]) -> Vec<([u8; 32], [u8; 32])> {
         }
     }
     validator.finish().unwrap();
-    roots
+    (roots, fs::read_to_string(report).unwrap())
 }
 
 #[tokio::test]
@@ -235,8 +238,11 @@ async fn should_replay_split_blocks_with_and_without_witnesses() {
         log(&mut file, Value::FinalizeBlock(commit));
     }
     let full = replay(&file, &[]);
-    assert_eq!(full.len(), 2);
-    assert_ne!(full[0], full[1]);
+    let (roots, report) = &full;
+    assert_eq!(roots.len(), 2);
+    assert_ne!(roots[0], roots[1]);
+    assert_eq!(report.lines().count(), 2);
+    assert!(!report.contains("null"), "{report}");
     assert_eq!(full, replay(&file, &["--omit-witnesses"]));
     assert_eq!(full, replay(&pruned, &[]));
     assert_eq!(full, replay(&pruned, &["--omit-witnesses"]));
