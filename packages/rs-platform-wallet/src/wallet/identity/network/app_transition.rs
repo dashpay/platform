@@ -57,7 +57,7 @@ use dpp::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
 
-use super::key_limits::key_limits_refusal;
+use super::key_limits::{key_limits_refusal, require_key_limit_change};
 use super::key_selection::PLATFORM_SIGNING_KEY_TYPES;
 use super::state_transition_summary::{summarize, StateTransitionSummary};
 use super::update::{
@@ -480,6 +480,7 @@ fn refuse_what_the_network_refuses(
             let add_budget = update
                 .total_budget()
                 .map(|total_budget| total_budget.saturating_sub(current_budget));
+            require_key_limit_change(key_id, add_budget, expires_at)?;
             raised_key_limits_at(
                 identity,
                 key_id,

@@ -132,6 +132,20 @@ pub(super) fn key_limits_refusal(error: dash_sdk::Error) -> PlatformWalletError 
     }
 }
 
+/// A display preview can show the stored limits, but a submission must change at least one.
+pub(super) fn require_key_limit_change(
+    key_id: KeyID,
+    add_budget: Option<Credits>,
+    expires_at: Option<TimestampMillis>,
+) -> WalletResult<()> {
+    if add_budget.is_none() && expires_at.is_none() {
+        return Err(PlatformWalletError::InvalidIdentityData(format!(
+            "a key limits update of key {key_id} needs a budget to add or a new expiry"
+        )));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn preview_to_submit<S>(
     identity: &Identity,
@@ -146,11 +160,7 @@ fn preview_to_submit<S>(
 where
     S: Signer<IdentityPublicKey>,
 {
-    if add_budget.is_none() && expires_at.is_none() {
-        return Err(PlatformWalletError::InvalidIdentityData(format!(
-            "a key limits update of key {key_id} needs a budget to add or a new expiry"
-        )));
-    }
+    require_key_limit_change(key_id, add_budget, expires_at)?;
     let preview = preview_key_limits_update(
         identity,
         key_id,
