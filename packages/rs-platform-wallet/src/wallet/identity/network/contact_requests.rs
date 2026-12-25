@@ -55,7 +55,9 @@ use crate::broadcast_outcome::{
     broadcast_tracking_delivery, carries_consensus_rejection, BroadcastDelivery,
 };
 use dash_sdk::drive::query::{WhereClause, WhereOperator};
-use dash_sdk::platform::dashpay::{PrivateContactRequest, SignedContactRequest};
+use dash_sdk::platform::dashpay::{
+    contact_request_key_bounds_are_valid, PrivateContactRequest, SignedContactRequest,
+};
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
@@ -1620,6 +1622,7 @@ pub(super) fn external_account_needs_rebuild(
 
 /// The key of `recipient_identity` a contact request is encrypted to: its enabled
 /// `ECDSA_SECP256K1` DECRYPTION key, or its ENCRYPTION key when it holds no such DECRYPTION key.
+/// A key bound to another contract is passed over (`contact_request_key_bounds_are_valid`).
 /// Refused for an identity with neither, which no `contactRequest` or `privateContactRequest`
 /// can be written to. The rule a send holds its recipient to, and the one that says whether an
 /// identity of the wallet has yet to add such a key
@@ -1641,12 +1644,14 @@ pub(super) fn select_recipient_key_index(recipient_identity: &Identity) -> Walle
             dash_sdk::platform::dashpay::recipient_key_purpose_is_valid(k.purpose())
                 && k.key_type() == KeyType::ECDSA_SECP256K1
                 && k.disabled_at().is_none()
+                && contact_request_key_bounds_are_valid(k)
         })
         .collect();
     eligible.sort_by_key(|(_, k)| k.purpose() != Purpose::DECRYPTION);
     eligible.first().map(|(id, _)| **id).ok_or_else(|| {
         PlatformWalletError::InvalidIdentityData(
-            "Recipient identity has no enabled ECDSA_SECP256K1 DECRYPTION or ENCRYPTION key"
+            "Recipient identity has no enabled ECDSA_SECP256K1 DECRYPTION or ENCRYPTION key \
+             DashPay contact requests may use"
                 .to_string(),
         )
     })
@@ -1670,7 +1675,8 @@ fn contact_request_signing_key<'a>(
 }
 
 /// The key of `identity` it encrypts the contact requests it sends with: its first enabled
-/// `ECDSA_SECP256K1` ENCRYPTION key. Refused for an identity with none, which can send neither a
+/// `ECDSA_SECP256K1` ENCRYPTION key not bound to another contract
+/// (`contact_request_key_bounds_are_valid`). Refused for an identity with none, which can send neither a
 /// `contactRequest` nor a `privateContactRequest`. The rule a send holds its sender to, and the
 /// one that says whether an identity of the wallet has yet to add such a key
 /// (`IdentityWallet::classical_dashpay_key_slot`).
@@ -1682,11 +1688,14 @@ pub(crate) fn select_own_encryption_key(identity: &Identity) -> WalletResult<&Id
             k.purpose() == Purpose::ENCRYPTION
                 && k.key_type() == KeyType::ECDSA_SECP256K1
                 && k.disabled_at().is_none()
+                && contact_request_key_bounds_are_valid(k)
         })
         .map(|(_, k)| k)
         .ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(
-                "Identity has no enabled ECDSA_SECP256K1 encryption key".to_string(),
+                "Identity has no enabled ECDSA_SECP256K1 encryption key DashPay contact requests may \
+                 use"
+                    .to_string(),
             )
         })
 }

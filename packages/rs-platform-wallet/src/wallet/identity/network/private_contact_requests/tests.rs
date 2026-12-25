@@ -10730,8 +10730,8 @@ async fn should_derive_the_classical_dashpay_keys_a_create_before_key_exchanges_
 /// One that holds the pair lacks nothing. One that holds only an ENCRYPTION key lacks nothing
 /// either: it sends with that key, and requests are encrypted to it where there is no
 /// DECRYPTION key. One that holds only a DECRYPTION key cannot send, and is given a slot for
-/// the ENCRYPTION key alone. A disabled key counts as absent. The answer is the same on a
-/// network at protocol version 15.
+/// the ENCRYPTION key alone. A disabled key counts as absent, and so does one bound to another
+/// contract. The answer is the same on a network at protocol version 15.
 #[tokio::test]
 async fn should_give_a_slot_only_for_the_classical_dashpay_key_a_request_would_miss() {
     let pair = identity(ALICE_PHRASE, ALICE);
@@ -10743,6 +10743,21 @@ async fn should_give_a_slot_only_for_the_classical_dashpay_key_a_request_would_m
         .get_mut(&ENCRYPTION_KEY_ID)
         .unwrap()
         .set_disabled_at(BLOCK_TIME_MS);
+    let mut encryption_bound_elsewhere = pair.clone();
+    match encryption_bound_elsewhere
+        .public_keys_mut()
+        .get_mut(&ENCRYPTION_KEY_ID)
+        .unwrap()
+    {
+        IdentityPublicKey::V0(key) => {
+            key.contract_bounds = Some(
+                dpp::identity::contract_bounds::ContractBounds::SingleContract {
+                    id: Identifier::from([0xCC; 32]),
+                },
+            )
+        }
+        other => panic!("the fixture builds version 0 keys, got {other:?}"),
+    }
     let bob = identity(BOB_PHRASE, BOB);
     let latest = PlatformVersion::latest();
 
@@ -10755,6 +10770,10 @@ async fn should_give_a_slot_only_for_the_classical_dashpay_key_a_request_would_m
             (&only_decryption, Some((Some(DECRYPTION_KEY_ID + 1), None))),
             (
                 &disabled_encryption,
+                Some((Some(DECRYPTION_KEY_ID + 1), None)),
+            ),
+            (
+                &encryption_bound_elsewhere,
                 Some((Some(DECRYPTION_KEY_ID + 1), None)),
             ),
         ] {

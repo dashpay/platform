@@ -802,6 +802,11 @@ unsafe fn platform_wallet_new_identity_takes_classical_dashpay_keys_unguarded(
 /// persister as for a new identity's keys: the update's proof of possession of the signing key
 /// is made with it, by the host's signer, and the key signs the exchanges the identity writes.
 ///
+/// The persister's callbacks run on the calling thread, under the rules of
+/// [`platform_wallet_derive_and_persist_new_identity_keys`]: each must return in bounded time,
+/// and must neither remove the wallet nor wait for its removal, which waits for the last
+/// callback to return.
+///
 /// On success `out_keys` holds one row per key, without private keys, with their bounds
 /// (`contract_bounds_kind` `2`) and `funding_minimum_credits` 0 (an update is paid from the
 /// identity's balance); release it with [`platform_wallet_new_identity_keys_free`]. On failure
@@ -1120,7 +1125,7 @@ unsafe fn platform_wallet_identity_needs_key_exchange_keys_unguarded(
 /// request is sent by, on the identity as the network holds it now: the ENCRYPTION key is
 /// given where the identity holds no key it can send a request with, the DECRYPTION key where
 /// it holds no key a request can be encrypted to. An identity that holds an enabled secp256k1
-/// ENCRYPTION key lacks neither. It picks the key ids, the ones after the identity's highest,
+/// ENCRYPTION key not bound to another contract lacks neither. It picks the key ids, the ones after the identity's highest,
 /// ENCRYPTION key first, and derives the keys there
 /// (`IdentityWallet::classical_dashpay_keys_at`) at DIP-9's ECDSA identity path of their key
 /// id. Where none is needed `out_keys` is left empty (`count` 0) and neither the resolver nor
@@ -1133,6 +1138,11 @@ unsafe fn platform_wallet_identity_needs_key_exchange_keys_unguarded(
 /// An identity that also lacks its keys for key exchanges
 /// ([`platform_wallet_key_exchange_keys`]) is given the same key ids by both calls until one
 /// update has landed: send one update, then ask for the other keys.
+///
+/// The persister's callbacks run on the calling thread, under the rules of
+/// [`platform_wallet_derive_and_persist_new_identity_keys`]: each must return in bounded time,
+/// and must neither remove the wallet nor wait for its removal, which waits for the last
+/// callback to return.
 ///
 /// On success `out_keys` holds one row per key, without private keys, with their bounds
 /// (`contract_bounds_kind` `2`) and `funding_minimum_credits` 0 (an update is paid from the
