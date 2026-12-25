@@ -490,7 +490,7 @@ fn refuse_what_the_network_refuses(
                 platform_version,
             )
             .map(|_| ())
-            .map_err(key_limits_refusal)
+            .map_err(|error| key_limits_refusal(error, platform_version))
         }
         StateTransition::IdentityCreditTransferToAddresses(transfer) => {
             let credited: Vec<&PlatformAddress> = transfer.recipient_addresses().keys().collect();
