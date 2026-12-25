@@ -334,6 +334,12 @@ impl OperationKind {
     /// Whether a dispatched operation may record mutually exclusive attempts.
     /// [`PendingOperation::record_attempt`] checks the shared inputs. An
     /// address top-up spends the same address nonces in either wire form.
+    ///
+    /// A paid failure of one attempt need not rule out the others: whether
+    /// it does follows from what they spend. While another may execute, the
+    /// operation stays open
+    /// ([`OperationState::AttemptFailedPaid`]), so a kind says nothing here
+    /// about which refusals its attempts share.
     pub fn allows_further_attempts(&self) -> bool {
         match self {
             OperationKind::IdentityTopUpFromAddresses(_) => true,
