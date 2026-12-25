@@ -136,6 +136,19 @@ interface TransactionDao {
     fun countWalletTransactions(walletId: ByteArray): Flow<Int>
 
     /**
+     * How many transactions one account of the wallet has a part in: those
+     * Rust filed under it, and those that created or spent one of its outputs
+     * (AccountDetailView's `distinctTransactions`).
+     */
+    @Query(
+        "SELECT COUNT(*) FROM transactions WHERE txid IN (" +
+            "SELECT transactionTxid FROM transaction_account_involvements WHERE accountId = :accountId " +
+            "UNION SELECT txid FROM txos WHERE $ACCOUNT_OWNS_TXO " +
+            "UNION SELECT spendingTxid FROM txos WHERE $ACCOUNT_OWNS_TXO)",
+    )
+    fun countAccountTransactions(walletId: ByteArray, accountId: Long): Flow<Int>
+
+    /**
      * The stored bodies of the wallet's transactions without its accounting
      * row, for Rust's load-time backfill. Empty for a stub row.
      */

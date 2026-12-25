@@ -2793,7 +2793,8 @@ class PlatformWalletPersistenceHandler(
      * later does not backfill the TXO, so `coreAddressId` alone misses rows
      * the loader restores. [accountByAddress] and [accountById] memoise
      * the address leg and the account reads across one walk (a wallet's
-     * coins cluster on few addresses and accounts).
+     * coins cluster on few addresses and accounts). The screens' queries use
+     * the same rule in SQL (`ACCOUNT_OWNS_TXO` in `TxoDao.kt`).
      */
     private suspend fun resolveTxoOwnerAccount(
         txo: TxoEntity,
