@@ -68,6 +68,7 @@ import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.mayHaveGoneThroughMessage
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import java.util.concurrent.atomic.AtomicLong
+import org.dashfoundation.example.util.errorMessageWithCode
 
 /**
  * Own DashPay profile — port of `DashPayProfileView.swift` plus its companion
@@ -532,7 +533,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                     editSnapshot = null
                                     isEditing = false
                                 } else {
-                                    saveError = e.message ?: "Save failed"
+                                    saveError = errorMessageWithCode(e) ?: "Save failed"
                                 }
                             } finally {
                                 if (!dispatched) ProfileSaveHolds.release(identityIdHex, running)

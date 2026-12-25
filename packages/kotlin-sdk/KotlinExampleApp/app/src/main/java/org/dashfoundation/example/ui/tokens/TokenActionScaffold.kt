@@ -48,6 +48,7 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.util.errorMessageWithCode
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.mayHaveGoneThroughMessage
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
@@ -130,7 +131,7 @@ class TokenActionViewModel : ViewModel() {
                     held = true
                     error = mayHaveGoneThroughMessage(e)
                 } else {
-                    error = e.message ?: e.toString()
+                    error = errorMessageWithCode(e) ?: e.toString()
                 }
             } finally {
                 isSubmitting = false

@@ -1,7 +1,16 @@
 package org.dashfoundation.example.ui.contracts
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.identity.DataContractUpdatePreview
 import org.dashfoundation.dashsdk.identity.DataContractUpdateSource
+import org.dashfoundation.example.testing.consensusRefusal
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -117,5 +126,35 @@ class UpdateContractFieldsTest {
         assertTrue(canSubmitUpdate(configReview, fields, target, true, false, false))
         assertFalse(canSubmitUpdate(configReview, fields, target, true, true, false))
         assertFalse(canSubmitUpdate(configReview, fields, target, true, false, true))
+    }
+
+    /** A refusal classed as possibly sent holds the update, and still names Platform's rule. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun shouldShowTheConsensusCodeOfARefusedUpdateItHolds() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            runTest(dispatcher) {
+                val fields = UpdateContractFields(documents = "{\"note\":{}}")
+                for ((delivery, held) in listOf(PaymentDelivery.MAYBE_SENT to true, PaymentDelivery.NOT_SENT to false)) {
+                    val state = UpdateContractViewModel()
+                    state.replaceReview(review(fields, preview()))
+                    state.submit(
+                        fields,
+                        target,
+                        update = { _, _, _ -> throw consensusRefusal("permissions changed", 10246, delivery) },
+                        refresh = { null },
+                    )
+                    advanceUntilIdle()
+                    assertEquals(held, state.unconfirmedUpdateSent)
+                    val shown = if (held) state.outcome!!.message else state.error!!
+                    assertTrue(shown, shown.endsWith("permissions changed\n\nConsensus error code: 10246"))
+                    assertEquals(if (held) "Update Unconfirmed" else null, state.outcome?.title)
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 }

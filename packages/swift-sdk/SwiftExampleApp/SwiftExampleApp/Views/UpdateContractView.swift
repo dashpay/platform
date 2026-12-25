@@ -589,7 +589,7 @@ struct UpdateContractView: View {
                 )
             }
         } catch let error where PaymentFailure.holdsSubmission(after: error) {
-            let detail = error.localizedDescription
+            let detail = Self.describe(error)
             // The update may have executed, or may still. It is not retried,
             // and no other update is offered from this screen. The review
             // proved the contract was at least at its current version, so
@@ -664,17 +664,7 @@ struct UpdateContractView: View {
     /// The message to show for `error`: Rust's rendered message, and the
     /// consensus code when Platform refused the transition.
     private static func describe(_ error: Error) -> String {
-        if let walletError = error as? PlatformWalletError {
-            let message = walletError.errorDescription ?? String(describing: walletError)
-            if let consensus = walletError.consensusError {
-                return "\(message)\n\nConsensus error code: \(consensus.code)"
-            }
-            return message
-        }
-        if let localized = error as? LocalizedError, let description = localized.errorDescription {
-            return description
-        }
-        return error.localizedDescription
+        PlatformRefusalText.describe(error)
     }
 }
 

@@ -76,8 +76,94 @@ final class Protocol16RefusalTextTests: XCTestCase {
         let other = consensus(40722, payment: Self.notSent)
         XCTAssertNil(PlatformRefusalText.refusal(of: other))
         XCTAssertNil(PlatformRefusalText.message(for: other))
-        XCTAssertEqual(PlatformRefusalText.describe(other), other.localizedDescription)
-        XCTAssertEqual(PlatformRefusalText.detail(for: other), other.localizedDescription)
+        let text = "raw rust text\n\nConsensus error code: 40722"
+        XCTAssertEqual(PlatformRefusalText.describe(other), text)
+        XCTAssertEqual(PlatformRefusalText.detail(for: other), text)
+        XCTAssertEqual(PlatformRefusalText.ownDescription(of: other), text)
+    }
+
+    /// The code names the rule and says nothing about whether the request
+    /// was sent, so every class shows it, as the last line and once.
+    func testShouldEndWithTheConsensusCodeWhateverThePaymentClassIs() {
+        for payment in [PlatformPaymentClass.maybeSent, Self.notSent, nil] {
+            for code: UInt32 in [10246, 40156, 10830] {
+                let error = consensus(code, payment: payment)
+                for text in [
+                    PlatformRefusalText.describe(error),
+                    PlatformRefusalText.detail(for: error),
+                    PlatformRefusalText.ownDescription(of: error),
+                    PaymentFailure(error).message,
+                ] {
+                    XCTAssertTrue(text.hasSuffix("\n\nConsensus error code: \(code)"), text)
+                    XCTAssertEqual(text.components(separatedBy: "Consensus error code:").count, 2, text)
+                }
+            }
+        }
+    }
+
+    func testShouldNotRepeatACodeTheTextAlreadyEndsWith() {
+        let text = "refused\n\nConsensus error code: 10246"
+        let error = PlatformWalletError.consensusRejection(
+            PlatformConsensusError(code: 10246, kind: .basic), text, payment: .maybeSent)
+        XCTAssertEqual(PlatformRefusalText.describe(error), text)
+        XCTAssertEqual(PlatformRefusalText.detail(for: error), text)
+        XCTAssertEqual(PlatformRefusalText.ownDescription(of: error), text)
+    }
+
+    func testShouldShowTheCodeOfAnSdkErrorPlatformRefused() {
+        let error = SDKError.consensusRejection(PlatformConsensusError(code: 40156, kind: .state), "raw")
+        let text = "Rejected by Platform: raw\n\nConsensus error code: 40156"
+        XCTAssertEqual(PlatformRefusalText.describe(error), text)
+        XCTAssertEqual(PlatformRefusalText.detail(for: error), text)
+        XCTAssertEqual(PlatformRefusalText.ownDescription(of: error), text)
+    }
+
+    func testShouldShowNoCodeForAnErrorWithoutOne() {
+        let errors: [Error] = [
+            PlatformWalletError.walletOperation("lost", payment: .maybeSent),
+            PlatformWalletError.documentTypeClosedToNewDocuments("raw", payment: Self.notSent),
+            SDKError.timeout("late"),
+            CocoaError(.fileNoSuchFile),
+        ]
+        for error in errors {
+            for text in [
+                PlatformRefusalText.describe(error),
+                PlatformRefusalText.detail(for: error),
+                PlatformRefusalText.ownDescription(of: error),
+            ] {
+                XCTAssertFalse(text.contains("Consensus error code"), text)
+            }
+            XCTAssertEqual(PlatformRefusalText.ownDescription(of: error), error.localizedDescription)
+        }
+    }
+
+    /// `message(for:)` stays the wording alone; the code follows it in the
+    /// texts a screen shows.
+    func testShouldKeepTheWordingBeforeTheCode() throws {
+        for payment in [PlatformPaymentClass.maybeSent, Self.notSent, nil] {
+            let error = consensus(10830, payment: payment)
+            let wording = try XCTUnwrap(PlatformRefusalText.message(for: error))
+            XCTAssertFalse(wording.contains("Consensus error code"), wording)
+            XCTAssertEqual(PlatformRefusalText.describe(error), "\(wording)\n\nConsensus error code: 10830")
+        }
+    }
+
+    /// A document write shows Platform's own message, which names the
+    /// document type the wording leaves out.
+    func testShouldKeepPlatformsMessageInTheErrorsOwnDescription() {
+        XCTAssertEqual(
+            PlatformRefusalText.ownDescription(of: consensus(10416, payment: Self.notSent)),
+            "raw rust text\n\nConsensus error code: 10416")
+    }
+
+    func testShouldAddARefusalToAnInstructionOnlyWhenThereIsOne() {
+        XCTAssertEqual(
+            PlatformRefusalText.instruction("Read it again.", withRefusalOf: consensus(40156, payment: .maybeSent)),
+            "Read it again.\n\nraw rust text\n\nConsensus error code: 40156")
+        XCTAssertEqual(
+            PlatformRefusalText.instruction(
+                "Read it again.", withRefusalOf: PlatformWalletError.walletOperation("lost", payment: .maybeSent)),
+            "Read it again.")
     }
 
     /// `PaymentFailure` states what was sent itself, so its detail is the

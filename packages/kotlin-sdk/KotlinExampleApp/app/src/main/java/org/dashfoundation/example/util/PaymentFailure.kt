@@ -131,9 +131,12 @@ data class PaymentFailure(
          */
         fun of(error: Throwable, invitationVoucher: Boolean = false): PaymentFailure = PaymentFailure(
             (error as? WalletDrainAttemptException)?.recovery ?: PaymentRecovery.of(error),
-            (error as? DashSdkError)?.userMessage?.takeIf { it.isNotBlank() }
-                ?: error.message
-                ?: error.javaClass.simpleName,
+            withConsensusCode(
+                (error as? DashSdkError)?.userMessage?.takeIf { it.isNotBlank() }
+                    ?: error.message
+                    ?: error.javaClass.simpleName,
+                error,
+            ),
             invitationVoucher,
             lockHeld = (error as? WalletDrainAttemptException)?.lockHeld
                 ?: ((error as? DashSdkError)?.delivery == PaymentDelivery.LOCK_HELD),
