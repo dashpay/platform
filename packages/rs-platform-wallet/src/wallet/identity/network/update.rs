@@ -178,15 +178,9 @@ impl IdentityWallet {
             .broadcast_and_wait::<StateTransitionProofResult>(&self.core.sdk, settings)
             .await
         {
-            if e.is_state_transition_result_unconfirmed() {
-                return Err(PlatformWalletError::Sdk(e));
-            }
             self.take_rejected_revision(identity_id, transition_revision, &e)
                 .await;
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to broadcast identity update: {}",
-                e
-            )));
+            return Err(identity_update_failure(e));
         }
 
         self.apply_landed_update(
@@ -513,6 +507,13 @@ pub(super) fn refuse_added_keys_the_network_refuses(
         check_temporary_key_limits(key, None, None, proved_time, platform_version)
             .map_err(key_limits_refusal)
     })
+}
+
+/// The error an identity update's broadcast or result wait ends with: the SDK error itself when
+/// it carries Platform's verdict or an unconfirmed outcome, so that the consensus code reaches
+/// the host, otherwise the SDK error as text. The class is unchanged: every one is possibly sent.
+fn identity_update_failure(error: dash_sdk::Error) -> PlatformWalletError {
+    PlatformWalletError::signed_write_failure("Failed to broadcast identity update")(error)
 }
 
 fn update_revision(identity_id: &Identifier, cached: u64) -> WalletResult<u64> {

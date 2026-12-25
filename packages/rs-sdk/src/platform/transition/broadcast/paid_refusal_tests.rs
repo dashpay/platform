@@ -30,13 +30,17 @@ use dpp::consensus::signature::IdentityNotFoundError;
 use dpp::consensus::ConsensusError;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
+use dpp::state_transition::contract_fee_claim_transition::v0::ContractFeeClaimTransitionV0;
+use dpp::state_transition::contract_user_moderation_transition::v0::ContractUserModerationTransitionV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::state_transition::identity_create_from_addresses_transition::v0::IdentityCreateFromAddressesTransitionV0;
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
 use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -87,6 +91,58 @@ fn contract_update() -> StateTransition {
 
 fn batch() -> StateTransition {
     document_create(Identifier::from([5; 32]), "note")
+}
+
+fn identity_update() -> StateTransition {
+    StateTransition::IdentityUpdate(
+        IdentityUpdateTransitionV0 {
+            identity_id: Identifier::from([1; 32]),
+            revision: 2,
+            nonce: 1,
+            disable_public_keys: vec![3],
+            signature: vec![7; 65].into(),
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
+fn key_limits_update() -> StateTransition {
+    StateTransition::IdentityKeyLimitsUpdate(
+        IdentityKeyLimitsUpdateTransitionV0 {
+            identity_id: Identifier::from([1; 32]),
+            nonce: 1,
+            key_id: 3,
+            total_budget: Some(1_000),
+            signature: vec![7; 65].into(),
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
+fn moderation() -> StateTransition {
+    StateTransition::ContractUserModeration(
+        ContractUserModerationTransitionV0 {
+            owner_id: Identifier::from([1; 32]),
+            identity_contract_nonce: 1,
+            signature: vec![7; 65].into(),
+            ..Default::default()
+        }
+        .into(),
+    )
+}
+
+fn fee_claim() -> StateTransition {
+    StateTransition::ContractFeeClaim(
+        ContractFeeClaimTransitionV0 {
+            owner_id: Identifier::from([1; 32]),
+            identity_contract_nonce: 1,
+            signature: vec![7; 65].into(),
+            ..Default::default()
+        }
+        .into(),
+    )
 }
 
 /// The node's answer: `transition` refused in its block with [`cause`]'s code, with the receipt
@@ -188,9 +244,9 @@ async fn strict_send_and_wait(transition: &StateTransition, from: ReceiptFrom) -
 }
 
 /// Asset-lock and address-funded flows read a returned refusal as one that charged nothing, and
-/// an identity-signed one is not among the kinds that settle a paid refusal: a strict wait for
-/// any of them stays unconfirmed when a receipt proves the refusal paid, whether its answer or
-/// its block carried the receipt.
+/// a payment of an identity's credits is not among the kinds that settle a paid refusal: a
+/// strict wait for any of them stays unconfirmed when a receipt proves the refusal paid, whether
+/// its answer or its block carried the receipt.
 #[tokio::test]
 async fn should_keep_a_proved_paid_refusal_unconfirmed_for_kinds_that_cannot_account_for_it() {
     let kinds = [
@@ -212,14 +268,18 @@ async fn should_keep_a_proved_paid_refusal_unconfirmed_for_kinds_that_cannot_acc
     }
 }
 
-/// A batch's and a data contract update's paid refusal moves nothing but the owner's balance
-/// and the nonce the SDK already moved past: a receipt that proves it settles a strict wait as
-/// Platform's verdict, whether the wait's answer or the block carried the receipt.
+/// The paid refusal of a change an identity signs and pays for itself moves nothing but its
+/// balance and the nonce the SDK already moved past: a receipt that proves it settles a strict
+/// wait as Platform's verdict, whether the wait's answer or the block carried the receipt.
 #[tokio::test]
-async fn should_settle_a_proved_paid_refusal_of_a_batch_or_a_contract_update() {
+async fn should_settle_a_proved_paid_refusal_of_a_change_its_identity_pays_for() {
     let kinds = [
         ("document batch", batch()),
         ("data contract update", contract_update()),
+        ("identity update", identity_update()),
+        ("key limits update", key_limits_update()),
+        ("contract moderation", moderation()),
+        ("contract fee claim", fee_claim()),
     ];
     for (kind, transition) in kinds {
         for from in [ReceiptFrom::Answer, ReceiptFrom::Block] {

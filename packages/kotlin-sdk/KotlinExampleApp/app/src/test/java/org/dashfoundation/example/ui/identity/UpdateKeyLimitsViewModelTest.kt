@@ -11,7 +11,9 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
 import org.dashfoundation.dashsdk.identity.IdentityKeyLimitsUpdatePreview
+import org.dashfoundation.example.testing.consensusRefusal
 import org.dashfoundation.example.ui.identity.UpdateKeyLimitsViewModel.Gate
 import org.dashfoundation.example.ui.identity.UpdateKeyLimitsViewModel.InputPreview
 import org.junit.After
@@ -233,6 +235,26 @@ class UpdateKeyLimitsViewModelTest {
             advanceUntilIdle()
             assertEquals(1, wallet.submitted.size)
         }
+    }
+
+    /** A refusal Rust marked is possibly sent by its class, and is still told as a refusal. */
+    @Test
+    fun shouldSayThatPlatformRefusedAnUpdateRustMarkedAsRefused() = runTest(dispatcher) {
+        val wallet = FakeWallet(answer = ::preview)
+        val refusal = consensusRefusal("key 2 is expired", 40219, PaymentDelivery.MAYBE_SENT, platformRefusal = true)
+        wallet.updateResult = CompletableDeferred<Unit>().apply { completeExceptionally(refusal) }
+        val state = UpdateKeyLimitsViewModel(SavedStateHandle())
+        state.load { Result.success(wallet) }
+        advanceUntilIdle()
+        state.onAddBudgetText("0.00000000005")
+        advanceUntilIdle()
+        state.submit()
+        advanceUntilIdle()
+
+        assertTrue(state.submitError!!.contains("Platform refused this update."))
+        assertFalse(state.submitError!!.contains("may have landed"))
+        assertEquals(40219, state.submitConsensusCode)
+        assertTrue(state.locked)
     }
 
     @Test
