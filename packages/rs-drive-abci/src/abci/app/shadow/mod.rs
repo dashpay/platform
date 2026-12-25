@@ -132,6 +132,7 @@ use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::platform_types::withdrawal::unsigned_withdrawal_txs_by_round::UnsignedWithdrawalTxsByRound;
 use crate::rpc::core::CoreRPCLike;
+use dpp::dashcore::Network;
 use dpp::version::{PlatformVersion, PlatformVersionCurrentVersion};
 use drive::config::StorageEngine;
 use drive::fees::record::{record_fee_calculations, FeeCalculation};
@@ -1212,7 +1213,21 @@ impl<'a, C: CoreRPCLike> Shadow<'a, C> {
     where
         A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
     {
-        let answer = handler::init_chain(primary, request.clone()).map_err(error_into_exception)?;
+        self.init_chain_for_network(primary, request, primary.platform().config.network)
+    }
+
+    /// The same with the genesis of `genesis_network` on both.
+    pub(crate) fn init_chain_for_network<A>(
+        &self,
+        primary: &A,
+        request: proto::RequestInitChain,
+        genesis_network: Network,
+    ) -> Result<proto::ResponseInitChain, proto::ResponseException>
+    where
+        A: PlatformApplication<C> + TransactionalApplication<'a> + BlockExecutionApplication,
+    {
+        let answer = handler::init_chain_for_network(primary, request.clone(), genesis_network)
+            .map_err(error_into_exception)?;
         let Some(app) = self.applying() else {
             return Ok(answer);
         };
@@ -1227,7 +1242,7 @@ impl<'a, C: CoreRPCLike> Shadow<'a, C> {
         }
         let height = u64::try_from(request.initial_height).unwrap_or_default();
         let request_bytes = request.encode_to_vec();
-        let of_shadow = guarded(|| handler::init_chain(app, request));
+        let of_shadow = guarded(|| handler::init_chain_for_network(app, request, genesis_network));
         #[cfg(any(test, feature = "mocks"))]
         let of_shadow = of_shadow.map(|mut of_shadow| {
             if self.planted(testing::Fault::ShadowInitChainAnswer) {
