@@ -664,7 +664,9 @@ export function registerIdentityWithFunding(
 /**
  * Registers a new identity funded by the wallet's Platform-address balances,
  * Rust choosing the input addresses of `accountIndex` among its P2PKH and
- * post-quantum ones, and returns its id. Rust reads the wallet's mnemonic
+ * post-quantum ones, and returns its id. The wallet has post-quantum addresses
+ * only on a manager opened with `storesPostQuantumAddresses: true`; on any
+ * other, credits received at one are not found. Rust reads the wallet's mnemonic
  * when a post-quantum address may pay: without it (a `hostHeld` wallet before
  * `unlockWalletWithMnemonic`) the call rejects with `domain` `wallet`, `code`
  * 6, and nothing is sent. `postQuantumAddresses` has the new balances of the
@@ -899,8 +901,10 @@ export function topUpIdentityFromAddresses(
  * Rust fetches it from Platform and never adds it to the wallet. Rust chooses
  * the inputs among the account's P2PKH and post-quantum addresses, pays the
  * fee on top, and refuses an account that cannot fund the top-up before
- * anything is signed. The mnemonic, and where the new balances are, are as for
- * {@link registerIdentityFromAddresses}. A `maybeSent` failure may still
+ * anything is signed. As for {@link registerIdentityFromAddresses}, the
+ * manager must be opened with `storesPostQuantumAddresses: true` to spend from
+ * post-quantum addresses, and what it says of the mnemonic and of the new
+ * balances holds here. A `maybeSent` failure may still
  * execute: do not send the top-up again.
  *
  * iOS: `ManagedPlatformWallet.topUpIdentityFromAccountAddresses(identityId:accountIndex:amountCredits:feeReserveCredits:signer:)`.

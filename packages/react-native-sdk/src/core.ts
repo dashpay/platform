@@ -541,10 +541,12 @@ export function shieldedTransfer(managerId: ManagerId, args: ShieldedTransferArg
  * into the shielded account `shieldedAccount`. Rust chooses the inputs among
  * the account's P2PKH and post-quantum addresses from the balances the last
  * Platform address sync left, so run `syncPlatformAddressNow` before it, and
- * again after it to see the new balances. It reads the wallet's mnemonic when
- * a post-quantum address may pay: without it (a `hostHeld` wallet before
- * {@link unlockWalletWithMnemonic}) the call rejects with `domain` `wallet`,
- * `code` 6, and nothing is sent.
+ * again after it to see the new balances. The wallet has post-quantum
+ * addresses only on a manager opened with `storesPostQuantumAddresses: true`;
+ * on any other, credits received at one are not found. It reads the wallet's
+ * mnemonic when a post-quantum address may pay: without it (a `hostHeld`
+ * wallet before {@link unlockWalletWithMnemonic}) the call rejects with
+ * `domain` `wallet`, `code` 6, and nothing is sent.
  * iOS: `shieldedShieldWithP2pqkh(walletId:shieldedAccount:paymentAccount:amount:addressSigner:)`.
  * Android: `shieldedShieldWithP2pqkh(walletId, amount, shieldedAccount, paymentAccount)`.
  */
