@@ -70,4 +70,4 @@ tap_ui "$U" wallets.addWalletButton
 - Menu items enter the tree only after you tap the menu's button. Read the tree again after that, and after every navigation, sheet or alert.
 - Save the tree to a file before you look at it: `head` cuts the JSON in the middle.
 - Pass values to Python through the environment and a heredoc, as above, not into `python3 -c`.
-- On the recovery phrase screen `describe-all` contains the phrase, so neither it nor `tap_ui` may run there. Ask the user to do that step by hand: turn on "I wrote it down", then tap "Create Wallet". Go on once the wallet is in the store.
+- On the recovery phrase screen `describe-all` contains the phrase, so neither it nor `tap_ui` may run there. Ask the user to do that step by hand: turn on "I wrote it down", then tap "Create Wallet". Go on only when the user says that the wallet list is back: the app writes the wallet to the store before it closes that screen.

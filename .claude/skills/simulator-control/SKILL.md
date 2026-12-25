@@ -94,7 +94,7 @@ Do not wait for `ZISCONFIRMED`: a payment with only an InstantSend lock already 
 ## 6. Secrets
 
 - While a recovery phrase shows: no `screenshot`, no whole-screen or x/y `inspect`, no `read_screen`, no `marker` tap. **A `marker` that matches nothing returns the whole screen, phrase included, for `inspect` as well as for a tap.** On that screen use `inspect` only with `marker: "I wrote it down"`, and do not try other markers. Keep the default of 12 words, so that the switch stays on screen.
-- To see whether you left that screen, look for the wallet in `ZPERSISTENTWALLET`, not at the screen.
+- To see whether that screen has closed, repeat the same `inspect`. It has closed when the switch is not found and the returned tree is the wallet list. If the switch is still there, wait. If an alert shows, the phrase can be behind it: ask the user. A wallet row in the store proves nothing, because the app writes it before it closes the screen.
 - Never put a phrase, PIN, private key or RPC password in a reply, file, log or commit, test wallets included. Read single keys of the preferences file, never all of it: it holds the RPC password.
 - If a task needs an existing wallet, the user enters its phrase.
 - Deleting the simulator loses its wallets. Before you do, report what stays on the network: funds, identities, names, contracts.
