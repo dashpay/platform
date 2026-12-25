@@ -1012,6 +1012,29 @@ class FfiSmokeTest {
         )
     }
 
+    /**
+     * `IdentityNative.classicalDashPayKeys` binds with its descriptor
+     * `(JJ[B)[B` and `IdentityNative.identityNeedsClassicalDashPayKeys` with
+     * `(J[B)Z`, refusing the same input with the same codes as the pair in
+     * [keyExchangeKeySymbolsBindAndRejectInvalidInput].
+     */
+    @Test
+    fun classicalDashPayKeySymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun refusal(block: () -> Unit): DashSDKException = assertThrows(DashSDKException::class.java) { block() }
+        val unknownWallet = Long.MAX_VALUE
+        val shortId = ByteArray(31)
+        val identityId = ByteArray(32) { 1 }
+
+        assertEquals(1, refusal { IdentityNative.classicalDashPayKeys(unknownWallet, 0L, shortId) }.code)
+        assertEquals(1, refusal { IdentityNative.identityNeedsClassicalDashPayKeys(unknownWallet, shortId) }.code)
+        assertEquals(1000 + 3, refusal { IdentityNative.classicalDashPayKeys(unknownWallet, 0L, identityId) }.code)
+        assertEquals(
+            1000 + 98,
+            refusal { IdentityNative.identityNeedsClassicalDashPayKeys(unknownWallet, identityId) }.code,
+        )
+    }
+
     @Test
     fun newIdentityFundingSymbolsBindAndRejectInvalidInput() {
         NativeLoader.ensureLoaded()
