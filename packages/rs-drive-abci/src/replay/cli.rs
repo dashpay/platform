@@ -60,7 +60,9 @@ pub struct ReplayArgs {
     /// that exists is added to. Core has to answer a request alike each time it is asked, so
     /// record beside a Core whose chain stands still (caught up, then `setnetworkactive
     /// false`); whether it does answer alike is checked and not assumed: a second, different
-    /// answer to a recorded request (one of the errors for a node that is not ready aside)
+    /// answer to a recorded request (one of the errors for a node that is not ready aside, and
+    /// the fields `metaInfo` of `protx info` and `verificationprogress` of
+    /// `getblockchaininfo`, which follow the clock and which block execution does not read)
     /// stops the replay, as does a method Core refuses with HTTP status 403, or an error of a
     /// request that is none of the connection (a reply with HTTP status 200 whose body is no
     /// JSON, for one). A request Core gives no answer to (an error of the connection, or one

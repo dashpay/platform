@@ -45,10 +45,12 @@
 //! A recording therefore wants a Core whose chain stands still: a node that has caught up
 //! with its network and then had its networking switched off (`setnetworkactive false`). A
 //! node that was never connected has no chain lock to answer with. A chain that stands still
-//! does not make every answer the same (an answer may hold something that follows the
-//! clock), so it is checked: where Core does answer a recorded request differently, with an
-//! answer that would be kept, the recording stops there. The file keeps the first answer,
-//! and the replay ends with an error.
+//! does not make every answer the same, so it is checked: where Core does answer a recorded
+//! request differently, with an answer that would be kept, the recording stops there. The
+//! file keeps the first answer, and the replay ends with an error. Left out of that check,
+//! and kept in the file all the same, are two fields that follow the clock even then and that
+//! block execution does not read: `metaInfo` of `protx info` and `verificationprogress` of
+//! `getblockchaininfo`.
 //!
 //! Block execution also hands Core chain locks and withdrawal transactions (`submitchainlock`,
 //! `sendrawtransaction`). They are requests like the others here: asked of Core by a
@@ -72,6 +74,7 @@ use dpp::dashcore_rpc::jsonrpc::{self, Request, Response, Transport};
 use dpp::dashcore_rpc::{Auth, Client};
 use serde::{de::Error as _, Deserialize, Serialize};
 use serde_json::value::RawValue;
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt;
@@ -125,6 +128,27 @@ struct Exchange {
     result: Option<Box<RawValue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error: Option<RpcError>,
+}
+
+/// The field of Core's answer to a request that follows the clock or the node and not the
+/// chain, for the requests whose answer has one. Block execution reads none of them.
+fn field_apart_from_the_chain(method: &str, params: &str) -> Option<&'static str> {
+    match method {
+        "getblockchaininfo" => Some("verificationprogress"),
+        "protx" => {
+            let params: Vec<Value> = serde_json::from_str(params).ok()?;
+            (params.first()? == "info").then_some("metaInfo")
+        }
+        _ => None,
+    }
+}
+
+/// The fields of an answer without the one named, each as Core wrote it; `None` for an answer
+/// that has no fields.
+fn without_field(answer: &RawValue, field: &str) -> Option<BTreeMap<String, Box<RawValue>>> {
+    let mut fields: BTreeMap<String, Box<RawValue>> = serde_json::from_str(answer.get()).ok()?;
+    fields.remove(field);
+    Some(fields)
 }
 
 /// The text of a request's parameters; a request without any reads as JSON `null`.
@@ -197,10 +221,16 @@ impl Exchange {
         request_digest(&self.method, self.params.get())
     }
 
+    /// What two answers to one request are compared by
     fn answer_digest(&self) -> Result<Digest, serde_json::Error> {
         let mut bytes = Vec::new();
         if let Some(result) = &self.result {
-            bytes.extend_from_slice(result.get().as_bytes());
+            let compared = field_apart_from_the_chain(&self.method, self.params.get())
+                .and_then(|field| without_field(result, field));
+            match compared {
+                Some(fields) => serde_json::to_writer(&mut bytes, &fields)?,
+                None => bytes.extend_from_slice(result.get().as_bytes()),
+            }
         }
         bytes.push(0);
         if let Some(error) = &self.error {
@@ -865,7 +895,8 @@ impl CoreAnswers {
 mod tests {
     use super::*;
     use crate::rpc::core::CoreRPCLike;
-    use dpp::dashcore::{BlockHash, QuorumHash};
+    use dpp::dashcore::address::NetworkUnchecked;
+    use dpp::dashcore::{Address, BlockHash, ProTxHash, QuorumHash};
     use dpp::dashcore_rpc::dashcore_rpc_json::QuorumType;
     use std::any::Any;
     use std::collections::VecDeque;
@@ -1127,6 +1158,129 @@ mod tests {
         // The file keeps the first answer only
         let (_, client) = CoreAnswers::serving(&path).unwrap();
         assert_eq!(ask(&client, 100).unwrap(), HASH_100);
+    }
+
+    const PRO_TX_HASH: &str = "02cc32acbd70020b192abdddfd8ab6d682b0e75c6cbe225f60fe6cf9da08859b";
+
+    /// `protx info` for a masternode as Dash Core prints it, `elapsed` seconds after its node
+    /// last tried to connect to it.
+    fn protx_info(payout: &str, elapsed: u64) -> String {
+        format!(
+            r#"{{"type":"Regular","proTxHash":"{PRO_TX_HASH}","operatorReward":13.37,"state":{{"version":1,"service":"127.0.0.1:30002","addresses":{{"core_p2p":["127.0.0.1:30002"]}},"registeredHeight":302,"lastPaidHeight":398,"consecutivePayments":0,"PoSePenalty":0,"PoSeRevivedHeight":-1,"PoSeBanHeight":-1,"revocationReason":0,"ownerAddress":"yhKZ8Zy1243u88wFujwkScuW9Lkomo2NHZ","votingAddress":"yhUTNhZjweRvHEJ43JUefpTuHavmDh3LjP","payoutAddress":"yXCxDa7nTBA31La9SVxh2Dr5k9BrF6JBcJ","pubKeyOperator":"910633a672392e26860cbff612b28d84f71beb34c2092d015b0d522905d628d38d746c1088c654632c65c6a7f008095d","operatorPayoutAddress":"{payout}"}},"confirmations":48,"metaInfo":{{"lastOutboundAttempt":1762400000,"lastOutboundAttemptElapsed":{elapsed},"lastOutboundSuccess":0,"lastOutboundSuccessElapsed":{}}}}}"#,
+            1762400000 + elapsed
+        )
+    }
+
+    /// The operator payout of the masternode at Core height 100, asked as block execution asks.
+    fn operator_payout(rpc: &DefaultCoreRPC) -> Result<Option<Address<NetworkUnchecked>>, String> {
+        rpc.get_masternode_state(&ProTxHash::from_str(PRO_TX_HASH).unwrap(), 100)
+            .map(|state| state.operator_payout_address)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn should_go_on_recording_where_only_the_clock_changed_a_protx_info_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = answers_path(&dir);
+        let payout = "yMY3XstUm4p29eX3GLuRggyy9o8tQhp4HP";
+        let first = protx_info(payout, 10);
+
+        let (answers, client, asked) = recording(
+            &path,
+            vec![
+                hash(HASH_100),
+                result(&first),
+                hash(HASH_100),
+                result(&protx_info(payout, 11)),
+            ],
+        );
+        let rpc = DefaultCoreRPC::with_client(Client::from_jsonrpc(client));
+        let recorded = operator_payout(&rpc).unwrap();
+        assert!(recorded.is_some());
+        assert_eq!(operator_payout(&rpc).unwrap(), recorded);
+        assert_eq!(asked.lock().unwrap().len(), 4);
+        assert_eq!(answers.failure(), None);
+        drop((answers, rpc));
+
+        // Another run into the same file goes on too
+        let (answers, client, _) = recording(
+            &path,
+            vec![hash(HASH_100), result(&protx_info(payout, 4_000))],
+        );
+        let rpc = DefaultCoreRPC::with_client(Client::from_jsonrpc(client));
+        assert_eq!(operator_payout(&rpc).unwrap(), recorded);
+        assert_eq!(answers.failure(), None);
+        assert_eq!(answers.summary().added, 0);
+        drop(rpc);
+
+        // The file keeps the first answer as Core gave it
+        let file = fs::read_to_string(&path).unwrap();
+        assert_eq!(file.lines().count(), 3);
+        assert!(
+            file.ends_with(&format!(",\"result\":{first}}}\n")),
+            "{file}"
+        );
+        let (answers, rpc) = CoreAnswers::serve(&path).unwrap();
+        assert_eq!(operator_payout(&rpc).unwrap(), recorded);
+        assert_eq!(answers.failure(), None);
+    }
+
+    #[test]
+    fn should_stop_a_recording_where_a_protx_info_answer_has_another_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = answers_path(&dir);
+
+        let (answers, client, _) = recording(
+            &path,
+            vec![
+                hash(HASH_100),
+                result(&protx_info("yMY3XstUm4p29eX3GLuRggyy9o8tQhp4HP", 10)),
+                hash(HASH_100),
+                result(&protx_info("yXCxDa7nTBA31La9SVxh2Dr5k9BrF6JBcJ", 10)),
+            ],
+        );
+        let rpc = DefaultCoreRPC::with_client(Client::from_jsonrpc(client));
+        operator_payout(&rpc).unwrap();
+        let error = operator_payout(&rpc).unwrap_err();
+        assert!(error.contains("differently"), "{error}");
+        assert!(answers.failure().unwrap().contains("differently"));
+    }
+
+    #[test]
+    fn should_leave_out_of_the_comparison_only_what_follows_the_clock() {
+        let digest = |method: &str, params: &str, answer: &str| {
+            Exchange::new(method, params, &result(answer).unwrap())
+                .unwrap()
+                .answer_digest()
+                .unwrap()
+        };
+
+        let chain = |blocks: u32, progress: f64| {
+            digest(
+                "getblockchaininfo",
+                "[]",
+                &format!(r#"{{"blocks":{blocks},"verificationprogress":{progress}}}"#),
+            )
+        };
+        assert_eq!(chain(100, 0.98), chain(100, 0.97));
+        assert_ne!(chain(100, 0.98), chain(101, 0.98));
+
+        // The field of `protx info` is left out of no other `protx` request
+        let protx = |command: &str, elapsed: u32| {
+            digest(
+                "protx",
+                &format!(r#"["{command}",1,2]"#),
+                &format!(r#"{{"metaInfo":{elapsed}}}"#),
+            )
+        };
+        assert_eq!(protx("info", 1), protx("info", 2));
+        assert_ne!(protx("listdiff", 1), protx("listdiff", 2));
+
+        // An answer that has no fields is compared whole
+        assert_ne!(
+            digest("protx", r#"["info","00"]"#, "\"a\""),
+            digest("protx", r#"["info","00"]"#, "\"b\"")
+        );
     }
 
     #[test]
