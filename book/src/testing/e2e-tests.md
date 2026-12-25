@@ -28,10 +28,13 @@ yarn test:suite --tier smoke --list
 ```
 
 The **smoke** tier covers 15 basic reads and writes. CI selects it on relevant
-pull requests and sets a ten-minute deadline including setup. **Full** is the
-default and includes smoke, for 61 cases in total. CI selects full on nightly
-and manual runs. Both jobs use `--strict`. Recursive `yarn test` runs the JS
-package tests. Run the live suite separately.
+pull requests and gives the runner ten minutes. **Full** is the default and
+includes smoke, for 61 cases in total. CI gives the full tier 70 minutes on
+nightly and manual runs. Both jobs use `--strict`. The deadlines include the
+runner's preflight checks and funding. The network starts before the clock runs.
+
+Run Platform E2E separately from `yarn test`. The recursive JS tests include
+dashmate tests that build images and start local and testnet nodes in Docker.
 
 For a fresh local development network, `yarn setup` builds the packages and
 configures the network, including a separate regtest faucet. Start it with
@@ -151,7 +154,8 @@ The WASM SDK functional tests still use Chrome, TLS and gRPC-web, but the
 browser streaming check is gone. The five wallet tests used wallet-lib
 state. The Rust stream tests instead check live and historical transaction
 delivery and masternode snapshots. The five verifier adapter tests concerned
-the retired JavaScript adapter. The incomplete withdrawal delete raced the
+the suite's copy of the JavaScript adapter. The benchmark suite still uses
+its own copy. The incomplete withdrawal delete raced the
 payout, which could complete before execution. Drive can fix each stored
 status and exercise the delete and replace bindings deterministically.
 
@@ -390,11 +394,11 @@ status and exercise the delete and replace bindings deterministically.
 
 | # | JavaScript declaration | Outcome | Rust case and steps or reason |
 | --- | --- | --- | --- |
-| 1 | should require an execution proof before accepting a state transition | dropped | The verifier adapter was retired. |
-| 2 | should accept an affected-state snapshot only when execution cannot be proved | dropped | The verifier adapter was retired. |
-| 3 | should propagate a failed execution proof without falling back to a snapshot | dropped | The verifier adapter was retired. |
-| 4 | should report a WASM error as a plain Error so its message survives | dropped | The verifier adapter was retired. |
-| 5 | should propagate affected-state proof rejection | dropped | The verifier adapter was retired. |
+| 1 | should require an execution proof before accepting a state transition | dropped | The suite’s copy of the verifier adapter was retired. |
+| 2 | should accept an affected-state snapshot only when execution cannot be proved | dropped | The suite’s copy of the verifier adapter was retired. |
+| 3 | should propagate a failed execution proof without falling back to a snapshot | dropped | The suite’s copy of the verifier adapter was retired. |
+| 4 | should report a WASM error as a plain Error so its message survives | dropped | The suite’s copy of the verifier adapter was retired. |
+| 5 | should propagate affected-state proof rejection | dropped | The suite’s copy of the verifier adapter was retired. |
 
 ### Active declarations by file
 
