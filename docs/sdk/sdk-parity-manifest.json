@@ -210,6 +210,8 @@
     "platform_wallet_update_identity_key_limits_as_reviewed_with_signer": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
     "platform_wallet_latest_key_expiry": "packages/rs-platform-wallet-ffi/src/identity_key_limits.rs",
     "platform_wallet_temporary_classical_key_bounds": "packages/rs-platform-wallet-ffi/src/identity_temporary_key_bounds.rs",
+    "platform_wallet_addable_identity_key_types": "packages/rs-platform-wallet-ffi/src/identity_addable_key_types.rs",
+    "platform_wallet_free_addable_identity_key_types": "packages/rs-platform-wallet-ffi/src/identity_addable_key_types.rs",
     "platform_wallet_refresh_identity": "packages/rs-platform-wallet-ffi/src/wallet.rs",
     "platform_wallet_manager_shielded_token_unshield": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
     "platform_wallet_manager_shielded_token_spend_preview": "packages/rs-platform-wallet-ffi/src/shielded_send.rs",
@@ -7215,6 +7217,56 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/TemporaryClassicalKeyBoundsTests.swift",
           "id": "testCarriesEachBoundWhoseFlagIsSet",
           "command": "swift test --package-path packages/swift-sdk --filter TemporaryClassicalKeyBoundsTests",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "identity.addable_key_types",
+      "title": "Read the key types an identity update may add for a purpose and security level, at the network's protocol version, and preselect the first",
+      "area": "shared_policy",
+      "shared_apis": [
+        "platform_wallet_addable_identity_key_types",
+        "platform_wallet_free_addable_identity_key_types"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "ManagedPlatformWallet.addableIdentityKeyTypes marshals only: platform-wallet judges a sample key of each type it derives with the check every identity update runs, at the protocol version the network runs now, and orders the types. SwiftExampleApp's AddIdentityKeyView offers them and preselects the first. Partial until TEST_PLAN ID-07 is run on a simulator with this build."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "not_applicable",
+          "reason": "rs-unified-sdk-jni and the Kotlin SDK do not bridge the export."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/identity/network/addable_key_types.rs",
+          "id": "should_judge_at_the_version_the_network_runs",
+          "command": "cargo test -p platform-wallet --lib addable_key_types",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/identity_addable_key_types.rs",
+          "id": "should_marshal_the_types_in_order_and_free_them",
+          "command": "cargo test -p platform-wallet-ffi --lib identity_addable_key_types",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/AddableIdentityKeyTypesTests.swift",
+          "id": "testShouldDecodeEachTypeInTheOrderRustReports",
+          "command": "swift test --package-path packages/swift-sdk --filter AddableIdentityKeyTypesTests",
           "covers_restart": false
         }
       ]
