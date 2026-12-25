@@ -17,23 +17,31 @@
 //! - The label and the shielded address it carries are kept with it, in the one changeset that
 //!   tracks it (`ManagedIdentity::track_request_through_key_exchange`).
 //!
-//! Only requests written to the identity are taken. One in the identity's own direction is not
-//! proof that the identity sent it: the counterparty holds the exchange's secret too, and can
-//! write in either direction ([`StoredPrivateContactRequestV2::is_outgoing`]).
+//! A request in the identity's own direction is one it sent only when the wallet can tell so
+//! (`provisional_is_own_request`): the counterparty holds the exchange's secret too, and can write
+//! in either direction ([`StoredPrivateContactRequestV2::is_outgoing`]). So a wallet restored from
+//! its seed finds what it sent. While it cannot tell, or has not read all of a contact's requests,
+//! nothing is tracked as sent to that contact, and a later read does.
+//!
+//! The latest of the requests it sent is the one whose first entry was appended last. A contact can
+//! append a request it was given again, so a later entry of one says nothing, and neither does the
+//! account reference, which is the sender's own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::dashpay::PrivateContactRequestV2;
 use dpp::prelude::Identifier;
 
 use super::contact_requests::printable_account_label;
-use super::IdentityWallet;
+use super::private_contact_requests_v2::requests_read_with;
+use super::provisional_contact_request_rules::{provisional_is_own_request, OwnRequestKeys};
+use super::{ContactCryptoProvider, IdentityWallet, KeyExchangeCryptoProvider};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::types::dashpay::contact_request::ContactRequest;
 use crate::wallet::identity::types::dashpay::profile::validated_shielded_address;
 use crate::wallet::identity::{
-    BookIncarnation, KeyExchangeBook, PrivateContactRequestV2Contents,
+    BookIncarnation, KeyExchangeBook, ManagedIdentity, PrivateContactRequestV2Contents,
     StoredPrivateContactRequestV2,
 };
 
@@ -57,11 +65,23 @@ struct ReceivedRequest {
     shielded_address: Option<[u8; 43]>,
 }
 
-/// The newest requests one of the wallet's identities received, and the book they come from.
-pub(super) struct ReceivedByIdentity {
+/// The newest requests one of the wallet's identities received and sent, and the book they come
+/// from.
+pub(super) struct RequestsOfIdentity {
     owner_id: Identifier,
     book: BookIncarnation,
     received: Vec<ReceivedRequest>,
+    /// The latest request it sent to each contact.
+    sent: Vec<ContactRequest>,
+    /// The contacts with a request in its direction the wallet cannot tell for its own or not.
+    not_told: BTreeSet<Identifier>,
+}
+
+/// A request in an identity's own direction, and the contact it is to.
+struct OutgoingRequest {
+    contact_id: Identifier,
+    stored: StoredPrivateContactRequestV2,
+    request: PrivateContactRequestV2,
 }
 
 /// `request`, which `owner_id` received as `stored`, as a contact request. It has no encrypted
@@ -127,38 +147,137 @@ fn newest_received(owner_id: Identifier, book: &KeyExchangeBook) -> Vec<Received
         .collect()
 }
 
+/// The requests `managed`'s book keeps in its own direction, in the order they were appended (as
+/// [`newest_received`] orders them), up to the block this process has read all of the contact's to:
+/// past it, an entry a contact repeated could be taken for the first.
+fn outgoing_in_order(
+    managed: &ManagedIdentity,
+) -> Result<Vec<OutgoingRequest>, PlatformWalletError> {
+    let owner_id = managed.id();
+    let book = managed.key_exchanges();
+    let mut outgoing = Vec::new();
+    for stored in book.private_contact_requests_v2().values() {
+        let PrivateContactRequestV2Contents::Request(request) = &stored.contents else {
+            continue;
+        };
+        let Some(exchange) = book
+            .exchange(&stored.initiator_id, &stored.exchange_id)
+            .filter(|_| stored.is_outgoing(&owner_id))
+        else {
+            continue;
+        };
+        let contact_id = exchange.counterparty(&owner_id);
+        if requests_read_with(managed, &contact_id)? >= Some(stored.block_height) {
+            outgoing.push(OutgoingRequest {
+                contact_id,
+                stored: stored.clone(),
+                request: request.clone(),
+            });
+        }
+    }
+    outgoing.sort_by_key(|OutgoingRequest { stored, .. }| {
+        (stored.block_height, stored.bucket, stored.position)
+    });
+    Ok(outgoing)
+}
+
+/// The latest of `outgoing`, in the order they were appended, that `owner_id` sent to each contact.
+fn latest_sent(
+    owner_id: Identifier,
+    keys: &OwnRequestKeys,
+    outgoing: &[OutgoingRequest],
+) -> Vec<ContactRequest> {
+    let mut references = BTreeSet::new();
+    let mut latest = BTreeMap::new();
+    for OutgoingRequest {
+        contact_id,
+        stored,
+        request,
+    } in outgoing
+    {
+        if provisional_is_own_request(keys, &owner_id, contact_id, stored, request)
+            && references.insert((*contact_id, request.account_reference))
+        {
+            latest.insert(
+                *contact_id,
+                ContactRequest::new(
+                    owner_id,
+                    *contact_id,
+                    0,
+                    0,
+                    request.account_reference,
+                    Vec::new(),
+                    0,
+                    stored.block_time_ms,
+                ),
+            );
+        }
+    }
+    latest.into_values().collect()
+}
+
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Tracks the newest request each counterparty wrote to each of the wallet's identities (see
-    /// the module's rules). Reads the identities' books only, and changes nothing where they hold
-    /// nothing new.
-    pub(super) async fn track_requests_received_through_key_exchanges(
+    /// Tracks the newest request each counterparty wrote to each of the wallet's identities, and
+    /// the latest each identity sent (see the module's rules). Reads the identities' books only,
+    /// and changes nothing where they hold nothing new.
+    pub(super) async fn track_requests_through_key_exchanges<C>(
         &self,
-    ) -> Result<KeyExchangeContacts, PlatformWalletError> {
-        let received = self.requests_received_through_key_exchanges().await?;
-        self.track_received(received).await
+        crypto: &C,
+    ) -> Result<KeyExchangeContacts, PlatformWalletError>
+    where
+        C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
+    {
+        let requests = self.requests_through_key_exchanges(crypto).await?;
+        self.track_requests(requests).await
     }
 
-    /// The newest request each counterparty wrote to each of the wallet's identities, as their
-    /// books hold them now, without the wallet's own shielded addresses.
-    async fn requests_received_through_key_exchanges(
+    /// The requests of each of the wallet's identities to track, as their books hold them now,
+    /// without the wallet's own shielded addresses in those received.
+    async fn requests_through_key_exchanges<C>(
         &self,
-    ) -> Result<Vec<ReceivedByIdentity>, PlatformWalletError> {
-        let mut identities: Vec<ReceivedByIdentity> = {
+        crypto: &C,
+    ) -> Result<Vec<RequestsOfIdentity>, PlatformWalletError>
+    where
+        C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
+    {
+        let books = {
             let info = self.core.ledger().read().await?;
             info.identity_manager
                 .wallet_managed_identities(&self.core.wallet_id)
                 .map(|managed| {
                     let owner_id = managed.id();
                     let book = managed.key_exchanges();
-                    ReceivedByIdentity {
+                    let requests = RequestsOfIdentity {
                         owner_id,
                         book: book.incarnation().clone(),
                         received: newest_received(owner_id, book),
-                    }
+                        sent: Vec::new(),
+                        not_told: BTreeSet::new(),
+                    };
+                    Ok((
+                        requests,
+                        managed.identity_index,
+                        outgoing_in_order(managed)?,
+                    ))
                 })
-                .filter(|identity| !identity.received.is_empty())
-                .collect()
+                .collect::<Result<Vec<_>, PlatformWalletError>>()?
         };
+        // Without the lock: the keys wait on another
+        let mut identities = Vec::with_capacity(books.len());
+        for (mut requests, identity_index, outgoing) in books {
+            if let Some(identity_index) = identity_index.filter(|_| !outgoing.is_empty()) {
+                match OwnRequestKeys::of(self, identity_index, crypto).await {
+                    Some(keys) => {
+                        requests.sent = latest_sent(requests.owner_id, &keys, &outgoing);
+                    }
+                    None => {
+                        requests.not_told =
+                            outgoing.iter().map(|request| request.contact_id).collect();
+                    }
+                }
+            }
+            identities.push(requests);
+        }
         // Before the write lock: telling the wallet's own addresses waits on its viewing keys
         for request in identities
             .iter_mut()
@@ -174,19 +293,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(identities)
     }
 
-    /// Tracks what [`Self::requests_received_through_key_exchanges`] gave, for the identities the
+    /// Tracks what [`Self::requests_through_key_exchanges`] gave, for the identities the
     /// wallet still holds with the book it came from: one removed and loaded again since has a new
     /// book, which tracks a request once it has read it.
-    async fn track_received(
+    async fn track_requests(
         &self,
-        identities: Vec<ReceivedByIdentity>,
+        identities: Vec<RequestsOfIdentity>,
     ) -> Result<KeyExchangeContacts, PlatformWalletError> {
         let mut contacts = KeyExchangeContacts::default();
         let mut info = self.core.ledger().write().await?;
-        for ReceivedByIdentity {
+        for RequestsOfIdentity {
             owner_id,
             book,
             received,
+            sent,
+            not_told,
         } in identities
         {
             if !info.identity_manager.holds_key_exchange_book(
@@ -203,6 +324,22 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             else {
                 continue;
             };
+            managed
+                .key_exchange_requests_read_mut()
+                .set_not_told(not_told);
+            // Before the received ones, which bring a contact these complete up to date
+            for record in sent {
+                let contact = record.recipient_id;
+                if let Err(error) = managed.track_sent_contact_request(record, &self.persister) {
+                    tracing::error!(owner = %owner_id, %contact, %error,
+                        "a contact request sent through a key exchange not stored; the next sync \
+                         stores it");
+                    if contacts.unpersisted_identities.last() != Some(&owner_id) {
+                        contacts.unpersisted_identities.push(owner_id);
+                    }
+                }
+            }
+            managed.settle_key_exchange_requests();
             for ReceivedRequest {
                 record,
                 account_label,

@@ -1802,6 +1802,7 @@ fn should_not_print_an_exchange_id() {
         block_time_ms: APPENDED_AT,
         contents: PrivateContactRequestV2Contents::Rejected("not a request".to_string()),
         entry_hash: [0xE1; 32],
+        entry_salt: Some([0xA7; 16]),
     };
     book.keep_tag_key(writer.clone(), tag_key.tag_key);
     book.record_private_contact_request_v2(request.clone());

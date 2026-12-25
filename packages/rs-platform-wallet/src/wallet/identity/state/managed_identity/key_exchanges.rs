@@ -25,6 +25,7 @@ use std::sync::Arc;
 use dash_sdk::platform::dashpay::PrivateContactRequestV2;
 use dpp::identity::KeyID;
 use dpp::prelude::{Identifier, TimestampMillis};
+use platform_encryption::PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN;
 
 /// The bytes of a wrapped key exchange secret: a format version, a 12-byte nonce, the 32-byte
 /// secret encrypted and a 16-byte tag.
@@ -241,6 +242,10 @@ pub struct StoredPrivateContactRequestV2 {
     /// The SHA-256 of the entry's bytes: a byte-identical copy appended later, at another
     /// position, is the same request and is not kept again.
     pub entry_hash: [u8; 32],
+    /// The entry's clear salt, which its writer chose. `None` for a request stored before the
+    /// wallet kept it: the entry is read again from `bucket` and `position` for it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub entry_salt: Option<[u8; PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN]>,
 }
 
 impl StoredPrivateContactRequestV2 {

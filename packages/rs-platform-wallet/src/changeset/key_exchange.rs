@@ -402,6 +402,7 @@ mod tests {
                         block_time_ms: 11,
                         contents: PrivateContactRequestV2Contents::Rejected(reason.to_string()),
                         entry_hash: [0xE0; 32],
+                        entry_salt: None,
                     },
                 }],
                 ..Default::default()

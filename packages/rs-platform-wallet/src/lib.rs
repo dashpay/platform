@@ -78,6 +78,7 @@ pub use wallet::core::{
     ASSET_LOCK_FUNDING_SOURCES, CORE_FEE_RATE_DUFFS_PER_KB, SEND_FUNDING_SOURCES,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
+pub use wallet::identity::network::ContactRequestRoute;
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
     check_signing_key, contract_fee_claim_eligibility, contract_moderation_offer,
@@ -113,6 +114,8 @@ pub use wallet::identity::network::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
     KeyExchangeWrappingKey, PrivateContactRequestV2SyncReport,
 };
+#[cfg(feature = "shielded")]
+pub use wallet::identity::network::{KeyExchangeRequestIntent, KeyExchangeRequestOutcome};
 pub use wallet::identity::network::{
     KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
     KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,

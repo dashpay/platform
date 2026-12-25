@@ -36,6 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::key::rand::{CryptoRng, RngCore};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
@@ -54,7 +55,9 @@ use crate::platform::private_document_exchange::{
     seal_private_document_with_exchange, ExchangeChannelId, ExchangeDocumentReader,
     ExchangeDocumentRequest, ExchangeDocumentSealError, ExchangeSecret, ExchangeTagKey,
 };
-use crate::platform::private_document_scan::read_private_document_payload;
+use crate::platform::private_document_scan::{
+    read_private_document_payload, validate_private_document_properties,
+};
 use crate::platform::{Fetch, ProtocolRequirement};
 use crate::{Error, Sdk};
 
@@ -129,6 +132,21 @@ impl PrivateContactRequestV2 {
             properties.insert(SHIELDED_ADDRESS.to_string(), Value::Bytes(address.to_vec()));
         }
         properties
+    }
+
+    /// Checks the request against the type's schema in `contract`, as sealing does: for a writer
+    /// that signs or pays for something else before it seals. The reason is given when refused.
+    pub fn validate(
+        &self,
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), String> {
+        validate_private_document_properties(
+            contract,
+            PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
+            &self.to_properties(),
+            platform_version,
+        )
     }
 
     /// The request the type's `properties` hold: exactly 16 roots, a `shieldedAddress` of 43
@@ -432,6 +450,24 @@ impl Sdk {
         bucket: u16,
         start_position: u64,
     ) -> Result<PrivateDocumentEntries, Error> {
+        self.fetch_private_contact_request_v2_page_with_metadata(
+            contract_id,
+            bucket,
+            start_position,
+        )
+        .await
+        .map(|(page, _)| page)
+    }
+
+    /// [`Self::fetch_private_contact_request_v2_page`] with the metadata of the block the page is
+    /// proved at. The page holds every entry appended up to that block that its positions reach,
+    /// so a writer that read to its end knows what it has not written up to there.
+    pub async fn fetch_private_contact_request_v2_page_with_metadata(
+        &self,
+        contract_id: Identifier,
+        bucket: u16,
+        start_position: u64,
+    ) -> Result<(PrivateDocumentEntries, ResponseMetadata), Error> {
         self.establish_protocol_requirement(
             ProtocolRequirement {
                 protocol_version: KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION,
@@ -452,14 +488,15 @@ impl Sdk {
             start_position,
         )
         .in_bucket(bucket);
-        PrivateDocumentEntries::fetch(self, query)
-            .await?
-            .ok_or_else(|| {
-                Error::Generic(format!(
-                    "no page of bucket {bucket} of the private contact requests through a key \
-                     exchange from position {start_position}"
-                ))
-            })
+        let (page, metadata) =
+            PrivateDocumentEntries::fetch_with_metadata(self, query, None).await?;
+        let page = page.ok_or_else(|| {
+            Error::Generic(format!(
+                "no page of bucket {bucket} of the private contact requests through a key \
+                 exchange from position {start_position}"
+            ))
+        })?;
+        Ok((page, metadata))
     }
 }
 

@@ -394,13 +394,13 @@ async fn should_track_nothing_for_an_identity_loaded_again_meanwhile() {
     fixture.read(&requests).await.expect("read");
     let handle = fixture.wallet.identity();
     let received = handle
-        .requests_received_through_key_exchanges()
+        .requests_through_key_exchanges(&fixture.crypto)
         .await
         .unwrap();
     assert_eq!(received.len(), 1);
 
     reload_identity(&fixture.wallet, &fixture.alice)();
-    let contacts = handle.track_received(received).await.unwrap();
+    let contacts = handle.track_requests(received).await.unwrap();
 
     assert_eq!(
         contacts,

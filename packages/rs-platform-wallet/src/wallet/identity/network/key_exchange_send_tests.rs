@@ -16,6 +16,10 @@ use crate::wallet::identity::network::key_exchange_send::{
 };
 use crate::{BlockTime, PaymentDelivery};
 
+// Sending a contact request under an exchange, with the same parties, signer and bound wallet.
+#[path = "private_contact_request_v2_send_tests.rs"]
+mod contact_requests;
+
 /// The device clock of a send: before the canned buckets' block time, so an exchange sealed
 /// now reads back as appended later.
 const NOW: TimestampMillis = APPENDED_AT - 60_000;
@@ -449,13 +453,22 @@ async fn seal_with(
     initiator: &Party,
     recipient: &Party,
     clock: &(dyn Fn() -> TimestampMillis + Send + Sync),
-) -> Result<KeyExchangeToSend, PlatformWalletError> {
+) -> Result<KeyExchangeToSend<()>, PlatformWalletError> {
     let identity = wallet.identity();
     let (writer, proved_at) = identity
         .read_key_exchange_writer(source, &initiator.id, clock)
         .await?;
     identity
-        .seal_key_exchange_to_send(source, crypto, 0, &writer, proved_at, &recipient.id, clock)
+        .seal_key_exchange_to_send(
+            source,
+            crypto,
+            0,
+            &writer,
+            proved_at,
+            &recipient.id,
+            clock,
+            |_| Ok(()),
+        )
         .await
 }
 
@@ -466,7 +479,7 @@ async fn seal(
     crypto: &WriterCrypto,
     initiator: &Party,
     recipient: &Party,
-) -> Result<KeyExchangeToSend, PlatformWalletError> {
+) -> Result<KeyExchangeToSend<()>, PlatformWalletError> {
     seal_with(wallet, source, crypto, initiator, recipient, &|| NOW).await
 }
 
@@ -488,9 +501,9 @@ async fn may_write_with(
     now: TimestampMillis,
     settled_at_height: u64,
 ) -> Result<(), PlatformWalletError> {
-    wallet
+    let established = wallet
         .identity()
-        .refuse_established_key_exchange(
+        .established_key_exchange(
             exchanges,
             identities,
             crypto,
@@ -501,7 +514,13 @@ async fn may_write_with(
             settled_at_height,
             WRITER_PROVED_AT_HEIGHT,
         )
-        .await
+        .await?;
+    match established {
+        Some(exchange) => Err(PlatformWalletError::KeyExchangeAlreadyEstablished {
+            counterparty: exchange.counterparty(&writer.id),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// [`may_write_with`] counts that are those of `exchanges`, proved now, and no payment
@@ -580,7 +599,7 @@ async fn should_seal_an_exchange_its_own_reader_proves_appended_and_the_recipien
         .await
         .expect("no exchange with bob yet");
 
-    let KeyExchangeToSend { entry, sent } = seal(
+    let KeyExchangeToSend { entry, sent, .. } = seal(
         &wallet,
         &WriteSource::new(&alice, &bob, 5),
         &crypto,
@@ -657,7 +676,7 @@ async fn should_report_a_paid_exchange_proved_when_the_read_back_failed_after_ke
     let identity = wallet.identity();
     let crypto = WriterCrypto::of(&[&alice]);
     let mut source = TestSource::new(&[&alice, &bob]);
-    let KeyExchangeToSend { entry, sent } = seal(
+    let KeyExchangeToSend { entry, sent, .. } = seal(
         &wallet,
         &WriteSource::new(&alice, &bob, 5),
         &crypto,
@@ -1778,7 +1797,7 @@ async fn should_judge_an_exchange_written_to_the_writer_by_its_keys_as_read_now(
         async move {
             wallet
                 .identity()
-                .refuse_established_key_exchange(
+                .established_key_exchange(
                     source,
                     counts,
                     crypto,
@@ -1805,10 +1824,7 @@ async fn should_judge_an_exchange_written_to_the_writer_by_its_keys_as_read_now(
     );
     assert_eq!(stale.payment_delivery(), PaymentDelivery::NotSent);
     assert!(stale.is_retryable());
-    assert!(matches!(
-        judged_from(kept_at).await,
-        Err(PlatformWalletError::KeyExchangeAlreadyEstablished { .. })
-    ));
+    assert!(matches!(judged_from(kept_at).await, Ok(Some(_))));
     assert_eq!(crypto.signatures(), 0);
 }
 
@@ -1897,7 +1913,7 @@ async fn should_give_send_steps_a_host_can_spawn() {
         spawnable(identity.read_key_exchange_writer(&write_source, &alice.id, &clock))
             .await
             .expect("the writer is read");
-    spawnable(identity.refuse_established_key_exchange(
+    spawnable(identity.established_key_exchange(
         &source,
         &write_source,
         &crypto,
@@ -1918,6 +1934,7 @@ async fn should_give_send_steps_a_host_can_spawn() {
         proved_at,
         &bob.id,
         &clock,
+        |_| Ok(()),
     ))
     .await
     .expect("sealed");
@@ -1999,7 +2016,7 @@ mod whole_send {
 
     /// The seed of the wallet these tests send from: the one the fixtures' crypto resolves, so
     /// the reader's seed binding check passes.
-    const SEED: [u8; 64] = WALLET_SEED;
+    pub(super) const SEED: [u8; 64] = WALLET_SEED;
 
     struct Events;
     impl EventHandler for Events {}
@@ -2007,7 +2024,7 @@ mod whole_send {
 
     /// The canned buckets, shared with the payment step so that it can append to them while
     /// the send reads them.
-    struct SharedSource(AsyncMutex<TestSource>);
+    pub(super) struct SharedSource(pub(super) AsyncMutex<TestSource>);
 
     #[async_trait::async_trait]
     impl KeyExchangeSource for SharedSource {
@@ -2042,7 +2059,7 @@ mod whole_send {
 
     /// A wallet holding `writer` at identity index 0, bound to a shielded store under `dir`
     /// whose account 0 holds one note when `funded`.
-    async fn bound_wallet_of(
+    pub(super) async fn bound_wallet_of(
         dir: &std::path::Path,
         writer: &Party,
         funded: bool,
@@ -2053,6 +2070,7 @@ mod whole_send {
     ) {
         let sdk = dash_sdk::SdkBuilder::new_mock()
             .with_network(dashcore::Network::Testnet)
+            .with_version(PlatformVersion::latest())
             .build()
             .expect("mock sdk");
         let manager = Arc::new(PlatformWalletManager::new(
@@ -2152,6 +2170,16 @@ mod whole_send {
     /// type, with placeholder actions: what a key exchange payment saves before it is
     /// broadcast.
     fn key_exchange_transition(bucket: u8, entry: Vec<u8>) -> Vec<u8> {
+        transition_of(vec![PrivateDocumentEntriesTarget {
+            data_contract_id: key_exchange_contract::ID,
+            document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+            bucket: u16::from(bucket),
+            entries: vec![BinaryData::new(entry)],
+        }])
+    }
+
+    /// [`key_exchange_transition`] of any targets.
+    fn transition_of(targets: Vec<PrivateDocumentEntriesTarget>) -> Vec<u8> {
         let action = SerializedAction {
             nullifier: FUNDED_NULLIFIER,
             rk: [2; 32],
@@ -2161,12 +2189,7 @@ mod whole_send {
             spend_auth_sig: [6; 64],
         };
         PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_with_targets(
-            vec![PrivateDocumentEntriesTarget {
-                data_contract_id: key_exchange_contract::ID,
-                document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
-                bucket: u16::from(bucket),
-                entries: vec![BinaryData::new(entry)],
-            }],
+            targets,
             vec![action.clone(), action],
             0,
             [7; 32],
@@ -2179,27 +2202,54 @@ mod whole_send {
         .expect("the transition serializes")
     }
 
+    /// Saves the spend that appends `targets`, as a payment does before it is broadcast.
+    pub(super) async fn save_spend(
+        coordinator: &NetworkShieldedCoordinator,
+        wallet: &PlatformWallet,
+        targets: Vec<PrivateDocumentEntriesTarget>,
+    ) {
+        coordinator
+            .store()
+            .write()
+            .await
+            .arm_redrive(
+                SubwalletId::new(wallet.wallet_id(), 0),
+                PendingRedrive {
+                    activity_id: [1; 32],
+                    anchor: [7; 32],
+                    nullifiers: vec![FUNDED_NULLIFIER],
+                    st_bytes: transition_of(targets),
+                    attempts: 0,
+                    identity_nonce_finalized: false,
+                    identity_user_abandoned: false,
+                    spend_context: None,
+                    anchor_height: None,
+                },
+            )
+            .expect("saved");
+    }
+
     /// The height of the block the canned counts are proved at.
     const COUNTED_AT_HEIGHT: u64 = 2_000;
 
     /// The send's own reads over the shared buckets, as a send judges them at the device's
     /// real clock: the two identities canned, and the bucket counts those of the buckets as
     /// they are when asked.
-    struct LiveWrites<'a> {
-        reads: WriteSource,
+    pub(super) struct LiveWrites<'a> {
+        pub(super) reads: WriteSource,
         buckets: &'a SharedSource,
-        signing_key: Option<IdentityPublicKey>,
+        pub(super) signing_key: Option<IdentityPublicKey>,
         signing_proof: Option<KeyExchangeProvedAt>,
         signing_reads: AtomicUsize,
         switch_refresh: Option<Result<KeyExchangeSigningCutOff, &'static str>>,
     }
 
     impl<'a> LiveWrites<'a> {
-        fn new(writer: &Party, recipient: &Party, buckets: &'a SharedSource) -> Self {
+        pub(super) fn new(writer: &Party, recipient: &Party, buckets: &'a SharedSource) -> Self {
             Self::at_height(writer, recipient, buckets, PROVED_AT.height)
         }
 
-        fn at_height(
+        pub(super) fn at_height(
             writer: &Party,
             recipient: &Party,
             buckets: &'a SharedSource,

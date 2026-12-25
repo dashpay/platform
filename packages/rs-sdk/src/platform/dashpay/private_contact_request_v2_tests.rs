@@ -215,7 +215,13 @@ fn should_refuse_a_request_out_of_its_bounds() {
     too_long.account_label = Some("a".repeat(64));
     let mut too_short = smallest_request();
     too_short.auto_accept_proof = Some(vec![0x22; 37]);
+    smallest_request()
+        .validate(&contract, PlatformVersion::latest())
+        .expect("in bounds");
     for request in [too_long, too_short] {
+        request
+            .validate(&contract, PlatformVersion::latest())
+            .expect_err("checked as sealing checks it");
         let refused = seal_private_contact_request_v2(
             &contract,
             ExchangeSecret::new(&SHARED_SECRET),

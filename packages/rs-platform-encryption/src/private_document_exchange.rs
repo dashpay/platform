@@ -178,6 +178,19 @@ pub fn private_document_exchange_entry_tag(
     entry[..PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN].try_into().ok()
 }
 
+/// The clear salt of `entry`, which follows its tag, `None` for an entry too short to be one of
+/// version 2. Anyone can read it: it says nothing by itself of who wrote the entry.
+pub fn private_document_exchange_entry_salt(
+    entry: &[u8],
+) -> Option<[u8; PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN]> {
+    if entry.len() < PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN {
+        return None;
+    }
+    entry[PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN..CLEAR_LEN]
+        .try_into()
+        .ok()
+}
+
 fn entry_key(
     use_key: &[u8; 32],
     bucket: u8,
@@ -288,11 +301,8 @@ pub fn open_private_document_exchange_entry(
     {
         return None;
     }
-    let salt: &[u8; PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN] = entry
-        [PRIVATE_DOCUMENT_EXCHANGE_TAG_LEN..CLEAR_LEN]
-        .try_into()
-        .ok()?;
-    let key = entry_key(use_key, bucket, counter, salt);
+    let salt = private_document_exchange_entry_salt(entry)?;
+    let key = entry_key(use_key, bucket, counter, &salt);
     let aad = associated_data(bucket, &entry[..CLEAR_LEN]);
     let plaintext = Zeroizing::new(
         ChaCha20Poly1305::new(Key::from_slice(key.as_slice()))
@@ -357,6 +367,8 @@ mod tests {
             private_document_exchange_entry_tag(&entry),
             Some(private_document_exchange_tag(&tag_key, 0, 3))
         );
+        assert_eq!(private_document_exchange_entry_salt(&entry), Some(SALT));
+        assert_eq!(private_document_exchange_entry_salt(&entry[..50]), None);
         // Each bucket is a sequence of its own: one counter's tags in two buckets differ
         assert_ne!(
             private_document_exchange_tag(&tag_key, 0, 3),

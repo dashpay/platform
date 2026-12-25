@@ -40,7 +40,7 @@ use crate::{
     test_support::NoopTestEventHandler as NoopEventHandler,
     wallet::identity::network::contacts::RegisterExternalError,
 };
-use crate::{ClassicalDashPayKeySlot, KeyExchangeKeySlot};
+use crate::{ClassicalDashPayKeySlot, ContactRequestRoute, KeyExchangeKeySlot};
 use dash_sdk::{
     error::ContextProviderError,
     platform::{
@@ -3635,7 +3635,12 @@ async fn should_not_answer_an_accept_with_a_replacement_wallets_contact() {
             .contains_key(&alice.id()));
     })
     .await;
-    assert_matches!(accepted, Err(PlatformWalletError::WalletNotFound(_)));
+    let error = accepted.expect_err("the wallet it was started on is gone");
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::WalletNotFound(_)
+    );
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
 }
 
 #[tokio::test]
@@ -6655,6 +6660,47 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
             .identity
             .public_keys()
             .contains_key(&ENCRYPTION_KEY_ID));
+        assert!(managed.dashpay().outgoing_request(&alice.id()).is_some());
+    })
+    .await;
+}
+
+/// Before a reply through a key exchange is paid for, a private reply of the older type is looked
+/// for: one another device sent is tracked, to be adopted, and one still pending refuses another.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_find_an_older_reply_before_one_through_a_key_exchange() {
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
+    let bob_signer = signer(BOB_PHRASE, &bob);
+    let (request, received) = alice_to_bob([0x55; 43]).await;
+    let (_other_manager, other) = bob_with(&alice, &bob, vec![request.clone()]).await;
+    let view = other.test_dashpay();
+    view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect("no reply yet");
+    let reply = Arc::new(Mutex::new(Vec::new()));
+    let replied = view
+        .accept_private_contact_request(&received, &bob_signer, &bob_crypto, keep_entry(&reply))
+        .await;
+    assert_matches!(
+        source_of(&replied),
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
+    );
+    assert_matches!(
+        view.reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+            .await,
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
+    );
+
+    let reply = reply.lock().unwrap().remove(0).to_vec();
+    let (_manager, restored) = bob_with(&alice, &bob, vec![request, reply]).await;
+    restored
+        .test_dashpay()
+        .reconcile_older_requests(&bob.id(), &alice.id(), &bob_crypto)
+        .await
+        .expect("read");
+    managed(&restored, BOB, |managed| {
         assert!(managed.dashpay().outgoing_request(&alice.id()).is_some());
     })
     .await;
@@ -11857,4 +11903,363 @@ async fn should_keep_a_failed_store_read_possibly_sent_while_only_the_journal_ho
         assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
         assert_eq!(error.payment_delivery(), delivery, "{pair:?}");
     }
+}
+
+/// `phrase`'s identity as protocol version 16 registers one: the keys for key exchanges, and no
+/// classical DashPay pair.
+fn without_classical_pair(phrase: &str, id: [u8; 32]) -> Identity {
+    let identity = identity_with_key_exchange_keys(phrase, id);
+    without_key(
+        &without_key(&identity, ENCRYPTION_KEY_ID),
+        DECRYPTION_KEY_ID,
+    )
+}
+
+/// Tracks a request through a key exchange from `sender` to `recipient` in the wallet of `owner`,
+/// one of the two.
+async fn track_through_key_exchange(
+    wallet: &PlatformWallet,
+    owner: &Identity,
+    sender: &Identity,
+    recipient: &Identity,
+) {
+    let request = ContactRequest::new(
+        sender.id(),
+        recipient.id(),
+        0,
+        0,
+        0,
+        Vec::new(),
+        0,
+        BLOCK_TIME_MS,
+    );
+    assert!(request.came_through_key_exchange());
+    let iw = wallet.identity();
+    let mut wm = iw.core.wallet_manager.write().await;
+    let managed = wm
+        .info_mut(&wallet.wallet_id())
+        .identity_manager
+        .managed_identity_mut(&owner.id())
+        .unwrap();
+    if owner.id() == sender.id() {
+        managed.add_sent_contact_request(request, &iw.persister)
+    } else {
+        managed.add_incoming_contact_request(request, &iw.persister)
+    }
+    .unwrap();
+}
+
+/// Notes that the wallet has read `owner`'s requests through key exchanges, as its sync does.
+async fn note_key_exchange_requests_read(wallet: &PlatformWallet, owner: &Identity) {
+    let iw = wallet.identity();
+    let mut wm = iw.core.wallet_manager.write().await;
+    wm.info_mut(&wallet.wallet_id())
+        .identity_manager
+        .managed_identity_mut(&owner.id())
+        .unwrap()
+        .key_exchange_requests_read_mut()
+        .advance(Some(1), BTreeMap::new());
+}
+
+/// At protocol version 16 every type of contact request is open, so the route follows the two
+/// identities' keys: an older type, which gives a key Core can pay, where both hold the
+/// classical pair, and a key exchange where one of them does not. A contact that takes only the
+/// older types is out of reach until the sender adds the pair.
+#[tokio::test]
+async fn should_route_a_request_by_the_keys_both_identities_hold() {
+    let latest = PlatformVersion::latest();
+    let (classical_alice, classical_bob) = participants();
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let new_alice = without_classical_pair(ALICE_PHRASE, ALICE);
+    let new_bob = without_classical_pair(BOB_PHRASE, BOB);
+
+    use ContactRequestRoute::{
+        Classical, ClassicalKeysMissing, KeyExchange, KeyExchangeKeysMissing,
+    };
+    let bob = identity_with_key_exchange_keys(BOB_PHRASE, BOB);
+    for (case, from, to, unknown_contact, known_contact) in [
+        (
+            "both hold the pair",
+            &alice,
+            &classical_bob,
+            Classical,
+            Classical,
+        ),
+        (
+            "the contact lacks it",
+            &alice,
+            &new_bob,
+            Classical,
+            KeyExchange,
+        ),
+        (
+            "the contact lacks it, the sender lacks the other keys",
+            &classical_alice,
+            &new_bob,
+            Classical,
+            KeyExchangeKeysMissing,
+        ),
+        (
+            "the sender lacks it",
+            &new_alice,
+            &bob,
+            KeyExchange,
+            KeyExchange,
+        ),
+        (
+            "the sender lacks it, the contact holds nothing else",
+            &new_alice,
+            &classical_bob,
+            KeyExchange,
+            ClassicalKeysMissing,
+        ),
+        (
+            "neither holds it",
+            &new_alice,
+            &new_bob,
+            KeyExchange,
+            KeyExchange,
+        ),
+    ] {
+        let (_manager, wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            from,
+            &[from, to],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        let iw = wallet.identity();
+        assert_eq!(
+            iw.contact_request_route(&from.id(), None).await.unwrap(),
+            unknown_contact,
+            "{case}, contact not known"
+        );
+        assert_eq!(
+            iw.contact_request_route(&from.id(), Some(&to.id()))
+                .await
+                .unwrap(),
+            known_contact,
+            "{case}"
+        );
+    }
+}
+
+/// Below protocol version 16 there is no key exchange to go through: the older send names the
+/// key that is missing.
+#[tokio::test]
+async fn should_route_every_request_the_older_way_where_there_are_no_key_exchanges() {
+    let (alice, _) = participants();
+    let new_bob = without_classical_pair(BOB_PHRASE, BOB);
+    let (_manager, wallet) = wallet_proved_at(
+        ALICE_PHRASE,
+        &alice,
+        &[&alice, &new_bob],
+        PlatformVersion::get(15).unwrap(),
+        15,
+    )
+    .await;
+
+    let route = wallet
+        .identity()
+        .contact_request_route(&alice.id(), Some(&new_bob.id()))
+        .await;
+
+    assert_matches!(route, Ok(ContactRequestRoute::Classical));
+}
+
+/// Where DashPay closes the older types, the classical pair of both identities is of no use.
+#[tokio::test]
+async fn should_route_through_a_key_exchange_where_dashpay_closes_the_older_types() {
+    let latest = PlatformVersion::latest();
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let (_, bob) = participants();
+    let sdk = dashpay_sdk_serving(
+        dashpay_closing_the_older_request_types(),
+        &[&alice, &bob],
+        vec![],
+        latest,
+        Some(latest.protocol_version),
+    )
+    .await;
+    let (_manager, wallet) =
+        wallet_with_sdk(sdk, Arc::new(NoPersistence), ALICE_PHRASE, &alice).await;
+
+    let route = wallet
+        .identity()
+        .contact_request_route(&alice.id(), Some(&bob.id()))
+        .await;
+
+    assert_matches!(route, Ok(ContactRequestRoute::KeyExchange));
+}
+
+/// Two identities with a request through a key exchange between them, in either direction, stay
+/// with key exchanges though both hold the classical pair: an older request after one sent would be
+/// passed over, and one received is answered the way it came.
+#[tokio::test]
+async fn should_stay_with_key_exchanges_once_a_request_went_through_one() {
+    let latest = PlatformVersion::latest();
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let (_, bob) = participants();
+    for (sender, recipient) in [(&alice, &bob), (&bob, &alice)] {
+        let (_manager, wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &alice,
+            &[&alice, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        track_through_key_exchange(&wallet, &alice, sender, recipient).await;
+
+        let route = wallet
+            .identity()
+            .contact_request_route(&alice.id(), Some(&bob.id()))
+            .await;
+
+        assert_matches!(route, Ok(ContactRequestRoute::KeyExchange));
+    }
+}
+
+/// A wallet restored from its seed, or on another device, may have sent the contact a request
+/// through a key exchange it has not read yet. Where the two hold keys for one, the route names no
+/// older type and the older sends sign nothing, until those requests are read.
+#[tokio::test]
+async fn should_wait_for_the_requests_through_key_exchanges_before_an_older_one() {
+    let latest = PlatformVersion::latest();
+    let alice = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let bob = identity_with_key_exchange_keys(BOB_PHRASE, BOB);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, wallet) = wallet_proved_at(
+        ALICE_PHRASE,
+        &alice,
+        &[&alice, &bob],
+        latest,
+        latest.protocol_version,
+    )
+    .await;
+    let iw = wallet.identity();
+    let (alice_id, bob_id) = (alice.id(), bob.id());
+    let route = || iw.contact_request_route(&alice_id, Some(&bob_id));
+
+    let unread = route().await.expect_err("not read");
+    assert_matches!(unread, PlatformWalletError::PrivateContactStoreNotRead(id) if id == alice.id());
+    assert!(unread.is_retryable());
+    let view = wallet.test_dashpay();
+    let private = view
+        .send_private(
+            &alice,
+            &bob,
+            &signer,
+            &alice_crypto,
+            |_entry: BinaryData, _started: PaymentStarted| async { panic!("nothing is paid for") },
+        )
+        .await
+        .expect_err("not read");
+    let public = view
+        .send_public(&alice, &bob, &signer, &alice_crypto)
+        .await
+        .expect_err("not read");
+    for refused in [private, public] {
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::PrivateContactStoreNotRead(id) if *id == alice.id()
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+    }
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+
+    note_key_exchange_requests_read(&wallet, &alice).await;
+    assert_matches!(route().await, Ok(ContactRequestRoute::Classical));
+}
+
+/// While a request through a key exchange to the contact is paid for and not read back, an older one
+/// is neither signed nor paid for: once the other lands, the contact passes over it.
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_refuse_an_older_request_while_one_through_a_key_exchange_is_pending() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, wallet) = alice_on_the_latest_dashpay(&alice, &bob).await;
+    {
+        let iw = wallet.identity();
+        let mut wm = iw.core.wallet_manager.write().await;
+        wm.info_mut(&wallet.wallet_id())
+            .identity_manager
+            .managed_identity_mut(&alice.id())
+            .unwrap()
+            .claim_key_exchange_request(bob.id())
+            .expect("free");
+    }
+    let view = wallet.test_dashpay();
+    assert!(view
+        .private_pair_held(&alice.id(), &bob.id())
+        .await
+        .unwrap());
+
+    let private = view
+        .send_private(
+            &alice,
+            &bob,
+            &signer,
+            &alice_crypto,
+            |_entry: BinaryData, _started: PaymentStarted| async { panic!("nothing is paid for") },
+        )
+        .await
+        .expect_err("held");
+    let public = view
+        .send_public(&alice, &bob, &signer, &alice_crypto)
+        .await
+        .expect_err("held");
+    for refused in [private, public] {
+        assert_matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::PrivateContactRequestPending(id) if *id == bob.id()
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+    }
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+}
+
+/// The contact would pass over an older request sent after one through a key exchange
+/// (`freshness`), so neither older type is signed, and nothing is paid for.
+#[tokio::test]
+async fn should_refuse_an_older_request_after_one_through_a_key_exchange() {
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let (signer, signed) = counting_signer(ALICE_PHRASE, &alice);
+    let (_manager, wallet) = alice_on_the_latest_dashpay(&alice, &bob).await;
+    track_through_key_exchange(&wallet, &alice, &alice, &bob).await;
+    let view = wallet.test_dashpay();
+
+    let private = view
+        .send_private(
+            &alice,
+            &bob,
+            &signer,
+            &alice_crypto,
+            |_entry: BinaryData, _started: PaymentStarted| async { panic!("nothing is paid for") },
+        )
+        .await;
+    assert_matches!(
+        source_of(&private),
+        Err(PlatformWalletError::InvalidParameter(message))
+            if message.contains("through a key exchange")
+    );
+    let public = view.send_public(&alice, &bob, &signer, &alice_crypto).await;
+    assert_matches!(
+        source_of(&public),
+        Err(PlatformWalletError::PrivateContactRequestNeedsPrivateReply(
+            _
+        ))
+    );
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
+    managed(&wallet, ALICE, |managed| {
+        let sent = managed.dashpay().outgoing_request(&bob.id()).unwrap();
+        assert!(sent.came_through_key_exchange());
+        assert!(!managed.dashpay().private_reply_pending(&bob.id()));
+    })
+    .await;
 }
