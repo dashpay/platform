@@ -779,11 +779,14 @@ impl CanRetry for Error {
     }
 
     /// The SDK's own timeout passed while it waited for a node, or the transport got no
-    /// answer from one.
+    /// answer from one. An error that wraps the last error of a request that ran out of
+    /// nodes or of retries reads as that error does.
     fn is_unanswered(&self) -> bool {
         match self {
             Error::TimeoutReached(_, _) => true,
             Error::DapiClientError(error) => error.is_unanswered(),
+            Error::NoAvailableAddressesToRetry(last_error)
+            | Error::StateTransitionResultUnconfirmed(last_error) => last_error.is_unanswered(),
             _ => false,
         }
     }
@@ -925,10 +928,21 @@ mod tests {
             std::io::ErrorKind::ConnectionAborted,
             "Software caused connection abort",
         )));
+        let lost = || {
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                lost_connection.clone(),
+            )))
+        };
         let unanswered = [
             Error::TimeoutReached(Duration::from_secs(1), "wait".to_string()),
-            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
-                lost_connection,
+            lost(),
+            // The wrappers of a request that ran out of nodes or retries read as their cause.
+            Error::NoAvailableAddressesToRetry(Box::new(lost())),
+            Error::StateTransitionResultUnconfirmed(Box::new(Error::NoAvailableAddressesToRetry(
+                Box::new(lost()),
+            ))),
+            Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(Box::new(
+                TransportError::Grpc(lost_connection.clone()),
             ))),
         ];
         for error in unanswered {
@@ -947,6 +961,12 @@ mod tests {
                 received_height: 3,
                 tolerance_blocks: 1,
             }),
+            Error::NoAvailableAddressesToRetry(Box::new(Error::from(
+                drive_proof_verifier::Error::RequestError {
+                    error: "does not verify".to_string(),
+                },
+            ))),
+            Error::DapiClientError(DapiClientError::NoAvailableAddresses),
         ];
         for error in answered {
             assert!(!error.is_unanswered(), "{error}");

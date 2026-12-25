@@ -105,8 +105,11 @@ impl CanRetry for DapiClientError {
 
     fn is_unanswered(&self) -> bool {
         match self {
-            DapiClientError::Transport(te) => te.is_unanswered(),
-            _ => false,
+            DapiClientError::Transport(error) => error.is_unanswered(),
+            DapiClientError::NoAvailableAddressesToRetry(last_error) => last_error.is_unanswered(),
+            DapiClientError::NoAvailableAddresses | DapiClientError::AddressList(_) => false,
+            #[cfg(feature = "mocks")]
+            DapiClientError::Mock(_) => false,
         }
     }
 }
@@ -237,10 +240,12 @@ impl DapiClient {
 /// if it was banned, and the request was successful.
 ///
 /// A retryable error that came without an answer from the node
-/// ([CanRetry::is_unanswered]) bans the node on the exponential ladder only when the
-/// attempt before it, on any node, got an answer. Otherwise the client may have lost its own
-/// network, and the node is only set aside for a few seconds; see
-/// `AddressList::ban_unanswered`.
+/// ([CanRetry::is_unanswered]) bans the node on the exponential ladder only when a node has
+/// answered since the last such error, on any node. Otherwise the client may have lost its
+/// own network, and the node is only set aside for a few seconds; see
+/// `AddressList::ban_unanswered`. That a node answered is noted by
+/// [DapiClient::execute](DapiRequestExecutor::execute), once for each attempt, and not
+/// here: a layer above reports the same attempt here again once it has read the answer.
 pub fn update_address_ban_status<R, E>(
     address_list: &AddressList,
     result: &ExecutionResult<R, E>,
@@ -250,7 +255,6 @@ pub fn update_address_ban_status<R, E>(
 {
     match &result {
         Ok(response) => {
-            address_list.note_answer();
             // Unban the address if it was banned and node responded successfully this time
             if address_list.is_banned(&response.address) {
                 if address_list.unban(&response.address) {
@@ -269,12 +273,7 @@ pub fn update_address_ban_status<R, E>(
         Err(error) => {
             if error.can_retry() {
                 if let Some(address) = error.address.as_ref() {
-                    // A failure the node answered with, or one found in its answer, shows
-                    // that the client's network reached a node.
                     let unanswered = error.is_unanswered();
-                    if !unanswered {
-                        address_list.note_answer();
-                    }
                     // A node that says it is busy is working, and a request can ask that it
                     // is not banned for saying so.
                     let ban = applied_settings.ban_failed_address
@@ -687,20 +686,6 @@ mod tests {
         update_address_ban_status(address_list, &result, settings);
     }
 
-    /// Record an attempt `address` answered.
-    fn record_answered(
-        address_list: &AddressList,
-        address: &Address,
-        settings: &AppliedRequestSettings,
-    ) {
-        let result: ExecutionResult<i32, DapiClientError> = Ok(ExecutionResponse {
-            inner: 42,
-            retries: 0,
-            address: address.clone(),
-        });
-        update_address_ban_status(address_list, &result, settings);
-    }
-
     fn ban_of(address_list: &AddressList, address: &Address) -> crate::AddressBanInfo {
         address_list
             .ban_info()
@@ -720,11 +705,11 @@ mod tests {
         address_list.add(other.clone());
         let settings = make_applied_settings(true);
 
-        record_answered(&address_list, &other, &settings);
+        address_list.note_answer();
         for _ in 0..4 {
             record_unanswered(&address_list, &failing, &settings);
             // Another node answers between the failures, as it does while the network is up.
-            record_answered(&address_list, &other, &settings);
+            address_list.note_answer();
         }
 
         let ban = ban_of(&address_list, &failing);
@@ -736,32 +721,52 @@ mod tests {
         );
     }
 
-    /// A failure the node answered with shows that the network reached a node, so an
-    /// unanswered attempt right after it is held against its node.
+    /// The layers above report an attempt here again once they have read its answer, which
+    /// can be after the network was lost. That report is no second answer: it must not make
+    /// the next node that gives no answer look as if it failed alone.
     #[test]
-    fn should_hold_an_unanswered_attempt_against_its_node_after_an_answered_failure() {
+    fn should_not_take_a_second_report_of_an_answer_as_a_new_answer() {
         let mut address_list = AddressList::new();
-        let failing = mock_address();
-        let other: Address = "http://127.0.0.1:3001".parse().unwrap();
-        address_list.add(failing.clone());
-        address_list.add(other.clone());
-        address_list.add("http://127.0.0.1:3002".parse().unwrap());
+        let answering = mock_address();
+        let first: Address = "http://127.0.0.1:3001".parse().unwrap();
+        let second: Address = "http://127.0.0.1:3002".parse().unwrap();
+        for address in [&answering, &first, &second] {
+            address_list.add(address.clone());
+        }
         let settings = make_applied_settings(true);
 
+        // The executor notes the answer, then the network goes away.
+        address_list.note_answer();
+        record_unanswered(&address_list, &first, &settings);
+        // The layer above reports the answer it had been reading, and a failure it found
+        // in another one.
+        let read: ExecutionResult<i32, DapiClientError> = Ok(ExecutionResponse {
+            inner: 42,
+            retries: 0,
+            address: answering.clone(),
+        });
+        update_address_ban_status(&address_list, &read, &settings);
         let refused: ExecutionResult<i32, DapiClientError> = Err(ExecutionError {
             possibly_accepted: false,
             inner: DapiClientError::Transport(TransportError::Grpc(Status::internal("failed"))),
             retries: 0,
-            address: Some(other.clone()),
+            address: Some(answering.clone()),
         });
         update_address_ban_status(&address_list, &refused, &settings);
-        record_unanswered(&address_list, &failing, &settings);
+        record_unanswered(&address_list, &second, &settings);
 
-        let left = ban_of(&address_list, &failing)
-            .banned_until
-            .expect("banned")
-            - chrono::Utc::now();
-        assert!(left > chrono::TimeDelta::seconds(55), "{left}");
+        let left = |address| {
+            ban_of(&address_list, address).banned_until.expect("banned") - chrono::Utc::now()
+        };
+        assert!(
+            left(&first) > chrono::TimeDelta::seconds(55),
+            "the first is held to account"
+        );
+        assert!(
+            left(&second) <= chrono::TimeDelta::seconds(5),
+            "the second only follows an attempt without an answer: {}",
+            left(&second)
+        );
     }
 
     /// With banning turned off for the request, an unanswered attempt only moves the
@@ -1836,6 +1841,12 @@ impl DapiRequestExecutor for DapiClient {
                     let _ = pool_generation;
                     attempt.await
                 };
+
+                // A response, and a failure the node answered with, show that the client's
+                // network reached a node. Noted here, once for the attempt.
+                if result.as_ref().map_or_else(|error| !error.is_unanswered(), |_| true) {
+                    self.address_list.note_answer();
+                }
 
                 let classification = result.as_ref().err().map(|error| request.classify_error(error));
                 if let Some(classification) = classification { possibly_accepted |= classification.possibly_accepted; }

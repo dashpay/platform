@@ -453,28 +453,50 @@ mod tests {
         assert!(unavailable.can_retry());
     }
 
-    /// A status read from a node's response has no source; one the client built from a
-    /// failure of its own transport keeps the failure as its source.
+    /// A status read from a node's response has no source. One the client built from a
+    /// failure of its own keeps the failure as its source, and only a failure that shows the
+    /// node did not answer makes the status unanswered.
     #[test]
     fn should_tell_an_unanswered_attempt_from_a_status_a_node_sent() {
-        let sent_by_a_node = [
+        #[derive(Debug, thiserror::Error)]
+        #[error("cannot decode the response")]
+        struct Undecodable;
+
+        let mut undecodable = Status::internal("cannot decode the response");
+        undecodable.set_source(std::sync::Arc::new(Undecodable));
+        let answered = [
             Status::unavailable("no healthy upstream"),
             Status::deadline_exceeded("the node gave up"),
             Status::internal("failed"),
             Status::not_found("absent"),
+            // A source of another kind does not make an answer unanswered.
+            undecodable,
+            Status::from_error(Box::new(Undecodable)),
         ];
-        for status in sent_by_a_node {
+        for status in answered {
             assert!(!status.is_unanswered(), "{status:?}");
             assert!(!TransportError::Grpc(status).is_unanswered());
         }
 
-        let connection_lost = Status::from_error(Box::new(std::io::Error::new(
-            std::io::ErrorKind::ConnectionReset,
-            "connection reset by peer",
-        )));
+        let io_error = || {
+            std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "connection reset by peer",
+            )
+        };
+        #[derive(Debug, thiserror::Error)]
+        #[error("request failed")]
+        struct Wrapper(#[source] std::io::Error);
         let mut deadline = Status::deadline_exceeded("no complete response within 10s");
         deadline.set_source(std::sync::Arc::new(AttemptDeadlineExceeded));
-        for status in [connection_lost, deadline] {
+        let unanswered = [
+            Status::from_error(Box::new(io_error())),
+            // The failure is found anywhere in the source chain.
+            Status::from_error(Box::new(Wrapper(io_error()))),
+            Status::from_error(Box::new(dapi_grpc::tonic::TimeoutExpired(()))),
+            deadline,
+        ];
+        for status in unanswered {
             assert!(status.is_unanswered(), "{status:?}");
             let error = TransportError::Grpc(status);
             assert!(error.is_unanswered());

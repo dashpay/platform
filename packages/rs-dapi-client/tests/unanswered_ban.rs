@@ -17,8 +17,10 @@ use std::time::Duration;
 
 use common::{FakeResponse, ScriptedRequest};
 use dapi_grpc::platform::v0::{get_status_request, GetStatusRequest};
-use dapi_grpc::tonic::Status;
-use rs_dapi_client::transport::TransportError;
+use dapi_grpc::tonic::transport::{Channel, Endpoint};
+use dapi_grpc::tonic::{Code, Status};
+use hyper_util::rt::TokioIo;
+use rs_dapi_client::transport::{PlatformGrpcClient, TransportError};
 use rs_dapi_client::{
     AddressBanInfo, AddressList, CanRetry, DapiClient, DapiRequestExecutor, RequestSettings, Uri,
 };
@@ -232,6 +234,59 @@ async fn should_keep_every_node_banned_for_a_failure_the_node_answered_with() {
     );
 }
 
+/// An answer the request is not retried for, such as "not found", still shows that the
+/// client's network reached a node: the next node that gives no answer failed alone.
+#[tokio::test]
+async fn should_count_an_answer_the_request_is_not_retried_for_as_an_answer() {
+    let silent: Arc<std::sync::Mutex<Option<Uri>>> = Default::default();
+    let goes_silent = Arc::clone(&silent);
+    let request = ScriptedRequest::new(move |uri| {
+        if goes_silent.lock().unwrap().as_ref() == Some(&uri) {
+            Err(no_network())
+        } else {
+            Err(TransportError::Grpc(Status::not_found("no such identity")))
+        }
+    });
+    let addresses: AddressList = "http://127.0.0.1:10001,http://127.0.0.1:10002"
+        .parse()
+        .expect("valid address list");
+    let client = DapiClient::new(addresses, RequestSettings::default());
+
+    let answered = client
+        .execute(request.clone(), RequestSettings::default())
+        .await
+        .expect_err("the node answers that it has no such identity");
+    assert!(
+        !answered.can_retry() && !answered.is_unanswered(),
+        "{answered:?}"
+    );
+    let answering = answered.address.expect("the node that answered");
+
+    // The other node is asked next, and gives no answer.
+    let other = client
+        .address_list()
+        .get_live_addresses()
+        .into_iter()
+        .find(|address| *address != answering)
+        .expect("the other node");
+    *silent.lock().unwrap() = Some(other.uri().clone());
+    client
+        .execute(request, RequestSettings::default())
+        .await
+        .expect_err("one node gives no answer and the other has no such identity");
+
+    let bans = client.address_list().ban_info();
+    let ban = bans
+        .iter()
+        .find(|ban| ban.uri == other.to_string())
+        .expect("the silent node is listed");
+    let left = ban.banned_until.expect("banned") - chrono::Utc::now();
+    assert!(
+        left > chrono::TimeDelta::seconds(50),
+        "the node that alone gave no answer is banned for a minute: {bans:#?}"
+    );
+}
+
 /// The failure tonic itself reports for a node nothing listens on. No network is needed: the
 /// connection to a closed loopback port is refused at once.
 #[tokio::test]
@@ -270,4 +325,90 @@ async fn should_read_a_refused_connection_as_unanswered() {
         waits(&bans)[0] <= chrono::TimeDelta::from_std(RETRY_PERIOD).unwrap(),
         "{bans:#?}"
     );
+}
+
+/// What a node does with a request once it has the request's headers.
+#[derive(Clone, Copy)]
+enum Node {
+    /// Answers with a gRPC status of its own.
+    Refuses,
+    /// Sends the response headers, then loses the connection.
+    DropsTheConnection,
+}
+
+/// A gRPC client whose channel runs over an in-memory stream to an HTTP/2 server that treats
+/// its first request as `node` says. No network is needed.
+fn client_of(node: Node) -> PlatformGrpcClient {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    tokio::spawn(async move {
+        let mut connection = h2::server::handshake(server_io)
+            .await
+            .expect("h2 handshake");
+        let (_request, mut respond) = connection
+            .accept()
+            .await
+            .expect("a request")
+            .expect("accept request");
+        let response = http::Response::builder()
+            .status(200)
+            .header("content-type", "application/grpc");
+        match node {
+            Node::Refuses => {
+                let refusal = response
+                    .header("grpc-status", "13")
+                    .header("grpc-message", "the node itself failed")
+                    .body(())
+                    .expect("response headers");
+                respond
+                    .send_response(refusal, true)
+                    .expect("send the refusal");
+                // Keep the connection up until the client has read the answer.
+                while connection.accept().await.is_some() {}
+            }
+            Node::DropsTheConnection => {
+                let headers = response.body(()).expect("response headers");
+                let _body = respond
+                    .send_response(headers, false)
+                    .expect("send response headers");
+                // Let the headers leave, then drop the connection with the body unsent.
+                let _ = tokio::time::timeout(Duration::from_millis(50), connection.accept()).await;
+            }
+        }
+    });
+
+    let mut io = Some(client_io);
+    let channel: Channel = Endpoint::from_static("http://node.in-memory")
+        .connect_with_connector_lazy(tower::service_fn(move |_: Uri| {
+            let io = io.take();
+            async move {
+                io.map(TokioIo::new)
+                    .ok_or_else(|| io::Error::other("the in-memory stream is single-use"))
+            }
+        }));
+    PlatformGrpcClient::new(channel)
+}
+
+async fn status_from(node: Node) -> Status {
+    let request = GetStatusRequest {
+        version: Some(get_status_request::Version::V0(
+            get_status_request::GetStatusRequestV0 {},
+        )),
+    };
+    client_of(node)
+        .get_status(request)
+        .await
+        .expect_err("the node does not serve the request")
+}
+
+/// Through tonic and hyper themselves: a status the node sent is an answer, and a
+/// connection lost while the response arrived is not.
+#[tokio::test]
+async fn should_tell_a_lost_connection_from_a_status_the_node_sent() {
+    let refused = status_from(Node::Refuses).await;
+    assert_eq!(refused.code(), Code::Internal, "{refused:?}");
+    assert!(!refused.is_unanswered(), "{refused:?}");
+
+    let lost = status_from(Node::DropsTheConnection).await;
+    assert!(lost.is_unanswered(), "{lost:?}");
+    assert!(lost.can_retry(), "{lost:?}");
 }

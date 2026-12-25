@@ -5,12 +5,14 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use super::proxy::is_proxy_failure;
 use super::{create_channel, new_core_client, new_platform_client};
-use super::{CanRetry, TransportClient, TransportError, TransportRequest};
+use super::{AttemptDeadlineExceeded, CanRetry, TransportClient, TransportError, TransportRequest};
 use super::{CoreGrpcClient, PlatformGrpcClient};
 use crate::connection_pool::{ConnectionPool, PoolPrefix};
 use crate::{request_settings::AppliedRequestSettings, RequestSettings, Uri};
 use dapi_grpc::core::v0::{self as core_proto};
 use dapi_grpc::platform::v0::{self as platform_proto};
+#[cfg(not(target_arch = "wasm32"))]
+use dapi_grpc::tonic::{ConnectError, TimeoutExpired};
 use dapi_grpc::tonic::{IntoRequest, Streaming};
 use dapi_grpc::MAX_DAPI_RESPONSE_BYTES;
 use futures::{future::BoxFuture, FutureExt, TryFutureExt};
@@ -317,13 +319,66 @@ impl CanRetry for dapi_grpc::tonic::Status {
     }
 
     /// A status a node sent is read from its response and has no source. A status the client
-    /// built from a failure of its own transport keeps that failure as its source: tonic
-    /// does so for a connection that could not be made or was lost, and this crate for an
-    /// attempt that passed its deadline and, on wasm32, for a request the browser could not
-    /// complete.
+    /// built from a failure of its own keeps that failure as its source, and only the
+    /// failures [shows_no_answer] names count. A source of any other kind leaves the status
+    /// an answer, and so does a response that arrived and could not be read
+    /// ([is_unreadable_response]).
     fn is_unanswered(&self) -> bool {
-        std::error::Error::source(self).is_some()
+        let mut no_answer = false;
+        let mut source = std::error::Error::source(self);
+        while let Some(error) = source {
+            if is_unreadable_response(error) {
+                return false;
+            }
+            no_answer |= shows_no_answer(error);
+            source = error.source();
+        }
+        no_answer
     }
+}
+
+/// Whether `error`, in the source chain of a status, shows that the attempt got no answer
+/// from the node: this crate's attempt deadline, tonic's own timeout, a connection tonic
+/// could not make or a request it could not send, an I/O error, or a connection hyper lost
+/// or gave up on while the response arrived.
+#[cfg(not(target_arch = "wasm32"))]
+fn shows_no_answer(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.is::<AttemptDeadlineExceeded>()
+        || error.is::<TimeoutExpired>()
+        || error.is::<ConnectError>()
+        || error.is::<dapi_grpc::tonic::transport::Error>()
+        || error.is::<std::io::Error>()
+        || error.is::<hyper::Error>()
+}
+
+/// Whether `error`, in the source chain of a status, is a response that arrived and that
+/// hyper could not parse: the node, or its gateway, answered.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_unreadable_response(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<hyper::Error>()
+        .is_some_and(hyper::Error::is_parse)
+}
+
+/// Whether `error`, in the source chain of a status, shows that the attempt got no answer
+/// from the node: the request's timeout, or a failure of the browser's fetch, before the
+/// response or while its body arrived.
+#[cfg(target_arch = "wasm32")]
+fn shows_no_answer(error: &(dyn std::error::Error + 'static)) -> bool {
+    error.is::<AttemptDeadlineExceeded>()
+        || matches!(
+            error.downcast_ref::<tonic_web_wasm_client::Error>(),
+            Some(tonic_web_wasm_client::Error::JsError(_))
+        )
+}
+
+/// Whether `error`, in the source chain of a status, is a response that arrived and cannot
+/// be read as gRPC-Web: the node, or its gateway, answered.
+#[cfg(target_arch = "wasm32")]
+fn is_unreadable_response(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<tonic_web_wasm_client::Error>()
+        .is_some_and(|error| !matches!(error, tonic_web_wasm_client::Error::JsError(_)))
 }
 
 /// Macro to implement the `TransportRequest` trait for a given request type, response type, client type, and settings.

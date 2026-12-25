@@ -15,9 +15,10 @@ use std::time::Duration;
 
 const DEFAULT_BASE_BAN_PERIOD: Duration = Duration::from_secs(60);
 
-/// How long an address is set aside when an attempt on it got no answer and the attempt
-/// before it, on any address, got none either. The client may have lost its own network, so
-/// the address is tried again this soon, however many times in a row that happens.
+/// How long an address is set aside when an attempt on it got no answer and no node has
+/// answered since the attempt without an answer before it. The client may have lost its own
+/// network, so the address is tried again this soon, however many times in a row that
+/// happens.
 const UNANSWERED_RETRY_PERIOD: Duration = Duration::from_secs(5);
 
 /// Longest ban window either ban path can produce. Bounds `e^ban_count`,
@@ -254,9 +255,10 @@ pub struct AddressList {
     addresses: Arc<RwLock<HashMap<Address, AddressStatus>>>,
     rotation: Arc<RwLock<Rotation>>,
     base_ban_period: Duration,
-    /// Whether the last attempt whose outcome is known got an answer from its node. Shared by
-    /// every clone. While it is false the client has no sign that its own network works; see
-    /// [AddressList::ban_unanswered].
+    /// Whether a node has answered since the last attempt that ended without an answer.
+    /// Shared by every clone. It holds no time: an answer counts until an attempt without
+    /// one follows it, however long that takes. While it is false the client has no sign
+    /// that its own network works; see [AddressList::ban_unanswered].
     heard_from_a_node: Arc<AtomicBool>,
 }
 
@@ -344,7 +346,8 @@ impl AddressList {
     }
 
     /// Note that a node answered an attempt, with a response or with a failure of its own:
-    /// the client's network reached it.
+    /// the client's network reached it. [DapiClient](crate::DapiClient) notes it once for
+    /// each attempt, when the attempt returns.
     pub(crate) fn note_answer(&self) {
         self.heard_from_a_node.store(true, Ordering::Release);
     }
@@ -355,8 +358,8 @@ impl AddressList {
     ///
     /// The node is banned on the exponential ladder, as [AddressList::ban_with_reason] does,
     /// when both hold:
-    /// * the attempt before this one, on any address, got an answer, so the client's network
-    ///   worked a moment ago;
+    /// * a node has answered since the last attempt without an answer, on any address, so
+    ///   the client's network worked after that attempt;
     /// * another address is live, so the ban moves requests to a node that may answer.
     ///
     /// Otherwise nothing shows that this node is the one at fault, or no other node is left to
@@ -366,12 +369,17 @@ impl AddressList {
     /// therefore bans one node on the ladder at most, and reaches the others again within
     /// that period of the network's return.
     ///
-    /// An address whose ban is still running is left as it is: the attempt was sent before
-    /// the ban, and reports the failure the address is already banned for.
+    /// Every attempt without an answer uses up the answer before it, whatever happens to
+    /// its address. An address whose ban is still running is left as it is: the attempt was
+    /// sent before the ban, and reports the failure the address is already banned for.
     ///
     /// Returns false if the address is not in the list.
     pub(crate) fn ban_unanswered(&self, address: &Address, reason: Option<String>) -> bool {
         let mut guard = self.addresses.write().unwrap();
+
+        // The next attempt without an answer says no more about its node than this one,
+        // also when this one changes no ban.
+        let heard_from_a_node = self.heard_from_a_node.swap(false, Ordering::AcqRel);
 
         let now = chrono::Utc::now();
         let another_is_live = guard
@@ -384,9 +392,6 @@ impl AddressList {
             return true;
         }
 
-        // An attempt without an answer uses up the last answer: the next such attempt says
-        // nothing more about its node than this one.
-        let heard_from_a_node = self.heard_from_a_node.swap(false, Ordering::AcqRel);
         if heard_from_a_node && another_is_live {
             status.ban_with_reason(&self.base_ban_period, reason);
         } else {
@@ -1845,16 +1850,29 @@ mod tests {
         assert_eq!(info.ban_count, 1);
         assert!(banned_for(&list, &addresses[0]) > chrono::TimeDelta::seconds(295));
 
-        // The attempt was not judged, so the answer before it still counts for the next one.
+        // The attempt got no answer all the same, so it used up the answer before it: the
+        // next node that gives none is not held to account for an answer that old.
         assert!(list.ban_unanswered(&addresses[1], None));
-        assert!(banned_for(&list, &addresses[1]) > chrono::TimeDelta::seconds(55));
+        assert!(
+            banned_for(&list, &addresses[1])
+                <= chrono::TimeDelta::from_std(UNANSWERED_RETRY_PERIOD).unwrap()
+        );
     }
 
     #[test]
     fn should_not_ban_an_unanswered_address_that_left_the_list() {
-        let list = AddressList::new();
-        let address: Address = "http://127.0.0.1:3000".parse().unwrap();
-        assert!(!list.ban_unanswered(&address, None));
+        let list = list_with_addresses(2);
+        let gone: Address = "http://127.0.0.1:9999".parse().unwrap();
+        list.note_answer();
+        assert!(!list.ban_unanswered(&gone, None));
+
+        // Its attempt got no answer either, and used up the answer before it.
+        let listed = list.get_live_addresses()[0].clone();
+        assert!(list.ban_unanswered(&listed, None));
+        assert!(
+            banned_for(&list, &listed)
+                <= chrono::TimeDelta::from_std(UNANSWERED_RETRY_PERIOD).unwrap()
+        );
     }
 
     /// Invariant 1 at the ladder source: the exponential ban window is
