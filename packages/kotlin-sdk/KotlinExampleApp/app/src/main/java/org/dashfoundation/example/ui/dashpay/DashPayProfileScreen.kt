@@ -721,6 +721,9 @@ internal class OwnProfileChecker(
     /** This checker had its own pass run, so none is asked for again. */
     @Volatile private var ranPass = false
 
+    /** While it runs, its time stamp is not for the gate: it may have failed. */
+    @Volatile private var runningPass = false
+
     /** That pass had no error, so a miss read after it counts as "no profile". */
     @Volatile private var ownPassCompleted = false
     private val readsStarted = AtomicLong(0)
@@ -763,7 +766,7 @@ internal class OwnProfileChecker(
         } catch (e: Exception) {
             return Answer(null, checked = false, unreadable = true, readOrder = order)
         }
-        val passed = gate.observe(readLastSync())
+        val passed = if (runningPass) gate.passed else gate.observe(readLastSync())
         return Answer(raw, raw != null || afterOwnPass || passed, readOrder = order)
     }
 
@@ -771,15 +774,22 @@ internal class OwnProfileChecker(
      * Have a sync pass run, once per checker: it starts after the screen
      * opened, so nothing has to wait for the app's own passes, which are two
      * minutes apart while the state transition stream works. True when it
-     * ended without an error; otherwise [OwnProfileCheckGate] still decides.
+     * ended without an error; otherwise [OwnProfileCheckGate] still decides,
+     * without counting this pass.
      */
     private suspend fun runOwnPass(): Boolean {
         if (ranPass) return false
-        val summary = runPass() ?: return false
+        runningPass = true
+        val summary = try {
+            runPass()
+        } finally {
+            runningPass = false
+        } ?: return false
         // No time stamp: the wallet was already in a pass and ran none for us.
         if (summary.syncUnixSeconds == 0L) return false
         ranPass = true
         ownPassCompleted = summary.errors == 0
+        if (!ownPassCompleted) gate.skipFailed(summary.syncUnixSeconds)
         return ownPassCompleted
     }
 
@@ -904,9 +914,23 @@ internal class OwnProfileCheckGate {
     private var lastSeen: Long? = null
     private var changes = 0
 
+    /** Whether a pass started after the first read has completed. */
+    val passed: Boolean get() = changes >= 2
+
+    /**
+     * The pass that ended at [syncUnixSeconds] ran for this screen and failed,
+     * so it is not counted, though the wallet records its time like any other.
+     * Passes run one at a time, so the next one surely starts after the
+     * screen opened, and is enough.
+     */
+    fun skipFailed(syncUnixSeconds: Long) {
+        lastSeen = syncUnixSeconds
+        changes = maxOf(changes, 1)
+    }
+
     /** Record [lastSyncUnixSeconds]; true once a pass started after the first read has completed. */
     fun observe(lastSyncUnixSeconds: Long?): Boolean {
-        if (lastSyncUnixSeconds == null) return changes >= 2
+        if (lastSyncUnixSeconds == null) return passed
         val seen = lastSeen
         when {
             seen == null -> lastSeen = lastSyncUnixSeconds
@@ -915,6 +939,6 @@ internal class OwnProfileCheckGate {
                 changes++
             }
         }
-        return changes >= 2
+        return passed
     }
 }

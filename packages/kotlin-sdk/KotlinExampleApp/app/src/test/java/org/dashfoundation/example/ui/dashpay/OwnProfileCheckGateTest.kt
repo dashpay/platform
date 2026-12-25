@@ -137,11 +137,13 @@ class OwnProfileCheckGateTest {
     @Test
     fun shouldNotCountItsOwnPassWhenItFailed() = runTest {
         var asked = 0
+        var lastSync = 1_000L
         val checker = OwnProfileChecker(
             readProfile = { null },
-            readLastSync = { 1_000L },
+            readLastSync = { lastSync },
             runPass = {
                 asked++
+                lastSync = 1_007 // the wallet records a failed pass too
                 DashPaySyncSummary(success = 0, errors = 1, syncUnixSeconds = 1_007)
             },
         )
@@ -151,6 +153,44 @@ class OwnProfileCheckGateTest {
         assertFalse(checker.shownAnswerChecked())
         assertEquals(1, asked)
         job.cancel()
+    }
+
+    /**
+     * The wallet records the time of a failed pass too. With the pass that was
+     * running when the screen opened, that makes two, and neither checked the
+     * profile. The app's next pass does.
+     */
+    @Test
+    fun shouldNotLetItsFailedPassBeTheSecondOne() = runTest {
+        var lastSync = 1_000L
+        var asked = 0
+        lateinit var checker: OwnProfileChecker
+        checker = OwnProfileChecker(
+            readProfile = { null },
+            readLastSync = { lastSync },
+            runPass = {
+                if (++asked == 1) {
+                    lastSync = 1_005 // the pass that held the slot ends
+                    DashPaySyncSummary(0, 0, 0)
+                } else {
+                    lastSync = 1_012
+                    // The screen reads when a pass ends, maybe before the result is back.
+                    assertFalse(checker.read().checked)
+                    DashPaySyncSummary(success = 0, errors = 1, syncUnixSeconds = 1_012)
+                }
+            },
+        )
+        val job = launch { checker.pollUntilChecked(intervalMs = 2_000) { checker.take(it) } }
+        advanceTimeBy(30_000)
+        runCurrent()
+        assertEquals(2, asked)
+        assertFalse("no pass checked the profile", checker.shownAnswerChecked())
+
+        lastSync = 1_132
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertTrue("the next pass did", checker.shownAnswerChecked())
+        assertTrue(job.isCompleted)
     }
 
     /** A miss read while the pass still ran may be older than the profile the pass stored. */
