@@ -187,6 +187,26 @@ describe('host auto-update', () => {
     expect(process.exitCode).to.equal(1);
   });
 
+  it('should propagate an apply launch failure for --user', async () => {
+    command.parsedFlags = { user: 'healthy', format: 'json' };
+    homes[0].requested = true;
+    const error = new Error('spawn failed');
+    command.applyHome.rejects(error);
+    await expect(command.tick()).to.be.rejectedWith(error);
+    expect(command.applyHome.calledOnce).to.equal(true);
+    expect(command.log.called).to.equal(false);
+  });
+
+  it('should retain a later exit code of 2 across another launch failure', async () => {
+    homes.push(home('last'));
+    command.applyHome.onFirstCall().rejects(new Error('first launch failed'));
+    command.applyHome.onSecondCall().resolves(2);
+    command.applyHome.onThirdCall().rejects(new Error('last launch failed'));
+    await command.tick();
+    expect(command.applyHome.callCount).to.equal(3);
+    expect(process.exitCode).to.equal(2);
+  });
+
   it('should stop the apply queue on host cancellation during launch', async () => {
     command.applyHome.onFirstCall().callsFake(async () => {
       command.cancellation.abort(new Error('host cancelled'));
