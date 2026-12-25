@@ -76,6 +76,8 @@ fn scan(dir: &Path, rows: &mut BTreeMap<String, (String, String)>) {
                 skipped = Some(indent)
             }
             if !body.starts_with("it(") && !body.starts_with("it.skip(") {
+                // A modifier such as `it.only` would drop out of the ledger unnoticed.
+                assert!(!body.starts_with("it."), "unsupported declaration {line}");
                 continue;
             }
             let caps = it
@@ -178,4 +180,16 @@ fn should_account_for_each_disposition_and_resolve_current_steps() {
             }
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "unsupported declaration")]
+fn should_reject_a_declaration_modifier_the_ledger_cannot_record() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("sample.spec.js"),
+        "it.only('should run alone', () => {});\n",
+    )
+    .unwrap();
+    scan(dir.path(), &mut BTreeMap::new());
 }

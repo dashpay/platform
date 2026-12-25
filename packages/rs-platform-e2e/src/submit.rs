@@ -1,4 +1,4 @@
-use crate::context::{CaseContext, HarnessError};
+use crate::context::{CaseContext, HarnessError, RECEIPT_PROTOCOL_VERSION};
 use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use dash_sdk::{
@@ -99,7 +99,8 @@ async fn submit(
         .await;
         bail!("admitted, expected a refusal at admission. Wait returned {outcome:?}")
     }
-    let proved = stage == RefusalStage::PaidExecution && ctx.e2e().facts.protocol_version >= 16;
+    let proved = stage == RefusalStage::PaidExecution
+        && ctx.e2e().facts.protocol_version >= RECEIPT_PROTOCOL_VERSION;
     let require = if proved {
         StateTransitionProofGuarantee::ExecutionProved
     } else {

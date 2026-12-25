@@ -18,6 +18,9 @@ use std::{
     time::Duration,
 };
 
+/// The first protocol version whose state transition waits return a receipt.
+pub(crate) const RECEIPT_PROTOCOL_VERSION: u32 = 16;
+
 pub struct NetworkFacts {
     pub protocol_version: u32,
     pub core_block_seconds: u32,
@@ -121,7 +124,7 @@ impl CaseContext {
         if waited.is_execution_proved() {
             return Ok(());
         }
-        if self.shared.facts.protocol_version < 16
+        if self.shared.facts.protocol_version < RECEIPT_PROTOCOL_VERSION
             && matches!(
                 kind,
                 WriteKind::IdentityTopUp
