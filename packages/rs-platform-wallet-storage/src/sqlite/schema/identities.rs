@@ -18,6 +18,7 @@ use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::blob;
 use crate::sqlite::schema::blob::impl_persistable_blob;
+use crate::sqlite::schema::dpns_name_states;
 use crate::sqlite::schema::key_exchanges;
 
 // PUBLIC material only: identity snapshot reaching the `entry_blob` column.
@@ -139,7 +140,8 @@ pub fn apply_upserts(
 /// key reaches (an out-of-wallet identity's `identity_keys`, whose
 /// compound FK is dormant under MATCH SIMPLE, plus `contacts`,
 /// `ignored_senders`, and `pending_contact_crypto`, which have no FK to
-/// `identities` at all).
+/// `identities` at all). `dpns_name_states` has none either and is deleted
+/// here, for this wallet only.
 pub fn apply_removals(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,
@@ -156,6 +158,7 @@ pub fn apply_removals(
         tx.prepare_cached("DELETE FROM identities WHERE identity_id = ?1 AND wallet_id IS ?2")?;
     for id in &cs.removed {
         stmt.execute(params![id.as_slice(), wallet_id_param])?;
+        dpns_name_states::delete_for_identity(tx, wallet_id, id)?;
     }
     Ok(())
 }

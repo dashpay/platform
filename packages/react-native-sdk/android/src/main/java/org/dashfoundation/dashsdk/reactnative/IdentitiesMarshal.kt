@@ -223,7 +223,8 @@ internal object IdentitiesMarshal {
         "identityRecipientUnassigned" to lock.identityRecipientUnassigned,
     )
 
-    fun storedIdentity(row: IdentityEntity): Map<String, Any?> = mapOf(
+    /** [ownedMainName] is `DpnsNameDao.ownedMainName(row)`: the row's own pick outlives a sale of the name. */
+    fun storedIdentity(row: IdentityEntity, ownedMainName: String?): Map<String, Any?> = mapOf(
         "identityId" to Marshal.hex(row.identityId),
         "walletId" to row.walletId?.let(Marshal::hex),
         "identityIndex" to row.identityIndex,
@@ -232,7 +233,7 @@ internal object IdentitiesMarshal {
         "isLocal" to row.isLocal,
         "alias" to row.alias,
         "dpnsName" to row.dpnsName,
-        "mainDpnsName" to row.mainDpnsName,
+        "mainDpnsName" to ownedMainName,
         "identityType" to row.identityType,
         "createdAt" to Marshal.decimal(row.createdAt.time),
         "lastUpdated" to Marshal.decimal(row.lastUpdated.time),

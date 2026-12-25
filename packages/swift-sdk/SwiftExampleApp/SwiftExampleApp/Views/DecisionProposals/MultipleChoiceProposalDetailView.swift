@@ -566,12 +566,12 @@ private struct MultipleChoiceProposalVoteSheet: View {
             try await call.run(
                 as: voter,
                 modelContainer: modelContext.container,
-                network: appState.currentNetwork
+                sdk: sdk
             )
             onVoted("Vote for \(describe(choice)) accepted by Platform.")
             dismiss()
         } catch {
-            show("Vote rejected: \(error.localizedDescription)", isError: true)
+            show("Vote rejected: \(PlatformRefusalText.describe(error))", isError: true)
         }
     }
 

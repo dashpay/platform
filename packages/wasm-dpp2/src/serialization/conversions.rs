@@ -520,12 +520,12 @@ fn identifier_values_to_base58(value: &platform_value::Value) -> platform_value:
 
 /// Serialize platform_value::Value to JsValue as JSON-compatible (human-readable).
 ///
-/// Converts Value::Identifier and Value::Bytes to base58/base64 strings for JSON compatibility.
-/// Note: platform_value routes all integers through u64/i64, so large number stringification
-/// at the serde level doesn't apply here. Values from platform_value are already safely
-/// represented as JS numbers or BigInt.
+/// Converts Value::Identifier and Value::Bytes to base58/base64 strings for JSON compatibility,
+/// and an integer a JS number cannot hold exactly to its decimal digits. Not for a value that
+/// holds a contract, see [`stringify_unsafe_integers`].
 pub fn platform_value_to_json(value: &platform_value::Value) -> WasmDppResult<JsValue> {
-    let converted = convert_value_for_json(value);
+    let mut converted = convert_value_for_json(value);
+    stringify_unsafe_integers(&mut converted);
     let json = serde_json::to_value(&converted)
         .map_err(|e| WasmDppError::serialization(format!("platform_value_to_json: {}", e)))?;
     json_to_js_value(&json)
@@ -782,7 +782,7 @@ fn bytes_to_value(bytes: Vec<u8>) -> platform_value::Value {
 /// Write every integer in `value` that a JS `number` cannot hold exactly as its decimal digits,
 /// the JSON form of a large integer (see "Object vs JSON" in `CONVENTIONS.md`).
 ///
-/// For document properties, which are plain values. Not for a contract: a literal of its schema
+/// For plain values, such as document properties. Not for a contract: a literal of its schema
 /// written as a string would read back as another schema.
 pub(crate) fn stringify_unsafe_integers(value: &mut platform_value::Value) {
     use dpp::platform_value::Value;

@@ -769,10 +769,11 @@ impl TrustedHttpContextProvider {
     /// Fetch the quorum lists and look the quorum up in them, for the
     /// blocking lookup. The current list is fetched first and a usable key in
     /// it is used at once, so a slow previous list does not hold it up. As in
-    /// `fetch_missing_quorum_key`, the quorum is absent, which bans the node
-    /// that named it, only when both lists arrived without it: a list that
-    /// failed, or holds a hash that cannot be read, may hold the quorum, so
-    /// the trusted source is at fault and no node is banned.
+    /// `fetch_missing_quorum_key`, the quorum is absent, which the SDK holds
+    /// against the node that alone names it, only when both lists arrived
+    /// without it: a list that failed, or holds a hash that cannot be read,
+    /// may hold the quorum, so the trusted source is at fault and no node is
+    /// banned.
     async fn refetch_quorum_key(
         &self,
         quorum_hash: QuorumHash,

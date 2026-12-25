@@ -176,6 +176,35 @@ class LoadIdentityVotingKeyTest {
         assertEquals(42L, saved.balance)
     }
 
+    @Test
+    fun shouldStoreTheFetchedRevisionOnlyWhenItIsHigher() = runBlocking {
+        for ((fetched, stored) in listOf(3L to 3L, 2L to 3L, 4L to 4L)) {
+            save(pickedType = LoadIdentityType.USER, typePicked = false, revision = fetched)
+            assertEquals(stored, dao.getByIdentityId(identityId)!!.revision)
+        }
+    }
+
+    /** The wallet's persister writes the revision of an identity a wallet holds. */
+    @Test
+    fun shouldLeaveTheRevisionOfAWalletsIdentityAlone() = runBlocking {
+        val walletId = ByteArray(32) { 9 }
+        db.walletDao().upsert(WalletEntity(walletId = walletId, networkRaw = testnet))
+        dao.upsert(row(type = "User").copy(walletId = walletId, revision = 1))
+
+        save(pickedType = LoadIdentityType.USER, typePicked = false, revision = 5)
+
+        assertEquals(1L, dao.getByIdentityId(identityId)!!.revision)
+    }
+
+    @Test
+    fun shouldReadAFetchedNumberAlsoWhenItIsWrittenAsText() {
+        val json = """{"balance":7,"revision":"9007199254740993"}"""
+        assertEquals(7L, fetchedIdentityLong(json, "balance"))
+        assertEquals(9_007_199_254_740_993L, fetchedIdentityLong(json, "revision"))
+        assertEquals(0L, fetchedIdentityLong(json, "missing"))
+        assertEquals(0L, fetchedIdentityLong("not json", "revision"))
+    }
+
     /** Only the loaded fields change: columns another writer set are kept. */
     @Test
     fun shouldLeaveFieldsTheLoadDoesNotOwnOnTheCurrentRow() = runBlocking {
@@ -523,6 +552,7 @@ class LoadIdentityVotingKeyTest {
         masternodeProTxHash: ByteArray? = null,
         masternodeRole: MasternodeVotingLoadedIdentity.Role? = null,
         newRowType: LoadIdentityType? = null,
+        revision: Long = 0,
     ): LoadSaveResult = saveLoadedIdentity(
         dao = dao,
         entries = entries,
@@ -537,6 +567,7 @@ class LoadIdentityVotingKeyTest {
         masternodeProTxHash = masternodeProTxHash,
         masternodeRole = masternodeRole,
         newRowType = newRowType,
+        revision = revision,
     )
 
     private fun row(

@@ -241,13 +241,6 @@ pub(crate) enum SendError {
 /// attempt may have reached a node, so a further attempt that fails never
 /// withdraws the record.
 #[derive(Debug, thiserror::Error)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no kind takes a further attempt yet; the asset lock kinds will"
-    )
-)]
 pub(crate) enum FurtherAttemptError {
     /// The transition was refused before anything of it was stored. Nothing
     /// was sent.
@@ -258,10 +251,9 @@ pub(crate) enum FurtherAttemptError {
     #[error("the signed transition does not decode back to the bytes it was signed as")]
     NotReplayable,
     /// The store holds no such operation, the record refuses the attempt
-    /// (its kind takes none, it spends another outpoint than the operation
-    /// holds, its bytes are already recorded, the operation holds as many
-    /// attempts as it may, or it is no longer dispatched), or the store
-    /// failed. Nothing was sent. When the store failed after it kept the
+    /// (its kind takes none, it spends different inputs, it duplicates an
+    /// attempt, the attempt limit was reached, or the operation is no longer
+    /// dispatched), or the store failed. Nothing was sent. If the store kept the
     /// bytes, they are the operation's latest attempt and a later
     /// rebroadcast sends them.
     #[error("the further attempt could not be recorded, so nothing was sent: {0}")]
@@ -830,13 +822,9 @@ impl Outbox {
     /// Sign-and-send again for an operation that is already dispatched: store
     /// `signed` as its next attempt and send it.
     ///
-    /// For an operation whose earlier attempt the network will not take as
-    /// it is (an asset lock transition whose InstantSend proof was refused,
-    /// signed again with a ChainLock proof over the same credit output). The
-    /// record decides whether it takes the attempt
-    /// ([`PendingOperation::record_attempt`]): only a kind that allows
-    /// further attempts, and only bytes that spend the asset lock outpoint
-    /// the operation holds, so the attempts exclude each other.
+    /// For example, a node may refuse the split form of an address top-up.
+    /// [`PendingOperation::record_attempt`] checks that the signed attempts
+    /// exclude each other before allowing a further dispatch.
     ///
     /// The exact bytes are stored, and marked as possibly sent, before the
     /// first dispatch. Unlike [`Self::send_recorded`], nothing here ever
@@ -851,13 +839,6 @@ impl Outbox {
     ///
     /// It takes the wallet's generation payment guard itself, as
     /// [`Self::send_recorded`] does. The caller must not hold it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no kind takes a further attempt yet; the asset lock kinds will"
-        )
-    )]
     pub(crate) async fn send_further_attempt(
         &self,
         sdk: &dash_sdk::Sdk,

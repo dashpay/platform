@@ -3,7 +3,8 @@
 
 use super::super::give_up::{DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned};
 use super::*;
-use crate::test_support::signing::{KeyFilter, MismatchedStoredKeys};
+use crate::test_support::signing::{CancelledPrompt, KeyFilter, MismatchedStoredKeys};
+use crate::PaymentDelivery;
 use dash_sdk::{query_types::Documents, Sdk, SdkBuilder};
 use dpp::{data_contracts::SystemDataContract, system_data_contracts::load_system_data_contract};
 
@@ -390,7 +391,7 @@ async fn should_forget_a_given_up_name_rows_first_and_keep_the_others() {
     assert_eq!(mirror.store_order()[order_before..], ["rows", "identity"]);
     assert_eq!(
         stored.last().unwrap().removed,
-        [document_id, again].into_iter().collect()
+        [(owner, document_id), (owner, again)].into_iter().collect()
     );
     assert_eq!(
         mirror.stored_label_lists(&owner).last(),
@@ -400,6 +401,45 @@ async fn should_forget_a_given_up_name_rows_first_and_keep_the_others() {
     assert_eq!(
         rows.iter().map(|row| row.document_id).collect::<Vec<_>>(),
         vec![kept]
+    );
+}
+
+#[tokio::test]
+async fn should_keep_the_row_of_the_identity_that_sold_a_given_up_name() {
+    let owner = Identifier::from(OWNER);
+    let seller = identifier(0xC7);
+    let document_id = Identifier::from(DOCUMENT);
+    let (wallet, _mirror) = wallet_with_name(PLAIN_LABEL, owner).await;
+    wallet
+        .core
+        .wallet_manager
+        .write()
+        .await
+        .info_mut(&wallet.core.wallet_id)
+        .identity_manager
+        .add_identity(
+            fixtures::identity(seller, BTreeMap::new()),
+            7,
+            wallet.core.wallet_id,
+            &wallet.persister,
+        )
+        .unwrap();
+    let mut sold = owned_row(document_id, seller, PLAIN_LABEL);
+    sold.status = DpnsNameSaleStatus::Sold { to: owner };
+    wallet
+        .record_dpns_name_states(
+            vec![owned_row(document_id, owner, PLAIN_LABEL), sold.clone()],
+            vec![],
+        )
+        .await;
+
+    wallet
+        .forget_given_up_dpns_name(&owner, &plain_target(owner))
+        .await;
+
+    assert_eq!(
+        wallet.local_dpns_name_states(None).await.unwrap(),
+        vec![sold]
     );
 }
 
@@ -466,6 +506,7 @@ async fn should_change_nothing_and_hold_nothing_when_a_give_up_stops_before_sign
                 .contains("GetIdentityContractNonceRequest"),
             "{method:?}: expected the give-up to stop at its nonce fetch, got {error}"
         );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert_eq!(
             dpns_labels(&wallet, &owner).await,
             vec![PLAIN_LABEL.to_string(), KEPT_LABEL.to_string()],
@@ -827,7 +868,7 @@ async fn should_keep_the_label_when_the_snapshot_without_it_is_not_stored() {
 
     assert_eq!(
         mirror.stored_dpns_removals(),
-        vec![Identifier::from(DOCUMENT)]
+        vec![(owner, Identifier::from(DOCUMENT))]
     );
     assert!(wallet
         .local_dpns_name_states(Some(&owner))
@@ -903,10 +944,12 @@ async fn should_remove_the_stored_row_of_an_older_registration_of_the_name() {
         .forget_given_up_dpns_name(&owner, &plain_target(owner))
         .await;
 
-    let removed: BTreeSet<Identifier> = mirror.stored_dpns_removals().into_iter().collect();
+    let removed: BTreeSet<DpnsNameStateKey> = mirror.stored_dpns_removals().into_iter().collect();
     assert_eq!(
         removed,
-        [Identifier::from(DOCUMENT), older].into_iter().collect()
+        [(owner, Identifier::from(DOCUMENT)), (owner, older)]
+            .into_iter()
+            .collect()
     );
     assert_eq!(
         dpns_labels(&wallet, &owner).await,
@@ -939,7 +982,7 @@ async fn should_keep_the_label_when_the_stored_rows_can_not_be_read() {
 
     assert_eq!(
         mirror.stored_dpns_removals(),
-        vec![Identifier::from(DOCUMENT)]
+        vec![(owner, Identifier::from(DOCUMENT))]
     );
     assert_eq!(
         dpns_labels(&wallet, &owner).await,
@@ -971,7 +1014,7 @@ async fn should_leave_a_registration_of_the_label_under_another_parent_alone() {
 
     assert_eq!(
         mirror.stored_dpns_removals(),
-        vec![Identifier::from(DOCUMENT)]
+        vec![(owner, Identifier::from(DOCUMENT))]
     );
     let rows = wallet.local_dpns_name_states(Some(&owner)).await.unwrap();
     assert_eq!(rows, vec![sibling_row]);
@@ -1073,6 +1116,7 @@ async fn should_give_up_a_name_with_the_next_key_the_signer_holds() {
             .await
             .unwrap_err();
 
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
         assert_sent_once_with_the_next_key(&signer, &[1], 2, &(method, error));
         assert!(
             wallet.operations.dpns_operation_gate.holds_nothing(),
@@ -1311,6 +1355,7 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
         .await
         .unwrap_err();
     assert!(unconfirmed(&first), "{first:?}");
+    assert_eq!(first.payment_delivery(), PaymentDelivery::MaybeSent);
     assert_eq!(signer.asked(), vec![1, 2]);
     assert!(!wallet.operations.dpns_operation_gate.holds_nothing());
 
@@ -1326,5 +1371,97 @@ async fn should_hold_a_give_up_signed_by_the_next_key_while_it_is_unconfirmed() 
         .await
         .unwrap_err();
     assert!(unconfirmed(&second), "{second:?}");
+    assert_eq!(second.payment_delivery(), PaymentDelivery::MaybeSent);
     assert!(later.asked().is_empty());
+}
+
+#[tokio::test]
+async fn should_report_a_give_up_whose_signature_was_cancelled_as_not_sent() {
+    let owner = Identifier::from(OWNER);
+    for method in [
+        DpnsNameGiveUpMethod::Delete,
+        DpnsNameGiveUpMethod::Tombstone,
+    ] {
+        let mut sdk = sdk_holding(
+            PLAIN_LABEL,
+            Some(domain_document(
+                PLAIN_LABEL,
+                Identifier::from(DOCUMENT),
+                owner,
+            )),
+        )
+        .await;
+        sdk.mock()
+            .expect_fetch(
+                (owner, dpns_contract_id()),
+                Some(IdentityContractNonceFetcher(STORED_NONCE)),
+            )
+            .await
+            .unwrap();
+        let (wallet, mirror) = wallet_holding(sdk, &[PLAIN_LABEL, KEPT_LABEL]).await;
+        let signer = CancelledPrompt::default();
+
+        let error = wallet
+            .give_up_dpns_name(
+                &owner,
+                PLAIN_LABEL,
+                &Identifier::from(DOCUMENT),
+                method,
+                &signer,
+            )
+            .await
+            .unwrap_err();
+
+        assert_eq!(signer.times_asked(), 1, "{method:?}: {error:?}");
+        assert!(
+            error.to_string().contains("User not authenticated"),
+            "{method:?}: {error}"
+        );
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{method:?}"
+        );
+        assert!(
+            wallet.operations.dpns_operation_gate.holds_nothing(),
+            "{method:?}"
+        );
+        assert!(mirror.stored_dpns_removals().is_empty(), "{method:?}");
+        wallet
+            .dpns_name_give_up_choices(&owner, PLAIN_LABEL)
+            .await
+            .expect("the name is still offered");
+    }
+}
+
+/// A read that fails before a give-up is signed sent nothing, unless an earlier give-up of the
+/// name is still unconfirmed: that one may execute.
+#[tokio::test]
+async fn should_report_a_failed_read_as_not_sent_only_without_an_earlier_give_up() {
+    let owner = Identifier::from(OWNER);
+    for (held, delivery) in [
+        (false, PaymentDelivery::NotSent),
+        (true, PaymentDelivery::MaybeSent),
+    ] {
+        // The mock answers for another name only.
+        let (wallet, _mirror) =
+            wallet_holding(sdk_holding(KEPT_LABEL, None).await, &[PLAIN_LABEL]).await;
+        if held {
+            wallet
+                .operations
+                .dpns_operation_gate
+                .hold((owner, convert_to_homograph_safe_chars(PLAIN_LABEL)));
+        }
+        let error = wallet
+            .give_up_dpns_name(
+                &owner,
+                PLAIN_LABEL,
+                &Identifier::from(DOCUMENT),
+                DpnsNameGiveUpMethod::Delete,
+                &lock_checking_signer(&wallet),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.payment_delivery(), delivery, "held: {held}: {error}");
+    }
 }

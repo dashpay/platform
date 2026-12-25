@@ -648,13 +648,22 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
     }
 
     unconfirmedNotice?.let { notice ->
+        // Leaves once: the dialog can report several dismissals before it is
+        // gone, and each further pop would close the screen below this one.
+        // The notice stays set, since it also keeps Send off.
+        var left by remember { mutableStateOf(false) }
+        fun leave() {
+            if (left) return
+            left = true
+            navController.popBackStack()
+        }
         AlertDialog(
-            onDismissRequest = { navController.popBackStack() },
+            onDismissRequest = { leave() },
             title = { Text("Submitted") },
             text = { Text(notice) },
             confirmButton = {
                 TextButton(
-                    onClick = { navController.popBackStack() },
+                    onClick = { leave() },
                     modifier = Modifier.testTag("dashpay.addContact.submitted.done"),
                 ) { Text("Done") }
             },

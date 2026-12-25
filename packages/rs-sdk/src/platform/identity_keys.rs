@@ -867,14 +867,42 @@ mod derivation {
             .collect()
     }
 
+    /// The [`master_key_types`] that `identity` carries as an AUTHENTICATION key at MASTER, in
+    /// their order: the types a seed can prove the identity's index by, so that a proof makes
+    /// only the key pairs of those types ([`master_key_hash_of_type`]). A type the identity
+    /// holds only in another role, and a type outside [`master_key_types`] (a hash-only key
+    /// among them), is left out, so an identity with no such key gives none.
+    pub fn master_key_types_of(identity: &Identity) -> Result<Vec<KeyType>, Error> {
+        let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        Ok(master_key_types()?
+            .into_iter()
+            .filter(|&key_type| {
+                identity.public_keys().values().any(|key| {
+                    key.key_type() == key_type
+                        && key.purpose() == purpose
+                        && key.security_level() == security_level
+                })
+            })
+            .collect())
+    }
+
     /// Whether `identity` carries the MASTER key `asked` is the hash of: an AUTHENTICATION
     /// key at MASTER, of that type, with that hash. The proof of a lookup by a key's hash
     /// shows that the identity holds a key with the hash, not what the key is for, and an
     /// identity that holds the key in another role was not registered with it as its MASTER
     /// key. A disabled key counts: an identity that replaced its MASTER key was still
     /// registered at the index.
-    fn carries_master_key(identity: &Identity, asked: &MasterKeyHash) -> bool {
+    ///
+    /// The same check proves to a wallet that an identity it holds at an index is its own:
+    /// the identity carries a MASTER key whose hash the wallet's seed derives there
+    /// ([`master_key_hash_of_type`]). Only a unique key proves it
+    /// (`KeyType::is_unique_key_type`): a hash-only key's data is its hash, which several
+    /// identities may hold, so a key of such a type carries nothing whatever its hash.
+    pub fn carries_master_key(identity: &Identity, asked: &MasterKeyHash) -> bool {
         let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        if !asked.key_type.is_unique_key_type() {
+            return false;
+        }
         identity.public_keys().values().any(|key| {
             key.key_type() == asked.key_type
                 && key.purpose() == purpose
@@ -2032,6 +2060,81 @@ mod tests {
             )
             .expect("derives")
             .is_empty());
+        }
+
+        /// A new identity is proved by its composite MASTER key alone: its other keys are not at
+        /// MASTER, so only that type's key pair is made, and its hash is the one the identity
+        /// carries at its own index and not at another. An identity of the secp256k1 type is
+        /// proved by it the same way. A key held only below MASTER, or a hash-only key, gives no
+        /// type to prove the identity by, and a hash-only MASTER key carries nothing even when
+        /// asked for by its own type and hash.
+        #[test]
+        fn should_prove_an_identity_by_the_master_key_types_it_carries() {
+            let hash_at = |key_type: KeyType, identity_index: u32| MasterKeyHash {
+                key_type,
+                hash: master_key_hash_of_type(&seed(), Network::Testnet, key_type, identity_index)
+                    .expect("derives"),
+            };
+            let identity = identity_at(2);
+            assert_eq!(
+                master_key_types_of(&identity).expect("the rule"),
+                vec![KeyType::ML_DSA_65_ECDSA_P384]
+            );
+            let composite = hash_at(KeyType::ML_DSA_65_ECDSA_P384, 2);
+            assert_eq!(
+                composite,
+                master_key_hashes(&seed(), Network::Testnet, 2).expect("derives")[0]
+            );
+            assert!(carries_master_key(&identity, &composite));
+            assert!(!carries_master_key(
+                &identity,
+                &hash_at(KeyType::ML_DSA_65_ECDSA_P384, 3)
+            ));
+
+            let secp256k1 = identity_with_master(4, KeyType::ECDSA_SECP256K1, 0x05);
+            assert_eq!(
+                master_key_types_of(&secp256k1).expect("the rule"),
+                vec![KeyType::ECDSA_SECP256K1]
+            );
+            assert!(carries_master_key(
+                &secp256k1,
+                &hash_at(KeyType::ECDSA_SECP256K1, 4)
+            ));
+
+            let below_master = identity_with_key(
+                0,
+                KeyType::ML_DSA_65,
+                dpp::identity::SecurityLevel::HIGH,
+                0x06,
+            );
+            let hash_only = Identity::V0(IdentityV0 {
+                id: Identifier::new([0x07; 32]),
+                public_keys: [(
+                    MASTER_KEY_ID,
+                    super::key(
+                        MASTER_KEY_ID,
+                        KeyType::ECDSA_HASH160,
+                        dpp::identity::SecurityLevel::MASTER,
+                        vec![0x07; 20],
+                    ),
+                )]
+                .into(),
+                balance: 0,
+                revision: 0,
+            });
+            assert!(!carries_master_key(
+                &hash_only,
+                &MasterKeyHash {
+                    key_type: KeyType::ECDSA_HASH160,
+                    hash: [0x07; 20],
+                }
+            ));
+            for identity in [below_master, hash_only] {
+                assert_eq!(
+                    master_key_types_of(&identity).expect("the rule"),
+                    Vec::<KeyType>::new()
+                );
+            }
         }
 
         /// An identity that holds the key asked for in another role (here at HIGH) was not

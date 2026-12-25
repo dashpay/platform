@@ -13,11 +13,7 @@ struct TransactionDetailView: View {
     /// Show the lock's funding amount, or the wallet's Core value movement for ordinary transactions.
     private var displayAmount: String? {
         if transaction.record.isAssetLock {
-            if let duffs = assetLockAmountDuffs {
-                let dash = Double(duffs) / 100_000_000.0
-                return String(format: "-%.8f DASH", dash)
-            }
-            return "Asset Lock (amount unavailable)"
+            return AssetLockAmount.text(tracked: assetLockAmountDuffs, transaction: transaction)
         }
         if transaction.record.isProviderSpecial && netAmount == 0 {
             return nil

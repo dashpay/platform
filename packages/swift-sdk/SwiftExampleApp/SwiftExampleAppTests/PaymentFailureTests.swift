@@ -90,6 +90,57 @@ final class PaymentFailureTests: XCTestCase {
         XCTAssertEqual(PaymentFailure(SDKError.timeout("timeout")).action, .wait)
     }
 
+    /// A consensus code is shown, never read for the outcome: a rejection
+    /// Rust classed as maybe sent keeps the hold, the title and the
+    /// suggestion of any other maybe-sent failure.
+    func testShouldKeepAMaybeSentConsensusRejectionHeldAndShowItsCode() {
+        let failure = PaymentFailure(PlatformWalletError.consensusRejection(
+            PlatformConsensusError(code: 40156, kind: .state), "refused", payment: .maybeSent))
+        XCTAssertEqual(failure.recovery, .reconcile)
+        XCTAssertEqual(failure.action, .wait)
+        XCTAssertTrue(failure.holdsSlot)
+        XCTAssertTrue(failure.releasableAfterReconciliation)
+        XCTAssertEqual(failure.title, "May have gone through")
+        XCTAssertEqual(
+            failure.message,
+            "\(PaymentFailure.Recovery.reconcile.suggestion) refused\n\nConsensus error code: 40156")
+    }
+
+    /// A failure Rust marked as Platform's refusal says so, with its code, in
+    /// place of "may have gone through"; its class, title, action and hold
+    /// are those of the unmarked failure.
+    func testShouldSayPlatformRefusedAFailureRustMarkedAndKeepItsHold() {
+        let marked = PlatformPaymentClass(delivery: .maybeSent, isRetryable: false, isPlatformRefusal: true)
+        let error = PlatformWalletError.consensusRejection(
+            PlatformConsensusError(code: 40156, kind: .state), "refused", payment: marked)
+        let failure = PaymentFailure(error)
+        let plain = PaymentFailure(PlatformWalletError.consensusRejection(
+            PlatformConsensusError(code: 40156, kind: .state), "refused", payment: .maybeSent))
+        XCTAssertTrue(failure.platformRefusal)
+        XCTAssertFalse(plain.platformRefusal)
+        XCTAssertEqual(
+            failure.message,
+            "Platform refused this. Check before trying again. refused\n\nConsensus error code: 40156")
+        XCTAssertEqual(failure.recovery, plain.recovery)
+        XCTAssertEqual(failure.recovery, .reconcile)
+        XCTAssertEqual(failure.title, plain.title)
+        XCTAssertEqual(failure.title, "May have gone through")
+        XCTAssertEqual(failure.action, plain.action)
+        XCTAssertTrue(failure.holdsSlot)
+        XCTAssertEqual(failure.releasableAfterReconciliation, plain.releasableAfterReconciliation)
+        XCTAssertTrue(PaymentFailure.holdsSubmission(after: error))
+    }
+
+    /// An SDK error carries no payment class, so its rejection stays unconfirmed.
+    func testShouldKeepAnSdkConsensusRejectionUnconfirmedAndShowItsCode() {
+        let error = SDKError.consensusRejection(PlatformConsensusError(code: 40156, kind: .state), "refused")
+        let failure = PaymentFailure(error)
+        XCTAssertEqual(failure.recovery, .unconfirmed)
+        XCTAssertTrue(PaymentFailure.holdsSubmission(after: error))
+        XCTAssertEqual(failure.title, "Not confirmed")
+        XCTAssertEqual(failure.detail, "Rejected by Platform: refused\n\nConsensus error code: 40156")
+    }
+
     /// Every SDK error is a payment failure, with or without Rust's class: a
     /// wallet error with no class (the FFI's `Unknown` delivery decodes to
     /// none) is unconfirmed and holds its slot. Only the screen's own input
@@ -356,24 +407,24 @@ final class PaymentFailureTests: XCTestCase {
         for (tag, payment, dismissable) in cases {
             let recipient = Data(repeating: tag, count: 20)
             let controller = coordinator.startFunding(
-                walletId: walletId, platformAccountIndex: 0, recipientHash: recipient, recipientType: 0
+                walletId: walletId, destination: .ownAddress(platformAccountIndex: 0, hash: recipient, type: 0)
             ) {
                 throw Self.failure(payment)
             }
             try await Self.waitUntil { if case .failed = controller.phase { return true }; return false }
             XCTAssertEqual(
-                coordinator.dismiss(walletId: walletId, platformAccountIndex: 0, recipientHash: recipient),
+                coordinator.dismiss(controller),
                 dismissable,
                 "\(String(describing: payment))"
             )
             let kept = coordinator.controller(
-                walletId: walletId, platformAccountIndex: 0, recipientHash: recipient
+                walletId: walletId, destination: .ownAddress(platformAccountIndex: 0, hash: recipient, type: 0)
             )
             XCTAssertEqual(kept == nil, dismissable)
 
             let ranAgain = Flag()
             let again = coordinator.startFunding(
-                walletId: walletId, platformAccountIndex: 0, recipientHash: recipient, recipientType: 0
+                walletId: walletId, destination: .ownAddress(platformAccountIndex: 0, hash: recipient, type: 0)
             ) {
                 ranAgain.value = true
                 return 1
@@ -475,24 +526,24 @@ final class PaymentFailureTests: XCTestCase {
         for (tag, payment, releasable) in cases {
             let recipient = Data(repeating: tag, count: 20)
             let controller = addresses.startFunding(
-                walletId: walletId, platformAccountIndex: 0, recipientHash: recipient, recipientType: 0
+                walletId: walletId, destination: .ownAddress(platformAccountIndex: 0, hash: recipient, type: 0)
             ) {
                 throw Self.failure(payment)
             }
             try await Self.waitUntil { if case .failed = controller.phase { return true }; return false }
             XCTAssertEqual(
-                addresses.release(walletId: walletId, platformAccountIndex: 0, recipientHash: recipient),
+                addresses.release(controller),
                 releasable,
                 "\(String(describing: payment))"
             )
             XCTAssertEqual(
-                addresses.controller(walletId: walletId, platformAccountIndex: 0, recipientHash: recipient) == nil,
+                addresses.controller(walletId: walletId, destination: controller.destination) == nil,
                 releasable
             )
             if releasable {
                 let ran = Flag()
                 _ = addresses.startFunding(
-                    walletId: walletId, platformAccountIndex: 0, recipientHash: recipient, recipientType: 0
+                    walletId: walletId, destination: .ownAddress(platformAccountIndex: 0, hash: recipient, type: 0)
                 ) {
                     ran.value = true
                     return 1
@@ -631,9 +682,7 @@ final class PaymentFailureTests: XCTestCase {
 
         let address = AddressFundFromAssetLockController(
             walletId: Data(repeating: 3, count: 32),
-            platformAccountIndex: 0,
-            recipientHash: Data(repeating: 4, count: 20),
-            recipientType: 0
+            destination: .ownAddress(platformAccountIndex: 0, hash: Data(repeating: 4, count: 20), type: 0)
         )
         let lockHeld = Self.lockHeld
         address.submit {

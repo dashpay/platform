@@ -75,14 +75,17 @@ import org.dashfoundation.example.navigation.ShieldedFund
 import org.dashfoundation.example.navigation.TransferPlatformAddress
 import org.dashfoundation.example.navigation.WalletTransactions
 import org.dashfoundation.example.navigation.PlatformBalanceHistory
+import org.dashfoundation.example.navigation.PostQuantumAddresses
 import org.dashfoundation.example.navigation.WithdrawPlatformAddress
 import androidx.compose.ui.text.font.FontWeight
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.ui.credits.rememberOwnRecipient
 import org.dashfoundation.example.ui.shielded.UnfinishedWalletDrainsList
 import org.dashfoundation.example.ui.theme.appStatusColors
+import org.dashfoundation.example.util.PostQuantumBalance
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.formatDate
 import org.dashfoundation.example.util.formatDuffs
@@ -163,6 +166,15 @@ fun WalletDetailScreen(
         container.database.platformAddressDao().observeByWallet(walletId)
             .map { rows -> rows.sumOf { it.balance } }
     }.collectAsStateWithLifecycle(initialValue = 0L)
+
+    // Credits at the wallet's post-quantum addresses, null until the first
+    // read. Shown apart from the Platform Balance, as in Swift.
+    val postQuantum by remember(walletIdHex) {
+        container.database.platformP2pqkhAddressDao().observeByWallet(walletId).map(PostQuantumBalance::of)
+    }.collectAsStateWithLifecycle(initialValue = null)
+    // Below protocol version 16 Rust says the network has no such addresses:
+    // they hold nothing, and the card stays without them.
+    val ownRecipient = rememberOwnRecipient(walletId).recipient
 
     // Shielded credits: the wallet's shielded balance as Rust computes it
     // (spendable credits of its ordinary accounts; identity accounts are
@@ -289,6 +301,8 @@ fun WalletDetailScreen(
                     (core?.unconfirmed ?: 0) == 0L &&
                     (core?.immature ?: 0) == 0L &&
                     platformBalance == 0L &&
+                    // An address no proof has spoken for may hold credits.
+                    postQuantum?.holdsNothing(ownRecipient) == true &&
                     shieldedKnownEmpty &&
                     hasShieldedNotes == false
                 if (allZero) {
@@ -304,6 +318,12 @@ fun WalletDetailScreen(
                         onClick = { navController.navigate(PlatformBalanceHistory(walletIdHex)) },
                         modifier = Modifier.testTag("balanceCard.platform.history"),
                     ) { Text("Balance History") }
+                    // From protocol version 16 a new wallet receives its
+                    // first credits at one of these (ADDR-13).
+                    TextButton(
+                        onClick = { navController.navigate(PostQuantumAddresses(walletIdHex)) },
+                        modifier = Modifier.testTag("balanceCard.platform.postQuantum"),
+                    ) { Text("Post-Quantum Addresses") }
                     // Tokens in watched token shielded pools are not part of
                     // these balances (Rust keeps them in the shielded store):
                     // a wallet holding only those must still reach them, and
@@ -329,7 +349,26 @@ fun WalletDetailScreen(
                     onTransfer = { navController.navigate(TransferPlatformAddress(walletIdHex)) },
                     onWithdraw = { navController.navigate(WithdrawPlatformAddress(walletIdHex)) },
                     onHistory = { navController.navigate(PlatformBalanceHistory(walletIdHex)) },
+                    onPostQuantum = { navController.navigate(PostQuantumAddresses(walletIdHex)) },
                 )
+                postQuantum?.takeIf { it.isShown(ownRecipient) }?.let { balance ->
+                    LabeledContent(
+                        "Post-Quantum Addresses",
+                        balance.shownAmount?.let(::formatCredits) ?: "—",
+                        modifier = Modifier.testTag("balanceCard.postQuantumBalance"),
+                    )
+                    Text(
+                        if (balance.isComplete) {
+                            "These credits are counted apart from the Platform Balance above. Transfer, " +
+                                "Withdraw, shielding and identity funding spend both."
+                        } else {
+                            "Some balances are unknown. Only proven credits are shown, apart from " +
+                                "the Platform Balance above."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (hasShielded) {
                     ShieldedBalanceRow(
                         value = shieldedBalance?.let { formatCredits(it) } ?: "—",
@@ -629,6 +668,7 @@ private fun PlatformBalanceRow(
     onTransfer: () -> Unit,
     onWithdraw: () -> Unit,
     onHistory: () -> Unit,
+    onPostQuantum: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Row(
@@ -697,6 +737,15 @@ private fun PlatformBalanceRow(
                         onHistory()
                     },
                     modifier = Modifier.testTag("balanceCard.platform.history"),
+                )
+                // The wallet's own post-quantum addresses (ADDR-13).
+                DropdownMenuItem(
+                    text = { Text("Post-Quantum Addresses") },
+                    onClick = {
+                        menuOpen = false
+                        onPostQuantum()
+                    },
+                    modifier = Modifier.testTag("balanceCard.platform.postQuantum"),
                 )
             }
         }

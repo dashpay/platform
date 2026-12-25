@@ -261,8 +261,9 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     /** The wallet's rows of `DashDatabase.identityDao().observeByWallet(walletId)`, their current value. */
     override fun storedIdentities(managerId: String?, walletId: String?, promise: Promise) = calls.run(promise) {
-        val rows = entry(managerId).database.identityDao().observeByWallet(walletIdBytes(walletId)).first()
-        array(rows.map { map(IdentitiesMarshal.storedIdentity(it)) })
+        val database = entry(managerId).database
+        val rows = database.identityDao().observeByWallet(walletIdBytes(walletId)).first()
+        array(rows.map { map(IdentitiesMarshal.storedIdentity(it, database.dpnsNameDao().ownedMainName(it))) })
     }
 
     /**

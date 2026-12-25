@@ -58,6 +58,7 @@ mod pending_operations;
 mod persistence;
 mod platform_address_amounts;
 mod platform_address_p2pqkh;
+mod platform_address_p2pqkh_funding;
 mod platform_address_text;
 mod platform_blocks;
 mod platform_info;
@@ -67,6 +68,7 @@ mod pubkey_rows;
 mod queries;
 mod results;
 mod sdk;
+mod shield_p2pqkh;
 #[cfg(all(feature = "test-hooks", feature = "shielded"))]
 mod shielded_plan_test_hook;
 mod shielded_token_identity;

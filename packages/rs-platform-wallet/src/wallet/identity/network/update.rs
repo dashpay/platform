@@ -15,6 +15,7 @@ use dpp::identity::{IdentityPublicKey, KeyID, Purpose, TimestampMillis};
 use dpp::prelude::Identifier;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
+use std::collections::BTreeSet;
 use std::future::ready;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -40,12 +41,17 @@ impl IdentityWallet {
     /// identity's index and the key's id: a key generated or received outside the wallet, such as
     /// a browser's login key, or one derived at another path, such as a DashConnect session key.
     /// They are stored without derivation coordinates. Every other added key on DIP-9's ECDSA
-    /// identity path is stored with the coordinates of that slot.
+    /// identity path is stored with the coordinates of that slot, unchecked, so the caller has to
+    /// name every external one. An id that names no added key is refused as
+    /// [`PlatformWalletError::InvalidParameter`] before anything is read from the network or
+    /// signed.
     ///
-    /// The caller has to say it, because the wallet cannot tell: the path is hardened, so
-    /// checking a key against its slot needs the seed, which this call does not take. An id that
-    /// names no added key is refused as [`PlatformWalletError::InvalidParameter`] before anything
-    /// is read from the network or signed.
+    /// A key of another type the wallet derives (`ML_DSA_65` among them) is stored with the
+    /// coordinates of its slot only when `key_seed` is given and the seed derives that very key
+    /// there. The seed is asked for once, after Platform accepted the update, and only when such
+    /// a key was added; when it cannot be read, the update still succeeds and those keys are
+    /// stored without coordinates.
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_identity_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -53,6 +59,7 @@ impl IdentityWallet {
         external_key_ids: &[KeyID],
         disable_public_keys: Vec<u32>,
         signer: &S,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
         settings: Option<PutSettings>,
     ) -> WalletResult<()>
     where
@@ -188,10 +195,12 @@ impl IdentityWallet {
             added_keys_for_local_apply,
             external_key_ids,
             disabled_ids_for_local_apply,
+            key_seed,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn apply_landed_update(
         &self,
         identity_id: &Identifier,
@@ -200,7 +209,23 @@ impl IdentityWallet {
         added_keys: Vec<IdentityPublicKey>,
         external_key_ids: &[KeyID],
         disabled_ids: Vec<u32>,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) -> WalletResult<()> {
+        // Before the write lock: the check reads the ledger and derives keys.
+        let seed_verified = match identity_index {
+            Some(identity_index) => {
+                self.seed_verified_key_ids_from(
+                    key_seed,
+                    identity_index,
+                    added_keys
+                        .iter()
+                        .filter(|key| !external_key_ids.contains(&key.id())),
+                    "update_identity",
+                )
+                .await
+            }
+            None => BTreeSet::new(),
+        };
         let mut info = self.core.ledger().write().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(
                 "Wallet info not found in wallet manager".to_string(),
@@ -212,8 +237,9 @@ impl IdentityWallet {
         let breadcrumb_of = |key: &IdentityPublicKey| {
             identity_index
                 .filter(|_| {
-                    takes_a_derivation_breadcrumb(key.key_type())
-                        && !external_key_ids.contains(&key.id())
+                    seed_verified.contains(&key.id())
+                        || takes_a_derivation_breadcrumb(key.key_type())
+                            && !external_key_ids.contains(&key.id())
                 })
                 .map(|idx| (self.core.wallet_id, idx, key.id()))
         };

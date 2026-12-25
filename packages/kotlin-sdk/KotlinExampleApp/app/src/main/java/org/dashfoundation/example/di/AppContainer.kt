@@ -86,12 +86,14 @@ class AppContainer(private val context: Context) {
     /**
      * Per-network wallet manager cache — port of `WalletManagerStore.swift`.
      * Activated during [bootstrap] and on every network switch (the AppRoot
-     * observer).
+     * observer). Its managers store the wallets' own post-quantum Platform
+     * addresses, the only ones credits can arrive at from protocol version 16.
      */
     val walletManagerStore = org.dashfoundation.dashsdk.wallet.WalletManagerStore(
         database = database,
         walletStorage = walletStorage,
         biometricGate = biometricGate,
+        storesP2pqkhAddresses = true,
     )
 
     /**

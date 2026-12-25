@@ -552,6 +552,12 @@ impl WalletPersister {
         self.inner.offers_store_and_commit()
     }
 
+    /// Whether the backend still holds the changeset of a `store` that failed with `error`, and
+    /// writes it later.
+    pub(crate) fn keeps_failed_store(&self, error: &PersistenceError) -> bool {
+        error.is_transient() && !self.inner.store_transient_is_reissuable()
+    }
+
     pub(crate) fn classify_store_failure(&self, error: PersistenceError) -> PlatformWalletError {
         PlatformWalletError::from_store_failure(self.inner.as_ref(), error)
     }

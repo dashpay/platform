@@ -24,7 +24,7 @@ use super::*;
 use crate::changeset::PersistenceCapabilities;
 use crate::error::PaymentDelivery;
 use crate::test_support::{
-    pinned_mock_sdk_on_network_at, NoopTestEventHandler, P2pqkhStoringTestPersister,
+    fixtures, pinned_mock_sdk_on_network_at, NoopTestEventHandler, P2pqkhStoringTestPersister,
     RecordingPersister, UnreachableProver,
 };
 use crate::wallet::platform_addresses::{
@@ -694,4 +694,19 @@ async fn should_pass_a_shield_at_its_fee_limit_and_leave_one_with_no_limit_uncha
         assert_eq!(outcome, without_limit);
     }
     let _ = std::fs::remove_dir_all(directory);
+}
+
+#[tokio::test]
+async fn should_reserve_the_network_s_fee_for_a_shield_before_any_other_proved_read() {
+    let latest = PlatformVersion::latest().protocol_version;
+    let behind = fixtures::sdk_behind_its_network(14, latest).await;
+    let (_manager, wallet) = registered_wallet(behind).await;
+    let address = fund_p2pkh(&wallet, [0x41; 20], DASH).await;
+
+    let preflight = wallet.shielded_shield_preflight(0).await.unwrap();
+
+    assert_eq!(
+        preflight.fee_reserve_credits,
+        reserve_for(&[(address, DASH)])
+    );
 }

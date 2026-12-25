@@ -4,7 +4,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Which key ids [IdentityUpdates] hands to the native update, and in which argument. */
+/** What [IdentityUpdates] hands to the native update, and in which argument. */
 class IdentityUpdatesTest {
 
     private val browserKey = IdentityPubkey(
@@ -17,12 +17,13 @@ class IdentityUpdatesTest {
 
     private var disabled: List<Int>? = null
     private var external: List<Int>? = null
-    private val updates = IdentityUpdates(
-        updateIdentityNative = UpdateIdentityNativeCall { _, _, _, disablePublicKeyIds, _, externalKeyIds ->
-            disabled = disablePublicKeyIds.toList()
-            external = externalKeyIds.toList()
-        },
-    )
+    private var resolver: Long? = null
+    private val native = UpdateIdentityNativeCall { _, _, _, disablePublicKeyIds, _, externalKeyIds, resolverHandle ->
+        disabled = disablePublicKeyIds.toList()
+        external = externalKeyIds.toList()
+        resolver = resolverHandle
+    }
+    private val updates = IdentityUpdates(updateIdentityNative = native)
 
     @Test
     fun `should hand the external key ids to the native update as given`() = runTest {
@@ -44,5 +45,16 @@ class IdentityUpdatesTest {
         updates.addKey(walletHandle = 1, identityId = ByteArray(32) { 5 }, key = browserKey, signerHandle = 2)
 
         assertEquals(emptyList<Int>(), external)
+    }
+
+    /** Rust needs it to store an added post-quantum key with the coordinates of its slot. */
+    @Test
+    fun `should hand the manager's mnemonic resolver to the native update`() = runTest {
+        val ofManager = IdentityUpdates(updateIdentityNative = native, managerMnemonicResolverHandle = { 9 })
+        ofManager.addKey(walletHandle = 1, identityId = ByteArray(32) { 5 }, key = browserKey, signerHandle = 2)
+        assertEquals(9L, resolver)
+
+        updates.addKey(walletHandle = 1, identityId = ByteArray(32) { 5 }, key = browserKey, signerHandle = 2)
+        assertEquals("none without a manager", 0L, resolver)
     }
 }

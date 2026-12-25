@@ -10,6 +10,7 @@ import lockfile from 'proper-lockfile';
 import semver from 'semver';
 import { withPackageLock } from '../../../src/commands/package-upgrade.js';
 import resolveUpdateCandidate from '../../../src/update/resolveUpdateCandidate.js';
+import createPackagePolicy from '../../../src/update/packagePolicy.js';
 import { parseManifest } from '../../../src/update/release/manifest.js';
 import installVerifiedPackage, {
   configuredPackage, emptyPrivateDirectory, exactPrerelease, installedPackage, packageFailure, previewPackage,
@@ -21,7 +22,7 @@ import { defaultRunTransaction } from '../../../src/update/upgradePackage.js';
 import { assertFallbackAllowed, dashSources } from '../../../src/update/release/aptPolicy.js';
 import { assertSupportedInstall } from '../../../src/update/autoUpdateScheduler.js';
 import {
-  checkedRedirect, FEED_LIMIT, fetchRelease, releaseVersions, retryAt,
+  checkedRedirect, discoverReleases, FEED_LIMIT, fetchRelease, releaseVersions, retryAt,
 } from '../../../src/update/release/fetchRelease.js';
 
 describe('verified installer', () => {
@@ -90,6 +91,23 @@ describe('verified installer', () => {
     assert.deepEqual(releaseVersions(feed, '5.2.0', () => true), ['5.2.1']);
     assert.ok(performance.now() - start < 1000);
   });
+  it('should follow backports and prerelease cursors for five pages and retain pages before a failure', async () => {
+    const tags = ['v5.2.4', 'v5.0.1', 'v5.4.0-rc.1', 'v5.3.2', 'v5.3.1', 'v5.3.0'];
+    const notes = [];
+    let page = 0;
+    const fetch = async (url) => {
+      if (page) { assert.ok(url.endsWith(`?after=${tags[page - 1]}`)); }
+      const tag = tags[page++];
+      return Buffer.from(`<link href="https://github.com/dashpay/platform/releases/tag/${tag}"/>`);
+    };
+    assert.deepEqual(await discoverReleases(fetch, '5.2.0', () => true, true, notes), ['5.3.2', '5.3.1', '5.2.4']);
+    assert.equal(page, 5);
+    page = 0;
+    const fail = (url) => { if (page === 1) { throw new Error('offline'); } return fetch(url); };
+    assert.deepEqual(await discoverReleases(fail, '5.2.0', () => true, true, notes), ['5.2.4']);
+    assert.match(notes[0], /offline/);
+  });
+
   it('should reject a feed above 2 MiB', () => {
     assert.throws(() => releaseVersions(Buffer.alloc(FEED_LIMIT + 1), '5.2.0', () => true));
   });
@@ -208,6 +226,10 @@ describe('verified package transaction', () => {
   let refresh;
   let debHash;
   let source;
+  const policy = createPackagePolicy([{ mode: 'patches' }], { version: dashmateVersion });
+  const wide = createPackagePolicy([{ mode: 'all' }], { version: dashmateVersion });
+  const metadata = (v) => Buffer.from(JSON.stringify({ version: v, protocolVersion: 16 }));
+  const manifestFor = (v, name) => Buffer.from(`${createHash('sha256').update(metadata(v)).digest('hex')}  dashmate-release.json\n${digest}  ${name}\n`);
   const manual = { mode: 'manual', approvedMajor: semver.major(dashmateVersion), assertLock() {} };
 
   beforeEach(() => {
@@ -232,8 +254,8 @@ describe('verified package transaction', () => {
         }
         return { exitCode: 0, stdout: '', stderr: '' };
       },
-      signers: [],
-      verify: (manifest) => ({ files: parseManifest(manifest) }),
+      signers: [{ id: 'a' }, { id: 'b' }],
+      verify: (manifest) => ({ files: parseManifest(manifest), approved: ['a', 'b'] }),
       resolve: async () => ({ installableVersion: version, packageVersion }),
       fallbackGuard: async () => { calls.push('pin check'); },
       fetch: async (url, { destination } = {}) => {
@@ -241,9 +263,12 @@ describe('verified package transaction', () => {
         if (url.endsWith('/releases.atom')) {
           return Buffer.from(`<link href="https://github.com/dashpay/platform/releases/tag/v${version}"/>`);
         }
+        if (url.includes('/SHA256SUMS.')) { return Buffer.from('signature'); }
+        const release = url.split('/download/v')[1]?.split('/')[0];
+        if (url.endsWith('/dashmate-release.json')) { return metadata(release); }
         if (url.endsWith('/SHA256SUMS')) {
           const name = manifestName ?? `dashmate_${packageVersion.replace('~', '.')}_amd64.deb`;
-          return Buffer.from(`${digest}  ${name}\n`);
+          return manifestFor(release, name);
         }
         fs.writeFileSync(destination, bytes, { flag: 'wx' });
         return debHash;
@@ -279,6 +304,299 @@ describe('verified package transaction', () => {
     return runVerifiedTransaction(options, transaction, services);
   }
 
+  it('should make no requests without a policy or with only one enrolled signer', async () => {
+    const reject = () => assert.fail('unexpected request');
+    Object.assign(services, { fetch: reject, run: reject, resolve: reject });
+    assert.equal((await install({ mode: 'unattended', policy: null })).outcome, 'not-locked-in');
+    services.signers.pop();
+    assert.equal((await install({ mode: 'unattended', policy })).outcome, 'awaiting-signers');
+  });
+
+  it('should request two approvals and recheck them after authorizing the signed metadata', async () => {
+    const approved = ['a', 'b'];
+    const thresholds = [];
+    services.verify = (manifest, signatures, { threshold }) => {
+      thresholds.push(threshold);
+      return { files: parseManifest(manifest), approved };
+    };
+    const timer = {
+      mode: 'unattended',
+      policy,
+      assertLock() {},
+      authorize: ({ metadata: signed }) => {
+        assert.equal(signed.version, next);
+        assert.equal(signed.protocolVersion, 16);
+        approved.pop();
+        return { assertHeld() {}, release() {} };
+      },
+    };
+    assert.equal((await install(timer)).outcome, 'soaking');
+    const file = path.join(directory, 'releases.json');
+    const history = JSON.parse(fs.readFileSync(file));
+    Object.values(history.approvals)[0].since -= 7 * 3600000;
+    fs.writeFileSync(file, JSON.stringify(history));
+    await assert.rejects(install(timer), /Insufficient distinct release approvals at install/);
+    assert.deepEqual(thresholds, [2, 2]);
+    assert.ok(!calls.includes('apt install'));
+    assert.ok(!fs.existsSync(path.join(directory, 'evidence')));
+  });
+
+  it('should prefer the ready lock-in release on feed page two over a patch on page one', async () => {
+    const patch = next;
+    version = semver.inc(next, 'minor');
+    packageVersion = `${version}-1`;
+    services.resolve = async () => ({ state: 'up-to-date' });
+    const { fetch } = services;
+    const feed = (v) => Buffer.from(`<link href="https://github.com/dashpay/platform/releases/tag/v${v}"/>`);
+    services.fetch = (url, opts) => {
+      if (url.endsWith('/releases.atom')) { return feed(patch); }
+      if (url.endsWith(`?after=v${patch}`)) { return feed(version); }
+      if (url.includes('?after=')) { return Buffer.from(''); }
+      if (url.endsWith(`/v${patch}/SHA256SUMS`)) { return manifestFor(patch, `dashmate_${patch}-1_amd64.deb`); }
+      return fetch(url, opts);
+    };
+    const row = { mode: 'patches', lockInApplies: true, lockIn: { latest: 15, nextEpoch: 16 } };
+    const timer = {
+      mode: 'unattended',
+      policy: createPackagePolicy([row], { version: dashmateVersion, protocolVersion: 15 }),
+      assertLock() {},
+      authorize: () => ({ assertHeld() {}, release() {} }),
+    };
+    assert.equal((await install(timer)).version, version);
+    const file = path.join(directory, 'releases.json');
+    const history = JSON.parse(fs.readFileSync(file));
+    for (const entry of Object.values(history.approvals)) { entry.since -= 73 * 3600000; }
+    fs.writeFileSync(file, JSON.stringify(history));
+    assert.equal((await install(timer)).version, version);
+    assert.ok(calls.includes('apt install'));
+  });
+
+  it('should retry the interrupted release first after a rate limit', async () => {
+    const newer = semver.inc(next, 'patch');
+    const { fetch } = services;
+    const visited = [];
+    services.resolve = async () => ({ state: 'up-to-date' });
+    services.fetch = (url, opts) => {
+      if (url.endsWith('releases.atom')) {
+        return Buffer.from([newer, next].map((v) => `<link href="https://github.com/dashpay/platform/releases/tag/v${v}"/>`).join(''));
+      }
+      if (url.endsWith('/SHA256SUMS')) {
+        const v = url.split('/download/v')[1].split('/')[0];
+        visited.push(v);
+        if (visited.length === 2) { throw Object.assign(new Error('limited'), { nextAttempt: Date.now() + 60000 }); }
+        return manifestFor(v, `dashmate_${v}-1_amd64.deb`);
+      }
+      return fetch(url, opts);
+    };
+    const timer = { mode: 'unattended', policy };
+    assert.equal((await install(timer)).outcome, 'soaking');
+    assert.deepEqual(visited, [newer, next]);
+    await install(timer);
+    assert.deepEqual(visited, [newer, next, next, newer]);
+  });
+
+  it('should return to a ready release when the patch below it always fails', async function it() {
+    version = semver.inc(next, 'minor');
+    packageVersion = `${version}-1`;
+    const now = Date.now();
+    const clock = this.sinon.stub(Date, 'now').returns(now);
+    const { fetch } = services;
+    services.resolve = async () => ({ state: 'up-to-date' });
+    services.fetch = (url, opts) => {
+      if (url.endsWith('releases.atom')) {
+        const links = [version, next].map((v) => `<link href="https://github.com/dashpay/platform/releases/tag/v${v}"/>`);
+        return Buffer.from(links.join(''));
+      }
+      if (url.endsWith(`/v${next}/SHA256SUMS`)) {
+        throw Object.assign(new Error('limited'), { nextAttempt: Date.now() + 60000 });
+      }
+      return fetch(url, opts);
+    };
+    const timer = {
+      mode: 'unattended',
+      policy: wide,
+      assertLock() {},
+      authorize: () => ({ assertHeld() {}, release() {} }),
+    };
+    assert.equal((await install(timer)).outcome, 'soaking');
+    clock.returns(now + 72 * 3600000);
+    await assert.rejects(install(timer), /limited/);
+    clock.returns(now + 78 * 3600000);
+    assert.equal((await install(timer)).version, version);
+    assert.ok(calls.includes('apt install'));
+  });
+
+  it('should resume past a failing GitHub release even when apt checks an older patch first', async function it() {
+    const unavailable = semver.inc(next, 'patch');
+    version = semver.inc(next, 'minor');
+    packageVersion = `${version}-1`;
+    const now = Date.now();
+    const clock = this.sinon.stub(Date, 'now').returns(now);
+    const { fetch, verify } = services;
+    services.resolve = async ({ below }) => {
+      if (!below) { return { installableVersion: version, packageVersion }; }
+      if (below === packageVersion) { return { installableVersion: next, packageVersion: `${next}-1` }; }
+      return { state: 'up-to-date' };
+    };
+    services.fetch = (url, opts) => {
+      if (url.endsWith('/releases.atom')) {
+        return Buffer.from(`<link href="https://github.com/dashpay/platform/releases/tag/v${unavailable}"/>`);
+      }
+      if (url.endsWith(`/v${unavailable}/SHA256SUMS`)) {
+        throw Object.assign(new Error('limited'), { nextAttempt: Date.now() + 60000 });
+      }
+      if (url.endsWith(`/v${next}/SHA256SUMS`)) { return manifestFor(next, `dashmate_${next}-1_amd64.deb`); }
+      return fetch(url, opts);
+    };
+    services.verify = (manifest) => {
+      if (manifest.includes(`_${next}-1_`)) {
+        throw Object.assign(new Error('held'), { code: 'INSUFFICIENT_SIGNATURES', approved: ['a'], required: 2 });
+      }
+      return verify(manifest);
+    };
+    const timer = {
+      mode: 'unattended',
+      policy: wide,
+      assertLock() {},
+      authorize: () => ({ assertHeld() {}, release() {} }),
+    };
+    assert.equal((await install(timer)).outcome, 'soaking');
+    clock.returns(now + 72 * 3600000);
+    assert.equal((await install(timer)).outcome, 'awaiting-signatures');
+    clock.returns(now + 78 * 3600000);
+    assert.equal((await install(timer)).version, version);
+    assert.ok(calls.includes('apt install'));
+  });
+
+  it('should discard the clock when a signature disappears and ignore legacy records', async () => {
+    const file = path.join(directory, 'releases.json');
+    const timer = { mode: 'unattended', policy };
+    await install();
+    assert.equal(fs.existsSync(file), false);
+    state = `install ok installed\t${current}\tamd64\n`;
+    const hash = createHash('sha256').update(manifestFor(version, `dashmate_${packageVersion}_amd64.deb`)).digest('hex');
+    const legacy = { version, firstSeenAt: Date.now() - 73 * 3600000, lastSeenAt: Date.now() };
+    fs.writeFileSync(file, JSON.stringify({ seen: { [hash]: legacy } }));
+    assert.equal(previewPackage({ state: 'up-to-date' }, policy, file, dashmateVersion).outcome, 'up-to-date');
+    assert.equal((await install(timer)).outcome, 'soaking');
+    services.verify = () => { throw Object.assign(new Error('one'), { code: 'INSUFFICIENT_SIGNATURES', approved: ['a'], required: 2 }); };
+    assert.equal((await install(timer)).outcome, 'awaiting-signatures');
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)), { approvals: {} });
+  });
+
+  it('should reject a metadata digest mismatch without starting the waiting period', async () => {
+    const { fetch } = services;
+    services.fetch = (url, options) => (url.endsWith('dashmate-release.json') ? Buffer.from('{}') : fetch(url, options));
+    await assert.rejects(install({ mode: 'unattended', policy }), /metadata SHA-256/);
+    assert.equal(fs.existsSync(path.join(directory, 'releases.json')), false);
+  });
+
+  it('should scan below twelve single approvals and resume below an interrupted release before wrapping', async () => {
+    const file = path.join(directory, 'releases.json');
+    const timer = { mode: 'unattended', policy, assertLock() {}, authorize: () => ({ assertHeld() {}, release() {} }) };
+    const versions = Array.from({ length: 12 }, (_, i) => `${semver.major(next)}.${semver.minor(next)}.${50 - i}`);
+    const list = [...versions, next];
+    const visited = [];
+    services.resolve = async ({ below }) => {
+      const i = below ? list.findIndex((v) => below === `${v}-1`) + 1 : 0;
+      return i === list.length ? { state: 'up-to-date' } : { installableVersion: list[i], packageVersion: `${list[i]}-1` };
+    };
+    const { fetch } = services;
+    services.fetch = (url, opts) => {
+      if (url.endsWith('/SHA256SUMS')) {
+        const v = url.split('/download/v')[1].split('/')[0];
+        visited.push(v);
+        return manifestFor(v, `dashmate_${v}-1_amd64.deb`);
+      }
+      return fetch(url, opts);
+    };
+    const { verify } = services;
+    services.verify = (manifest) => {
+      if (!manifest.toString().includes(`_${next}-1_`)) {
+        throw Object.assign(new Error('held'), { code: 'INSUFFICIENT_SIGNATURES', approved: ['a'], required: 2 });
+      }
+      return verify(manifest);
+    };
+    fs.writeFileSync(file, JSON.stringify({ resumeBelow: versions[3] }));
+    assert.equal((await install(timer)).outcome, 'awaiting-signatures');
+    assert.deepEqual(visited, [...list.slice(4), ...list.slice(0, 4)]);
+    const history = JSON.parse(fs.readFileSync(file));
+    assert.equal(history.resumeBelow, undefined);
+    Object.values(history.approvals)[0].since -= 7 * 3600000;
+    fs.writeFileSync(file, JSON.stringify(history));
+    assert.equal((await install(timer)).version, next);
+  });
+
+  it('should use the next ready apt version when a pin forbids the relabelled GitHub copy', async () => {
+    const higher = semver.inc(next, 'patch');
+    const timer = { mode: 'unattended', policy, assertLock() {}, authorize: () => ({ assertHeld() {}, release() {} }) };
+    const { fetch } = services;
+    services.resolve = async ({ below }) => {
+      if (below === packageVersion) { return { state: 'up-to-date' }; }
+      return below ? { installableVersion: next, packageVersion }
+        : { installableVersion: higher, packageVersion: `1:${higher}-1` };
+    };
+    services.fetch = (url, opts) => {
+      if (url.endsWith('/releases.atom')) {
+        return Buffer.from(`<link href="https://github.com/dashpay/platform/releases/tag/v${higher}"/>`);
+      }
+      if (url.endsWith(`/v${higher}/SHA256SUMS`)) { return manifestFor(higher, `dashmate_${higher}-1_amd64.deb`); }
+      return fetch(url, opts);
+    };
+    let guarded = false;
+    services.fallbackGuard = () => {
+      guarded = true;
+      throw Object.assign(new Error('pinned'), { outcome: 'deferred' });
+    };
+    assert.equal((await install(timer)).outcome, 'soaking');
+    const file = path.join(directory, 'releases.json');
+    const history = JSON.parse(fs.readFileSync(file));
+    for (const entry of Object.values(history.approvals)) { entry.since -= 7 * 3600000; }
+    fs.writeFileSync(file, JSON.stringify(history));
+    assert.equal((await install(timer)).version, next);
+    assert.ok(guarded);
+  });
+
+  it('should prefer ready protocol progress over fresh releases and keep scanning outside the ceiling', async () => {
+    const target = semver.inc(dashmateVersion, 'minor');
+    const newer = semver.inc(target, 'patch');
+    const future = semver.inc(target, 'minor');
+    const list = [future, newer, target];
+    const row = { mode: 'on-lock-in', lockInApplies: true, lockIn: { latest: 15, nextEpoch: 16 } };
+    const timer = {
+      mode: 'unattended',
+      policy: createPackagePolicy([row], { version: dashmateVersion, protocolVersion: 15 }),
+      assertLock() {},
+      authorize: () => ({ assertHeld() {}, release() {} }),
+    };
+    version = target;
+    packageVersion = `${target}-1`;
+    const { fetch } = services;
+    services.resolve = async ({ below }) => {
+      const i = below ? list.findIndex((v) => below === `${v}-1`) + 1 : 0;
+      return i === list.length ? { state: 'up-to-date' } : { installableVersion: list[i], packageVersion: `${list[i]}-1` };
+    };
+    services.fetch = (url, opts) => {
+      if (url.includes('releases.atom')) { return Buffer.from(''); }
+      const v = url.split('/download/v')[1]?.split('/')[0];
+      const data = Buffer.from(JSON.stringify({ version: v, protocolVersion: v === future ? 17 : 16 }));
+      if (url.endsWith('/dashmate-release.json')) { return data; }
+      if (url.endsWith('/SHA256SUMS')) {
+        const hash = createHash('sha256').update(data).digest('hex');
+        return Buffer.from(`${hash}  dashmate-release.json\n${digest}  dashmate_${v}-1_amd64.deb\n`);
+      }
+      return fetch(url, opts);
+    };
+    assert.equal((await install(timer)).outcome, 'outside-policy');
+    const file = path.join(directory, 'releases.json');
+    const history = JSON.parse(fs.readFileSync(file));
+    Object.values(history.approvals).find((entry) => entry.version === target).since -= 72 * 3600000;
+    fs.writeFileSync(file, JSON.stringify(history));
+    assert.equal((await install(timer)).version, target);
+    state = `install ok installed\t${current}\tamd64\n`;
+    assert.equal((await install({ ...timer, policy: wide })).version, target);
+  });
+
   it('should clear a pre-unpack receipt when the previous package is still configured', async () => {
     const receipt = path.join(directory, 'package-install.json');
     fs.writeFileSync(receipt, JSON.stringify({ version: packageVersion, previous: current, arch: 'amd64' }));
@@ -294,7 +612,7 @@ describe('verified package transaction', () => {
   it('should preserve apply when apt is current and a newer release has no approvals', async () => {
     services.resolve = async () => ({ state: 'up-to-date', details: { newerOutsidePolicy: '9.0.0' } });
     services.verify = () => { throw new Error('Insufficient hybrid release signatures'); };
-    const result = await install({ mode: 'unattended', policy: 'patch' });
+    const result = await install({ mode: 'unattended', policy });
     assert.equal(result.outcome, 'up-to-date');
     assert.match(result.message, /Insufficient hybrid/);
     assert.equal(result.newerOutsidePolicy, '9.0.0');
@@ -319,14 +637,14 @@ describe('verified package transaction', () => {
     const candidate = {
       state: 'update-available', installableVersion: version, packageVersion, details: { newerOutsidePolicy: '8.0.0' },
     };
-    assert.equal(previewPackage(candidate, 'patch', file, dashmateVersion).outcome, 'soaking');
+    assert.equal(previewPackage(candidate, policy, file, dashmateVersion).outcome, 'soaking');
     assert.ok(!fs.existsSync(file));
-    const seen = { version, packageVersion, firstSeenAt: Date.now() - 7 * 3600000, lastSeenAt: Date.now() };
-    const content = JSON.stringify({ seen: { [digest]: seen } });
+    const seen = { version, packageVersion, since: Date.now() - 7 * 3600000, lastSeenAt: Date.now() };
+    const content = JSON.stringify({ approvals: { [digest]: seen } });
     fs.writeFileSync(file, content);
-    assert.equal(previewPackage(candidate, 'patch', file, dashmateVersion).outcome, 'update-available');
-    const preview = previewPackage(candidate, 'minor', file, dashmateVersion);
-    assert.equal(preview.outcome, 'soaking');
+    assert.equal(previewPackage(candidate, policy, file, dashmateVersion).outcome, 'update-available');
+    const preview = previewPackage(candidate, wide, file, dashmateVersion);
+    assert.equal(preview.outcome, 'update-available');
     assert.equal(preview.newerOutsidePolicy, '8.0.0');
     assert.equal(fs.readFileSync(file, 'utf8'), content);
   });
@@ -334,11 +652,11 @@ describe('verified package transaction', () => {
   it('should expire week-old observations for both apt and fallback dry-runs', () => {
     const file = path.join(directory, 'releases.json');
     const weekAgo = Date.now() - 7 * 24 * 3600000;
-    const expired = { version, packageVersion, firstSeenAt: weekAgo, lastSeenAt: weekAgo };
-    const content = JSON.stringify({ seen: { [digest]: expired } });
+    const expired = { version, packageVersion, since: weekAgo, lastSeenAt: weekAgo };
+    const content = JSON.stringify({ approvals: { [digest]: expired } });
     fs.writeFileSync(file, content);
-    assert.equal(previewPackage({ state: 'update-available', installableVersion: version, packageVersion }, 'patch', file, dashmateVersion).outcome, 'soaking');
-    assert.equal(previewPackage({ state: 'up-to-date' }, 'patch', file, dashmateVersion).outcome, 'up-to-date');
+    assert.equal(previewPackage({ state: 'update-available', installableVersion: version, packageVersion }, policy, file, dashmateVersion).outcome, 'soaking');
+    assert.equal(previewPackage({ state: 'up-to-date' }, policy, file, dashmateVersion).outcome, 'up-to-date');
     assert.equal(fs.readFileSync(file, 'utf8'), content);
   });
 
@@ -346,17 +664,17 @@ describe('verified package transaction', () => {
     const file = path.join(directory, 'releases.json');
     const candidate = { state: 'up-to-date', details: { newerOutsidePolicy: '9.0.0' } };
     const now = Date.now();
-    const observation = { version, packageVersion, firstSeenAt: now - 7 * 3600000, lastSeenAt: now };
-    fs.writeFileSync(file, JSON.stringify({ seen: { [digest]: observation } }));
-    assert.equal(previewPackage(candidate, 'patch', file, dashmateVersion).outcome, 'up-to-date');
-    observation.firstSeenAt = now - 49 * 3600000;
-    const content = JSON.stringify({ seen: { [digest]: observation } });
+    const observation = { version, packageVersion, since: now - 7 * 3600000, lastSeenAt: now };
+    fs.writeFileSync(file, JSON.stringify({ approvals: { [digest]: observation } }));
+    assert.equal(previewPackage(candidate, policy, file, dashmateVersion).outcome, 'soaking');
+    observation.since = now - 49 * 3600000;
+    const content = JSON.stringify({ approvals: { [digest]: observation } });
     fs.writeFileSync(file, content);
-    const preview = previewPackage(candidate, 'patch', file, dashmateVersion);
+    const preview = previewPackage(candidate, policy, file, dashmateVersion);
     assert.equal(preview.outcome, 'update-available');
     assert.ok(preview.message.includes(version));
     assert.equal(preview.newerOutsidePolicy, '9.0.0');
-    assert.equal(previewPackage(candidate, 'minor', file, dashmateVersion).outcome, 'soaking');
+    assert.equal(previewPackage(candidate, wide, file, dashmateVersion).outcome, 'update-available');
     assert.equal(fs.readFileSync(file, 'utf8'), content);
   });
 
@@ -415,7 +733,7 @@ describe('verified package transaction', () => {
     const deadline = Date.now() + 30000;
     const approve = {
       mode: 'unattended',
-      policy: 'patch',
+      policy,
       deadline,
       assertLock() {},
       authorize: async () => ({ assertHeld() {}, release: () => calls.push('leases released') }),
@@ -423,7 +741,7 @@ describe('verified package transaction', () => {
     assert.equal((await install(approve)).outcome, 'soaking');
     const observations = path.join(directory, 'releases.json');
     const history = JSON.parse(fs.readFileSync(observations));
-    Object.values(history.seen)[0].firstSeenAt -= 7 * 3600000;
+    Object.values(history.approvals)[0].since -= 7 * 3600000;
     fs.writeFileSync(observations, JSON.stringify(history));
     services.transaction = async (file, args, settings) => {
       assert.deepEqual(Object.keys(settings.env).sort(), ['DEBIAN_FRONTEND', 'LC_ALL', 'PATH']);
@@ -460,14 +778,14 @@ describe('verified package transaction', () => {
       if (url.endsWith('releases.atom')) {
         return Buffer.from([newer, next].map((v) => `<link href="https://github.com/dashpay/platform/releases/tag/v${v}"/>`).join(''));
       }
-      if (url.includes(`/v${newer}/SHA256SUMS`)) { return Buffer.from(`${digest}  dashmate_${newer}-1_amd64.deb\n`); }
+      if (url.includes(`/v${newer}/SHA256SUMS`)) { return manifestFor(newer, `dashmate_${newer}-1_amd64.deb`); }
       return fetch(url, opts);
     };
-    const timer = { mode: 'unattended', policy: 'patch', assertLock() {}, authorize: () => ({ assertHeld() {}, release() {} }) };
+    const timer = { mode: 'unattended', policy, assertLock() {}, authorize: () => ({ assertHeld() {}, release() {} }) };
     assert.equal((await install(timer)).outcome, 'soaking');
     const file = path.join(directory, 'releases.json');
     const history = JSON.parse(fs.readFileSync(file));
-    Object.values(history.seen).find((v) => v.version === next).firstSeenAt -= 7 * 3600000;
+    Object.values(history.approvals).find((v) => v.version === next).since -= 7 * 3600000;
     fs.writeFileSync(file, JSON.stringify(history));
     assert.equal((await install(timer)).version, next);
   });
@@ -512,7 +830,7 @@ describe('verified package transaction', () => {
 
   it('should refuse an unrequested prerelease on both manual and timer paths', async () => {
     version = '5.3.0-rc.2';
-    for (const options of [manual, { mode: 'unattended', policy: 'major' }]) {
+    for (const options of [manual, { mode: 'unattended', policy: wide }]) {
       await assert.rejects(install(options), /outside the approved version/);
     }
   });
@@ -535,11 +853,11 @@ describe('verified package transaction', () => {
 
   it('should report a bad digest on a verified fallback when the refreshed apt index is stale', async () => {
     services.resolve = async () => ({ state: 'up-to-date' });
-    const timer = { mode: 'unattended', policy: 'patch' };
-    assert.equal((await install(timer)).outcome, 'up-to-date');
+    const timer = { mode: 'unattended', policy };
+    assert.equal((await install(timer)).outcome, 'soaking');
     const file = path.join(directory, 'releases.json');
     const history = JSON.parse(fs.readFileSync(file));
-    Object.values(history.seen)[0].firstSeenAt -= 49 * 3600000;
+    Object.values(history.approvals)[0].since -= 49 * 3600000;
     fs.writeFileSync(file, JSON.stringify(history));
     debHash = 'b'.repeat(64);
     await assert.rejects(install(timer), /SHA-256 differs/);
@@ -563,16 +881,16 @@ describe('verified package transaction', () => {
       services.resolve = async () => ({ state: 'up-to-date' });
       const timer = {
         mode: 'unattended',
-        policy: 'patch',
+        policy,
         assertLock: () => calls.push('tick lock'),
         authorize: async () => ({ assertHeld: () => calls.push('leases held'), release: async () => calls.push('released') }),
       };
       const result = await install(timer);
-      assert.equal(result.outcome, refresh ? 'up-to-date' : 'soaking');
+      assert.equal(result.outcome, 'soaking');
       assert.ok(!calls.some((value) => value.endsWith('.deb')));
       const observations = path.join(directory, 'releases.json');
       const history = JSON.parse(fs.readFileSync(observations));
-      Object.values(history.seen)[0].firstSeenAt -= 49 * 3600000;
+      Object.values(history.approvals)[0].since -= 49 * 3600000;
       fs.writeFileSync(observations, JSON.stringify(history));
       assert.equal((await install(timer)).outcome, 'upgraded');
       assert.ok(calls.some((call) => call.includes('github.com') && call.endsWith('.deb')));
@@ -589,14 +907,14 @@ describe('verified package transaction', () => {
     const backoff = () => JSON.parse(fs.readFileSync(observations())).nextAttempt;
     const timer = (extra = {}) => ({
       mode: 'unattended',
-      policy: 'patch',
+      policy,
       assertLock() {},
       authorize: async () => ({ assertHeld() {}, release() {} }),
       ...extra,
     });
     function age(hours) {
       const history = JSON.parse(fs.readFileSync(observations()));
-      Object.keys(history.seen).forEach((hash) => { history.seen[hash].firstSeenAt -= hours * 3600000; });
+      Object.keys(history.approvals).forEach((hash) => { history.approvals[hash].since -= hours * 3600000; });
       fs.writeFileSync(observations(), JSON.stringify(history));
     }
     function failPool(failure) {
@@ -775,11 +1093,11 @@ describe('verified package transaction', () => {
 
     it('should keep the apt freshness window for the timer when a replayed apt index offers nothing', async () => {
       services.resolve = async () => ({ state: 'up-to-date' });
-      assert.equal((await install(timer())).outcome, 'up-to-date');
-      const seen = Object.values(JSON.parse(fs.readFileSync(observations())).seen);
+      assert.equal((await install(timer())).outcome, 'soaking');
+      const seen = Object.values(JSON.parse(fs.readFileSync(observations())).approvals);
       assert.deepEqual(seen.map((observation) => observation.version), [next]);
       age(47);
-      assert.equal((await install(timer())).outcome, 'up-to-date');
+      assert.equal((await install(timer())).outcome, 'soaking');
       age(2);
       assert.equal((await install(timer())).outcome, 'upgraded');
     });
@@ -883,7 +1201,7 @@ describe('verified package transaction', () => {
         if (url.endsWith('releases.atom')) {
           return Buffer.from(`<link href="https://github.com/dashpay/platform/releases/tag/v${newer}"/>`);
         }
-        if (url.includes(`/v${newer}/SHA256SUMS`)) { return Buffer.from(`${digest}  dashmate_${newer}-1_amd64.deb\n`); }
+        if (url.includes(`/v${newer}/SHA256SUMS`)) { return manifestFor(newer, `dashmate_${newer}-1_amd64.deb`); }
         return fetch(url, settings);
       };
       let guarded = 0;
@@ -940,7 +1258,9 @@ describe('verified package transaction', () => {
       it('should soak and then install the signed GitHub package on the timer without backing off', async () => {
         assert.equal((await install(timer())).outcome, 'soaking');
         age(7);
+        calls.length = 0;
         const result = await install(timer());
+        assert.equal(calls.filter((url) => url.endsWith('/SHA256SUMS')).length, 1);
         assert.equal(result.outcome, 'upgraded');
         assert.equal(result.version, next);
         assert.ok(calls.includes('pin check'));
@@ -1054,9 +1374,10 @@ describe('verified package transaction', () => {
     let atInstall;
 
     beforeEach(() => {
-      services.signers = [alice];
+      services.signers = [alice, { id: 'b' }];
       const { fetch, run } = services;
       services.fetch = async (url, settings) => {
+        if (url.includes('/SHA256SUMS.b.')) { throw Object.assign(new Error('missing'), { status: 404 }); }
         if (url.endsWith('/SHA256SUMS.alice.asc')) { return Buffer.from('alice openpgp'); }
         if (url.endsWith('/SHA256SUMS.alice.slhdsa')) {
           throw Object.assign(new Error('Release source returned HTTP 404'), { status: 404 });
@@ -1076,7 +1397,7 @@ describe('verified package transaction', () => {
         const staged = path.join(layout(), digest);
         for (const part of [path.join(directory, 'evidence'), layout(), staged]) { assert.equal(mode(part), 0o700); }
         assert.deepEqual(fs.readdirSync(staged).sort(), ['SHA256SUMS', 'SHA256SUMS.alice.asc']);
-        assert.equal(fs.readFileSync(path.join(staged, 'SHA256SUMS'), 'utf8'), `${digest}  dashmate_${packageVersion}_amd64.deb\n`);
+        assert.equal(fs.readFileSync(path.join(staged, 'SHA256SUMS'), 'utf8'), manifestFor(version, `dashmate_${packageVersion}_amd64.deb`).toString());
         assert.equal(fs.readFileSync(path.join(staged, 'SHA256SUMS.alice.asc'), 'utf8'), 'alice openpgp');
         for (const file of fs.readdirSync(staged)) { assert.equal(mode(path.join(staged, file)), 0o600); }
         calls.push('evidence staged');
@@ -1126,7 +1447,7 @@ describe('verified package transaction', () => {
     it('should defer without starting apt when staging the evidence uses up the tick', async () => {
       const approve = {
         mode: 'unattended',
-        policy: 'patch',
+        policy,
         deadline: Date.now() + 30000,
         assertLock() {},
         authorize: async () => ({ assertHeld() {}, release: () => calls.push('leases released') }),
@@ -1134,7 +1455,7 @@ describe('verified package transaction', () => {
       assert.equal((await install(approve)).outcome, 'soaking');
       const observations = path.join(directory, 'releases.json');
       const history = JSON.parse(fs.readFileSync(observations));
-      Object.values(history.seen)[0].firstSeenAt -= 7 * 3600000;
+      Object.values(history.approvals)[0].since -= 7 * 3600000;
       fs.writeFileSync(observations, JSON.stringify(history));
       const { renameSync } = fs;
       fs.renameSync = (from, to) => {
@@ -1196,7 +1517,7 @@ describe('verified package transaction', () => {
       it('should release the leases when apt never started', async () => {
         const approve = {
           mode: 'unattended',
-          policy: 'patch',
+          policy,
           deadline: Date.now() + 30000,
           assertLock() {},
           authorize: async () => ({ assertHeld() {}, release: () => calls.push('leases released') }),
@@ -1204,7 +1525,7 @@ describe('verified package transaction', () => {
         assert.equal((await install(approve)).outcome, 'soaking');
         const observations = path.join(directory, 'releases.json');
         const history = JSON.parse(fs.readFileSync(observations));
-        Object.values(history.seen)[0].firstSeenAt -= 7 * 3600000;
+        Object.values(history.approvals)[0].since -= 7 * 3600000;
         fs.writeFileSync(observations, JSON.stringify(history));
         services.transaction = async (bin, args) => {
           if (args[0] === '--audit') { return { exitCode: 0, stdout: '', stderr: '' }; }

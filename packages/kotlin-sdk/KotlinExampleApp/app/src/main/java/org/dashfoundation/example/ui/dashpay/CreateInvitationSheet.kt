@@ -46,6 +46,7 @@ import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.ui.components.EmissionKey
+import org.dashfoundation.example.ui.components.HoldSecureWindow
 import org.dashfoundation.example.ui.components.ReleasePaymentHoldButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.generateQrBitmap
@@ -150,13 +151,9 @@ fun CreateInvitationSheet(
     // the host's dismissal gate held (busy) until the user presses Done —
     // an accidental scrim-tap would otherwise discard the link (the
     // voucher stays reclaimable, but the share opportunity is gone).
-    val setSecureScreen = org.dashfoundation.example.LocalSecureScreen.current
-    androidx.compose.runtime.DisposableEffect(createdLink != null) {
-        if (createdLink != null) {
-            setSecureScreen(true)
-            onBusyChange(true)
-        }
-        onDispose { if (createdLink != null) setSecureScreen(false) }
+    if (createdLink != null) {
+        HoldSecureWindow()
+        LaunchedEffect(Unit) { onBusyChange(true) }
     }
 
     fun create() {

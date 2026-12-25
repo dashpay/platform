@@ -361,9 +361,16 @@ struct UpdateKeyLimitsView: View {
         switch await preview(addBudget: nil, expiresAt: nil) {
         case .answered(let current):
             if let expiresAt = current.currentExpiresAt {
-                // A starting point for the picker only; Rust judges the pick.
-                let base = max(Date(timeIntervalSince1970: TimeInterval(expiresAt) / 1000), Date())
-                newExpiry = base.addingTimeInterval(30 * 24 * 60 * 60)
+                let latest: UInt64?
+                do {
+                    latest = try await refreshedWallet?.latestKeyExpiry(
+                        identityId: identity.identityId, keyId: publicKey.id)
+                } catch {
+                    gate = .refused(error.localizedDescription)
+                    return
+                }
+                newExpiry = KeyLimitsFormatting.startingExpiry(
+                    current: expiresAt, latest: latest, now: Date())
             }
             gate = .ready(current)
         case .refused(let reason):

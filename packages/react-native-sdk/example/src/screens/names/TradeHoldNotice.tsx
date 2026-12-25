@@ -20,8 +20,11 @@ export function TradeHoldNotice({ hold }: { hold: TradeHold | undefined }) {
   return (
     <Section title="Trades on hold" testID="tradeHold-section">
       <IdText testID="tradeHold-text" style={{ color: palette.error }}>
-        {`${hold.trade} may still execute (${hold.message}). Check the name's history before another trade: ` +
-          'until the hold is released, every trade is refused.'}
+        {hold.refusal === null
+          ? `${hold.trade} may still execute (${hold.message}). Check the name's history before another trade: ` +
+            'until the hold is released, every trade is refused.'
+          : `${hold.trade}: ${hold.refusal} (${hold.message}) ` +
+            'Until the hold is released, every trade is refused.'}
       </IdText>
       <Button testID="tradeHold-release-button" title="Release the hold" onPress={releaseTradeHold} />
     </Section>

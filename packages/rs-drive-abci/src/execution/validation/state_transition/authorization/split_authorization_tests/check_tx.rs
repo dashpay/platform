@@ -108,7 +108,10 @@ async fn transfers(p: &mut Platform) -> (RawStateTransition, RawStateTransition,
     (legacy, split, owner.identity.id(), key.id())
 }
 
-fn set_witness_limit(p: &Platform, max_witness_bytes: i64) {
+pub(in crate::execution::validation::state_transition) fn set_witness_limit(
+    p: &Platform,
+    max_witness_bytes: i64,
+) {
     let tx = p.drive.grove.start_transaction();
     p.store_consensus_params(
         &ConsensusParams {

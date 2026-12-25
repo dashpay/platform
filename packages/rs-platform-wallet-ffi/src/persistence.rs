@@ -68,6 +68,7 @@ use crate::core_wallet_types::{
 use crate::dashpay_payment::{build_payment_persist_entries, DashpayPaymentPersistEntryFFI};
 use crate::dpns_name_state_persistence::{
     build_dpns_name_state_entries, free_dpns_name_state_entries, DpnsNameStateFFI,
+    DpnsNameStateKeyFFI,
 };
 use crate::identity_persistence::{
     free_identity_entry_ffi, free_identity_key_entry_ffi, platform_address_from_buffer,
@@ -295,7 +296,7 @@ pub type PersistDpnsNameStatesFn = unsafe extern "C" fn(
     wallet_id: *const u8,
     rows: *const DpnsNameStateFFI,
     rows_count: usize,
-    removed_ptr: *const [u8; 32],
+    removed_ptr: *const DpnsNameStateKeyFFI,
     removed_count: usize,
 ) -> i32;
 
@@ -804,7 +805,7 @@ pub struct PersistenceCallbacksExtension {
             wallet_id: *const u8,
             rows: *const DpnsNameStateFFI,
             rows_count: usize,
-            removed_ptr: *const [u8; 32],
+            removed_ptr: *const DpnsNameStateKeyFFI,
             removed_count: usize,
         ) -> i32,
     >,
@@ -4551,8 +4552,8 @@ impl PlatformWalletPersistence for FFIPersister {
         }
 
         // Send the DPNS username-marketplace changeset — one upsert row
-        // per tracked `domain` document (keyed by document id) plus
-        // document-id tombstones. Maps onto the host's DPNS-name rows,
+        // per wallet identity and tracked `domain` document, plus
+        // tombstones naming both. Maps onto the host's DPNS-name rows,
         // whose marketplace columns (price, sale status, counterparty)
         // these rows own.
         //
@@ -4564,8 +4565,11 @@ impl PlatformWalletPersistence for FFIPersister {
                 let upsert_refs: Vec<&platform_wallet::changeset::DpnsNameStateEntry> =
                     dpns_cs.names.values().collect();
                 let mut upserts = build_dpns_name_state_entries(&upsert_refs);
-                let removed: Vec<[u8; 32]> =
-                    dpns_cs.removed.iter().map(|id| id.to_buffer()).collect();
+                let removed: Vec<DpnsNameStateKeyFFI> = dpns_cs
+                    .removed
+                    .iter()
+                    .map(DpnsNameStateKeyFFI::from)
+                    .collect();
                 if !upserts.is_empty() || !removed.is_empty() {
                     let result = unsafe {
                         cb(

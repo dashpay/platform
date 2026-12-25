@@ -111,7 +111,7 @@ export function WithdrawScreen({ params }: ScreenProps) {
 
       <Action
         call="preflightPlatformWithdrawal"
-        note="The whole withdrawable balance, at coreFeePerByte. Android reports no reason here."
+        note="The whole withdrawable balance, at coreFeePerByte, post-quantum addresses included."
         run={() => preflightPlatformWithdrawal(managerId, walletId, account(), fee())}
         onSuccess={setPreflight}
       />

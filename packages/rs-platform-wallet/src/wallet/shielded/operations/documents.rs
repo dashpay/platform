@@ -474,6 +474,7 @@ pub(super) async fn settle_private_document_payment<S: ShieldedStore>(
                         "its broadcast was refused before delivery ({error}), but its saved \
                          transition was claimed for a re-broadcast or could not be retired"
                     ),
+                    refusal: None,
                 });
             }
             if journaled.is_some() {
@@ -600,6 +601,7 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
                     error: PlatformWalletError::ShieldedSpendUnconfirmed {
                         operation: "private document create from shielded pool",
                         reason: "the result wait timed out".to_string(),
+                        refusal: None,
                     },
                     never_delivered: false,
                 },

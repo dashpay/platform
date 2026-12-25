@@ -3,6 +3,7 @@ use crate::platform::encrypted_for::EncryptedForError;
 use crate::platform::transition::batch::VerifiedTransactionReceipt;
 use dapi_grpc::platform::v0::StateTransitionBroadcastError as StateTransitionBroadcastErrorProto;
 use dapi_grpc::tonic::Code;
+use dash_context_provider::is_platform_quorum_type;
 pub use dash_context_provider::ContextProviderError;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::EpochIndex;
@@ -12,6 +13,8 @@ use dpp::consensus::basic::state_transition::{
 };
 use dpp::consensus::state::address_funds::{AddressDoesNotExistError, AddressNotEnoughFundsError};
 use dpp::consensus::ConsensusError;
+use dpp::dashcore::hashes::sha256;
+use dpp::dashcore::Network;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -430,6 +433,54 @@ impl Error {
         )
     }
 
+    /// What names the quorum an answer is signed by, when this client could not get that
+    /// quorum's key and the quorum is of the type that signs Platform blocks: a digest of the
+    /// quorum's type and hash.
+    ///
+    /// A node that made the quorum up fails this way, and so does every honest node while
+    /// the client's quorum source is behind the network: Platform has moved to a quorum the
+    /// source does not list yet. One answer cannot tell which, so the node is banned only
+    /// while no other node names the same quorum
+    /// ([`AddressList::ban_unless_corroborated`](rs_dapi_client::AddressList::ban_unless_corroborated)).
+    /// The answer is not accepted either way.
+    ///
+    /// `None`, so the node is banned as for any proof that does not verify:
+    /// * for a quorum of a type that signs Platform blocks on no network
+    ///   ([`is_platform_quorum_type`]). Every honest node uses that type, so another type is
+    ///   the node's own lie, such as a proof signed by a quorum of a lower threshold, however
+    ///   many nodes send it;
+    /// * for a Core chain-locked height no Core block can have (above [`MAX_CORE_HEIGHT`]),
+    ///   which an honest node cannot report;
+    /// * for a source that gave no answer ([`ContextProviderError::QuorumSourceUnavailable`])
+    ///   and for a provider that is not set up to give keys ([`ContextProviderError::Config`]),
+    ///   which [`From<drive_proof_verifier::Error>`] turns into errors that are not `Proof`
+    ///   and never ban a node. A `Proof(QuorumKeyUnavailable)` built directly holds such an
+    ///   error only after a fresh answer of the source showed the quorum absent, which is the
+    ///   case this weighs.
+    ///
+    /// The network is not known here, so a Platform type of another network counts too: that
+    /// is an SDK set up for the wrong network, where every node answers alike.
+    pub(crate) fn quorum_without_key(&self) -> Option<[u8; 32]> {
+        match self {
+            Self::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type,
+                quorum_hash,
+                core_chain_locked_height,
+                ..
+            }) if *core_chain_locked_height <= MAX_CORE_HEIGHT
+                && PLATFORM_NETWORKS
+                    .iter()
+                    .any(|network| is_platform_quorum_type(*network, *quorum_type)) =>
+            {
+                let mut named = Vec::with_capacity(4 + quorum_hash.len());
+                named.extend_from_slice(&quorum_type.to_le_bytes());
+                named.extend_from_slice(quorum_hash);
+                Some(sha256::Hash::hash(&named).to_byte_array())
+            }
+            _ => None,
+        }
+    }
+
     /// The error a request reports when every one of its attempts ended with this kind of
     /// error and no attempt is left.
     ///
@@ -440,8 +491,26 @@ impl Error {
     /// When no answer could be verified on a network proven to run a protocol version newer
     /// than this build knows, the request fails as a configuration error too: the SDK has to
     /// be updated.
+    ///
+    /// When every node asked named a quorum this client has no key for, and more than one
+    /// node named the same one, the request fails because the client's quorum source is
+    /// behind the network ([`ContextProviderError::QuorumSourceUnavailable`]), not because a
+    /// proof failed: the same request works once the source lists the quorum.
     pub(crate) fn into_exhausted_error(self) -> Self {
         match self {
+            Self::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type,
+                quorum_hash,
+                core_chain_locked_height,
+                error,
+            }) => {
+                Self::ContextProviderError(ContextProviderError::QuorumSourceUnavailable(format!(
+                "quorum {quorum_type}:{} at Core chain-locked height {core_chain_locked_height}: \
+                 more than one node names this quorum and the quorum source does not give its \
+                 key yet ({error})",
+                hex::encode(quorum_hash)
+            )))
+            }
             // The message holds none of the verifier's own text, which the bindings that
             // classify an error by its words would read.
             Self::StaleNode(StaleNodeError::NewerProtocolVersion {
@@ -466,6 +535,18 @@ impl Error {
         }
     }
 }
+
+/// Every network, for the quorum types that sign Platform blocks on any of them.
+const PLATFORM_NETWORKS: [Network; 4] = [
+    Network::Mainnet,
+    Network::Testnet,
+    Network::Devnet,
+    Network::Regtest,
+];
+
+/// The highest height a Core block can have: Dash Core keeps block heights as signed 32-bit
+/// integers.
+const MAX_CORE_HEIGHT: u32 = i32::MAX as u32;
 
 /// A trusted source outage is not the responding node's fault. Preserve that
 /// attribution and quorum context. A missing context provider, or one configured so that
@@ -523,6 +604,7 @@ impl From<dash_platform_queries::Error> for Error {
     fn from(value: dash_platform_queries::Error) -> Self {
         match value {
             dash_platform_queries::Error::Config(msg) => Self::Config(msg),
+            dash_platform_queries::Error::InvalidRequest(msg) => Self::InvalidRequest(msg),
             dash_platform_queries::Error::Drive(e) => Self::Drive(e),
             dash_platform_queries::Error::Protocol(e) => Self::Protocol(e),
         }
@@ -777,6 +859,19 @@ impl CanRetry for Error {
                 | Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(_))
         )
     }
+
+    /// The SDK's own timeout passed while it waited for a node, or the transport got no
+    /// answer from one. An error that wraps the last error of a request that ran out of
+    /// nodes or of retries reads as that error does.
+    fn is_unanswered(&self) -> bool {
+        match self {
+            Error::TimeoutReached(_, _) => true,
+            Error::DapiClientError(error) => error.is_unanswered(),
+            Error::NoAvailableAddressesToRetry(last_error)
+            | Error::StateTransitionResultUnconfirmed(last_error) => last_error.is_unanswered(),
+            _ => false,
+        }
+    }
 }
 
 /// Server returned stale metadata
@@ -906,6 +1001,60 @@ mod tests {
         }
     }
 
+    /// The SDK's own timeout and a transport failure without an answer cannot tell a node
+    /// that is down from a client that has lost its network. A status a node sent, and a
+    /// failure found in an answer, came from a node the network reached.
+    #[test]
+    fn should_tell_a_request_no_node_answered_from_a_failed_answer() {
+        let lost_connection = dapi_grpc::tonic::Status::from_error(Box::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionAborted,
+            "Software caused connection abort",
+        )));
+        let lost = || {
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                lost_connection.clone(),
+            )))
+        };
+        let unanswered = [
+            Error::TimeoutReached(Duration::from_secs(1), "wait".to_string()),
+            lost(),
+            // The wrappers of a request that ran out of nodes or retries read as their cause.
+            Error::NoAvailableAddressesToRetry(Box::new(lost())),
+            Error::StateTransitionResultUnconfirmed(Box::new(Error::NoAvailableAddressesToRetry(
+                Box::new(lost()),
+            ))),
+            Error::DapiClientError(DapiClientError::NoAvailableAddressesToRetry(Box::new(
+                TransportError::Grpc(lost_connection.clone()),
+            ))),
+        ];
+        for error in unanswered {
+            assert!(error.is_unanswered(), "{error}");
+        }
+
+        let answered = [
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
+                dapi_grpc::tonic::Status::unavailable("no healthy upstream"),
+            ))),
+            Error::from(drive_proof_verifier::Error::RequestError {
+                error: "does not verify".to_string(),
+            }),
+            Error::StaleNode(StaleNodeError::Height {
+                expected_height: 10,
+                received_height: 3,
+                tolerance_blocks: 1,
+            }),
+            Error::NoAvailableAddressesToRetry(Box::new(Error::from(
+                drive_proof_verifier::Error::RequestError {
+                    error: "does not verify".to_string(),
+                },
+            ))),
+            Error::DapiClientError(DapiClientError::NoAvailableAddresses),
+        ];
+        for error in answered {
+            assert!(!error.is_unanswered(), "{error}");
+        }
+    }
+
     /// Another node cannot serve a request the network has not activated yet, and the
     /// refusal names no node to ban. The message says why it was refused. A stale answer to
     /// such a request is retried elsewhere.
@@ -972,6 +1121,124 @@ mod tests {
             "{error:?}"
         );
         assert!(!error.can_retry());
+    }
+
+    /// Only a proof signed by a quorum the client has no key for is weighed against what
+    /// other nodes name. A quorum source that gave no answer and a provider that is not set
+    /// up for keys never ban a node, and any other proof failure always does.
+    #[test]
+    fn should_name_the_quorum_only_of_a_proof_whose_quorum_key_is_missing() {
+        let missing_key = |error| drive_proof_verifier::Error::QuorumKeyUnavailable {
+            quorum_type: 107,
+            quorum_hash: [0x5c; 32],
+            core_chain_locked_height: 5232,
+            error,
+        };
+        let named = Error::from(missing_key(ContextProviderError::InvalidQuorum(
+            "not listed".to_string(),
+        )))
+        .quorum_without_key()
+        .expect("a Platform quorum without a key");
+        for miss in [
+            ContextProviderError::InvalidQuorum("not listed".to_string()),
+            ContextProviderError::Generic("quorum not found".to_string()),
+        ] {
+            let error = Error::from(missing_key(miss));
+            assert_eq!(error.quorum_without_key(), Some(named), "{error}");
+            assert!(error.can_retry(), "{error}");
+        }
+
+        // The same hash under another Platform type names another quorum.
+        let other_type = Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+            quorum_type: 106,
+            quorum_hash: [0x5c; 32],
+            core_chain_locked_height: 5232,
+            error: ContextProviderError::InvalidQuorum("not listed".to_string()),
+        });
+        assert!(other_type
+            .quorum_without_key()
+            .is_some_and(|other| other != named));
+
+        // A Core height no block can have is the node's own lie.
+        for core_chain_locked_height in [MAX_CORE_HEIGHT + 1, u32::MAX] {
+            let impossible = Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type: 107,
+                quorum_hash: [0x5c; 32],
+                core_chain_locked_height,
+                error: ContextProviderError::InvalidQuorum(
+                    "quorum type 107 at core height is not a Platform quorum".to_string(),
+                ),
+            });
+            assert_eq!(
+                impossible.quorum_without_key(),
+                None,
+                "{core_chain_locked_height}"
+            );
+        }
+        let highest = Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+            quorum_type: 107,
+            quorum_hash: [0x5c; 32],
+            core_chain_locked_height: MAX_CORE_HEIGHT,
+            error: ContextProviderError::InvalidQuorum("not listed".to_string()),
+        });
+        assert!(highest.quorum_without_key().is_some());
+
+        // A type that signs Platform blocks on no network is the node's own lie.
+        for quorum_type in [1, 2, 3, 5, 100, 255, u32::MAX] {
+            let not_platform = Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type,
+                quorum_hash: [0x5c; 32],
+                core_chain_locked_height: 5232,
+                error: ContextProviderError::InvalidQuorum(format!(
+                    "quorum type {quorum_type} is not the Platform quorum"
+                )),
+            });
+            assert_eq!(not_platform.quorum_without_key(), None, "{quorum_type}");
+            assert!(not_platform.can_retry());
+        }
+
+        let never_bans = [
+            Error::from(missing_key(ContextProviderError::QuorumSourceUnavailable(
+                "HTTP 503".to_string(),
+            ))),
+            Error::from(missing_key(ContextProviderError::Config(
+                "no quorum source".to_string(),
+            ))),
+        ];
+        for error in never_bans {
+            assert_eq!(error.quorum_without_key(), None, "{error}");
+            assert!(!error.can_retry(), "{error}");
+        }
+
+        let forged = Error::from(drive_proof_verifier::Error::InvalidSignature {
+            error: "signature does not match".to_string(),
+        });
+        assert_eq!(forged.quorum_without_key(), None);
+        assert!(forged.can_retry());
+    }
+
+    /// A request whose every answer named a quorum that more than one node names ends as a
+    /// failure of the quorum source, with the quorum in its message.
+    #[test]
+    fn should_report_a_shared_quorum_without_a_key_as_a_quorum_source_failure() {
+        let error = Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+            quorum_type: 107,
+            quorum_hash: [0x5c; 32],
+            core_chain_locked_height: 5232,
+            error: ContextProviderError::InvalidQuorum("Quorum not found in cache".to_string()),
+        })
+        .into_exhausted_error();
+
+        assert!(error.is_quorum_source_unavailable(), "{error:?}");
+        assert!(!error.can_retry());
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!("107:{}", "5c".repeat(32)))
+                && message.contains("height 5232")
+                && message.contains("more than one node")
+                && message.contains("Quorum not found in cache"),
+            "{message}"
+        );
     }
 
     /// A result that verified but cannot be returned as the requested type is the same from

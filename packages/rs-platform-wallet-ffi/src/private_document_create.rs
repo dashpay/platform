@@ -661,6 +661,7 @@ mod tests {
             code(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: CREATE_OPERATION,
                 reason: "not proved".to_string(),
+                refusal: None,
             }),
             PlatformWalletFFIResultCode::ErrorShieldedSpendUnconfirmed
         );

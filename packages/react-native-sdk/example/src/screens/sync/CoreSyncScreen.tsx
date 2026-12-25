@@ -31,17 +31,20 @@ import type { Network, SpvSyncProgress } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Button, ChoiceField, Section, TextField } from '../../components/fields';
 import { numberArg, optionalText, requiredNumberArg, withoutOmitted } from '../../inputs';
+import { NETWORKS, storeName } from '../../networks';
 import { useSession } from '../../session';
 import { Flow } from '../wallet/parts';
 import { ago, heights, percent, StatusRow, useManagerEvents, useManagerState } from './syncShared';
 
-const NETWORKS = ['testnet', 'mainnet'] as const;
 const RESTRICT = ['auto', 'true', 'false'] as const;
 const POLL = ['off', 'on'] as const;
 
-/** `<files folder>/SPV/<network>`, as SwiftExampleApp stores it; empty without a files folder. */
-export function suggestedSpvDataDir(filesDirectory: string, network: Network): string {
-  return filesDirectory === '' ? '' : `${filesDirectory}/SPV/${network}`;
+/**
+ * `<files folder>/SPV/<network>`, as SwiftExampleApp stores it, with a devnet's
+ * name in it (`storeName`); empty without a files folder.
+ */
+export function suggestedSpvDataDir(filesDirectory: string, store: string): string {
+  return filesDirectory === '' ? '' : `${filesDirectory}/SPV/${store}`;
 }
 
 /**
@@ -74,7 +77,7 @@ export function rescanReferenceTip(progress: SpvSyncProgress | null): number {
 }
 
 export function CoreSyncScreen() {
-  const { managerId, walletId, filesDirectory, managerNetworks } = useSession();
+  const { managerId, walletId, filesDirectory, managerStoreNames } = useSession();
   const [progress, setProgress] = useManagerState<SpvSyncProgress | null>(null);
   const [tip, setTip] = useManagerState<string | null | undefined>(undefined);
   const [running, setRunning] = useManagerState<boolean | undefined>(undefined);
@@ -92,7 +95,7 @@ export function CoreSyncScreen() {
   // Follows the open manager's network, else the network chosen below,
   // until edited.
   const dataDir =
-    editedDataDir ?? suggestedSpvDataDir(filesDirectory, managerNetworks[managerId] ?? network);
+    editedDataDir ?? suggestedSpvDataDir(filesDirectory, managerStoreNames[managerId] ?? storeName(network));
 
   useManagerEvents(managerId, event => {
     if (event.type === 'spvProgress') {
@@ -200,7 +203,7 @@ export function CoreSyncScreen() {
         />
         <TextField
           testID="startSpv-peers-input"
-          label="peers (host:port, separated by commas; empty: the network's seeds)"
+          label="peers (host:port, separated by commas; empty: the network's seeds, on a devnet the masternodes its quorum service lists)"
           value={peers}
           onChangeText={setPeers}
         />
