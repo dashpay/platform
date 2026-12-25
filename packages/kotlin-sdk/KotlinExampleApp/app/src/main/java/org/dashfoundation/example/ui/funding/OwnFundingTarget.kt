@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import org.dashfoundation.dashsdk.persistence.entities.PlatformAddressEntity
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.P2pqkhAddressRecord
+import org.dashfoundation.dashsdk.wallet.P2pqkhDefaults
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestination
 import org.dashfoundation.dashsdk.wallet.PlatformAddressDestinationFunding
 import org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockController
@@ -54,18 +55,18 @@ internal class OwnFundingTarget(
 
     companion object {
         /**
-         * The address to fund, by Rust's answer for [accountIndex]: the
-         * post-quantum one it offers, or, where it says the network has no
-         * such addresses, the first unused P2PKH one of [rows] with no
+         * The address to fund, by Rust's answer for its default account: the
+         * post-quantum one it offers there, or, where it says the network has
+         * no such addresses, the first unused P2PKH one of [rows] with no
          * balance. Null while there is no answer or no such address.
          */
         fun of(
             recipient: OwnFundingRecipient,
-            accountIndex: Int,
             rows: List<PlatformAddressEntity>,
+            defaultAccountIndex: () -> Int = { P2pqkhDefaults.accountIndex },
         ): OwnFundingTarget? = when (recipient) {
             is OwnFundingRecipient.PostQuantum -> OwnFundingTarget(
-                accountIndex = accountIndex,
+                accountIndex = defaultAccountIndex(),
                 destination = recipient.address.destination,
                 text = recipient.address.bech32m,
                 hash = recipient.address.hash,

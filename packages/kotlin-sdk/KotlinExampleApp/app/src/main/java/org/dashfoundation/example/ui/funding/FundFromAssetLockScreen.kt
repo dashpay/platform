@@ -144,9 +144,12 @@ fun FundFromAssetLockScreen(
     val platformAddresses by container.database.platformAddressDao()
         .observeByWallet(walletId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val ownRecipient = rememberOwnRecipient(walletId, PLATFORM_ACCOUNT, enabled = !isRecordedPayment)
+    val lockToConfirm = resumeLock?.takeUnless { it.paysRecordedRecipients }
+    // Never for a lock that pays, or may pay, someone else.
+    val creditsThisWallet = !isResume || lockToConfirm?.allowsOwnedResume(confirmedOwnOutPoint) == true
+    val ownRecipient = rememberOwnRecipient(walletId, enabled = creditsThisWallet)
     val recipient = remember(ownRecipient.recipient, platformAddresses) {
-        OwnFundingTarget.of(ownRecipient.recipient, PLATFORM_ACCOUNT, platformAddresses)
+        OwnFundingTarget.of(ownRecipient.recipient, platformAddresses)
     }
 
     var amountText by rememberSaveable { mutableStateOf("") }
@@ -243,7 +246,6 @@ fun FundFromAssetLockScreen(
                 }
             }
 
-            val lockToConfirm = resumeLock?.takeUnless { it.paysRecordedRecipients }
             if (isRecordedPayment) {
                 RecordedPayeesSection(recordedPayees, network, onRetry = { payeesAttempt++ })
                 if (!permitsCompletion(resumeLock?.outPointHex, recordedPhase)) CompletionHeldNote()
@@ -256,9 +258,6 @@ fun FundFromAssetLockScreen(
                 )
             }
 
-            // The address of this wallet to credit: never offered for a lock
-            // that pays, or may pay, someone else.
-            val creditsThisWallet = !isResume || lockToConfirm?.allowsOwnedResume(confirmedOwnOutPoint) == true
             if (creditsThisWallet) OwnTargetSection(recipient, ownRecipient)
 
             if (!isResume) {
@@ -380,9 +379,6 @@ fun FundFromAssetLockScreen(
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
-
-/** The Platform payment account whose post-quantum address is funded, as the Receive sheet's. */
-private const val PLATFORM_ACCOUNT = 0
 
 /**
  * The address of this wallet the funding credits, or why there is none.

@@ -36,32 +36,33 @@ class OwnFundingTargetTest {
 
     private fun record(funds: P2pqkhFunds?) = P2pqkhAddressRecord(address, 0, 0, 5, 0, funds, isUsed = funds != null)
 
-    private val target = OwnFundingTarget.of(OwnFundingRecipient.PostQuantum(address), 0, listOf(row(0, 0)))!!
+    private val target = OwnFundingTarget.of(OwnFundingRecipient.PostQuantum(address), listOf(row(0, 0))) { 3 }!!
 
     @Test
     fun `should fund the post-quantum address Rust offers with the whole lock`() {
         assertEquals(listOf(PlatformAddressDestinationFunding(address.destination, null)), target.fundings)
         assertArrayEquals(hash, target.hash)
         assertEquals(2, target.type)
+        assertEquals("the account Rust derives in by default", 3, target.accountIndex)
         assertEquals("tdash1qown", target.text)
     }
 
     @Test
     fun `should fund the first fresh classical address where the network has no other`() {
         val rows = listOf(row(1, 0), row(0, 2), row(0, 0, used = true), row(0, 1, balance = 5))
-        val classical = OwnFundingTarget.of(OwnFundingRecipient.Classical, 0, rows)!!
+        val classical = OwnFundingTarget.of(OwnFundingRecipient.Classical, rows)!!
         assertEquals(rows[1].destination(), classical.destination)
         assertEquals(0, classical.accountIndex)
         assertEquals(0, classical.type)
         assertFalse(classical.isPostQuantum)
-        assertNull(OwnFundingTarget.of(OwnFundingRecipient.Classical, 0, listOf(rows[2], rows[3])))
+        assertNull(OwnFundingTarget.of(OwnFundingRecipient.Classical, listOf(rows[2], rows[3])))
     }
 
     @Test
     fun `should never fund a classical address without Rust's word that the network credits it`() {
         val rows = listOf(row(0, 0))
-        assertNull(OwnFundingTarget.of(OwnFundingRecipient.Asking, 0, rows))
-        assertNull(OwnFundingTarget.of(OwnFundingRecipient.Unavailable("offline", false), 0, rows))
+        assertNull(OwnFundingTarget.of(OwnFundingRecipient.Asking, rows))
+        assertNull(OwnFundingTarget.of(OwnFundingRecipient.Unavailable("offline", false), rows))
     }
 
     @Test
@@ -75,7 +76,7 @@ class OwnFundingTargetTest {
 
     @Test
     fun `should read a classical address's balance from the changeset`() = runBlocking {
-        val classical = OwnFundingTarget.of(OwnFundingRecipient.Classical, 0, listOf(row(0, 1)))!!
+        val classical = OwnFundingTarget.of(OwnFundingRecipient.Classical, listOf(row(0, 1)))!!
         val updates = listOf(
             ManagedPlatformWallet.UpdatedBalance(0, ByteArray(20) { 9 }, 1),
             ManagedPlatformWallet.UpdatedBalance(0, classical.hash, 55),
