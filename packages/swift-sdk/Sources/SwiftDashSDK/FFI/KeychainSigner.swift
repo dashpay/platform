@@ -342,7 +342,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     ///     when its path is that network's identity path. Mainnet has its
     ///     own identity path and testnet, devnet and regtest share one, so a
     ///     mainnet signer cannot sign a key of the others (or the reverse)
-    ///     when it has no stored private key for it.
+    ///     when it has no stored private key for it. A Platform address signs
+    ///     only with the wallet that holds it on this network.
     ///   - keychain: defaults to `KeychainManager.shared`.
     ///   - storage: mnemonic source for the resolver-based signing
     ///     paths. Defaults to a fresh `WalletStorage()` — overridable
@@ -974,6 +975,17 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// `(walletId, derivationPath)`. Pinned to the signer's serial
     /// queue + a per-call private `ModelContext` so the fetch is safe
     /// off the main actor.
+    ///
+    /// The request names no wallet, and two can hold the address: one phrase
+    /// on two test networks. The row is the one of the wallet on the signer's
+    /// network, or of a wallet stored without a network. The row of a wallet
+    /// on another network is never taken, although it names the same key:
+    /// that wallet can be unlocked while the one that signs is locked.
+    ///
+    /// A wallet is stored with the network of the manager that created it,
+    /// so two of them can say the same network when one manager created both.
+    /// Which one signs is not known then, and a locked one decides: the
+    /// address signs only when none of them is locked.
     fileprivate func resolvePlatformAddressContext(
         addressHash: Data
     ) -> PlatformAddressResolution {
@@ -985,7 +997,15 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     row.addressHash == addressHash
                 }
             )
-            guard let row = try? context.fetch(descriptor).first else {
+            let rows = (try? context.fetch(descriptor)) ?? []
+            let networkRaw = self.network.rawValue
+            var candidates = rows.filter { $0.account?.wallet.networkRaw == networkRaw }
+            if candidates.isEmpty {
+                candidates = rows.filter { $0.account?.wallet.networkRaw == nil }
+            }
+            let locked = candidates.count < 2
+                ? nil : candidates.first { !mnemonicStorage.hasMnemonic(for: $0.walletId) }
+            guard let row = locked ?? candidates.first else {
                 resolved = .noMatch
                 return
             }
