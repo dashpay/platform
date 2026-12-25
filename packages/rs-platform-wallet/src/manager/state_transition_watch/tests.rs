@@ -1725,6 +1725,8 @@ async fn should_run_an_address_pass_on_a_credit_to_a_post_quantum_address() {
         assert_eq!(derived.len(), 1);
         let new = derived[0].address();
 
+        // From where the first stream was, so no block is left out between the two.
+        assert_eq!(script.asked(2).await, Some(LIVE_START + 1));
         let named = addresses_named(&script, 2).await;
         assert!(named.contains(&new));
         assert!(!trigger.is_streamed(), "until the new stream works");
