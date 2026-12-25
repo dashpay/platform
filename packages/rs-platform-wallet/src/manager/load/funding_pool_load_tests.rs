@@ -133,6 +133,8 @@ async fn should_offer_a_new_top_up_address_after_loading_a_wallet_that_used_up_t
         AssetLockStatus::ChainLocked,
         AssetLockStatus::Consumed,
         AssetLockStatus::RecoveredFromChain,
+        AssetLockStatus::DrainCompleted,
+        AssetLockStatus::Refunded,
     ] {
         assert_eq!(
             next_top_up_index_after_load(status.clone()).await,

@@ -226,13 +226,15 @@ impl IdentityWallet {
         ))
     }
 
-    /// Registers the top-up account of the identity newly found at `identity_index`, so the Core
-    /// scan finds the top-ups made before this wallet was restored: their addresses are then not
-    /// handed out again, and one that never finished can be resumed. `seed` derives the account's
-    /// key for a wallet that holds none. Not for an identity the wallet already knows: adding the
-    /// account rewinds the scan to the wallet's birth.
+    /// Registers the top-up account of the identity found at `identity_index` unless the wallet
+    /// holds it, so the Core scan finds the top-ups made before this wallet was restored: their
+    /// addresses are then not handed out again, and one that never finished can be resumed. `seed`
+    /// derives the account's key for a wallet that holds none.
     ///
-    /// Best-effort: the identity is found either way, and its next top-up registers the account.
+    /// Adding the account rewinds the scan to the wallet's birth, once per identity. The identity's
+    /// first top-up would do the same, but only after it took an address the scan had not checked.
+    ///
+    /// Best-effort: the identity is found either way, and finding it again retries this.
     pub(super) async fn watch_earlier_top_ups(&self, identity_index: u32, seed: Option<&[u8; 64]>) {
         let registered = async {
             let registration_index =
@@ -440,7 +442,7 @@ impl IdentityWallet {
                         drop(info_guard);
                         self.read_nonces_again(&identity_id).await;
 
-                        if is_new && !index_taken {
+                        if !index_taken {
                             self.watch_earlier_top_ups(
                                 identity_index,
                                 match source {
@@ -449,6 +451,8 @@ impl IdentityWallet {
                                 },
                             )
                             .await;
+                        }
+                        if is_new && !index_taken {
                             discovered.push(identity);
                         }
                     }

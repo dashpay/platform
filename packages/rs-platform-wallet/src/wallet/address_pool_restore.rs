@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use dashcore::ScriptBuf;
+use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
+use dashcore::{ScriptBuf, Transaction};
 use key_wallet::account::AccountType;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::error::Error as KeyWalletError;
@@ -65,6 +66,19 @@ pub fn derive_through(
     let next = pool.highest_generated().map_or(0, |highest| highest + 1);
     pool.generate_addresses(index.saturating_add(1).saturating_sub(next), key_source)?;
     Ok(())
+}
+
+/// The scripts the credit outputs of `transaction` pay. None unless it is an asset lock.
+pub fn credit_output_scripts(transaction: &Transaction) -> impl Iterator<Item = ScriptBuf> + '_ {
+    let credit_outputs = match &transaction.special_transaction_payload {
+        Some(TransactionPayload::AssetLockPayloadType(payload)) => {
+            payload.credit_outputs.as_slice()
+        }
+        _ => &[],
+    };
+    credit_outputs
+        .iter()
+        .map(|output| output.script_pubkey.clone())
 }
 
 /// A funding pool [`extend_funding_pools_past_paid`] could not extend.

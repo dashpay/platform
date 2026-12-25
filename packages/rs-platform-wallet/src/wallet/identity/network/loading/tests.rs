@@ -93,6 +93,43 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
 }
 
 #[tokio::test]
+async fn should_register_the_top_up_account_a_known_identity_lacks() {
+    let on_chain = post_quantum_identity(0, 0x65);
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    expect_index_lookups(
+        &mut sdk,
+        &SEED,
+        NETWORK,
+        0,
+        &[(NEW_IDENTITY_MASTER_KEY_TYPE, on_chain.clone())],
+    )
+    .await;
+    let (wallet, store) = restored_wallet(sdk).await;
+    let load = || async {
+        wallet
+            .identity()
+            .load_identity_by_index_from_seed(0, &SEED)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .take()
+            .iter()
+            .map(|changeset| changeset.account_registrations.len())
+            .sum::<usize>()
+    };
+
+    assert_eq!(load().await, 1);
+    assert_eq!(
+        load().await,
+        0,
+        "a wallet that holds the account keeps its scan"
+    );
+    lookup_support::forget_top_up_accounts(&wallet).await;
+    assert_eq!(load().await, 1);
+}
+
+#[tokio::test]
 async fn should_still_load_an_identity_registered_with_a_secp256k1_master_key() {
     let on_chain = bip32_identity(1, 0x01);
     let mut sdk = dash_sdk::Sdk::new_mock();

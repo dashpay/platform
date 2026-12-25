@@ -15,15 +15,13 @@ use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use dashcore::transaction::special_transaction::TransactionPayload;
-
 use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
 };
 use platform_wallet::changeset::{AccountRegistrationEntry, CoreChangeSet};
 use platform_wallet::registered_collaterals;
 use platform_wallet::wallet::address_pool_restore::{
-    derive_through, extend_funding_pools_past_paid,
+    credit_output_scripts, derive_through, extend_funding_pools_past_paid,
 };
 
 use crate::sqlite::provider_accounts::{insert_platform_node_pool_entry, PlatformNodePoolError};
@@ -226,16 +224,7 @@ fn funding_scripts_on_chain(records: &[TransactionRecord]) -> HashSet<dashcore::
     records
         .iter()
         .filter(|record| !matches!(record.context, TransactionContext::Mempool))
-        .filter_map(
-            |record| match &record.transaction.special_transaction_payload {
-                Some(TransactionPayload::AssetLockPayloadType(payload)) => {
-                    Some(payload.credit_outputs.iter())
-                }
-                _ => None,
-            },
-        )
-        .flatten()
-        .map(|output| output.script_pubkey.clone())
+        .flat_map(|record| credit_output_scripts(&record.transaction))
         .collect()
 }
 

@@ -1253,7 +1253,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
     ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
-        self.require_wallet_drain_persistence()?;
+        self.require_wallet_drain_persistence()
+            .map_err(PlatformWalletError::before_dispatch)?;
         let (path, out_point) = self
             .broadcast_funded_asset_lock_tracked(
                 AssetLockBuildAmount::DrainAll { minimum_lock_duffs },
@@ -1536,7 +1537,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             None => (None, None),
         };
         if operation.is_some() {
-            self.require_wallet_drain_persistence()?;
+            self.require_wallet_drain_persistence()
+                .map_err(PlatformWalletError::before_dispatch)?;
         }
         let RecordedRecipients {
             shielded: shielded_recipient,
@@ -1544,10 +1546,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             platform_addresses: platform_address_recipients,
         } = recorded_recipients(funding_type, recipient)?;
         if identity_recipient.is_some() {
-            self.require_identity_recipient_persistence()?;
+            self.require_identity_recipient_persistence()
+                .map_err(PlatformWalletError::before_dispatch)?;
         }
         if platform_address_recipients.is_some() {
-            self.require_platform_address_recipient_persistence()?;
+            self.require_platform_address_recipient_persistence()
+                .map_err(PlatformWalletError::before_dispatch)?;
         }
         let amount = hold_top_up_to_minimum(funding_type, amount)?;
         // Serialize build→persist so a concurrent build cannot interleave its

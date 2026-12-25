@@ -12,7 +12,7 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::address_pool_restore::{
-    extend_funding_pools_past_paid, restore_address_rows, GapRows,
+    credit_output_scripts, extend_funding_pools_past_paid, restore_address_rows, GapRows,
 };
 use crate::wallet::asset_lock::funding_account::funding_family;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -26,7 +26,6 @@ use crate::wallet::PlatformWallet;
 use std::time::Duration;
 
 use crate::broadcaster::{BroadcastError, SpvBroadcaster, TransactionBroadcaster};
-use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{OutPoint, ScriptBuf};
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
@@ -189,6 +188,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 tracing::warn!(
                     wallet_id = %hex::encode(expected_wallet_id),
                     account_type = ?pool.account_type,
+                    pool_type = ?pool.pool_type,
                     error = %pool.error,
                     "load: a funding pool could not be extended past the locks it paid for"
                 );
@@ -865,14 +865,7 @@ fn credit_scripts_on_chain<'a>(
             | AssetLockStatus::DrainCompleted
             | AssetLockStatus::Refunded => true,
         })
-        .filter_map(|lock| match &lock.transaction.special_transaction_payload {
-            Some(TransactionPayload::AssetLockPayloadType(payload)) => {
-                Some(payload.credit_outputs.iter())
-            }
-            _ => None,
-        })
-        .flatten()
-        .map(|output| output.script_pubkey.clone())
+        .flat_map(|lock| credit_output_scripts(&lock.transaction))
         .collect()
 }
 

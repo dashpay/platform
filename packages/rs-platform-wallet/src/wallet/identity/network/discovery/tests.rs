@@ -2,8 +2,8 @@ use super::{
     super::{
         identity_handle::{derive_identity_key_from_seed, derive_identity_private_key_from_seed},
         master_key_lookup::test_support::{
-            bip32_identity, expect_index_lookups, expect_one_index_lookup, post_quantum_identity,
-            restored_wallet,
+            bip32_identity, expect_index_lookups, expect_one_index_lookup, forget_top_up_accounts,
+            post_quantum_identity, restored_wallet,
         },
     },
     breadcrumb_decisions, IdentityDiscoveryOptions, PlatformWalletError, ScanTally,
@@ -730,6 +730,28 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
                 )
             })
             .collect::<Vec<_>>()
+    );
+    forget_top_up_accounts(&wallet).await;
+    let found_again = wallet
+        .identity()
+        .discover_from_seed(
+            IdentityDiscoveryOptions {
+                start_index: Some(0),
+                gap_limit: 2,
+            },
+            &SEED,
+        )
+        .await
+        .unwrap();
+    assert!(found_again.is_empty(), "the wallet knows both identities");
+    assert_eq!(
+        store
+            .take()
+            .iter()
+            .flat_map(|changeset| &changeset.account_registrations)
+            .map(|entry| entry.account_type)
+            .collect::<Vec<_>>(),
+        top_up_accounts
     );
     let upserts: BTreeMap<_, _> = stored
         .iter()

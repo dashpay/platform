@@ -1500,12 +1500,10 @@ async fn should_refuse_an_unbound_top_up_lock_that_could_not_keep_its_recipient(
                 "{recipient:?}: {error}"
             );
         } else {
-            assert!(
-                matches!(&error, PlatformWalletError::Persistence(message)
-                        if message.contains("asset_lock_identity_recipients")),
-                "{error}"
-            );
+            assert_matches!(error.dispatched_source(), PlatformWalletError::Persistence(message)
+                if message.contains("asset_lock_identity_recipients"));
         }
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert!(
             persistence.stored.lock().unwrap().is_empty(),
             "{recipient:?}"
@@ -1897,11 +1895,10 @@ async fn should_refuse_an_unbound_top_up_on_a_backend_without_atomic_changesets(
     )
     .await;
 
-    assert!(
-        matches!(&result, Err(PlatformWalletError::Persistence(message))
-                if message.contains("atomic_changesets")),
-        "{result:?}"
-    );
+    let error = result.unwrap_err();
+    assert_matches!(error.dispatched_source(), PlatformWalletError::Persistence(message)
+        if message.contains("atomic_changesets"));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(broadcaster.calls(), 0);
     assert!(persistence.stored.lock().unwrap().is_empty());
 }
@@ -8005,10 +8002,13 @@ async fn should_build_no_platform_address_recipient_lock_on_a_backend_that_canno
             )
             .await;
 
-        assert!(
-            matches!(&result, Err(PlatformWalletError::Persistence(message))
-                    if message.contains(missing)),
-            "{missing}: {result:?}"
+        let error = result.unwrap_err();
+        assert_matches!(error.dispatched_source(), PlatformWalletError::Persistence(message)
+            if message.contains(missing));
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::NotSent,
+            "{missing}"
         );
         assert_eq!(broadcaster.calls(), 0, "{missing}");
         assert!(persistence.stored.lock().unwrap().is_empty(), "{missing}");
