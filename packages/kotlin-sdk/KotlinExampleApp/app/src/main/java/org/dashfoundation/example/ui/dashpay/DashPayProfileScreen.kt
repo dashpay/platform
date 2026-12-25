@@ -62,9 +62,12 @@ import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
+import org.dashfoundation.example.util.AVATAR_URL_NOT_HTTPS
 import org.dashfoundation.example.util.Base58
+import org.dashfoundation.example.util.downloadAvatar
 import org.dashfoundation.example.util.generateQrBitmap
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.isHttpsAvatarUrl
 import org.dashfoundation.example.util.mayHaveGoneThroughMessage
 import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import java.util.concurrent.atomic.AtomicLong
@@ -352,6 +355,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         onValueChange = { avatarUrlField = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Avatar URL") },
+                        supportingText = { Text("An https:// link to a PNG, JPEG or GIF image of at most 1 MiB") },
                         singleLine = true,
                     )
                 }
@@ -423,6 +427,10 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         val displayNameUpdate = profileTextFieldUpdate(displayNameField, snapshot, snapshot?.displayName)
                         val publicMessageUpdate = profileTextFieldUpdate(publicMessageField, snapshot, snapshot?.publicMessage)
                         val avatarUrlUpdate = profileTextFieldUpdate(avatarUrlField, snapshot, snapshot?.avatarUrl)
+                        if (avatarUrlUpdate != null && !isHttpsAvatarUrl(avatarUrlUpdate)) {
+                            saveError = AVATAR_URL_NOT_HTTPS
+                            return@SubmitButton
+                        }
                         // Reserved before the first suspension, so no other
                         // save of this identity can start meanwhile.
                         val running = ProfileSaveHolds.reserve(identityIdHex) ?: return@SubmitButton
@@ -431,6 +439,9 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                         // The wallet this save writes to: answers read for it
                         // are dropped once another wallet is shown.
                         val issuing = checker
+                        // The download can take a while: an edit cancelled or a
+                        // wallet switched meanwhile sends nothing.
+                        val stillWanted = { addressEditor === model && currentChecker === issuing }
                         // Atomic start: a screen closed before the body runs
                         // still reaches `finally`, which releases the reservation.
                         scope.launch(start = CoroutineStart.ATOMIC) {
@@ -438,6 +449,11 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                             // nothing and releases the reservation.
                             var dispatched = false
                             try {
+                                // A new avatar URL needs the image itself: the
+                                // wallet computes the hash and fingerprint the
+                                // contract wants beside it.
+                                val avatarBytes = avatarUrlUpdate?.let { downloadAvatar(it) }
+                                if (!stillWanted()) return@launch
                                 // Before a create, ask the wallet again: a sync
                                 // pass may have found the profile while the form
                                 // was open, and a second create is rejected.
@@ -478,6 +494,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                 // A screen closed before this point sends
                                 // nothing: `finally` releases the reservation.
                                 ensureActive()
+                                if (!stillWanted()) return@launch
                                 dispatched = true
                                 try {
                                     // Not cancelled by leaving the screen, so
@@ -488,6 +505,7 @@ fun DashPayProfileScreen(identityIdHex: String, navController: NavHostController
                                             displayName = displayNameUpdate,
                                             publicMessage = publicMessageUpdate,
                                             avatarUrl = avatarUrlUpdate,
+                                            avatarBytes = avatarBytes,
                                             doCreate = !profileExists,
                                             signerHandle = m.signerHandle,
                                             corePaymentAddress = updates.getValue(DashPayPaymentAddressKind.CORE),
