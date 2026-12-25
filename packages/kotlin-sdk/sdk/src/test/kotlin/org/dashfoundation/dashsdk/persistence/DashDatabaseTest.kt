@@ -490,4 +490,21 @@ class DashDatabaseTest {
         db.walletDao().upsert(WalletEntity(walletId = walletId, networkRaw = 1))
         assertEquals(1L, counts.countWallets().first())
     }
+
+    @Test
+    fun shouldSetAndClearAnIdentityAliasAndNothingElse() = runTest {
+        val id = ByteArray(32) { 7 }
+        db.identityDao().upsert(
+            IdentityEntity(identityId = id, networkRaw = 1, balance = 50, mainDpnsName = "main"),
+        )
+
+        assertEquals(1, db.identityDao().updateAlias(id, "Savings", 1))
+        val named = db.identityDao().getByIdentityId(id)!!
+        assertEquals("Savings", named.alias)
+        assertEquals(50L, named.balance)
+        assertEquals("main", named.mainDpnsName)
+
+        assertEquals(1, db.identityDao().updateAlias(id, null, 2))
+        assertNull(db.identityDao().getByIdentityId(id)!!.alias)
+    }
 }
