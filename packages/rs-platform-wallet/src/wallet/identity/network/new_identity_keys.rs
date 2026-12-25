@@ -997,7 +997,8 @@ impl IdentityWallet {
         let mut key_ids = added_key_ids(&identity, lacking)
             .ok_or_else(|| {
                 PlatformWalletError::KeyDerivation(format!(
-                    "identity {identity_id} has no key ids left the wallet can derive its                      classical DashPay keys at"
+                    "identity {identity_id} has no key ids left the wallet can derive its \
+                     classical DashPay keys at"
                 ))
                 .before_dispatch()
             })?
@@ -1124,7 +1125,8 @@ impl IdentityWallet {
     ) -> Result<(), PlatformWalletError> {
         if !Weak::ptr_eq(issuer, &Arc::downgrade(self.core.generation())) {
             return Err(PlatformWalletError::KeyDerivation(format!(
-                "the slot for identity {identity_id} was given by another wallet: only the                  wallet that gave it derives the keys there"
+                "the slot for identity {identity_id} was given by another wallet: only the \
+                 wallet that gave it derives the keys there"
             ))
             .before_dispatch());
         }
@@ -1141,7 +1143,8 @@ impl IdentityWallet {
             .identity_index;
         if held_index != Some(identity_index) {
             return Err(PlatformWalletError::KeyDerivation(format!(
-                "the slot is for identity {identity_id} at identity index {identity_index},                  which this wallet holds at {held_index:?}: it was taken from another wallet"
+                "the slot is for identity {identity_id} at identity index {identity_index}, \
+                 which this wallet holds at {held_index:?}: it was taken from another wallet"
             ))
             .before_dispatch());
         }
