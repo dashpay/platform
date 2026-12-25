@@ -296,7 +296,7 @@ async fn should_check_ambiguous_broadcast_without_resending() {
         pool.take(slot.owner, slot.kind).unwrap();
         let result = broadcast(&api, &lock(), &RunOptions::default()).await;
         if !refused && found {
-            result.unwrap()
+            result.unwrap();
         } else {
             assert!(result.unwrap_err().is::<HarnessError>())
         }
@@ -337,4 +337,15 @@ async fn should_propagate_cancellation_during_broadcast_preparation() {
     assert!(error.is::<HarnessError>());
     assert_eq!(error.to_string(), message);
     assert_eq!(api.reads.load(Relaxed), 0);
+}
+
+#[tokio::test]
+async fn should_require_a_broadcast_reply_even_if_the_payment_is_found() {
+    let api = Fake::new(SendError::Transport("lost reply".into()), true);
+    let accepted = broadcast(&api, &lock(), &RunOptions::default())
+        .await
+        .unwrap();
+    assert!(accepted.require_reply().is_err());
+    assert_eq!(api.sent.load(Relaxed), 1);
+    assert_eq!(api.reads.load(Relaxed), 1);
 }

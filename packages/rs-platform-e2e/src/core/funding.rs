@@ -258,15 +258,33 @@ impl Broadcast for Sdk {
     }
 }
 
+#[derive(Debug)]
+pub(super) enum BroadcastEvidence {
+    MatchingReply,
+    FoundAfterTransportError(Txid, String),
+}
+
+impl BroadcastEvidence {
+    pub(super) fn require_reply(self) -> Result<()> {
+        match self {
+            Self::MatchingReply => Ok(()),
+            Self::FoundAfterTransportError(id, error) => Err(HarnessError(format!(
+                "Payment {id} was accepted but DAPI did not return its txid: {error}"
+            ))
+            .into()),
+        }
+    }
+}
+
 pub(super) async fn broadcast(
     api: &impl Broadcast,
     tx: &Transaction,
     opts: &RunOptions,
-) -> Result<()> {
+) -> Result<BroadcastEvidence> {
     opts.permit_broadcast()?;
     let id = tx.txid();
     match api.send(tx, opts).await {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(BroadcastEvidence::MatchingReply),
         Err(SendError::Cancelled(e)) => Err(e),
         Err(SendError::Refused(e)) => {
             let hint = if e.contains("bad-txns-inputs-missingorspent")
@@ -287,7 +305,7 @@ pub(super) async fn broadcast(
             )
             .await
             .map_err(|err| HarnessError(format!("Broadcast of {id} failed: {e}. {err}")))?;
-            Ok(())
+            Ok(BroadcastEvidence::FoundAfterTransportError(id, e))
         }
     }
 }
@@ -382,11 +400,11 @@ impl CaseContext {
             .ok_or_else(|| HarnessError(format!("{} has no faucet", self.case.name)).into())
     }
 
-    async fn spend(&self, tx: &Transaction, slot: Funding) -> Result<()> {
+    async fn spend(&self, tx: &Transaction, slot: Funding) -> Result<BroadcastEvidence> {
         let faucet = self.faucet()?;
-        broadcast(&self.e2e().sdk, tx, &self.options).await?;
+        let evidence = broadcast(&self.e2e().sdk, tx, &self.options).await?;
         faucet.pool.spent.fetch_add(slot_value(slot), Relaxed);
-        Ok(())
+        Ok(evidence)
     }
 
     pub async fn asset_lock(&self, amount_duffs: u64, kind: AssetLockKind) -> Result<AssetLock> {
@@ -450,7 +468,8 @@ impl CaseContext {
             &faucet.key,
             faucet.network,
         )?;
-        self.spend(&tx, slot).await?;
+        // A lookup can establish spend but cannot establish what broadcastTransaction returned.
+        self.spend(&tx, slot).await?.require_reply()?;
         Ok(tx)
     }
 }
