@@ -70,17 +70,33 @@ describe('host timer', () => {
     expect(await reason('ETIMEDOUT')).to.include('could not check');
   });
 
+  it('should use the first unit in systemd search order for host and registered timers', function it() {
+    const host = 'dashmate-auto-update.timer';
+    const user = 'dashmate-auto-update@alice.timer';
+    this.sinon.stub(fs, 'readdirSync').returns([link(host), link(user)]);
+    const stat = this.sinon.stub(fs, 'lstatSync');
+    const unit = { isSymbolicLink: () => false, size: 100 };
+    const mask = { isSymbolicLink: () => true };
+    this.sinon.stub(fs, 'readlinkSync').returns('/dev/null');
+    for (const timer of [host, user]) {
+      stat.withArgs(`/etc/systemd/system/${timer}`).returns(unit);
+      stat.withArgs(`/run/systemd/system/${timer}`).returns(mask);
+    }
+    expect(hostTimerEnabled()).to.equal(true);
+    expect([...enabledTimerUsers()]).to.deep.equal(['alice']);
+  });
+
   for (const tree of ['/etc', '/run']) {
     it(`should require a host link in ${tree} and respect masks in either tree`, function it() {
       const timer = 'dashmate-auto-update.timer';
+      const stat = this.sinon.stub(fs, 'lstatSync');
+      this.sinon.stub(fs, 'readlinkSync').returns('/dev/null');
       const read = this.sinon.stub(fs, 'readdirSync').returns([]);
       const entries = [link('dashmate-auto-update@alice.timer')];
       read.withArgs(`${tree}/systemd/system/timers.target.wants`).returns(entries);
       expect(hostTimerEnabled()).to.equal(false);
       entries.push(link(timer));
       expect(hostTimerEnabled()).to.equal(true);
-      const stat = this.sinon.stub(fs, 'lstatSync');
-      this.sinon.stub(fs, 'readlinkSync').returns('/dev/null');
       for (const dir of ['/etc', '/run']) {
         const masked = stat.withArgs(`${dir}/systemd/system/${timer}`).returns({ isSymbolicLink: () => true });
         expect(hostTimerEnabled()).to.equal(false);

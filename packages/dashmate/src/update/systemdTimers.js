@@ -16,11 +16,14 @@ function timerLinks(dir) {
 }
 
 function masked(timer) {
-  return TREES.some((dir) => {
+  for (const dir of TREES) {
     const file = path.join(dir, timer);
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    return stat?.isSymbolicLink() ? fs.readlinkSync(file) === '/dev/null' : stat?.size === 0;
-  });
+    if (stat) {
+      return stat.isSymbolicLink() ? fs.readlinkSync(file) === '/dev/null' : stat.size === 0;
+    }
+  }
+  return false;
 }
 
 export function hostTimerEnabled() {
