@@ -18,6 +18,7 @@ use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::{StateTransition, StateTransitionOwned};
 use dpp::version::PlatformVersion;
 use std::collections::BTreeSet;
+use tracing::debug;
 
 fn writes(batch: &BatchTransition) -> impl Iterator<Item = &DocumentTransition> {
     batch.transitions_iter().filter_map(|member| match member {
@@ -108,10 +109,17 @@ impl Sdk {
                 let Some(provider) = self.context_provider() else {
                     continue;
                 };
-                let Ok(Some(contract)) = provider.get_data_contract(&id, version) else {
-                    continue;
+                cached = match provider.get_data_contract(&id, version) {
+                    Ok(Some(contract)) => contract,
+                    Ok(None) => {
+                        debug!(contract_id = %id, "Document not checked locally: no held contract");
+                        continue;
+                    }
+                    Err(error) => {
+                        debug!(contract_id = %id, %error, "Document not checked locally");
+                        continue;
+                    }
                 };
-                cached = contract;
                 &cached
             };
             if document_refusal(transition, contract, version).is_none() {
@@ -120,11 +128,18 @@ impl Sdk {
 
             // Callers can edit a held schema without changing its version.
             // Only a full recheck against the proved contract can refuse.
-            let Ok((Some(fresh), metadata)) =
-                DataContract::fetch_with_metadata(self, id, settings.map(Into::into)).await
-            else {
-                continue;
-            };
+            let (fresh, metadata) =
+                match DataContract::fetch_with_metadata(self, id, settings.map(Into::into)).await {
+                    Ok((Some(fresh), metadata)) => (fresh, metadata),
+                    Ok((None, _)) => {
+                        debug!(contract_id = %id, "Cannot confirm a refusal: no such contract");
+                        continue;
+                    }
+                    Err(error) => {
+                        debug!(contract_id = %id, %error, "Cannot confirm a refusal");
+                        continue;
+                    }
+                };
             if metadata.height < self.last_seen_height() {
                 continue;
             }

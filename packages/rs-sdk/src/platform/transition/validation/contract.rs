@@ -14,6 +14,7 @@ use dpp::data_contract::{full_validation_is_built_in, DataContract};
 use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
 use dpp::version::PlatformVersion;
+use tracing::debug;
 
 pub(crate) fn registration_refusal(
     create: &DataContractCreateTransition,
@@ -106,7 +107,10 @@ impl Sdk {
             {
                 Ok(read) => read,
                 Err(error) if private => return Err(error),
-                Err(_) => return Ok(()),
+                Err(error) => {
+                    debug!(contract_id = %updated.id(), %error, "Update not checked locally");
+                    return Ok(());
+                }
             };
         // Even a lagging node can establish that a private type is unchanged.
         ensure_private_document_entries_fit(updated, stored.as_ref())?;
@@ -117,8 +121,12 @@ impl Sdk {
         let Some(network) = PlatformVersion::get_optional(metadata.protocol_version) else {
             return Ok(());
         };
-        let Ok(block) = block_info_from_metadata(&metadata) else {
-            return Ok(());
+        let block = match block_info_from_metadata(&metadata) {
+            Ok(block) => block,
+            Err(error) => {
+                debug!(contract_id = %updated.id(), %error, "Update not checked locally");
+                return Ok(());
+            }
         };
         let judge = |version| contract_update_refusal(&stored, updated, &block, version);
         let Some(refusal) = judge(network) else {
