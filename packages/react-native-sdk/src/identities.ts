@@ -133,8 +133,10 @@ export interface DeriveIdentityKeyArgs {
   securityLevel: number;
   /**
    * The identity the key is for; omit it for a key of an identity not yet
-   * registered. Recorded with the stored key, so that removing the identity from
-   * the device deletes the key, also when the update adding it did not land.
+   * registered. Recorded with the stored key. On Android, removing the identity
+   * from the device ({@link removeIdentityFromDevice}) then deletes the key even
+   * when the update adding it did not land, unless another identity or wallet on
+   * the device still uses it. iOS deletes no stored key then.
    */
   identityId?: IdentityId;
 }
@@ -625,9 +627,10 @@ export function prepareNewIdentityKeys(
  * `bridge` error otherwise, and nothing is stored), so a key is never written
  * back after `deleteWallet` swept the wallet's keys. Android:
  * `PlatformWalletManager.deriveIdentityKeyPair(walletId, keyType, identityIndex, keyIndex)`,
- * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`
- * (as KotlinExampleApp's `IdentityKeyAdditionFlow` does), and the private key
- * is zeroed.
+ * then
+ * `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`
+ * with the given `identityId` (as KotlinExampleApp's `IdentityKeyAdditionFlow`
+ * does), and the private key is zeroed.
  */
 export function deriveAndStoreIdentityKey(
   managerId: ManagerId,

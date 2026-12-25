@@ -497,13 +497,39 @@ class IdentityDeviceRemovalTest {
     }
 
     @Test
+    fun `should delete a key stored for an update when the removal stopped after Rust persisted it`() = runBlocking {
+        val unlanded = ByteArray(33) { 0x6c }
+        storeForUpdate(unlanded, identityId)
+        val persister = PlatformWalletPersistenceHandler(
+            db,
+            Dispatchers.Unconfined,
+            recordRemovedIdentityKeys = { id, keys ->
+                storage.withPrivateKeyExclusion { recordRemovedIdentityKeys(db, id, Network.TESTNET, keys) }
+            },
+        )
+        persister.onChangesetBegin(walletId)
+        persister.onPersistIdentityRemoval(walletId, identityId)
+        persister.onChangesetEnd(walletId, success = true)
+        assertNull(db.identityDao().getByIdentityId(identityId))
+        assertTrue(storage.hasPrivateKey(unlanded.hex()))
+
+        // What the manager settles at the next start.
+        storage.withPrivateKeyExclusion { settlePendingIdentityKeyDeletes(db, this, inFlight = emptySet()) }
+
+        assertFalse(storage.hasPrivateKey(unlanded.hex()))
+        assertFalse(storage.hasPrivateKey(ownKey.hex()))
+        assertTrue(storedFor().isEmpty())
+    }
+
+    @Test
     fun `should keep a key stored for an update of an identity whose removal was refused`() = runBlocking {
         val unlanded = ByteArray(33) { 0x6c }
         storeForUpdate(unlanded, identityId)
         liveWallets = { throw IllegalStateException("contact request in flight") }
         assertThrows(IllegalStateException::class.java) { runBlocking { remove() } }
+        // Not named by a row, so it is no pending delete before the removal is accepted.
+        assertFalse(unlanded.hex() in storage.withPrivateKeyExclusion { pendingIdentityKeyDeletes() }.map { it.aliasHex })
 
-        // The next settle, of another identity's removal, finds the refused one's record.
         liveWallets = { false }
         remove(id = siblingId)
 
@@ -514,6 +540,35 @@ class IdentityDeviceRemovalTest {
         remove()
 
         assertFalse(storage.hasPrivateKey(unlanded.hex()))
+    }
+
+    @Test
+    fun `should keep another network's key stored for an update of an identity with no stored row`() = runBlocking {
+        val mainnetWallet = ByteArray(32) { 0x13 }
+        val unlanded = ByteArray(33) { 0x6c }
+        db.walletDao().upsert(WalletEntity(walletId = mainnetWallet, networkRaw = Network.MAINNET.ffiValue))
+        val rowless = ByteArray(32) { 0x7e }
+        storeForUpdate(unlanded, rowless, mainnetWallet)
+
+        remove(id = rowless)
+        assertTrue(storage.hasPrivateKey(unlanded.hex()))
+
+        remove(id = rowless, network = Network.MAINNET)
+        assertFalse(storage.hasPrivateKey(unlanded.hex()))
+    }
+
+    @Test
+    fun `should keep a key when the removal of an identity with no stored row is refused`() = runBlocking {
+        val unlanded = ByteArray(33) { 0x6c }
+        val rowless = ByteArray(32) { 0x7e }
+        storeForUpdate(unlanded, rowless)
+        liveWallets = { throw IllegalStateException("contact request in flight") }
+        assertThrows(IllegalStateException::class.java) { runBlocking { remove(id = rowless) } }
+
+        liveWallets = { false }
+        remove(id = siblingId)
+
+        assertTrue(storage.hasPrivateKey(unlanded.hex()))
     }
 
     @Test

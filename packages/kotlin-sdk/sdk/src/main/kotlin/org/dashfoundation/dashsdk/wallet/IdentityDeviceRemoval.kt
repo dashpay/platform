@@ -50,11 +50,11 @@ data class IdentityDeviceRemovalResult(
  * no stored row is removed from the live wallets (which are [network]'s).
  *
  * Order:
- *  1. Durably record the identity's key aliases, with their wallet, as pending
- *     deletes: those its rows name, and those stored for an update of it.
- *     A refusal below leaves them recorded, but the rows and the identity's
- *     record of the stored ones still name them, so a later settle keeps
- *     them and drops the pending record.
+ *  1. Durably record the identity's key aliases, with its wallet, as pending
+ *     deletes. A refusal below leaves them recorded but still named by rows,
+ *     so a later settle keeps them and drops the record. Keys stored for an
+ *     update of the identity have no row until it lands, so they are recorded
+ *     only once the removal is accepted ([recordRemovedIdentityKeys]).
  *  2. [removeFromLiveWallets]: Rust removes the identity from every wallet
  *     managing it, or refuses (a contact request in flight or unconfirmed,
  *     private payments not restored) and throws, deleting nothing. Accepted,
@@ -95,9 +95,8 @@ internal suspend fun deleteIdentityFromDevice(
     database.identityDao().getByIdentityId(identityId)?.let { requireIdentityOnNetwork(it.networkRaw, network) }
 
     // 1. Record the aliases before anything can delete their rows.
-    walletStorage.withPrivateKeyExclusion {
-        recordPendingIdentityKeyDeletes(currentAliases(database, this, identityId))
-    }
+    val aliases = currentAliases(database, identityId)
+    walletStorage.withPrivateKeyExclusion { recordPendingIdentityKeyDeletes(aliases) }
 
     // 2. Live wallets; a refusal throws before anything local changes.
     val wasManaged = removeFromLiveWallets(identityId)
@@ -109,7 +108,7 @@ internal suspend fun deleteIdentityFromDevice(
             // Record the aliases the identity has now, under both exclusions, so a
             // key persisted after step 1 is covered when the host pass is the
             // one deleting the rows (an identity no wallet managed).
-            recordPendingIdentityKeyDeletes(currentAliases(database, this, identityId))
+            recordRemovedIdentityKeys(database, identityId, network, currentAliases(database, identityId))
             try {
                 hostPass()
             } catch (e: CancellationException) {
@@ -191,20 +190,33 @@ internal suspend fun settlePendingIdentityKeyDeletes(
     scope.settleKeys(delete, pending)
 }
 
-/**
- * The identity's key aliases: those its rows hold now, each with the identity's
- * wallet, and those stored for an update of it, which has a row only once it
- * landed ([WalletStorage.storePrivateKey]), each with the wallet it was stored for.
- */
+/** The identity's key aliases its rows hold now, each with the identity's wallet. */
 private suspend fun currentAliases(
     database: DashDatabase,
-    scope: WalletStorage.PrivateKeyExclusion,
     identityId: ByteArray,
-): Set<PendingIdentityKeyDelete> {
+): List<PendingIdentityKeyDelete> {
     val walletId = database.identityDao().getByIdentityId(identityId)?.walletId
-    val inRows = database.publicKeyDao().getByIdentityId(identityId.toBase58String())
+    return database.publicKeyDao().getByIdentityId(identityId.toBase58String())
         .map { PendingIdentityKeyDelete(it.publicKeyData.toHex(), walletId) }
-    return inRows.toSet() + scope.keysStoredForIdentities()[identityId.toHex()].orEmpty()
+}
+
+/**
+ * Record the keys of an identity that is being removed as pending deletes:
+ * [inRows], those its rows name, and those stored for an update of it
+ * ([WalletStorage.storePrivateKey]), which have a row only once the update landed.
+ * Of the latter, only those of a wallet on [network]: the storage is shared by
+ * every network, and the identity may have no row left to tell its network.
+ */
+internal suspend fun WalletStorage.PrivateKeyExclusion.recordRemovedIdentityKeys(
+    database: DashDatabase,
+    identityId: ByteArray,
+    network: Network,
+    inRows: List<PendingIdentityKeyDelete>,
+) {
+    val storedForUpdates = keysStoredForIdentities()[identityId.toHex()].orEmpty().filter { key ->
+        key.walletId?.let { database.walletDao().getByWalletId(it) }?.networkRaw == network.ffiValue
+    }
+    recordPendingIdentityKeyDeletes(inRows + storedForUpdates)
 }
 
 /** Stands for "no wallet" in an owner-index check: every wallet's claim counts. */

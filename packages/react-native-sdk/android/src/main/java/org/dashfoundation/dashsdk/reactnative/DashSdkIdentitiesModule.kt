@@ -148,7 +148,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
      * `PlatformWalletManager.deriveIdentityKeyPair(walletId, keyType, identityIndex, keyIndex)`,
      * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`;
      * the private key is zeroed. `identityId` is recorded with the key, so that removing the
-     * identity from the device deletes it. `purpose` and `securityLevel` are read and not used: the
+     * identity from the device deletes it too. `purpose` and `securityLevel` are read and not used: the
      * Kotlin SDK stores a key by its public key alone.
      */
     override fun deriveAndStoreIdentityKey(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
