@@ -463,8 +463,8 @@ pub enum PlatformWalletError {
     /// rebuilt from the chain (status
     /// [`RecoveredFromChain`](crate::wallet::asset_lock::tracked::AssetLockStatus::RecoveredFromChain)
     /// after a restore), recovered from a host's record, or built before
-    /// recipients were recorded: whether Platform already used it is unknown,
-    /// and no query tells the wallet. Assigning is permanent, so the caller
+    /// recipients were recorded: Platform may already have used it, and the
+    /// assignment does not ask. Assigning is permanent, so the caller
     /// must acknowledge that the lock may be spent; assigning again with the
     /// acknowledgement proceeds. Platform uses an outpoint once, so a spent
     /// lock is refused there and nothing is paid twice. Nothing was assigned.

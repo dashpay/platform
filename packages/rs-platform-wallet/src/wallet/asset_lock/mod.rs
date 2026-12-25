@@ -20,6 +20,7 @@ pub mod lock_notify_handler;
 pub(crate) mod lock_signatures;
 pub mod manager;
 pub mod orchestration;
+pub(crate) mod recovered;
 pub mod restored_record;
 pub(crate) mod shielded_fee;
 pub(crate) mod sync;
