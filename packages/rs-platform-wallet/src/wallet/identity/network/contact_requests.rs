@@ -1549,7 +1549,13 @@ pub(super) fn external_account_needs_rebuild(
         && contact.external_account_reference != Some(contact.incoming_request.account_reference)
 }
 
-fn select_recipient_key_index(recipient_identity: &Identity) -> WalletResult<u32> {
+/// The key of `recipient_identity` a contact request is encrypted to: its enabled
+/// `ECDSA_SECP256K1` DECRYPTION key, or its ENCRYPTION key when it holds no such DECRYPTION key.
+/// Refused for an identity with neither, which no `contactRequest` or `privateContactRequest`
+/// can be written to. The rule a send holds its recipient to, and the one that says whether an
+/// identity of the wallet has yet to add such a key
+/// (`IdentityWallet::classical_dashpay_key_slot`).
+pub(super) fn select_recipient_key_index(recipient_identity: &Identity) -> WalletResult<u32> {
     // Membership comes from the shared mint predicate, never from a purpose
     // list repeated here — a local copy is exactly how the SDK's
     // request-creation gate and this selector would drift apart on the next
@@ -1594,6 +1600,11 @@ fn contact_request_signing_key<'a>(
     )
 }
 
+/// The key of `identity` it encrypts the contact requests it sends with: its first enabled
+/// `ECDSA_SECP256K1` ENCRYPTION key. Refused for an identity with none, which can send neither a
+/// `contactRequest` nor a `privateContactRequest`. The rule a send holds its sender to, and the
+/// one that says whether an identity of the wallet has yet to add such a key
+/// (`IdentityWallet::classical_dashpay_key_slot`).
 pub(crate) fn select_own_encryption_key(identity: &Identity) -> WalletResult<&IdentityPublicKey> {
     identity
         .public_keys()
