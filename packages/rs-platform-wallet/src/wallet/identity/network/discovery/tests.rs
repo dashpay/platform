@@ -14,6 +14,7 @@ use crate::{
 };
 use dash_sdk::platform::identity_keys::{NEW_IDENTITY_KEYS, NEW_IDENTITY_MASTER_KEY_TYPE};
 use dpp::{identity::KeyID, util::hash::ripemd160_sha256};
+use key_wallet::{Seed, Wallet};
 use zeroize::Zeroizing;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
@@ -687,9 +688,48 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
     let verdict = manager.identity_scan_state(&wallet_id).unwrap();
     assert!(verdict.complete, "{verdict:?}");
     assert_eq!((verdict.probed_from, verdict.probed_through), (0, 4));
+    // The scan for top-ups made before the restore needs each found identity's account.
+    let top_up_accounts: Vec<_> = [0, 1]
+        .map(|index| AccountType::IdentityTopUp {
+            registration_index: ChildIndex::new_const(index),
+        })
+        .to_vec();
+    assert_eq!(
+        wm.info(&wallet_id)
+            .core_wallet
+            .accounts
+            .identity_topup
+            .values()
+            .map(|account| account.managed_account_type().to_account_type())
+            .collect::<Vec<_>>(),
+        top_up_accounts
+    );
     drop(wm);
 
     let stored = store.take();
+    let resident = Wallet::from_seed(
+        Seed::new(SEED),
+        network,
+        WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
+    assert_eq!(
+        stored
+            .iter()
+            .flat_map(|changeset| &changeset.account_registrations)
+            .map(|entry| (entry.account_type, entry.account_xpub))
+            .collect::<Vec<_>>(),
+        top_up_accounts
+            .iter()
+            .map(|account| {
+                let path = account.derivation_path(network);
+                (
+                    *account,
+                    resident.derive_extended_public_key(&path).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    );
     let upserts: BTreeMap<_, _> = stored
         .iter()
         .filter_map(|changeset| changeset.identity_keys.as_ref())

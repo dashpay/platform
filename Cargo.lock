@@ -1748,7 +1748,7 @@ dependencies = [
 [[package]]
 name = "dash-network"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 dependencies = [
  "dash-params",
  "grovedb-bincode",
@@ -1759,7 +1759,7 @@ dependencies = [
 [[package]]
 name = "dash-network-seeds"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 dependencies = [
  "dash-network",
 ]
@@ -1938,7 +1938,7 @@ dependencies = [
 [[package]]
 name = "dash-spv"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 dependencies = [
  "async-trait",
  "bip324",
@@ -1986,7 +1986,7 @@ dependencies = [
 [[package]]
 name = "dashcore"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2012,7 +2012,7 @@ dependencies = [
 [[package]]
 name = "dashcore-crypto"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 dependencies = [
  "base58ck",
  "bitcoin-crypto",
@@ -2039,12 +2039,12 @@ dependencies = [
 [[package]]
 name = "dashcore-private"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 
 [[package]]
 name = "dashcore-rpc"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 dependencies = [
  "dashcore",
  "dashcore-rpc-json",
@@ -2060,7 +2060,7 @@ dependencies = [
 [[package]]
 name = "dashcore-rpc-json"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 dependencies = [
  "dashcore",
  "grovedb-bincode",
@@ -2075,7 +2075,7 @@ dependencies = [
 [[package]]
 name = "dashcore_hashes"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 dependencies = [
  "bitcoin_hashes 1.2.0",
  "dash-pow",
@@ -3271,7 +3271,7 @@ dependencies = [
 [[package]]
 name = "git-state"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 
 [[package]]
 name = "glob"
@@ -4561,7 +4561,7 @@ dependencies = [
 [[package]]
 name = "key-wallet"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 dependencies = [
  "async-trait",
  "bip39 3.0.0",
@@ -4583,7 +4583,7 @@ dependencies = [
 [[package]]
 name = "key-wallet-manager"
 version = "0.47.0"
-source = "git+https://github.com/dashpay/rust-dashcore?rev=f161db86084b2197b373b66c67434caa1240cddd#f161db86084b2197b373b66c67434caa1240cddd"
+source = "git+https://github.com/dashpay/rust-dashcore?rev=ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5#ff42f68d75fc52d5bbb1a6c4c0c6a89a303cdbc5"
 dependencies = [
  "async-trait",
  "dashcore",

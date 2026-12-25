@@ -9,7 +9,7 @@ use dashcore::{consensus::serialize, OutPoint};
 use key_wallet::{
     bip32::{ChildNumber, DerivationPath},
     managed_account::transaction_record::{TransactionDirection, TransactionRecord},
-    transaction_checking::TransactionType,
+    transaction_checking::{TransactionType, WalletTransactionChecker},
     wallet::{
         managed_wallet_info::{
             asset_lock_builder::AssetLockFundingAccount,
@@ -1453,11 +1453,10 @@ async fn should_refuse_a_lock_whose_funding_address_its_key_does_not_derive() {
 
     let refused = fund_unbound_top_up(&manager, &signer, recipient.clone()).await;
 
-    assert!(
-        matches!(refused, Err(PlatformWalletError::AssetLockTransaction(ref message))
-                if message.contains("is not the one its derivation path")),
-        "{refused:?}"
-    );
+    let refused = refused.unwrap_err();
+    assert_matches!(refused.dispatched_source(), PlatformWalletError::AssetLockTransaction(message)
+        if message.contains("is not the one its derivation path"));
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(broadcaster.calls(), 0, "nothing was sent");
     assert!(manager.list_tracked_locks().await.is_empty());
     fund_unbound_top_up(&manager, &signer, recipient)
@@ -4373,6 +4372,86 @@ async fn funded_asset_lock_manager_with_persistence<
     ));
 
     (manager, signer)
+}
+
+/// An identity's top-up account starts with five addresses. Each top-up the wallet sees extends
+/// it, so the sixth and every later one can be built, each on an address of its own.
+#[tokio::test]
+async fn should_fund_more_top_ups_of_one_identity_than_its_account_starts_with() {
+    const IDENTITY_INDEX: u32 = 3;
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(broadcaster).await;
+    let mut funding_paths = std::collections::BTreeSet::new();
+
+    for height in 0..7 {
+        let (path, out_point) = manager
+            .broadcast_funded_asset_lock(
+                1_000_000,
+                0,
+                AssetLockFundingType::IdentityTopUp,
+                IDENTITY_INDEX,
+                &signer,
+            )
+            .await
+            .unwrap_or_else(|error| panic!("top-up {}: {error}", height + 1));
+        assert!(funding_paths.insert(path), "an address is used twice");
+
+        let mut wm = manager.core.wallet_manager.write().await;
+        let (wallet, info) = wm
+            .get_wallet_mut_and_info_mut(&manager.core.wallet_id)
+            .unwrap();
+        let transaction = info.tracked_asset_locks[&out_point].transaction.clone();
+        let context = TransactionContext::InBlock(BlockInfo::new(
+            100 + height,
+            dashcore::BlockHash::all_zeros(),
+            1_700_000_000,
+        ));
+        info.check_core_transaction(&transaction, context, wallet, true, true)
+            .await;
+    }
+}
+
+/// With no address to fund the lock from, nothing is built: the failure says so instead of
+/// "may have been sent", and the inputs stay free.
+#[tokio::test]
+async fn should_report_a_top_up_without_a_funding_address_as_not_sent() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, _persistence) = funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
+    let top_up = || {
+        manager.broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::IdentityTopUp,
+            0,
+            &signer,
+        )
+    };
+    top_up().await.unwrap();
+    {
+        let mut wm = manager.core.wallet_manager.write().await;
+        let account = wm
+            .info_mut(&manager.core.wallet_id)
+            .core_wallet
+            .accounts
+            .identity_topup
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap();
+        while let Ok(address) = account.next_address(None) {
+            account.mark_address_used(&address);
+        }
+    }
+
+    let error = top_up().await.unwrap_err();
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockTransaction(message)
+            if message.contains("No unused addresses available")
+    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!error.is_retryable());
+    assert_eq!(broadcaster.calls(), 1, "only the first top-up was sent");
+    assert_eq!(manager.list_tracked_locks().await.len(), 1);
 }
 
 #[tokio::test]
@@ -7443,14 +7522,10 @@ async fn should_refuse_pooled_drain_below_minimum_and_coinjoin_pooling() {
             &signer,
         )
         .await;
-    assert!(
-        matches!(
-            &mixed_pool,
-            Err(PlatformWalletError::AssetLockTransaction(msg))
-                if msg.contains("CoinJoin funding cannot be pooled with other sources")
-        ),
-        "expected CoinJoin-pooling refusal, got {mixed_pool:?}"
-    );
+    let mixed_pool = mixed_pool.unwrap_err();
+    assert_matches!(mixed_pool.dispatched_source(), PlatformWalletError::AssetLockTransaction(msg)
+        if msg.contains("CoinJoin funding cannot be pooled with other sources"));
+    assert_eq!(mixed_pool.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(broadcaster.calls(), 0);
 }
 

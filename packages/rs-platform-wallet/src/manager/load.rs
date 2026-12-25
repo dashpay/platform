@@ -1,9 +1,9 @@
 //! Hydrate a [`PlatformWalletManager`] from its persister.
 
 use std::collections::btree_map::Entry;
-use std::collections::BTreeMap;
 #[cfg(feature = "shielded")]
 use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use crate::changeset::{
@@ -11,8 +11,11 @@ use crate::changeset::{
     ClientWalletStartState, PersistenceCapabilities, PlatformWalletPersistence, UnaccountedHistory,
 };
 use crate::error::PlatformWalletError;
-use crate::wallet::address_pool_restore::{restore_address_rows, GapRows};
+use crate::wallet::address_pool_restore::{
+    extend_funding_pools_past_paid, restore_address_rows, GapRows,
+};
 use crate::wallet::asset_lock::funding_account::funding_family;
+use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::network::DashPayView;
 use crate::wallet::identity::IdentityManager;
@@ -23,7 +26,8 @@ use crate::wallet::PlatformWallet;
 use std::time::Duration;
 
 use crate::broadcaster::{BroadcastError, SpvBroadcaster, TransactionBroadcaster};
-use dashcore::OutPoint;
+use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
+use dashcore::{OutPoint, ScriptBuf};
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::derivation::AccountDerivation;
@@ -176,6 +180,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
 
             let wallet_id = wallet.compute_wallet_id();
+
+            for pool in extend_funding_pools_past_paid(
+                &wallet,
+                &mut wallet_info,
+                &credit_scripts_on_chain(tracked_asset_locks.values()),
+            ) {
+                tracing::warn!(
+                    wallet_id = %hex::encode(expected_wallet_id),
+                    account_type = ?pool.account_type,
+                    error = %pool.error,
+                    "load: a funding pool could not be extended past the locks it paid for"
+                );
+            }
 
             let generation = Arc::new(WalletGeneration::with_fences(
                 self.in_broadcast_fences_for(&wallet_id),
@@ -833,6 +850,32 @@ fn clear_restored_outbound_markers(info: &mut PlatformWalletInfo) -> usize {
     cleared
 }
 
+/// The credit-output scripts of the `locks` whose status shows they reached the network. A
+/// `Built` or `Broadcast` lock may never have been accepted.
+fn credit_scripts_on_chain<'a>(
+    locks: impl Iterator<Item = &'a TrackedAssetLock>,
+) -> HashSet<ScriptBuf> {
+    locks
+        .filter(|lock| match lock.status {
+            AssetLockStatus::Built | AssetLockStatus::Broadcast => false,
+            AssetLockStatus::InstantSendLocked
+            | AssetLockStatus::ChainLocked
+            | AssetLockStatus::Consumed
+            | AssetLockStatus::RecoveredFromChain
+            | AssetLockStatus::DrainCompleted
+            | AssetLockStatus::Refunded => true,
+        })
+        .filter_map(|lock| match &lock.transaction.special_transaction_payload {
+            Some(TransactionPayload::AssetLockPayloadType(payload)) => {
+                Some(payload.credit_outputs.iter())
+            }
+            _ => None,
+        })
+        .flatten()
+        .map(|output| output.script_pubkey.clone())
+        .collect()
+}
+
 /// Outcome of [`restore_account_address_pools`]: persisted address rows
 /// restored into a managed pool, and rows or whole pools dropped.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1042,6 +1085,9 @@ mod address_pool_restore_tests;
 
 #[cfg(test)]
 mod contact_account_load_tests;
+
+#[cfg(test)]
+mod funding_pool_load_tests;
 
 #[cfg(test)]
 mod masternode_collateral_load_tests;

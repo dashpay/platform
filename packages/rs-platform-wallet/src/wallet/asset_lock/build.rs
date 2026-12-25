@@ -13,7 +13,7 @@ use dashcore::Address as DashAddress;
 use dashcore::{OutPoint, ScriptBuf, Transaction, TxOut};
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
-use key_wallet::bip32::{ChildIndex, DerivationPath};
+use key_wallet::bip32::{ChildIndex, DerivationPath, ExtendedPubKey};
 use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::ExtendedPubKeySigner;
@@ -717,6 +717,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         None
     }
 
+    /// Registers the top-up account of the identity at `identity_index`, asking `signer` for its
+    /// key when the wallet cannot derive it. A no-op when the wallet holds the account.
     async fn ensure_identity_topup_account<S: ExtendedPubKeySigner>(
         &self,
         wallet: &mut Wallet,
@@ -727,33 +729,48 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let account_type = AccountType::IdentityTopUp {
             registration_index: identity_index,
         };
+        let account_xpub = if wallet.is_external_signable()
+            && !wallet.accounts.contains_account_type(&account_type)
+        {
+            let path = account_type.derivation_path(wallet.network);
+            Some(signer.extended_public_key(&path).await.map_err(|e| {
+                PlatformWalletError::AssetLockTransaction(format!(
+                    "Failed to derive identity top-up account xpub for index {} via signer: {}",
+                    identity_index, e
+                ))
+            })?)
+        } else {
+            None
+        };
+        self.register_identity_topup_account(wallet, info, identity_index, account_xpub)
+    }
+
+    /// Registers and stores the top-up account of the identity at `identity_index`. A no-op when
+    /// the wallet holds it. `account_xpub` is `None` for a wallet that derives it from its own
+    /// key.
+    ///
+    /// Adding the account rewinds the Core scan, which then finds the identity's earlier top-ups.
+    pub(crate) fn register_identity_topup_account(
+        &self,
+        wallet: &mut Wallet,
+        info: &mut PlatformWalletInfo,
+        identity_index: ChildIndex,
+        account_xpub: Option<ExtendedPubKey>,
+    ) -> WalletResult<()> {
+        let account_type = AccountType::IdentityTopUp {
+            registration_index: identity_index,
+        };
 
         let created_xpub_side = !wallet.accounts.contains_account_type(&account_type);
         if created_xpub_side {
-            if !wallet.is_external_signable() {
-                wallet.add_account(account_type, None).map_err(|e| {
+            wallet
+                .add_account(account_type, account_xpub)
+                .map_err(|e| {
                     PlatformWalletError::AssetLockTransaction(format!(
-                        "Failed to derive identity top-up account for index {}: {}",
+                        "Failed to add identity top-up account for index {}: {}",
                         identity_index, e
                     ))
                 })?;
-            } else {
-                let path = account_type.derivation_path(wallet.network);
-                let account_xpub = signer.extended_public_key(&path).await.map_err(|e| {
-                    PlatformWalletError::AssetLockTransaction(format!(
-                        "Failed to derive identity top-up account xpub for index {} via signer: {}",
-                        identity_index, e
-                    ))
-                })?;
-                wallet
-                    .add_account(account_type, Some(account_xpub))
-                    .map_err(|e| {
-                        PlatformWalletError::AssetLockTransaction(format!(
-                            "Failed to add identity top-up account for index {}: {}",
-                            identity_index, e
-                        ))
-                    })?;
-            }
         }
 
         let created_managed_side = !info
@@ -1588,7 +1605,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 identity_index,
                 signer,
             )
-            .await?;
+            .await
+            // Nothing is sent until the lock is built, whatever the variant alone would say.
+            .map_err(PlatformWalletError::before_dispatch)?;
 
         let txid = tx.txid();
         let out_point = OutPoint::new(txid, 0);
@@ -2363,6 +2382,7 @@ fn funds_identity_durably(funding_type: AssetLockFundingType) -> bool {
 fn asset_lock_child_index(index: u32, name: &str) -> WalletResult<ChildIndex> {
     ChildIndex::new(index).map_err(|e| {
         PlatformWalletError::AssetLockTransaction(format!("Invalid {name} {index}: {e}"))
+            .before_dispatch()
     })
 }
 

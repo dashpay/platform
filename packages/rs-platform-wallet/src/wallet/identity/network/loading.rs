@@ -170,7 +170,7 @@ impl IdentityWallet {
         // Add the identity to the manager and enrich it — only into this
         // handle's wallet generation: the fetches above ran without the lock,
         // and a wallet re-created under its id meanwhile must not receive it.
-        {
+        let is_new = {
             let mut info = self.core.ledger().write().await?;
             // Checked again under the write lock: a registration or a scan may
             // have put another identity at this index while this one's keys
@@ -188,7 +188,8 @@ impl IdentityWallet {
                      this one was loaded; this one is not loaded over it"
                 )));
             }
-            if info.identity_manager.identity(&identity_id).is_none() {
+            let is_new = info.identity_manager.identity(&identity_id).is_none();
+            if is_new {
                 info.identity_manager.add_identity_unstored(
                     identity.clone(),
                     identity_index,
@@ -222,6 +223,17 @@ impl IdentityWallet {
                     ))?;
                 identity = managed.identity.clone();
             }
+            is_new
+        };
+        if is_new {
+            self.watch_earlier_top_ups(
+                identity_index,
+                match source {
+                    LoadKeyHashSource::Seed(seed) => Some(seed),
+                    LoadKeyHashSource::ResidentWallet => None,
+                },
+            )
+            .await;
         }
 
         match self.fetch_owned_dpns_names(identity_id, None).await {

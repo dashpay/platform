@@ -56,6 +56,15 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
     assert_eq!(loaded.id(), on_chain.id());
 
     let stored = store.take();
+    assert!(stored
+        .iter()
+        .flat_map(|changeset| &changeset.account_registrations)
+        .any(|entry| {
+            entry.account_type
+                == AccountType::IdentityTopUp {
+                    registration_index: ChildIndex::ZERO,
+                }
+        }));
     let upserts = &stored
         .iter()
         .find_map(|changeset| changeset.identity_keys.as_ref())

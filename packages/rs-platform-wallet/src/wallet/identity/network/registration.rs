@@ -829,7 +829,10 @@ impl IdentityWallet {
                     .funded_lock_error(error, Some(*out_point))
                     .await
             }
-            _ => error,
+            AssetLockFunding::FromExistingAssetLock { .. } => error,
+            AssetLockFunding::FromWalletBalance { .. }
+            | AssetLockFunding::DrainWalletBalance { .. }
+            | AssetLockFunding::DrainAccountBalance { .. } => error.before_dispatch(),
         }
     }
 
