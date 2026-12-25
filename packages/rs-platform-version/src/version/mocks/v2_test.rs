@@ -119,6 +119,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
                 },
                 fetch_core_fork_activation_height: None,
                 store_core_fork_activation_height: None,
+                fetch_block_schedule: None,
+                store_block_schedule: None,
             },
             operations: DriveOperationsMethodVersion {
                 rollback_transaction: 0,

@@ -131,6 +131,7 @@ pub const DRIVE_ABCI_METHOD_VERSIONS_V5: DriveAbciMethodVersions = DriveAbciMeth
     },
     epoch: DriveAbciEpochMethodVersions {
         gather_epoch_info: 0,
+        record_block_time: None,
         get_genesis_time: 0,
     },
     block_start: DriveAbciBlockStartMethodVersions {

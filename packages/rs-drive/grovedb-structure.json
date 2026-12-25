@@ -4833,6 +4833,25 @@
         "description": "Chain wide values: total credits, total token supplies, the genesis core height, the Core forks Platform has seen active, and the documents waiting to expire.",
         "children": [
           {
+            "id": "misc.block_schedule",
+            "key": {
+              "type": "fixed",
+              "hex": "42",
+              "label": "BlockSchedule",
+              "constant": "BLOCK_SCHEDULE_KEY",
+              "ascii": true
+            },
+            "kinds": [
+              "Item"
+            ],
+            "value": "BlockSchedule, bincode",
+            "since": 18,
+            "presence": "lazy",
+            "source": "packages/rs-drive/src/drive/system/block_schedule/mod.rs",
+            "description": "What the last blocks settle for the next ones: the times of the last three blocks, from which the epoch of the blocks three heights above them follows. Written by every block.",
+            "children": []
+          },
+          {
             "id": "misc.genesis_core_height",
             "key": {
               "type": "fixed",

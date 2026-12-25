@@ -1,4 +1,5 @@
 mod v0;
+mod v1;
 
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
@@ -50,9 +51,17 @@ impl<C> Platform<C> {
                     platform_version,
                 )
                 .map(|v0| v0.into()),
+            1 => self
+                .gather_epoch_info_v1(
+                    block_proposal,
+                    transaction,
+                    platform_state,
+                    platform_version,
+                )
+                .map(|v0| v0.into()),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "gather_epoch_info".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

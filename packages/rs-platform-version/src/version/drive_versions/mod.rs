@@ -33,6 +33,7 @@ pub mod drive_vote_method_versions;
 pub mod v1;
 pub mod v10;
 pub mod v11;
+pub mod v12;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -183,6 +184,12 @@ pub struct DrivePlatformSystemMethodVersions {
     /// Records the chain locked Core height at which Platform first saw a Core fork active.
     /// `None` (not active) before protocol version 15.
     pub store_core_fork_activation_height: OptionalFeatureVersion,
+    /// Reads what the last blocks settle for the next ones. `None` (not active) before protocol
+    /// version 18.
+    pub fetch_block_schedule: OptionalFeatureVersion,
+    /// Writes what a block settles for the next ones. `None` (not active) before protocol
+    /// version 18.
+    pub store_block_schedule: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

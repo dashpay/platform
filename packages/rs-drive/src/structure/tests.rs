@@ -376,6 +376,7 @@ mod walker {
 
 mod fixtures {
     use super::*;
+    use crate::drive::system::block_schedule::{BlockSchedule, BlockScheduleV0};
     use crate::drive::credit_pools::epochs::operations_factory::EpochOperations;
     use crate::drive::credit_pools::operations::{
         add_update_archive_fee_distribution_pool_operation, update_lifetime_storage_fee_pool_operation,
@@ -1753,6 +1754,19 @@ mod fixtures {
         conformance_of(&drive, "emergency_switches", run);
     }
 
+    /// The times of the last blocks, from which the epochs of the next ones follow.
+    fn block_schedule(run: &mut FixtureRun) {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let schedule = BlockSchedule::V0(BlockScheduleV0 {
+            block_times_ms: vec![1, 2, 3],
+        });
+        drive
+            .store_block_schedule(&schedule, None, platform_version)
+            .expect("expected to store the schedule");
+        conformance_of(&drive, "block_schedule", run);
+    }
+
     fn apply_operations(drive: &Drive, operations: Vec<LowLevelDriveOperation>) {
         drive
             .apply_batch_low_level_drive_operations(
@@ -2264,6 +2278,7 @@ mod fixtures {
         contested_documents(&mut run);
         yes_no_vote_polls(&mut run);
         emergency_switches(&mut run);
+        block_schedule(&mut run);
         token_distributions(&mut run);
         contract_groups_and_bound_keys(&mut run);
         spent_nullifiers(&mut run);

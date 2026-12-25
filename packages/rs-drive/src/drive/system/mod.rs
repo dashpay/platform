@@ -1,3 +1,6 @@
+/// What the last blocks settle for the next ones
+#[cfg(feature = "server")]
+pub mod block_schedule;
 /// Core fork activations module
 pub mod core_fork_activations;
 mod estimation_costs;

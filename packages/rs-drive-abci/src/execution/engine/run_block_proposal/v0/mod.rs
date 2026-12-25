@@ -550,6 +550,15 @@ where
         #[cfg(debug_assertions)]
         phases.end_phase("record_total_credits_history_for_withdrawals");
 
+        // Record the block's time, from which the epoch of the block three heights above follows.
+        // Added in place in this shipped generation: `record_block_time` is `None` in the method
+        // tables of every protocol version before 18, where the call returns without reading or
+        // writing anything.
+        self.record_block_time(&block_info, transaction, platform_version)?;
+
+        #[cfg(debug_assertions)]
+        phases.end_phase("record_block_time");
+
         let root_hash = self
             .drive
             .grove

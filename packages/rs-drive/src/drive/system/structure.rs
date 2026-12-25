@@ -1,6 +1,7 @@
 use crate::drive::balances::{TOTAL_SYSTEM_CREDITS_STORAGE_KEY, TOTAL_TOKEN_SUPPLIES_STORAGE_KEY};
 use crate::drive::document::expiration::paths::DOCUMENTS_EXPIRATIONS_KEY;
 use crate::drive::initialization::genesis_core_height::GENESIS_CORE_HEIGHT_KEY;
+use crate::drive::system::block_schedule::BLOCK_SCHEDULE_KEY;
 use crate::drive::system::core_fork_activations::CORE_FORK_V24_ACTIVATION_KEY;
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, KeyEncoding, KeyMatcher, StructureNode};
@@ -51,6 +52,24 @@ pub(crate) fn structure() -> StructureNode {
                  by a block that moves the chain locked height, or at \
                  init chain; never changed. The key is `F` and the \
                  fork's id.",
+            ),
+            StructureNode::fixed(
+                "block_schedule",
+                BLOCK_SCHEDULE_KEY,
+                "BlockSchedule",
+                "BLOCK_SCHEDULE_KEY",
+            )
+            .ascii()
+            .kind(ElementKind::Item)
+            .lazy()
+            .since(18)
+            .source("packages/rs-drive/src/drive/system/block_schedule/mod.rs")
+            .value("BlockSchedule, bincode")
+            .describe(
+                "What the last blocks settle for the next ones: the times \
+                 of the last three blocks, from which the epoch of the \
+                 blocks three heights above them follows. Written by every \
+                 block.",
             ),
             StructureNode::fixed(
                 "documents_expirations",

@@ -4,6 +4,7 @@ pub mod v1;
 pub mod v10;
 pub mod v11;
 pub mod v12;
+pub mod v13;
 pub mod v2;
 pub mod v3;
 pub mod v4;
@@ -152,6 +153,9 @@ pub struct DriveAbciFeePoolOutwardsDistributionMethodVersions {
 #[derive(Clone, Debug, Default)]
 pub struct DriveAbciEpochMethodVersions {
     pub gather_epoch_info: FeatureVersion,
+    /// Records the time of the block, from which the epoch of a later block follows. `None` (not
+    /// active) before protocol version 18.
+    pub record_block_time: OptionalFeatureVersion,
     pub get_genesis_time: FeatureVersion,
 }
 
