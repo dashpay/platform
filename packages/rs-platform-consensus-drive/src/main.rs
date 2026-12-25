@@ -2,8 +2,8 @@
 
 use std::error::Error;
 use std::fs;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand};
@@ -14,9 +14,12 @@ use platform_consensus::{decode, Bls, Time};
 use platform_consensus_cli::{
     read_genesis, run, take_over, told_to_stop, AppParts, Home, Interleaving, MoveCommand,
 };
-use platform_consensus_drive::{read_config, rotate_logs, start_logs, stop_on_panic, Drive};
-use platform_consensus_node::{Follower, Genesis, NoSnapshots, RocksDatabase, Store};
+use platform_consensus_drive::{
+    read_config, rotate_logs, start_logs, stop_on_panic, Drive, Rebuilding,
+};
+use platform_consensus_node::{Application, Follower, Genesis, NoSnapshots, RocksDatabase, Store};
 use platform_consensus_sim::corpus;
+use prost::Message;
 use tokio::runtime::{Builder, Handle};
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
@@ -42,6 +45,9 @@ struct Arguments {
 enum Command {
     /// Runs recorded blocks through Drive and compares its answers with those Tenderdash stored.
     Replay(ReplayArguments),
+    /// Runs the blocks that a stopped node of the engine has through a Drive of its own, one after
+    /// the other, and compares its answers with those that the node stored.
+    Follow(FollowArguments),
     /// Runs a node of a network. This is for local devnets: never let it vote on another network.
     Node(NodeArguments),
     #[command(flatten)]
@@ -61,6 +67,29 @@ struct ReplayArguments {
     /// The last height to run.
     #[arg(long)]
     until: Option<i64>,
+}
+
+#[derive(Args)]
+struct FollowArguments {
+    /// The chain's `genesis.json`.
+    #[arg(long)]
+    genesis: PathBuf,
+    /// The directory for this run's blocks and state.
+    #[arg(long)]
+    data: PathBuf,
+    /// The node's database of blocks: `data/engine/blocks`, or `data/engine/completed` of a node that
+    /// interleaves. Use a copy, as opening it can write to it.
+    blocks: PathBuf,
+    /// The last height to run.
+    #[arg(long)]
+    until: Option<i64>,
+    /// Builds each block from its transactions first, as a validator completes an order, and compares
+    /// that with the block.
+    #[arg(long)]
+    rebuild: bool,
+    /// With `--rebuild`, adds transactions to each order that nobody pays for.
+    #[arg(long, requires = "rebuild")]
+    junk: bool,
 }
 
 #[derive(Args)]
@@ -164,6 +193,49 @@ fn replay(mut follower: Follower, arguments: &ReplayArguments) -> Result<(), Box
     Ok(())
 }
 
+fn follow(mut follower: Follower, arguments: &FollowArguments) -> Result<u64, Box<dyn Error>> {
+    let blocks = Store::new(Arc::new(RocksDatabase::open(&arguments.blocks)?));
+    let (_, last) = blocks.range()?.ok_or("the node has no blocks")?;
+    let last = arguments.until.unwrap_or(last).min(last);
+    let first = follower.chain().next_height();
+    let (mut transactions, mut differ) = (0, 0);
+    for height in first..=last {
+        let missing = |what: &str| format!("height {height}: the node has no {what}");
+        let (block, parts) = blocks.block(height)?.ok_or_else(|| missing("block"))?;
+        let commit = blocks
+            .seen_commit(height)?
+            .ok_or_else(|| missing("commit"))?;
+        let recorded = blocks.response(height)?.ok_or_else(|| missing("answer"))?;
+        let witnesses = blocks
+            .witness_parts(height)?
+            .and_then(|parts| parts.bytes());
+        let bytes = parts.bytes().ok_or_else(|| missing("whole block"))?;
+        // This compares the hashes in the header with what Drive answers.
+        follower
+            .apply(
+                &bytes,
+                &commit.to_proto().encode_to_vec(),
+                witnesses.as_deref(),
+            )
+            .map_err(|error| format!("height {height}: {error}"))?;
+        transactions += block.transactions.len();
+        let answer = follower.store().response(height)?.ok_or("no answer")?;
+        let (answer, recorded) = (essence(answer), essence(recorded));
+        if answer != recorded {
+            differ += 1;
+            if differ <= 20 {
+                let what = difference(&answer, &recorded);
+                println!("height {height}: the answer differs in {what}");
+            }
+        }
+    }
+    println!(
+        "heights {first} to {last} lead to the chain's hashes, with {transactions} transactions. \
+         {differ} answers differ"
+    );
+    Ok(differ)
+}
+
 /// Runs Drive with everything its own program has, and the engine in it.
 async fn run_node(node: &NodeArguments, config: PlatformConfig) -> Result<(), Box<dyn Error>> {
     let home = Home::read(&node.home)?;
@@ -230,27 +302,70 @@ async fn run_node(node: &NodeArguments, config: PlatformConfig) -> Result<(), Bo
 /// Some of what Drive does goes deep, as its own program knows.
 const STACK_SIZE: usize = 8 << 20;
 
+fn open(config: PlatformConfig) -> Result<Drive, Box<dyn Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
+        .init();
+    Drive::open(config)
+}
+
+/// Starts a chain, or goes on with it, without a network.
+fn start_chain(
+    app: Box<dyn Application>,
+    data: &Path,
+    genesis: &Path,
+) -> Result<Follower, Box<dyn Error>> {
+    fs::create_dir_all(data)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let text = fs::read_to_string(genesis)?;
+    let genesis = Genesis::read(&text, Time(now.try_into()?).canonical())?;
+    let store = Store::new(Arc::new(RocksDatabase::open(&data.join("blocks"))?));
+    Ok(Follower::open(app, store, Arc::new(Bls), &genesis)?)
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let arguments = Arguments::parse();
     let read_config = || read_config(arguments.config.as_deref());
     match &arguments.command {
         Command::Replay(replayed) => {
-            let config = read_config()?;
-            tracing_subscriber::fmt()
-                .with_env_filter(
-                    EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-                )
-                .init();
-            let drive = Drive::open(config)?;
-            fs::create_dir_all(&replayed.data)?;
-            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-            let text = fs::read_to_string(&replayed.genesis)?;
-            let genesis = Genesis::read(&text, Time(now.try_into()?).canonical())?;
-            let database = RocksDatabase::open(&replayed.data.join("blocks"))?;
-            let store = Store::new(Arc::new(database));
+            let drive = open(read_config()?)?;
             let app = Box::new(drive.application());
-            let follower = Follower::open(app, store, Arc::new(Bls), &genesis)?;
-            replay(follower, replayed)
+            replay(
+                start_chain(app, &replayed.data, &replayed.genesis)?,
+                replayed,
+            )
+        }
+        Command::Follow(followed) => {
+            let drive = open(read_config()?)?;
+            let app = Box::new(drive.application());
+            if !followed.rebuild {
+                let follower = start_chain(app, &followed.data, &followed.genesis)?;
+                return match follow(follower, followed)? {
+                    0 => Ok(()),
+                    _ => Err("another answer than the node's".into()),
+                };
+            }
+            let (app, rebuilds) = Rebuilding::new(app, followed.junk)?;
+            let follower = start_chain(Box::new(app), &followed.data, &followed.genesis)?;
+            let followed = follow(follower, followed);
+            let rebuilds = rebuilds
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            for (height, what) in rebuilds.differ.iter().take(20) {
+                println!("height {height}: building the block gives another one: {what}");
+            }
+            println!(
+                "{} blocks were built from their transactions, {} of them differ. {} other \
+                 transactions were left out",
+                rebuilds.blocks,
+                rebuilds.differ.len(),
+                rebuilds.left_out
+            );
+            match (followed?, rebuilds.differ.len()) {
+                (0, 0) => Ok(()),
+                _ => Err("another answer than the node's".into()),
+            }
         }
         Command::Node(node) => Builder::new_multi_thread()
             .thread_stack_size(STACK_SIZE)
