@@ -26,8 +26,8 @@ use crate::asset_lock_persistence::outpoint_to_bytes;
 /// result then tells what happened to the lock:
 /// `ErrorTransactionBroadcastRejected` (26) means it was removed again; any
 /// other failure leaves it tracked and resumable by this outpoint (a resume
-/// may find it already consumed), with one exception. A shielded funding
-/// whose recipient cannot be made durable is abandoned before it is tracked
+/// may find it already consumed), with one exception. A shielded or external
+/// Platform-address funding whose recipient cannot be made durable is abandoned before it is tracked
 /// or sent, so a resume in this session finds no lock
 /// (`ErrorAssetLockNotTracked`, 23). With its row removed again the call
 /// fails with `ErrorAssetLockAbandonedBeforeSend` (93). Where that removal is not known to be on

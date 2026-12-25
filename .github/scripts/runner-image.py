@@ -209,7 +209,7 @@ def select(manifest, kind, output, wait_seconds, arch=None, validation=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["env", "verify", "select"])
+    parser.add_argument("command", choices=["env", "verify", "select", "ordinary"])
     parser.add_argument("--manifest")
     parser.add_argument("--env", default=os.environ.get("GITHUB_ENV"))
     parser.add_argument("--output", default=os.environ.get("GITHUB_OUTPUT"))
@@ -218,8 +218,15 @@ def main():
     parser.add_argument("--validation", action="store_true")
     parser.add_argument("--wait-seconds", type=int, default=7200)
     args = parser.parse_args()
-    manifest_path = args.manifest or (MANIFEST if args.command == "select" else runtime_manifest())
+    manifest_path = args.manifest or (MANIFEST if args.command in ("select", "ordinary") else runtime_manifest())
     manifest = read_manifest(manifest_path)
+    if args.command == "ordinary":
+        require(args.kind == "rust" and args.arch == "X64" and args.output and not args.validation,
+                "Ordinary build routing requires the X64 Rust pool and an output file")
+        labels = ordinary_labels(manifest, args.kind, args.arch)
+        with open(args.output, "a") as handle:
+            handle.write("labels=" + json.dumps(labels, separators=(",", ":")) + "\n")
+        return
     if args.command == "select":
         require(args.kind and args.output, "Runner selection needs kind and output")
         select(manifest, args.kind, args.output, args.wait_seconds, args.arch, args.validation)

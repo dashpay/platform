@@ -56,6 +56,8 @@ mod dpns;
 mod dpns_marketplace;
 mod gated_signer;
 mod identity_handle;
+mod identity_provisioning;
+pub use identity_provisioning::{ProvisionedIdentity, ProvisionedIdentityKeys};
 mod key_admission;
 pub(crate) use key_admission::refuse_keys_the_network_refuses_now;
 mod key_limits;
@@ -146,6 +148,8 @@ mod key_exchange_wrap;
 // DashPay's private contact requests through a key exchange, read under the kept exchanges.
 mod private_contact_requests_v2;
 pub use private_contact_requests_v2::PrivateContactRequestV2SyncReport;
+// The contact requests and contacts those make.
+mod key_exchange_contacts;
 mod payment_handler;
 #[cfg(test)]
 pub(crate) use payment_handler::run_dashpay_payment_hooks;

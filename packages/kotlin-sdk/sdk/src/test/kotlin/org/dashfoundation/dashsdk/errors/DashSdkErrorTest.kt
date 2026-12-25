@@ -794,6 +794,34 @@ class DashSdkErrorTest {
     }
 
     /**
+     * The refusals of a key exchange each have their own code (120 to 127), so
+     * a host tells an empty account from a pending exchange without reading
+     * the message. Whether to call again is Rust's to say.
+     */
+    @Test
+    fun shouldReportEveryKeyExchangeRefusalByItsOwnCode() {
+        val types = listOf(
+            DashSdkError.PlatformWallet.KeyExchangeNoShieldedFunds::class,
+            DashSdkError.PlatformWallet.KeyExchangeShieldedBalanceNotKnown::class,
+            DashSdkError.PlatformWallet.KeyExchangeSigningKeyMissing::class,
+            DashSdkError.PlatformWallet.KeyExchangeRecipientUnavailable::class,
+            DashSdkError.PlatformWallet.KeyExchangePending::class,
+            DashSdkError.PlatformWallet.KeyExchangeAlreadyEstablished::class,
+            DashSdkError.PlatformWallet.KeyExchangeReadNotSettled::class,
+            DashSdkError.PlatformWallet.KeyExchangeSigningTurnedOff::class,
+        )
+        types.forEachIndexed { index, type ->
+            val code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 120 + index
+            for (retryable in listOf(true, false)) {
+                val mapped = DashSdkError.fromNative(DashSDKException(code, "why", 0, 0, NOT_SENT, retryable))
+                assertEquals(type, mapped::class)
+                assertEquals("why", mapped.message)
+                assertEquals(retryable, mapped.isRetryable)
+            }
+        }
+    }
+
+    /**
      * A tip refused because the contact's name moved to another identity has
      * its own code (86): nothing was sent, and sending again does not help.
      */

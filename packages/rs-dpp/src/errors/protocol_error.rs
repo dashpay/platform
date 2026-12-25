@@ -40,7 +40,7 @@ use dashcore::consensus::encode::Error as DashCoreError;
 
 use crate::tokens::errors::TokenError;
 use crate::version::FeatureVersion;
-use platform_value::{Error as ValueError, Value};
+use platform_value::{Error as ValueError, Identifier, Value};
 use platform_version::error::PlatformVersionError;
 
 #[allow(clippy::large_enum_variant)]
@@ -122,6 +122,20 @@ pub enum ProtocolError {
     /// registered at. Never raised by a node.
     #[error(transparent)]
     DataContractNotWholeError(#[from] DataContractNotWholeError),
+
+    /// A serialized document holds bytes past the last property of the document type it is read
+    /// with. When the bytes are a stored document's, the contract has gained properties since
+    /// the reader's version of it: a contract update adds properties and never removes one.
+    /// Raised only where a client reads documents under a decoded-value budget
+    /// (`Document::from_bytes_bounded`), never by a node.
+    #[error(
+        "the document holds properties that the version of data contract {contract_id} it is \
+         read with does not know; refetch the contract"
+    )]
+    DocumentHoldsUnknownProperties {
+        /// The contract to refetch.
+        contract_id: Identifier,
+    },
 
     #[cfg(feature = "state-transitions")]
     #[error(transparent)]

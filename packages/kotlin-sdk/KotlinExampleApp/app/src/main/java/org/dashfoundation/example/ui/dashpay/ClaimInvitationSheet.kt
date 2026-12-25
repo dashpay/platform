@@ -31,7 +31,7 @@ import org.dashfoundation.dashsdk.tokens.InvitationAmountCheck
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
-import org.dashfoundation.example.services.DashpayKeyProvisioning
+import org.dashfoundation.example.services.NewIdentityKeyStore
 import org.dashfoundation.example.ui.components.EmissionKey
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.Base58
@@ -49,11 +49,13 @@ import org.dashfoundation.example.util.toHex
  *
  * Claim wallet selection pins the iOS rule: the active identity's wallet,
  * else the first loaded wallet (a fresh invitee has no identity yet).
- * The claim registers the new identity's own keys, the set Rust decides from
- * the network's protocol version, plus, where Rust says the network takes it
- * (no key exchange contract, below protocol version 16), the classical
- * DashPay ENCRYPTION/DECRYPTION pair at the next two key ids, so the new
- * identity can send contact requests immediately. From protocol version 16
+ * The wallet provisions the new identity
+ * (`IdentityRegistration.provisionNewIdentity`): it picks the next free
+ * identity slot and holds it, and decides the keys, the set for the
+ * network's protocol version plus, where the network takes it (no key
+ * exchange contract, below protocol version 16), the classical DashPay
+ * ENCRYPTION/DECRYPTION pair at the next two key ids, so the new identity can
+ * send contact requests immediately. From protocol version 16
  * the own keys already include the two keys for key exchanges and no pair is
  * added; such an identity cannot send the public contact request the
  * "Add <username>?" prompt sends (it has no classical DashPay key), so the
@@ -167,46 +169,40 @@ fun ClaimInvitationSheet(
         container.applicationScope.launch {
             try {
                 val newIdentityId = withContext(NonCancellable) {
-                    // Next-unused spans BOTH committed identities (Room) and
-                    // slots held by in-flight registrations on the app-scoped
-                    // coordinator — a concurrent create-identity flow holds
-                    // its slot before any Room row exists.
-                    val heldByCoordinator = container.registrationCoordinator
-                        .controllers.value.keys
-                        .filter { it.walletIdHex == wallet.walletId.toHex() }
-                        .map { it.identityIndex }
-                    val identityIndex = InvitationReclaimLogic.nextUnusedIdentityIndex(
-                        walletOwned
-                            .filter { it.walletId?.contentEquals(wallet.walletId) == true }
-                            .map { it.identityIndex } + heldByCoordinator,
-                    )
-                    // Full fresh-registration set: the own keys Rust decides
-                    // from the network's protocol version, registered as they
-                    // come, plus the classical DashPay enc/dec pair after them
-                    // where Rust says the network takes it, all pre-persisted
-                    // before the broadcast.
-                    val keySet = mgr.identityRegistration.newIdentityKeys(
+                    // The wallet picks the slot (one past every identity it
+                    // stores, every unconsumed registration lock it tracks and
+                    // every slot an earlier provisioning holds) and decides
+                    // the full fresh-registration set: the own keys for the
+                    // network's protocol version, then the classical DashPay
+                    // enc/dec pair where the network takes it. Every key is
+                    // pre-persisted before the broadcast, and the rows are
+                    // registered as they come.
+                    val keySet = mgr.identityRegistration.provisionNewIdentity(
                         walletHandle = wallet.handle,
                         mnemonicResolverHandle = mgr.mnemonicResolverHandle,
-                        identityIndex = identityIndex,
-                    ).use { ownKeys ->
-                        DashpayKeyProvisioning.provision(
-                            keys = ownKeys,
-                            includeDashPayKeys = true,
+                        withClassicalDashPayKeys = true,
+                    ).use { provisioned ->
+                        // A failed store gives the slot back: nothing
+                        // registers there. Otherwise the claim runs next and
+                        // ends the hold itself when nothing is sent.
+                        NewIdentityKeyStore.storeProvisioned(
+                            keys = provisioned,
                             walletId = wallet.walletId,
                             persister = { keyHex, priv, owner ->
                                 container.walletStorage.storePrivateKey(
                                     keyHex, priv, ownerWalletId = owner,
                                 )
                             },
-                            dashPayKeyDeriver = DashpayKeyProvisioning.slotKeyDeriver(mgr, wallet.walletId),
+                            releaseSlot = { slot ->
+                                mgr.identityRegistration.releaseProvisionedIdentitySlot(wallet.handle, slot)
+                            },
                         )
                     }
                     try {
                         mgr.identityRegistration.claimInvitation(
                             walletHandle = wallet.handle,
                             uri = uri,
-                            identityIndex = identityIndex,
+                            identityIndex = keySet.identityIndex,
                             keys = keySet,
                             signerHandle = mgr.signerHandle,
                         )

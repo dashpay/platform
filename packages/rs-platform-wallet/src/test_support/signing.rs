@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
+use dashcore::signer;
 use dpp::address_funds::AddressWitness;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::{
@@ -17,6 +18,7 @@ use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use secp256k1::{PublicKey, SecretKey};
 
 use super::fixtures::{self, FixtureWallets};
 use super::scenario::WalletScenario;
@@ -86,13 +88,22 @@ impl MismatchedStoredKeys {
 
 #[async_trait]
 impl Signer<IdentityPublicKey> for MismatchedStoredKeys {
-    async fn sign(&self, key: &IdentityPublicKey, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
         self.asked.lock().unwrap().push(key.id());
         if self.mismatched.contains(&key.id()) {
             Err(ProtocolError::Generic(format!(
                 "{SIGNER_KEY_UNAVAILABLE_PREFIX}the stored private key is not key {}'s",
                 key.id()
             )))
+        } else if key.purpose() == Purpose::TRANSFER {
+            // Split-form transfers verify the selected key's signature before broadcasting.
+            Ok(signer::sign(data, &transfer_secret(key.id()))?
+                .to_vec()
+                .into())
         } else {
             Ok(BinaryData::new(vec![7; 65]))
         }
@@ -291,6 +302,15 @@ pub(crate) async fn sdk_answering_the_identity_nonce() -> dash_sdk::Sdk {
     sdk
 }
 
+fn transfer_secret(id: KeyID) -> [u8; 32] {
+    [id as u8; 32]
+}
+
+pub(crate) fn transfer_public_key(id: KeyID) -> [u8; 33] {
+    PublicKey::from_secret_key(&SecretKey::from_secret_bytes(transfer_secret(id)).unwrap())
+        .serialize()
+}
+
 /// A wallet whose identity holds the transfer keys 3 and 4, on a mock SDK whose network runs
 /// `network` (`None`: a network whose version the SDK cannot prove).
 pub(crate) async fn wallet_with_transfer_keys(network: Option<u32>) -> Arc<PlatformWallet> {
@@ -314,7 +334,7 @@ pub(crate) async fn wallet_with_transfer_keys(network: Option<u32>) -> Arc<Platf
                     purpose: Purpose::TRANSFER,
                     security_level: SecurityLevel::CRITICAL,
                     key_type: KeyType::ECDSA_SECP256K1,
-                    data: vec![id as u8; KeyType::ECDSA_SECP256K1.default_size()].into(),
+                    data: transfer_public_key(id).to_vec().into(),
                     ..Default::default()
                 }
                 .into(),

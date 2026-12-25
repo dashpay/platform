@@ -21,6 +21,7 @@
 //! so an app can find a broken rule before paying for a refused transition.
 
 use crate::error::{WasmDppError, WasmDppResult};
+use crate::serialization::MAX_SAFE_INTEGER;
 use crate::utils::define_own_property;
 use dpp::consensus::ConsensusError;
 use dpp::consensus::basic::BasicError;
@@ -407,9 +408,6 @@ fn violation_name(violation: PropertyConstraintViolation) -> &'static str {
         PropertyConstraintViolation::NotAnInteger => "NotAnInteger",
     }
 }
-
-/// `Number.MAX_SAFE_INTEGER`, the largest integer a JS `number` holds exactly.
-const MAX_SAFE_INTEGER: i128 = (1 << 53) - 1;
 
 /// An integer literal of a rule, or of a `refersTo` `where` entry: a `number`
 /// while it is exact in JavaScript, a `bigint` past that.

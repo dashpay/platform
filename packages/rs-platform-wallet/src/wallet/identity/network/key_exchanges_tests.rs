@@ -443,7 +443,8 @@ pub(crate) struct TestSource {
     /// How many times the signing cut-off was read.
     pub(crate) cut_off_reads: AtomicUsize,
     page_size: usize,
-    failing_page: Mutex<Option<(u8, u64)>>,
+    /// A bucket and a position whose page fails, as a node that does not answer fails it.
+    pub(crate) failing_page: Mutex<Option<(u8, u64)>>,
     pages_read: Mutex<Vec<(u8, u64)>>,
     /// Per bucket, how many of its entries the node serving pages holds: a node behind the one
     /// that counted serves the rest as empty pages.
@@ -1684,6 +1685,49 @@ async fn should_find_the_newest_exchange_whose_recipient_key_is_still_eligible()
     assert_eq!(found(xavier.identity_with_disabled(&[5, 6])).await, None);
     let stranger = Party::new(0xD7, &[(5, 0x4B)]);
     assert_eq!(found(stranger.identity()).await, None);
+}
+
+/// A host lists what an identity keeps: every exchange of its book, newest first, and nothing
+/// for an identity the wallet does not hold.
+#[tokio::test]
+async fn should_list_the_exchanges_an_identity_keeps_newest_first() {
+    let alice = Party::new(0xA7, &[(5, 0x45)]);
+    let xavier = Party::new(0xC7, &[(5, 0x48), (6, 0x4A)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    assert!(wallet
+        .identity()
+        .kept_key_exchanges(&alice.id)
+        .await
+        .expect("held")
+        .is_empty());
+    let older = alice.write_to(&xavier, 5, 7);
+    let newer = alice.write_to(&xavier, 6, 8);
+    source.append_exchange(&older);
+    source.append_exchange(&newer);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+
+    let kept = wallet
+        .identity()
+        .kept_key_exchanges(&alice.id)
+        .await
+        .expect("held");
+    // The entry appended last is the newest.
+    let ids: Vec<[u8; 32]> = kept.iter().map(|exchange| exchange.exchange_id).collect();
+    assert_eq!(ids, vec![newer.exchange_id, older.exchange_id]);
+    assert!(kept
+        .iter()
+        .all(|exchange| exchange.counterparty(&alice.id) == xavier.id));
+
+    assert!(matches!(
+        wallet.identity().kept_key_exchanges(&xavier.id).await,
+        Err(PlatformWalletError::IdentityNotFound(id)) if id == xavier.id
+    ));
 }
 
 /// Neither a kept exchange nor a sent one prints its id, which links every use of the exchange.

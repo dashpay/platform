@@ -217,14 +217,15 @@ class PlatformWalletPersistenceHandlerTest {
             wallet, 0, 0, 0, 0, 0, ByteArray(0), ByteArray(0), ByteArray(78) { xpubFill },
         )
         val account = db.accountDao().observeByWallet(wallet).first().single()
-        saveCoreAddress(account.id, address)
+        saveCoreAddress(account.id, address, wallet)
     }
 
     /** Save the BIP44 `core_addresses` row for [address] under [accountId]
      *  (null: a row with no account), as a real wallet load leaves it. */
-    private suspend fun saveCoreAddress(accountId: Long?, address: String) {
+    private suspend fun saveCoreAddress(accountId: Long?, address: String, wallet: ByteArray = walletId) {
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = wallet,
                 address = address,
                 poolTypeTag = 0,
                 addressIndex = 0,
@@ -5622,12 +5623,14 @@ class PlatformWalletPersistenceHandlerTest {
         val accountB = db.accountDao().observeByWallet(walletB).first().single()
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletA,
                 address = "yWalletA", poolTypeTag = 0, addressIndex = 0,
                 derivationPath = "m/44'/1'/0'/0/0", accountId = accountA.id,
             ),
         )
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletB,
                 address = "yWalletB", poolTypeTag = 0, addressIndex = 0,
                 derivationPath = "m/44'/1'/0'/0/0", accountId = accountB.id,
             ),
@@ -7186,6 +7189,7 @@ class PlatformWalletPersistenceHandlerTest {
         val pubkey = ByteArray(33) { 4 }
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = "yFarAddr",
                 publicKey = pubkey,
                 poolTypeTag = 0,
@@ -7200,6 +7204,7 @@ class PlatformWalletPersistenceHandlerTest {
         // by pool type emits a distinct pool for the change chain.
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = "yChangeAddr",
                 publicKey = ByteArray(0),
                 poolTypeTag = 1,
@@ -10241,6 +10246,7 @@ class PlatformWalletPersistenceHandlerTest {
         //   claim to check, so it is counted rather than asked about.
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = "yOrphanAddr",
                 publicKey = ByteArray(33),
                 poolTypeTag = 0,
@@ -10297,6 +10303,7 @@ class PlatformWalletPersistenceHandlerTest {
         val account = db.accountDao().observeByWallet(walletId).first().single()
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = reconcileAddress,
                 poolTypeTag = 0,
                 addressIndex = 0,
@@ -10389,6 +10396,7 @@ class PlatformWalletPersistenceHandlerTest {
         )
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = address,
                 publicKey = ByteArray(33),
                 poolTypeTag = 0,
@@ -10810,6 +10818,7 @@ class PlatformWalletPersistenceHandlerTest {
                 val account = store.accountDao().observeByWallet(walletId).first().single()
                 store.coreAddressDao().upsert(
                     CoreAddressEntity(
+                        walletId = walletId,
                         address = address,
                         poolTypeTag = 0,
                         addressIndex = 0,

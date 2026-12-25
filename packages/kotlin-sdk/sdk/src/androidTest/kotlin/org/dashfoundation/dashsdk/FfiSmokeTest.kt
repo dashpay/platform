@@ -24,6 +24,7 @@ import org.dashfoundation.dashsdk.ffi.HandbackNative
 import org.dashfoundation.dashsdk.ffi.IdentityKeyLimitsNative
 import org.dashfoundation.dashsdk.ffi.IdentityTokenSyncNative
 import org.dashfoundation.dashsdk.ffi.IdentityNative
+import org.dashfoundation.dashsdk.ffi.KeyExchangesNative
 import org.dashfoundation.dashsdk.ffi.IdentityPrivateKeyMatch
 import org.dashfoundation.dashsdk.ffi.IdentityRemovalNative
 import org.dashfoundation.dashsdk.ffi.IdentityWithdrawalsNative
@@ -31,6 +32,7 @@ import org.dashfoundation.dashsdk.ffi.ManagerSnapshotsNative
 import org.dashfoundation.dashsdk.ffi.MasternodeVoteNative
 import org.dashfoundation.dashsdk.ffi.MasternodeVotingKeyNative
 import org.dashfoundation.dashsdk.ffi.MnemonicNative
+import org.dashfoundation.dashsdk.ffi.NativeKeyExchangeSecretStoreBridge
 import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
 import org.dashfoundation.dashsdk.ffi.NativeLoader
@@ -235,6 +237,9 @@ class FfiSmokeTest {
         NativeLoader.ensureLoaded()
         assertThrows(DashSDKException::class.java) { PlatformInfoNative.protocolVersionInfo(0L) }
         assertThrows(DashSDKException::class.java) { PlatformInfoNative.platformStatus(0L) }
+        assertThrows(DashSDKException::class.java) {
+            PlatformInfoNative.finalizedEpochInfos(0L, null, 0, true)
+        }
     }
 
     /**
@@ -864,6 +869,100 @@ class FfiSmokeTest {
         } finally {
             MnemonicNative.destroyResolver(resolver)
         }
+    }
+
+    /**
+     * The `KeyExchangesNative` exports bind and their arguments arrive in
+     * order, without touching the network: a null resolver and a null store
+     * are refused by `platform_wallet_sync_private_contact_requests_v2` (3,
+     * shifted by the platform-wallet offset), and a wallet handle Rust does
+     * not know with both live is `NotFound` (98, shifted), answered before
+     * either is asked.
+     */
+    @Test
+    fun keyExchangeSymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknownWallet = Long.MAX_VALUE
+        var asked = false
+        val resolver = MnemonicNative.createResolver(
+            object : NativeMnemonicBridge() {
+                override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
+                    asked = true
+                    return RESOLVE_NOT_FOUND
+                }
+            },
+        )
+        val store = KeyExchangesNative.createSecretStore(
+            object : NativeKeyExchangeSecretStoreBridge() {
+                override fun readWrappingKey(walletId: ByteArray, out: ByteArray): Int {
+                    asked = true
+                    return STORE_NOT_FOUND
+                }
+
+                override fun writeWrappingKey(walletId: ByteArray, key: ByteArray): Int {
+                    asked = true
+                    return STORE_FAILED
+                }
+            },
+        )
+        try {
+            assertNotEquals(0L, store)
+            assertEquals(1000 + 3, code { KeyExchangesNative.syncContactRequests(unknownWallet, 0L, store) })
+            assertEquals(1000 + 3, code { KeyExchangesNative.syncContactRequests(unknownWallet, resolver, 0L) })
+            assertEquals(1000 + 98, code { KeyExchangesNative.syncContactRequests(unknownWallet, resolver, store) })
+            assertEquals(1000 + 98, code { KeyExchangesNative.forgetWrappingKey(unknownWallet) })
+            assertFalse("neither is asked for an unknown wallet", asked)
+        } finally {
+            KeyExchangesNative.destroySecretStore(store)
+            KeyExchangesNative.destroySecretStore(0L)
+            MnemonicNative.destroyResolver(resolver)
+        }
+    }
+
+    /**
+     * `IdentityNative.provisionNewIdentity` binds with its descriptor `(JJZ)[B`
+     * and its arguments arrive in order, without touching the network: a null
+     * resolver handle is refused by
+     * `platform_wallet_provision_new_identity_with_private_keys` (3, shifted
+     * by the platform-wallet offset), and a wallet handle Rust does not know
+     * with a live resolver is `NotFound` (98, shifted), with either value of
+     * the pair flag, answered before the resolver or the network is asked.
+     * `IdentityNative.releaseProvisionedIdentitySlot` binds with `(JI)Z`.
+     */
+    @Test
+    fun provisionNewIdentitySymbolBindsAndRejectsInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknownWallet = Long.MAX_VALUE
+        var asked = false
+        val resolver = MnemonicNative.createResolver(
+            object : NativeMnemonicBridge() {
+                override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
+                    asked = true
+                    return RESOLVE_NOT_FOUND
+                }
+            },
+        )
+        try {
+            for (withClassicalDashPayKeys in listOf(true, false)) {
+                assertEquals(
+                    1000 + 3,
+                    code { IdentityNative.provisionNewIdentity(unknownWallet, 0L, withClassicalDashPayKeys) },
+                )
+                assertEquals(
+                    1000 + 98,
+                    code { IdentityNative.provisionNewIdentity(unknownWallet, resolver, withClassicalDashPayKeys) },
+                )
+            }
+            assertFalse("the resolver is not asked for an unknown wallet", asked)
+        } finally {
+            MnemonicNative.destroyResolver(resolver)
+        }
+        // `releaseProvisionedIdentitySlot` binds with `(JI)Z`: a negative slot
+        // is refused in the JNI layer (1), an unknown wallet by the export (98).
+        assertEquals(1, code { IdentityNative.releaseProvisionedIdentitySlot(unknownWallet, -1) })
+        assertEquals(1000 + 98, code { IdentityNative.releaseProvisionedIdentitySlot(unknownWallet, 0) })
     }
 
     /**

@@ -14,6 +14,7 @@ import type {
   NativeKeyLimitsUpdatePreview,
   NativeKeyRemainingBudget,
   NativeNewIdentityKeySet,
+  NativeProvisionedIdentity,
   NativeRegistrationKeyPreview,
   NativeStoredIdentity,
   NativeStoredIdentityKey,
@@ -30,6 +31,7 @@ import type {
   KeyLimitsUpdatePreview,
   KeyRemainingBudget,
   NewIdentityKeySet,
+  ProvisionedIdentity,
   RegistrationKeyPreview,
   StoredIdentity,
   StoredIdentityKey,
@@ -49,6 +51,7 @@ describe('native shapes of DashSdkIdentities', () => {
       shape<ContractBounds, NativeContractBounds>(true),
       shape<IdentityKey, NativeIdentityKey>(true),
       shape<NewIdentityKeySet, NativeNewIdentityKeySet>(true),
+      shape<ProvisionedIdentity, NativeProvisionedIdentity>(true),
       shape<DerivedIdentityKey, NativeDerivedIdentityKey>(true),
       shape<TrackedAssetLock, NativeTrackedAssetLock>(true),
       shape<StoredIdentity, NativeStoredIdentity>(true),
@@ -123,6 +126,82 @@ describe('identities', () => {
     });
 
     expect(native.registerIdentityWithFunding.mock.calls[0][2].keys).toBe(set.keys);
+  });
+
+  it("should register a provisioned identity's keys at the slot the wallet picked, unchanged", async () => {
+    const native = nativeModuleOf('DashSdkIdentities');
+    const provisioned: ProvisionedIdentity = {
+      identityIndex: 7,
+      keys: preparedKeySet(7).keys,
+      takesClassicalDashPayKeys: false,
+      includesClassicalDashPayKeys: false,
+      fundingMinimumCredits: '210000',
+    };
+    native.provisionNewIdentity.mockResolvedValueOnce(provisioned);
+    native.registerIdentityFromAddresses.mockResolvedValueOnce('bb'.repeat(32));
+
+    const identity = await api.provisionNewIdentity('m', 'aa'.repeat(32), { withClassicalDashPayKeys: true });
+    await api.registerIdentityFromAddresses('m', 'aa'.repeat(32), {
+      accountIndex: 0,
+      amountCredits: identity.fundingMinimumCredits,
+      identityIndex: identity.identityIndex,
+      keys: identity.keys,
+    });
+
+    // The option reaches native as given; the wallet, not this package,
+    // decides whether the pair is added.
+    expect(native.provisionNewIdentity.mock.calls[0][2]).toStrictEqual({ withClassicalDashPayKeys: true });
+    const args = native.registerIdentityFromAddresses.mock.calls[0][2];
+    expect(args.identityIndex).toBe(7);
+    expect(args.keys).toBe(provisioned.keys);
+  });
+
+  it("should reject a provisioning with the wallet's error unchanged", async () => {
+    const native = nativeModuleOf('DashSdkIdentities');
+    native.provisionNewIdentity.mockRejectedValueOnce({
+      code: api.NATIVE_ERROR_CODE,
+      message: 'the network protocol version is not supported',
+      userInfo: {
+        domain: 'wallet',
+        code: 81,
+        consensusCode: null,
+        consensusKind: null,
+        delivery: 'notSent',
+        heldAssetLock: null,
+        retryable: false,
+        message: 'the network protocol version is not supported',
+      },
+    });
+
+    const error = await api
+      .provisionNewIdentity('m', 'aa'.repeat(32), { withClassicalDashPayKeys: false })
+      .catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(api.DashSdkError);
+    expect(error).toMatchObject({ domain: 'wallet', code: 81, delivery: 'notSent', retryable: false });
+  });
+
+  it('should give back the slot a provisioning picked, by its index, and pass on what the wallet answers', async () => {
+    const native = nativeModuleOf('DashSdkIdentities');
+    native.provisionNewIdentity.mockResolvedValueOnce({
+      identityIndex: 5,
+      keys: preparedKeySet(5).keys,
+      takesClassicalDashPayKeys: false,
+      includesClassicalDashPayKeys: false,
+      fundingMinimumCredits: '210000',
+    });
+    native.releaseProvisionedIdentitySlot.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+    const identity = await api.provisionNewIdentity('m', 'aa'.repeat(32), { withClassicalDashPayKeys: false });
+    const released = await api.releaseProvisionedIdentitySlot('m', 'aa'.repeat(32), identity.identityIndex);
+    // A second release finds no hold: the wallet says so, this package passes it on.
+    const again = await api.releaseProvisionedIdentitySlot('m', 'aa'.repeat(32), identity.identityIndex);
+
+    expect(native.releaseProvisionedIdentitySlot.mock.calls).toStrictEqual([
+      ['m', 'aa'.repeat(32), 5],
+      ['m', 'aa'.repeat(32), 5],
+    ]);
+    expect([released, again]).toStrictEqual([true, false]);
   });
 
   it('should pass a prepared key set to a resume whole, as its one slot', async () => {

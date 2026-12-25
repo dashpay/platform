@@ -401,11 +401,20 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
     QueryDefinition(
         name = "getContestedResources",
         label = "Get Contested Resources",
-        description = "List contested resources for a contract/document-type/index.",
+        description = "List the contested values of one index property: the one after the start " +
+            "index values. Without them that is the first property, for DPNS the parent domain.",
         inputs = listOf(
             QueryInput("contractId", "Contract ID", required = true),
             QueryInput("documentType", "Document Type", required = true, placeholder = "domain"),
             QueryInput("indexName", "Index Name", required = true, placeholder = "parentNameAndLabel"),
+            QueryInput(
+                "startIndexValues", "Start Index Values (JSON)", required = false,
+                placeholder = "[\"dash\"] lists the contested names",
+            ),
+            QueryInput(
+                "endIndexValues", "End Index Values (JSON)", required = false,
+                placeholder = "Values after the listed property",
+            ),
             QueryInput("count", "Count", required = false, placeholder = "5"),
         ),
         diagnosticInputs = mapOf(
@@ -419,6 +428,8 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
             contractId = inputs.getValue("contractId"),
             documentTypeName = inputs.getValue("documentType"),
             indexName = inputs.getValue("indexName"),
+            startIndexValuesJson = inputs["startIndexValues"]?.ifBlank { null },
+            endIndexValuesJson = inputs["endIndexValues"]?.ifBlank { null },
             count = inputs["count"]?.trim()?.toIntOrNull() ?: 0,
         )
     },
@@ -784,7 +795,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         ),
     ) { sdk, inputs ->
         sdk.evonodes.proposedEpochBlocksByIds(
-            epoch = inputs.getValue("epoch").trim().toIntOrNull() ?: 0,
+            epoch = requiredWholeNumber(inputs, "epoch", "Epoch").toIntOrThrow("Epoch"),
             idsJson = inputs.getValue("ids"),
         )
     },
@@ -804,7 +815,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         ),
     ) { sdk, inputs ->
         sdk.evonodes.proposedEpochBlocksByRange(
-            epoch = inputs.getValue("epoch").trim().toIntOrNull() ?: 0,
+            epoch = requiredWholeNumber(inputs, "epoch", "Epoch").toIntOrThrow("Epoch"),
             limit = inputs["limit"]?.trim()?.toIntOrNull() ?: 0,
             startAfter = inputs["startAfter"]?.takeIf { it.isNotBlank() },
         )

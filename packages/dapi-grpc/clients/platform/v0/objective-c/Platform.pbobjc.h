@@ -2233,7 +2233,9 @@ typedef GPB_ENUM(SearchKey_FieldNumber) {
 };
 
 /**
- * SearchKey represents a request to search for keys based on specific criteria
+ * SearchKey represents a request to search for keys based on specific criteria.
+ * Answered with keys in request V1 only: V0 finds none, and is refused from
+ * protocol version 16.
  **/
 GPB_FINAL @interface SearchKey : GPBMessage
 
@@ -2353,7 +2355,9 @@ GPB_FINAL @interface GetIdentityKeysRequest_GetIdentityKeysRequestV1 : GPBMessag
 
 /**
  * Limit on the number of keys to be returned. A request for all keys is
- * always answered with a page of at most 100 keys, and sets no limit.
+ * always answered with a page of at most 100 keys, and sets no limit. For a
+ * search it limits each kind on its own, from 1 to 100, and is 100 when it
+ * is not set.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) GPBUInt32Value *limit;
 /** Test to see if @c limit has been set. */
@@ -6877,7 +6881,11 @@ GPB_FINAL @interface GetDocumentsRequest_GetDocumentsRequestV1_SubQuery : GPBMes
  * is appended in that direction by the node and the verifier
  * alike, and an ordering that disagrees with the page's direction
  * is refused (turning a limited lookup around would change the
- * rows it returns).
+ * rows it returns). That direction is ascending for a page with
+ * equality clauses only, whatever the page's own ordering is
+ * (unless its type is indexOnly and ordered by the index's
+ * terminal, which it then follows), and the ordering of the `in`
+ * or range clause for a page that has one.
  **/
 @property(nonatomic, readwrite, strong, null_resettable) NSMutableArray<GetDocumentsRequest_OrderClause*> *orderByArray;
 /** The number of items in @c orderByArray without causing the array to be created. */

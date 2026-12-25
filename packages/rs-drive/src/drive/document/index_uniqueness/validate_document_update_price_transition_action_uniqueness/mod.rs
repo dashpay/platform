@@ -4,6 +4,7 @@ mod v1;
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
 use crate::error::Error;
+use crate::fees::op::LowLevelDriveOperation;
 
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
@@ -27,7 +28,8 @@ impl Drive {
     /// * `document_update_price_transition` - A `DocumentUpdatePriceTransitionAction` object representing the document update_price transition action.
     /// * `owner_id` - An `Identifier` object representing the owner's ID.
     /// * `transaction` - A `TransactionArg` object representing the transaction.
-    /// * `drive_version` - A `DriveVersion` object representing the version of the Drive.
+    /// * `drive_operations` - Reads to charge to the writer, including on a duplicate.
+    /// * `platform_version` - The active platform version.
     ///
     /// # Returns
     ///
@@ -37,6 +39,7 @@ impl Drive {
     /// # Errors
     ///
     /// This function will return an error if the version of the Drive is unknown.
+    #[allow(clippy::too_many_arguments)]
     pub fn validate_document_update_price_transition_action_uniqueness(
         &self,
         contract: &DataContract,
@@ -44,6 +47,7 @@ impl Drive {
         document_update_price_transition: &DocumentUpdatePriceTransitionAction,
         owner_id: Identifier,
         transaction: TransactionArg,
+        drive_operations: &mut Vec<LowLevelDriveOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
         match platform_version
@@ -67,6 +71,7 @@ impl Drive {
                 document_update_price_transition,
                 owner_id,
                 transaction,
+                drive_operations,
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {

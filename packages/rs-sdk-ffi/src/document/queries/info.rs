@@ -11,6 +11,9 @@ use crate::types::{
 
 /// Get document information
 ///
+/// A document names neither its data contract nor its document type, so the info does not
+/// either: both are what the caller fetched the document with.
+///
 /// # Safety
 /// - `document_handle` must be a valid, non-null pointer to a `DocumentHandle` that remains valid for the duration of the call.
 /// - Returns a heap-allocated `DashSDKDocumentInfo` pointer on success; caller must free it using the SDK-provided free function.
@@ -33,27 +36,6 @@ pub unsafe extern "C" fn dash_sdk_document_get_info(
         Ok(s) => s.into_raw(),
         Err(_) => {
             crate::types::dash_sdk_string_free(id_str);
-            return std::ptr::null_mut();
-        }
-    };
-
-    // Document doesn't have data_contract_id, use placeholder
-    let data_contract_id_str = match CString::new("unknown") {
-        Ok(s) => s.into_raw(),
-        Err(_) => {
-            crate::types::dash_sdk_string_free(id_str);
-            crate::types::dash_sdk_string_free(owner_id_str);
-            return std::ptr::null_mut();
-        }
-    };
-
-    // Document doesn't have document_type_name, use placeholder
-    let document_type_str = match CString::new("unknown") {
-        Ok(s) => s.into_raw(),
-        Err(_) => {
-            crate::types::dash_sdk_string_free(id_str);
-            crate::types::dash_sdk_string_free(owner_id_str);
-            crate::types::dash_sdk_string_free(data_contract_id_str);
             return std::ptr::null_mut();
         }
     };
@@ -385,11 +367,12 @@ pub unsafe extern "C" fn dash_sdk_document_get_info(
     let info = DashSDKDocumentInfo {
         id: id_str,
         owner_id: owner_id_str,
-        data_contract_id: data_contract_id_str,
-        document_type: document_type_str,
-        revision: document.revision().unwrap_or(0),
-        created_at: document.created_at().map(|t| t as i64).unwrap_or(0),
-        updated_at: document.updated_at().map(|t| t as i64).unwrap_or(0),
+        has_revision: document.revision().is_some(),
+        revision: document.revision().unwrap_or_default(),
+        has_created_at: document.created_at().is_some(),
+        created_at: document.created_at().unwrap_or_default() as i64,
+        has_updated_at: document.updated_at().is_some(),
+        updated_at: document.updated_at().unwrap_or_default() as i64,
         data_fields_count,
         data_fields: data_fields_ptr,
         editor_id: editor_id_str,
@@ -508,6 +491,36 @@ mod tests {
                 CStr::from_ptr((*(*info).data_fields).name).to_bytes(),
                 b"m-kept"
             );
+            dash_sdk_document_info_free(info);
+        }
+    }
+
+    #[test]
+    fn should_tell_an_absent_revision_or_timestamp_from_zero() {
+        let absent = document_with_properties(BTreeMap::new());
+        let present = Document::V0(DocumentV0 {
+            revision: Some(3),
+            created_at: Some(0),
+            updated_at: Some(1_800_000_000_000),
+            ..Default::default()
+        });
+
+        unsafe {
+            let info = document_info(&absent);
+            assert!(!info.is_null());
+            assert!(!(*info).has_revision);
+            assert!(!(*info).has_created_at);
+            assert!(!(*info).has_updated_at);
+            dash_sdk_document_info_free(info);
+
+            let info = document_info(&present);
+            assert!(!info.is_null());
+            assert!((*info).has_revision);
+            assert_eq!((*info).revision, 3);
+            assert!((*info).has_created_at);
+            assert_eq!((*info).created_at, 0);
+            assert!((*info).has_updated_at);
+            assert_eq!((*info).updated_at, 1_800_000_000_000);
             dash_sdk_document_info_free(info);
         }
     }

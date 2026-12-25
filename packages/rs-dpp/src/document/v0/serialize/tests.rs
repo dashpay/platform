@@ -1674,6 +1674,121 @@ fn stale_document_type_rejects_document_stamped_under_newer_contract() {
     );
 }
 
+/// The type `a` of [`required_since_document_type`] as it was before an update appended `b`
+/// and `c`.
+fn document_type_before_the_update() -> crate::data_contract::document_type::DocumentType {
+    use crate::data_contract::config::DataContractConfig;
+    use crate::data_contract::document_type::DocumentType;
+    use platform_value::platform_value;
+
+    let platform_version = PlatformVersion::latest();
+    let config = DataContractConfig::default_for_version(platform_version)
+        .expect("should create a default config");
+    DocumentType::try_from_schema(
+        Identifier::new([1; 32]),
+        1,
+        config.version(),
+        "test",
+        platform_value!({
+            "type": "object",
+            "properties": {
+                "a": {"type": "string", "position": 0, "maxLength": 60_u32},
+            },
+            "required": ["a"],
+            "additionalProperties": false,
+        }),
+        None,
+        &BTreeMap::new(),
+        &config,
+        false,
+        &mut Vec::new(),
+        platform_version,
+    )
+    .expect("failed to create the document type")
+}
+
+/// A client reading a document with a contract from before an update gets an error of its own
+/// kind for it, naming the contract, so it can tell it from a corrupted document. The stamp
+/// does not matter: a transfer after the update stores the new properties' presence bytes and
+/// keeps the stamp the document had, or its lack of one.
+#[test]
+fn should_tell_a_client_that_its_contract_does_not_know_a_documents_properties() {
+    let platform_version = PlatformVersion::latest();
+    let stale_document_type = document_type_before_the_update();
+    let current_document_type = required_since_document_type();
+    let old_properties = BTreeMap::from([("a".to_string(), Value::Text("alpha".to_string()))]);
+    let mut new_properties = old_properties.clone();
+    new_properties.insert("b".to_string(), Value::Text("beta".to_string()));
+
+    for (stamp, properties) in [
+        (Some(2), new_properties),
+        (Some(1), old_properties.clone()),
+        (None, old_properties),
+    ] {
+        let serialized = stamped_document(stamp, properties, current_document_type.as_ref())
+            .serialize_v3(current_document_type.as_ref())
+            .expect("expected serialization");
+        let error = Document::from_bytes_bounded(
+            &serialized,
+            stale_document_type.as_ref(),
+            platform_version,
+        )
+        .expect_err("a stale document type does not know every property");
+        assert!(
+            matches!(
+                error,
+                ProtocolError::DocumentHoldsUnknownProperties { contract_id }
+                    if contract_id == Identifier::new([1; 32])
+            ),
+            "stamp {stamp:?}: {error:?}"
+        );
+        // The reader consensus runs keeps its error, whose code a node's refusal carries.
+        let error =
+            DocumentV0::from_bytes(&serialized, stale_document_type.as_ref(), platform_version)
+                .expect_err("a stale document type does not know every property");
+        assert!(
+            matches!(
+                &error,
+                ProtocolError::DataContractError(DataContractError::CorruptedSerialization(message))
+                    if *message == format!(
+                        "serialized document has trailing bytes: it was serialized under contract \
+                         version {} with properties this document type does not know; refetch the \
+                         contract",
+                        stamp.unwrap_or_default()
+                    )
+            ),
+            "stamp {stamp:?}: {error:?}"
+        );
+        Document::from_bytes_bounded(
+            &serialized,
+            current_document_type.as_ref(),
+            platform_version,
+        )
+        .expect("the updated contract reads the document");
+    }
+}
+
+/// A document cut short is corrupted, whatever its stamp says: a newer stamp alone does not
+/// make a client blame its own contract.
+#[test]
+fn should_not_blame_the_contract_for_a_document_cut_short() {
+    let document_type = document_type_before_the_update();
+    let properties = BTreeMap::from([("a".to_string(), Value::Text("alpha".to_string()))]);
+    let serialized = stamped_document(Some(2), properties, document_type.as_ref())
+        .serialize_v3(document_type.as_ref())
+        .expect("expected serialization");
+    let error = Document::from_bytes_bounded(
+        &serialized[..serialized.len() - 1],
+        document_type.as_ref(),
+        PlatformVersion::latest(),
+    )
+    .expect_err("the last property is cut short");
+    assert!(
+        matches!(error, ProtocolError::DataContractError(_)),
+        "{error:?}"
+    );
+}
+
 /// A document type whose `requiredSince` annotations sit on properties of
 /// every distinct byte layout — variable and fixed byte arrays, an
 /// identifier, integers, a float, a bool, and a nested object — at two

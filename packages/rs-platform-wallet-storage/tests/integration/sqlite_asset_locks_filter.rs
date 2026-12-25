@@ -779,17 +779,23 @@ fn should_follow_the_load_policy_when_a_point_read_meets_status_drift() {
     }
 }
 
-/// A `DrainCompleted` lock reads back as exactly that, though its typed
-/// column projects it to `consumed`.
+/// A lock that ended with a completion receipt (`DrainCompleted`, `Refunded`)
+/// reads back as exactly that, though its typed column projects it to
+/// `consumed`.
 #[test]
-fn should_read_a_drain_completed_lock_as_drain_completed() {
+fn should_read_a_completion_receipt_back_as_itself() {
     let (persister, _tmp, _path) = fresh_persister();
     let w = wid(0xA9);
     ensure_wallet_meta(&persister, &w);
-    let drained = op(0x41);
+    let receipts = [
+        (op(0x41), AssetLockStatus::DrainCompleted),
+        (op(0x43), AssetLockStatus::Refunded),
+    ];
     let mut cs = AssetLockChangeSet::default();
-    cs.asset_locks
-        .insert(drained, entry(drained, AssetLockStatus::DrainCompleted));
+    for (out_point, status) in &receipts {
+        cs.asset_locks
+            .insert(*out_point, entry(*out_point, status.clone()));
+    }
     persister
         .store(
             w,
@@ -799,10 +805,12 @@ fn should_read_a_drain_completed_lock_as_drain_completed() {
             },
         )
         .unwrap();
-    assert_eq!(
-        persister.asset_lock_status(&w, &drained).unwrap(),
-        Some(AssetLockStatus::DrainCompleted)
-    );
+    for (out_point, status) in receipts {
+        assert_eq!(
+            persister.asset_lock_status(&w, &out_point).unwrap(),
+            Some(status)
+        );
+    }
     assert!(!persister.last_load_degradation().degraded);
 }
 

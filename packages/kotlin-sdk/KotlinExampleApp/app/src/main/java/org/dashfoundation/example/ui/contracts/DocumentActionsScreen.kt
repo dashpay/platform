@@ -101,7 +101,8 @@ fun DocumentActionsScreen(
     val identities by remember(network.ffiValue) {
         container.database.identityDao().observeWalletOwnedByNetwork(network.ffiValue)
     }.collectEachAsStateWithLifecycle(initialValue = emptyList())
-    var actingIdentity by remember { mutableStateOf<IdentityEntity?>(null) }
+    // The identity picked by hand, which stands whatever document is shown
+    var pickedIdentity by remember { mutableStateOf<IdentityEntity?>(null) }
 
     var documentIdText by rememberSaveable { mutableStateOf(initialDocumentId) }
     var isLoading by remember { mutableStateOf(false) }
@@ -160,15 +161,7 @@ fun DocumentActionsScreen(
     val canBeDeleted = capabilities.canBeDeleted
     val canBeErased = capabilities.canBeErased
 
-    // Default acting identity to the on-chain owner when it's one of ours,
-    // else the first identity — replace/delete/transfer require ownership.
-    LaunchedEffect(identities, probed) {
-        if (actingIdentity == null) {
-            val ownerB58 = probed?.ownerBase58
-            actingIdentity = identities.firstOrNull { Base58.encode(it.identityId) == ownerB58 }
-                ?: identities.firstOrNull()
-        }
-    }
+    val actingIdentity = actingIdentityFor(pickedIdentity, identities, probed?.ownerBase58)
 
     // Debounced probe (← DocumentWithPriceScreen's 0.5 s debounce; also fires
     // for the pre-seeded id from the row / catalog).
@@ -298,7 +291,7 @@ fun DocumentActionsScreen(
                                 ?: truncateMiddle(Base58.encode(it.identityId), 10, 6)
                         },
                         testTag = "documentActions.identityPicker",
-                        onSelected = { actingIdentity = it },
+                        onSelected = { pickedIdentity = it },
                     )
                     Text(
                         if (isOwner) {
@@ -338,7 +331,9 @@ fun DocumentActionsScreen(
                         // rejects a change, addition or removal of one as a
                         // PAID invalid transition (code 40128). A settable-once
                         // property stays open only while the stored document
-                        // has no value for it.
+                        // has no value for it. A property frozen under a
+                        // condition stays open and names the condition: only
+                        // Rust evaluates it.
                         val lock = immutablePropertyLock(
                             property = name,
                             immutability = immutability,
@@ -368,6 +363,15 @@ fun DocumentActionsScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.testTag("replaceDocument.settableOnce.$name"),
+                            )
+                            ImmutablePropertyLock.CONDITIONAL -> Text(
+                                "Immutable under a condition: Platform refuses a replace " +
+                                    "that changes, adds or removes it, and still charges " +
+                                    "for it, when " +
+                                    "${immutability.conditional[name]} holds.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.testTag("replaceDocument.conditional.$name"),
                             )
                             ImmutablePropertyLock.EDITABLE -> Unit
                         }
@@ -811,3 +815,17 @@ private fun seedReplaceFields(
         }
     }
 }
+
+/**
+ * Who acts on the document: the identity [picked] by hand, else the document's owner when it
+ * is one of ours, else the first of [identities], since only the owner may replace, delete or
+ * transfer. [ownerBase58] is null until the document is loaded, and stays so for a deleted
+ * one, which can still be erased.
+ */
+internal fun actingIdentityFor(
+    picked: IdentityEntity?,
+    identities: List<IdentityEntity>,
+    ownerBase58: String?,
+): IdentityEntity? = picked
+    ?: identities.firstOrNull { Base58.encode(it.identityId) == ownerBase58 }
+    ?: identities.firstOrNull()

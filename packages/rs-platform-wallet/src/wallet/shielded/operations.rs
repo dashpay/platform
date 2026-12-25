@@ -407,6 +407,48 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     signer: &Sig,
     prover: &P,
 ) -> WalletResult<()> {
+    shield_to_at_version(
+        sdk,
+        store,
+        persister,
+        wallet_id,
+        keys,
+        account,
+        recipient,
+        inputs,
+        amount,
+        memo,
+        signer,
+        prover,
+        sdk.version(),
+    )
+    .await
+}
+
+/// [`shield_to`], built and priced at `platform_version`: the version the caller chose `inputs`
+/// and their fee reserve at. A network that applies another version by the time the shield is
+/// built is refused before anything is fetched or signed, as a version that moves while it is
+/// prepared is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn shield_to_at_version<
+    S: ShieldedStore,
+    Sig: Signer<PlatformAddress>,
+    P: OrchardProver,
+>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    wallet_id: WalletId,
+    keys: &AccountViewingKeys,
+    account: u32,
+    recipient: Option<&PaymentAddress>,
+    inputs: BTreeMap<PlatformAddress, Credits>,
+    amount: u64,
+    memo: [u8; 36],
+    signer: &Sig,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> WalletResult<()> {
     let ShieldRecipient {
         address: recipient_addr,
         counterparty: external_counterparty,
@@ -415,7 +457,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     } = resolve_shield_recipient(keys, recipient).map_err(PlatformWalletError::before_dispatch)?;
     let id = SubwalletId::new(wallet_id, account);
 
-    let version = sdk.version();
+    let version = platform_version;
     ensure_plan_version_matches_network(sdk, version)
         .map_err(PlatformWalletError::before_dispatch)?;
     let base = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, version)

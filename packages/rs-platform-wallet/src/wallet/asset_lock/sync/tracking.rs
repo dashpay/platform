@@ -3,7 +3,7 @@
 use crate::broadcaster::TransactionBroadcaster;
 use crate::WalletResult;
 use dashcore::OutPoint;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::changeset::changeset::AssetLockChangeSet;
@@ -14,7 +14,7 @@ use crate::changeset::PlatformAddressRecipients;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::persister::NotDurable;
-use dpp::prelude::Identifier;
+use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 use super::super::manager::AssetLockManager;
@@ -344,6 +344,64 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(cs)
     }
 
+    /// End the lock at `out_point` as [`AssetLockStatus::Refunded`] and make that durable. Called
+    /// once a verified receipt shows that its refund executed, or again for a refund whose record
+    /// did not reach the store ([`Self::refund_awaits_storage`]).
+    ///
+    /// Nothing can show this again later: Platform then only says that the lock is used, not for
+    /// what. So the live row is final at once, which also keeps the lock from another dispatch,
+    /// and a failed store is an error the caller sees. The refund is remembered until a call
+    /// stores it.
+    pub(crate) async fn record_asset_lock_refund(&self, out_point: &OutPoint) -> WalletResult<()> {
+        let mut changes = AssetLockChangeSet::default();
+        {
+            let mut info = self.core.write_info().await?;
+            let entry = info
+                .tracked_asset_locks
+                .get_mut(out_point)
+                .ok_or(PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            if !entry.status.is_consumed() {
+                entry.status = AssetLockStatus::Refunded;
+                entry.proof = None;
+            } else if entry.status != AssetLockStatus::Refunded {
+                return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+            }
+            changes.asset_locks.insert(*out_point, (&*entry).into());
+        }
+        self.release_resume_dispatch_claims(out_point);
+        let stored = self.persister.store_durably(PlatformWalletChangeSet {
+            asset_locks: Some(changes),
+            ..Default::default()
+        });
+        let mut awaiting = self.refunds_awaiting_storage();
+        match stored {
+            Ok(()) => {
+                awaiting.remove(out_point);
+                Ok(())
+            }
+            Err(error) => {
+                awaiting.insert(*out_point);
+                Err(PlatformWalletError::Persistence(format!(
+                    "Platform refunded asset lock {out_point} to this wallet, but the record of \
+                     it could not be stored; ask for the refund again to store it, which sends \
+                     nothing: {error}"
+                )))
+            }
+        }
+    }
+
+    /// Whether a refund of the lock at `out_point` executed and its record is not stored yet.
+    pub(crate) fn refund_awaits_storage(&self, out_point: &OutPoint) -> bool {
+        self.refunds_awaiting_storage().contains(out_point)
+    }
+
+    fn refunds_awaiting_storage(&self) -> std::sync::MutexGuard<'_, BTreeSet<OutPoint>> {
+        self.operations
+            .refunds_awaiting_storage
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub(crate) async fn mark_asset_lock_consumption_unknown(
         &self,
         out_point: &OutPoint,
@@ -429,13 +487,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(cs)
     }
 
+    /// Overwrite the status whatever the row holds. Tests use it to put a row in a state; no flow
+    /// may, since a flow's write has to yield to what happened to the row meanwhile
+    /// ([`AssetLockStatus::after_proof`]).
+    #[cfg(test)]
     pub(crate) async fn advance_asset_lock_status(
         &self,
         out_point: &OutPoint,
         new_status: AssetLockStatus,
-        proof: Option<dpp::prelude::AssetLockProof>,
+        proof: Option<AssetLockProof>,
     ) -> WalletResult<AssetLockChangeSet> {
-        self.advance_asset_lock_status_if(out_point, |_| true, new_status, proof)
+        self.advance_asset_lock_status_with(out_point, |_| Some(new_status), proof)
             .await
             .map(|advanced| advanced.expect("an unconditional advance always applies"))
     }
@@ -445,7 +507,47 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         expected: impl FnOnce(&AssetLockStatus) -> bool,
         new_status: AssetLockStatus,
-        proof: Option<dpp::prelude::AssetLockProof>,
+        proof: Option<AssetLockProof>,
+    ) -> WalletResult<Option<AssetLockChangeSet>> {
+        self.advance_asset_lock_status_with(
+            out_point,
+            |current| expected(current).then_some(new_status),
+            proof,
+        )
+        .await
+    }
+
+    /// Record the proof a flow obtained for the lock it has driven since it read the row at
+    /// `seen`, and queue the row for persistence. The row's status follows
+    /// [`AssetLockStatus::after_proof_in_flow`]; a row that moved on meanwhile is left as it is
+    /// and nothing is queued. A consumed row is the error it always was.
+    pub(crate) async fn record_flow_proof(
+        &self,
+        out_point: &OutPoint,
+        seen: &AssetLockStatus,
+        proof: &AssetLockProof,
+    ) -> WalletResult<()> {
+        let advanced = self
+            .advance_asset_lock_status_with(
+                out_point,
+                |current| current.after_proof_in_flow(seen, proof),
+                Some(proof.clone()),
+            )
+            .await?;
+        if let Some(changes) = advanced {
+            self.queue_asset_lock_changeset(changes);
+        }
+        Ok(())
+    }
+
+    /// Move the row to the status `decide` derives from its current one, attaching `proof` when
+    /// there is one. `decide` runs under the write that applies its answer, so the status it reads
+    /// cannot change before the write. `None` leaves the row as it is and returns `Ok(None)`.
+    pub(crate) async fn advance_asset_lock_status_with(
+        &self,
+        out_point: &OutPoint,
+        decide: impl FnOnce(&AssetLockStatus) -> Option<AssetLockStatus>,
+        proof: Option<AssetLockProof>,
     ) -> WalletResult<Option<AssetLockChangeSet>> {
         let mut info = self.core.write_info().await?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
@@ -457,29 +559,31 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if entry.status.is_consumed() {
             tracing::warn!(
                 outpoint = %out_point,
-                attempted = ?new_status,
                 "advance_asset_lock_status: the lock was consumed while this \
                  transition was in flight; keeping the tombstone"
             );
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
         }
-        if new_status == AssetLockStatus::DrainCompleted
-            || (entry.operation_id.is_some() && new_status == AssetLockStatus::Consumed)
-        {
-            return Err(PlatformWalletError::Persistence(
-                "wallet drains require authenticated completion through drain reconciliation"
-                    .into(),
-            ));
+        // A resume's cleanup exclusion protects a `Built` row only. A row past `Built` drops it
+        // here whether or not this write changes the row.
+        if entry.status != AssetLockStatus::Built {
+            self.release_resume_dispatch_claims(out_point);
         }
-        if !expected(&entry.status) {
+        let Some(new_status) = decide(&entry.status) else {
             tracing::info!(
                 outpoint = %out_point,
                 current = ?entry.status,
-                attempted = ?new_status,
                 "advance_asset_lock_status: the row moved on while this \
                  transition was in flight; leaving it where it is"
             );
             return Ok(None);
+        };
+        if new_status.is_completion_receipt()
+            || (entry.operation_id.is_some() && new_status == AssetLockStatus::Consumed)
+        {
+            return Err(PlatformWalletError::Persistence(
+                "wallet drains and refunds require their own authenticated completion".into(),
+            ));
         }
         entry.status = new_status;
         if proof.is_some() {
@@ -489,13 +593,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut cs = AssetLockChangeSet::default();
         cs.asset_locks.insert(*out_point, (&*entry).into());
         if entry.status != AssetLockStatus::Built {
-            self.operations
-                .resume_dispatch_claims
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(out_point);
+            self.release_resume_dispatch_claims(out_point);
         }
         Ok(Some(cs))
+    }
+
+    fn release_resume_dispatch_claims(&self, out_point: &OutPoint) {
+        self.operations
+            .resume_dispatch_claims
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(out_point);
     }
 
     pub(crate) async fn advance_asset_lock_status_clearing_proof_if(
@@ -514,12 +622,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if entry.status.is_consumed() {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
         }
-        if new_status == AssetLockStatus::DrainCompleted
+        if new_status.is_completion_receipt()
             || (entry.operation_id.is_some() && new_status == AssetLockStatus::Consumed)
         {
             return Err(PlatformWalletError::Persistence(
-                "wallet drains require authenticated completion through drain reconciliation"
-                    .into(),
+                "wallet drains and refunds require their own authenticated completion".into(),
             ));
         }
         if !expected(&entry.status) {
@@ -724,15 +831,20 @@ pub(crate) fn not_an_unbound_top_up(
 /// What an existing-lock resume reads off a tracked row (see
 /// [`AssetLockManager::tracked_resume_metadata`]).
 ///
-/// Its `Debug` leaves out both recipients: next to the outpoint a log line
-/// carries, either one would tie the public Core transaction to the identity
-/// or shielded address it pays, which the transaction itself does not show.
+/// Its `Debug` leaves out every recipient: next to the outpoint a log line
+/// carries, any of them would tie the public Core transaction to the identity,
+/// shielded address or Platform addresses it pays, which the transaction
+/// itself does not show.
 #[derive(Clone)]
 pub(crate) struct TrackedResumeMetadata {
     pub funding_type: AssetLockFundingType,
     pub identity_index: u32,
     pub status: AssetLockStatus,
     pub identity_recipient: Option<Identifier>,
+    /// The Platform addresses an external Platform-address funding was built
+    /// to pay. Absent for an owned funding, for one tracked before recipients
+    /// were recorded, and for every other lock.
+    pub platform_address_recipients: Option<PlatformAddressRecipients>,
     /// Minimum payout confirmed when building a wallet drain. Absent for legacy and other locks.
     pub minimum_recipient_credits: Option<u64>,
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
@@ -752,6 +864,10 @@ impl std::fmt::Debug for TrackedResumeMetadata {
             .field("identity_index", &self.identity_index)
             .field("status", &self.status)
             .field("has_identity_recipient", &self.identity_recipient.is_some())
+            .field(
+                "has_platform_address_recipients",
+                &self.platform_address_recipients.is_some(),
+            )
             .field("has_shielded_recipient", &self.shielded_recipient.is_some())
             .field(
                 "built_here_for_no_wallet_drain",
@@ -768,6 +884,7 @@ impl TrackedResumeMetadata {
             identity_index: lock.identity_index,
             status: lock.status.clone(),
             identity_recipient: lock.identity_recipient,
+            platform_address_recipients: lock.platform_address_recipients.clone(),
             minimum_recipient_credits: lock.minimum_recipient_credits,
             shielded_recipient: lock.shielded_recipient,
             built_here_for_no_wallet_drain: lock.shielded_recipient.is_some()
@@ -776,8 +893,9 @@ impl TrackedResumeMetadata {
     }
 
     /// Whether `other` is the lock this row was, as far as a resume's
-    /// authorization can tell: same role, same index, same identity or
-    /// shielded recipient and confirmed minimum. A resume can move the status.
+    /// authorization can tell: same role, same index, same identity,
+    /// shielded or Platform-address recipients and confirmed minimum. A
+    /// resume can move the status.
     /// The transaction is left out too: a row at the same outpoint carries
     /// the same txid, so the same transaction.
     pub(crate) fn same_lock_as(&self, other: &Self) -> bool {
@@ -785,6 +903,7 @@ impl TrackedResumeMetadata {
             && self.identity_index == other.identity_index
             && self.identity_recipient == other.identity_recipient
             && self.shielded_recipient == other.shielded_recipient
+            && self.platform_address_recipients == other.platform_address_recipients
             && self.minimum_recipient_credits == other.minimum_recipient_credits
     }
 }
@@ -861,6 +980,12 @@ mod tests {
             identity_index: 0,
             status: AssetLockStatus::Built,
             identity_recipient: Some(Identifier::from([0xab; 32])),
+            platform_address_recipients: Some(
+                PlatformAddressRecipients::new(
+                    [(dpp::address_funds::PlatformAddress::P2pkh([0xef; 20]), None)].into(),
+                )
+                .expect("one remainder recipient"),
+            ),
             minimum_recipient_credits: None,
             shielded_recipient: Some([0xcd; SHIELDED_RECIPIENT_SIZE]),
             built_here_for_no_wallet_drain: true,
@@ -868,7 +993,11 @@ mod tests {
         let shown = format!("{row:?}");
         assert!(shown.contains("has_identity_recipient: true"), "{shown}");
         assert!(shown.contains("has_shielded_recipient: true"), "{shown}");
-        for byte in ["171", "205", "ab", "cd", "AB", "CD"] {
+        assert!(
+            shown.contains("has_platform_address_recipients: true"),
+            "{shown}"
+        );
+        for byte in ["171", "205", "239", "ab", "cd", "ef", "AB", "CD", "EF"] {
             assert!(!shown.contains(byte), "{byte} in {shown}");
         }
     }

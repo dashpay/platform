@@ -1,7 +1,7 @@
 use crate::util::common::batch_proof::{batch_item_query, document_query};
 use std::collections::BTreeMap;
 use std::io::BufReader;
-use crate::verify::with_proved_root_on_budget_exceeded;
+use crate::verify::with_proved_root_on_client_refusal;
 use crate::drive::balances::balance_path_vec;
 use crate::verify::state_transition::state_transition_execution_path_queries::state_transition::{
     created_key_ids, updated_key_ids,
@@ -592,7 +592,7 @@ impl Drive {
                                         platform_version,
                                     )
                                     .map_err(|error| {
-                                        with_proved_root_on_budget_exceeded(root_hash, error.into())
+                                        with_proved_root_on_client_refusal(root_hash, error.into())
                                     });
                                     stored_document = Some(serialized);
                                     document
@@ -2620,9 +2620,7 @@ impl Drive {
                         document_type,
                         platform_version,
                     )
-                    .map_err(|error| {
-                        with_proved_root_on_budget_exceeded(root_hash, error.into())
-                    })?,
+                    .map_err(|error| with_proved_root_on_client_refusal(root_hash, error.into()))?,
                     Some(_) => {
                         return Err(Error::Proof(ProofError::CorruptedProof(
                             "expected an item element for withdrawal document".to_string(),

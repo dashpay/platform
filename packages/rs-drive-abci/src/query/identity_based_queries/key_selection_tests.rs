@@ -13,7 +13,7 @@ use dapi_grpc::platform::v0::get_identity_by_public_key_hash_request::{
 use dapi_grpc::platform::v0::get_identity_by_public_key_hash_response::get_identity_by_public_key_hash_response_v1::Result as UniqueResult;
 use dapi_grpc::platform::v0::get_identity_by_public_key_hash_response::Version as UniqueResponseVersion;
 use dapi_grpc::platform::v0::get_identity_keys_request::{
-    GetIdentityKeysRequestV1, Version as KeysRequestVersion,
+    GetIdentityKeysRequestV0, GetIdentityKeysRequestV1, Version as KeysRequestVersion,
 };
 use dapi_grpc::platform::v0::get_identity_keys_response::get_identity_keys_response_v1::Result as KeysResult;
 use dapi_grpc::platform::v0::get_identity_keys_response::Version as KeysResponseVersion;
@@ -30,7 +30,7 @@ use dapi_grpc::platform::v0::key_request_type::Request;
 use dapi_grpc::platform::v0::{
     AllKeys, GetIdentityByNonUniquePublicKeyHashRequest, GetIdentityByPublicKeyHashRequest,
     GetIdentityKeysRequest, GetIdentityRequest, IdentityKeySelection as RequestedKeySelection,
-    KeyPurpose, KeyRequestType, SpecificKeys,
+    KeyPurpose, KeyRequestType, SearchKey, SecurityLevelMap, SpecificKeys,
 };
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
@@ -43,6 +43,7 @@ use dpp::identity::{
 };
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformDeserializableUntrusted};
 use dpp::version::PlatformVersion;
+use drive::drive::identity::key::fetch::IdentityKeysRequest;
 use drive::drive::identity::key::selection::{
     IdentityKeySelection, IdentityLookup, IdentityWithKeys,
 };
@@ -789,5 +790,157 @@ fn should_keep_answering_the_earlier_request_with_the_whole_identity() {
             .expect("expected the identity"),
         };
         assert_eq!(answered, identity);
+    }
+}
+
+/// A search for keys, each entry a purpose, a security level and 0 for the last key of the kind
+/// or 1 for every key.
+fn search_request(
+    identity_id: &Identifier,
+    entries: &[(u32, u32, i32)],
+    limit: Option<u32>,
+    prove: bool,
+) -> GetIdentityKeysRequestV1 {
+    let mut search = SearchKey::default();
+    for (purpose, security_level, kind) in entries {
+        let levels: &mut SecurityLevelMap = search.purpose_map.entry(*purpose).or_default();
+        levels.security_level_map.insert(*security_level, *kind);
+    }
+    GetIdentityKeysRequestV1 {
+        identity_id: identity_id.to_vec(),
+        request_type: Some(KeyRequestType {
+            request: Some(Request::SearchKey(search)),
+        }),
+        limit,
+        offset: None,
+        prove,
+        start_after_key_id: None,
+    }
+}
+
+#[test]
+fn should_answer_a_search_by_purpose_and_security_level() {
+    let (platform, state, platform_version) = setup_platform(None, Network::Testnet, None);
+    let identity = store_identity(&platform, 21, 4, platform_version);
+    let master_last = (0, 0, 0);
+    let (high_last, high_all) = ((0, 2, 0), (0, 2, 1));
+    let absent = Identifier::new([0xAB; 32]);
+    let id = identity.id();
+    for (id, entries, limit, expected) in [
+        (&id, vec![master_last], None, vec![0]),
+        (&id, vec![high_last], None, vec![3]),
+        (&id, vec![high_all], None, vec![1, 2, 3]),
+        (&id, vec![high_all, master_last], None, vec![0, 1, 2, 3]),
+        (&id, vec![high_all], Some(2), vec![1, 2]),
+        (&id, vec![(3, 1, 1), (0, 3, 1)], None, vec![]),
+        (&absent, vec![high_all], None, vec![]),
+    ] {
+        for prove in [false, true] {
+            let request = search_request(id, &entries, limit, prove);
+            let response = platform
+                .query_keys(
+                    GetIdentityKeysRequest {
+                        version: Some(KeysRequestVersion::V1(request)),
+                    },
+                    &state,
+                    platform_version,
+                )
+                .expect("expected the query to run")
+                .into_data()
+                .expect("expected an answer");
+            let Some(KeysResponseVersion::V1(response)) = response.version else {
+                panic!("expected a V1 answer to a V1 request");
+            };
+            let found: Vec<KeyID> = match response.result.expect("expected a result") {
+                KeysResult::Keys(keys) => {
+                    assert!(!prove);
+                    decode_keys(&keys.keys_bytes).into_keys().collect()
+                }
+                KeysResult::Proof(proof) => {
+                    assert!(prove);
+                    let asked = IdentityKeysRequest::keys_of_kinds_from_request_entries(
+                        id.to_buffer(),
+                        entries.clone(),
+                        limit,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected a search");
+                    let (_, verified) = Drive::verify_identity_keys_by_identity_id(
+                        &proof.grovedb_proof,
+                        asked,
+                        false,
+                        false,
+                        false,
+                        platform_version,
+                    )
+                    .expect("expected the proof to verify");
+                    verified
+                        .expect("expected an identity")
+                        .loaded_public_keys
+                        .into_keys()
+                        .collect()
+                }
+            };
+            assert_eq!(found, expected, "entries {entries:?}, prove {prove}");
+        }
+    }
+}
+
+#[test]
+fn should_refuse_a_search_the_key_index_cannot_answer() {
+    let (platform, state, platform_version) = setup_platform(None, Network::Testnet, None);
+    let id = store_identity(&platform, 22, 2, platform_version).id();
+    let refused = |version: KeysRequestVersion| {
+        platform
+            .query_keys(
+                GetIdentityKeysRequest {
+                    version: Some(version),
+                },
+                &state,
+                platform_version,
+            )
+            .expect("expected the query to run")
+            .first_error()
+            .unwrap_or_else(|| panic!("expected the request to be refused"))
+            .to_string()
+    };
+    for (entries, limit, expected) in [
+        (vec![(1, 3, 0)], None, "not in the key index"),
+        (vec![(200, 0, 0)], None, "purpose 200 not recognized"),
+        (vec![], None, "must name a purpose"),
+        (vec![(0, 0, 0)], Some(101), "limit 101 out of bounds"),
+    ] {
+        let request = search_request(&id, &entries, limit, true);
+        let refusal = refused(KeysRequestVersion::V1(request));
+        assert!(refusal.contains(expected), "{refusal}");
+    }
+
+    // A V0 search finds no key, so it is refused where V1 is served, and answered as before
+    // where it is not.
+    let v0 = |prove| {
+        let v1 = search_request(&id, &[(0, 0, 0)], Some(100), prove);
+        KeysRequestVersion::V0(GetIdentityKeysRequestV0 {
+            identity_id: v1.identity_id,
+            request_type: v1.request_type,
+            limit: v1.limit,
+            offset: v1.offset,
+            prove: v1.prove,
+        })
+    };
+    for prove in [false, true] {
+        let refusal = refused(v0(prove));
+        assert!(refusal.contains("needs version 1"), "{refusal}");
+        let (platform, state, version_15) = setup_platform(None, Network::Testnet, Some(15));
+        let answered = platform
+            .query_keys(
+                GetIdentityKeysRequest {
+                    version: Some(v0(prove)),
+                },
+                &state,
+                version_15,
+            )
+            .expect("expected the query to run");
+        assert!(answered.is_valid(), "{:?}", answered.errors);
     }
 }

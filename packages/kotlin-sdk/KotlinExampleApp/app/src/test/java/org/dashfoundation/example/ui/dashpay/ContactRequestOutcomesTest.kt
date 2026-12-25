@@ -623,6 +623,40 @@ class ContactRequestOutcomesTest {
         )
     }
 
+    @Test
+    fun shouldTellTheUserOnlyWhatTheyCanActOnAfterAKeyExchangeRead() {
+        assertNull(KeyExchangeContactRefreshNotice.notice(secureStoreLocked = false, unpersistedIdentityCount = 0))
+        assertEquals(
+            "Contact requests for 1 identity were read but not saved. Pull to refresh again.",
+            KeyExchangeContactRefreshNotice.notice(secureStoreLocked = false, unpersistedIdentityCount = 1),
+        )
+        assertEquals(
+            KeyExchangeContactRefreshNotice.SECURE_STORE_LOCKED_MESSAGE,
+            KeyExchangeContactRefreshNotice.notice(secureStoreLocked = true, unpersistedIdentityCount = 1),
+        )
+    }
+
+    @Test
+    fun shouldSayWhyAKeyExchangeReadFailedAndStayQuietBelowProtocolVersion16() {
+        assertNull(
+            KeyExchangeContactRefreshNotice.notice(
+                DashSdkError.PlatformWallet.ProtocolVersionNotActive("needs protocol version 16"),
+            ),
+        )
+        assertEquals(
+            ContactRequestSubmissionOutcome.SDK_PINNED_MESSAGE,
+            KeyExchangeContactRefreshNotice.notice(
+                DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion("pinned"),
+            ),
+        )
+        assertEquals(
+            "Contact requests could not be read: no node answered",
+            KeyExchangeContactRefreshNotice.notice(
+                DashSdkError.PlatformWallet.WalletOperation("no node answered"),
+            ),
+        )
+    }
+
     /**
      * Code 76: an earlier public request to the pair awaits its outcome, so
      * the wallet signed nothing. Not a failure to retry: the contact shows

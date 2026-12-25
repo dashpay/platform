@@ -10,6 +10,8 @@ pub mod validate_compiled_size;
 #[cfg(feature = "validation")]
 pub mod validate_description;
 #[cfg(feature = "validation")]
+pub mod validate_distinct_index_properties;
+#[cfg(feature = "validation")]
 pub mod validate_document;
 #[cfg(feature = "validation")]
 pub mod validate_gained_requirements;

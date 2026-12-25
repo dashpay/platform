@@ -3476,6 +3476,110 @@ pub(in crate::execution) mod tests {
             (owner_identity, signer, key)
         }
 
+        /// A chain with a contract listing keywords and a description, and the owner's `action`
+        /// on the first entry of `entry_type`, processed.
+        async fn owner_acts_on_entry(
+            entry_type: &str,
+            delete: bool,
+        ) -> StateTransitionExecutionResult {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let (_owner, signer, key) =
+                create_contract_with_keywords_and_description(&mut platform).await;
+            let search_contract =
+                load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                    .expect("load search contract");
+            let document_type = search_contract
+                .document_type_for_name(entry_type)
+                .expect("the entry type");
+            let mut entry = platform
+                .drive
+                .query_documents(
+                    DriveDocumentQuery::all_items_query(&search_contract, document_type, None),
+                    None,
+                    false,
+                    None,
+                    Some(platform_version.protocol_version),
+                )
+                .expect("query failed")
+                .documents()
+                .first()
+                .expect("the entry")
+                .clone();
+            let transition = if delete {
+                BatchTransition::new_document_deletion_transition_from_document(
+                    entry,
+                    document_type,
+                    &key,
+                    2,
+                    0,
+                    None,
+                    &signer,
+                    platform_version,
+                    None,
+                )
+                .await
+            } else {
+                entry.set_revision(Some(entry.revision().unwrap_or_default() + 1));
+                entry.set("description", "updated description".into());
+                BatchTransition::new_document_replacement_transition_from_document(
+                    entry,
+                    document_type,
+                    &key,
+                    2,
+                    0,
+                    None,
+                    &signer,
+                    platform_version,
+                    None,
+                )
+                .await
+            }
+            .expect("build the transition");
+            let transaction = platform.drive.grove.start_transaction();
+            let mut results = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[transition.serialize_to_bytes().expect("serialize")],
+                    &platform.state.load(),
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("process")
+                .into_execution_results();
+            results.remove(0)
+        }
+
+        /// The entries may leave state (`canBeDeleted: "onlyWhenConsumed"`), but not through
+        /// their owner, who can still edit a description.
+        #[tokio::test]
+        async fn should_let_the_owner_edit_a_description_and_delete_no_entry() {
+            for entry_type in ["contractKeywords", "shortDescription", "fullDescription"] {
+                assert_matches!(
+                    owner_acts_on_entry(entry_type, true).await,
+                    PaidConsensusError {
+                        error: ConsensusError::BasicError(
+                            BasicError::InvalidDocumentTransitionActionError { .. }
+                        ),
+                        ..
+                    },
+                    "{entry_type}"
+                );
+            }
+            for entry_type in ["shortDescription", "fullDescription"] {
+                assert_matches!(
+                    owner_acts_on_entry(entry_type, false).await,
+                    SuccessfulExecution { .. },
+                    "{entry_type}"
+                );
+            }
+        }
+
         #[tokio::test]
         async fn owner_can_update_short_description_document() {
             let platform_version = PlatformVersion::latest();

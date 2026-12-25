@@ -1,6 +1,10 @@
 on:
   workflow_call:
     inputs:
+      rust-x64:
+        description: JSON runner labels from the trusted image selection step
+        type: string
+        default: ''
       check-only:
         description: Only check that the wasm-sdk library compiles, without running or building anything else
         type: boolean
@@ -15,7 +19,7 @@ on:
 jobs:
   wasm-tests:
     name: Rust wasm32 tests
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(inputs.rust-x64 || '["ubuntu-24.04"]') }}
     timeout-minutes: 45
     env:
       CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
@@ -30,6 +34,13 @@ jobs:
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      # Share the workspace job's incremental builds, but no other generated files.
+      - name: Clean the workspace except for Cargo outputs
+        if: runner.environment == 'self-hosted'
+        run: git clean -ffdx -e /target/
 
       - name: Setup Node.JS
         uses: actions/setup-node@v4
@@ -40,8 +51,11 @@ jobs:
         uses: ./.github/actions/rust
         with:
           target: wasm32-unknown-unknown
+          cache: ${{ runner.environment == 'github-hosted' }}
 
+      # The cache action writes AWS credentials to HOME, which persists on rust-ci.
       - name: Setup sccache
+        if: runner.environment == 'github-hosted'
         uses: ./.github/actions/sccache
         with:
           bucket: ${{ vars.CACHE_S3_BUCKET }}
@@ -56,7 +70,7 @@ jobs:
       # Must match the `wasm-bindgen` version the crates pin.
       - name: Install wasm-bindgen-cli
         if: ${{ !inputs.check-only }}
-        run: cargo binstall wasm-bindgen-cli@0.2.108
+        run: cargo binstall wasm-bindgen-cli@0.2.108 --no-confirm --force
 
       # `--lib --test '*'`: the library and integration tests only. The
       # crate's examples are native-only, and `--tests` would also build
@@ -86,8 +100,8 @@ jobs:
       # of its largest process (the test runner; Node runs beside it) and the
       # least memory the runner had available, sampled every second, with a
       # warning while there is still room, so the next squeeze shows before
-      # it hangs. After a failed command `time` writes a line of its own
-      # before the figure, hence `tail`.
+      # it hangs. Linux reports child peak RSS in KiB via Python's resource
+      # module even on images without GNU time.
       - name: Test wasm-sdk on wasm32
         if: ${{ !inputs.check-only }}
         timeout-minutes: 10
@@ -96,15 +110,21 @@ jobs:
           ( while :; do awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo; sleep 1; done ) > "$available" &
           sampler=$!
           status=0
-          /usr/bin/time -o "$RUNNER_TEMP/wasm-sdk-tests-peak-kib" -f %M \
+          python3 -c '
+          import resource, subprocess, sys
+          status = subprocess.call(sys.argv[2:])
+          with open(sys.argv[1], "w") as peak:
+              print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, file=peak)
+          sys.exit(status)
+          ' "$RUNNER_TEMP/wasm-sdk-tests-peak-kib" \
             cargo test --locked -p wasm-sdk --target wasm32-unknown-unknown --lib || status=$?
           kill "$sampler" || true
           wait "$sampler" 2>/dev/null || true
-          peak_mib=$(( $(tail -n 1 "$RUNNER_TEMP/wasm-sdk-tests-peak-kib") / 1024 ))
+          peak_mib=$(( $(cat "$RUNNER_TEMP/wasm-sdk-tests-peak-kib") / 1024 ))
           lowest_mib=$(sort -n "$available" | head -n 1)
           echo "Largest process of the test run peaked at ${peak_mib} MiB; the runner had ${lowest_mib} MiB available at the least."
           if [ "$lowest_mib" -lt 4096 ]; then
-            echo "::warning title=wasm-sdk tests near the runner's memory::During the wasm32 test run the runner had as little as ${lowest_mib} MiB of its 15,700 MiB available (largest process ${peak_mib} MiB). Out of memory the runner stops answering and the job dies at its time limit with no log."
+            echo "::warning title=wasm-sdk tests near the runner's memory::During the wasm32 test run the runner had as little as ${lowest_mib} MiB available (largest process ${peak_mib} MiB). Out of memory the runner stops answering and the job dies at its time limit with no log."
           fi
           exit "$status"
 

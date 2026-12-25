@@ -3,6 +3,7 @@ package org.dashfoundation.example.ui.wallet
 import androidx.compose.ui.graphics.Color
 import org.dashfoundation.dashsdk.persistence.WalletTransaction
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
+import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
@@ -84,7 +85,34 @@ class WalletTransactionTextTest {
     fun `should show an asset lock's funding amount, not the wallet's debit`() {
         val lock = entry(net = -100_200, direction = 2, fee = 200, kind = assetLock)
         assertEquals("-0.00100000 DASH", displayAmount(lock, 100_000))
-        assertEquals("Asset Lock (amount unavailable)", displayAmount(lock, null))
         assertEquals("Asset Lock", typeDescription(lock))
+    }
+
+    /** A restored wallet has no tracking row for a lock it already used. */
+    @Test
+    fun `should take an untracked asset lock's amount from the wallet's accounting`() {
+        val restored = entry(net = -400_012_000, direction = 2, fee = 12_000, kind = assetLock)
+        assertEquals("-4.00000000 DASH", displayAmount(restored, null))
+    }
+
+    @Test
+    fun `should not guess an untracked asset lock's amount`() {
+        val unavailable = "Asset Lock (amount unavailable)"
+        // Another wallet paid for part of it, so the fee is unknown
+        assertEquals(unavailable, displayAmount(entry(net = -400_012_000, direction = 2, kind = assetLock), null))
+        // Part of the debit left the wallet
+        assertEquals(unavailable, displayAmount(entry(net = -500, direction = 1, fee = 5, kind = assetLock), null))
+        // Not accounted for yet
+        assertEquals(unavailable, displayAmount(entry(net = null, direction = null, kind = assetLock), null))
+    }
+
+    @Test
+    fun `should show an output's transaction id as block explorers write it`() {
+        val wireTxid = ByteArray(32) { it.toByte() }
+        val txo = TxoEntity(outpoint = wireTxid + byteArrayOf(2, 0, 0, 0), vout = 2, amount = 1, address = "y")
+        assertEquals(
+            "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100:2",
+            outPointLabel(txo),
+        )
     }
 }

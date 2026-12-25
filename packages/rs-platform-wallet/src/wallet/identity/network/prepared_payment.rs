@@ -15,7 +15,8 @@ use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoIn
 
 use super::contact_requests::ContactCryptoProvider;
 use super::payments::{
-    contact_address_paid_on_chain, contact_external_account, record_contact_addresses_paid_on_chain,
+    contact_address_paid_on_chain, contact_external_account,
+    record_contact_addresses_paid_on_chain, refuse_contact_without_core_address,
 };
 use super::DashPayView;
 use crate::broadcaster::TransactionBroadcaster;
@@ -385,6 +386,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         ) {
             return Err(PlatformWalletError::StaleReservation.into());
         }
+        // The contact may have replaced their request while the payment waited
+        refuse_contact_without_core_address(info, from_identity_id, to_contact_id)?;
         let external_account = info
             .core_wallet
             .accounts

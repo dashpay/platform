@@ -67,6 +67,7 @@ import org.dashfoundation.example.ui.components.LabeledContent
 import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.ui.shielded.IdentityShieldMessages
 import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
+import org.dashfoundation.example.ui.shielded.rememberProverReady
 import org.dashfoundation.example.ui.tokens.displayLabel
 import org.dashfoundation.example.util.Base58
 import org.dashfoundation.example.util.DashAddress
@@ -400,15 +401,7 @@ fun SendTransactionScreen(
     // same estimator in SendViewModel.estimateFee(for:)). Warms the prover
     // on first entry to a shielded flow so the spend doesn't pay the ~30s
     // key build inline.
-    val proverReady by produceState(initialValue = false, isShieldedFlow) {
-        if (isShieldedFlow) {
-            runCatching { ShieldedProver.warmUp() }
-            while (value.not()) {
-                value = runCatching { ShieldedProver.isReady() }.getOrDefault(false)
-                if (!value) delay(2_000)
-            }
-        }
-    }
+    val proverReady by rememberProverReady(active = isShieldedFlow)
     // Re-key on the published protocol version too: the SDK learns the
     // network's version on a background refresh after the manager exists,
     // so an estimate produced before the ratchet completed was computed at

@@ -107,6 +107,7 @@ pub fn classify(error: &Error) -> Status {
         | Error::Cancelled(_)
         | Error::StaleNode(_) => StatusKind::Unavailable,
         Error::Proof(_)
+        | Error::StaleDataContract { .. }
         | Error::DriveProofError(..)
         | Error::InvalidProvedResponse(_)
         | Error::ExecutionNotProved(_)

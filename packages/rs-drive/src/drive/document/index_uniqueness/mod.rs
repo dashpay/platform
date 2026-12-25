@@ -177,6 +177,7 @@ mod tests {
                 &action,
                 Identifier::from([0xAA; 32]),
                 None,
+                &mut vec![],
                 platform_version,
             )
             .expect("call should succeed");
@@ -203,6 +204,7 @@ mod tests {
                 &action,
                 Identifier::from([0xAA; 32]),
                 None,
+                &mut vec![],
                 platform_version,
             )
             .expect("call should succeed");
@@ -267,6 +269,7 @@ mod tests {
                 &conflicting_action,
                 Identifier::from([0x88; 32]),
                 None,
+                &mut vec![],
                 platform_version,
             )
             .expect("call should succeed");

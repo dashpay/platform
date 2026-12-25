@@ -189,10 +189,10 @@ pub enum PlatformWalletError {
     /// surface the failure and retry rather than reporting a success that didn't reach disk.
     Persistence(String),
 
-    /// An asset lock was built, and its outpoint handed to the caller, but its
-    /// row could not be made durable before the broadcast. The row's removal
-    /// then was, and its inputs were released: nothing was sent, nothing can
-    /// send it, and a new call is safe. Unlike [`Self::Persistence`], which
+    /// An asset lock was built, and its outpoint handed to the caller's build
+    /// observer if it passed one, but its row could not be made durable before
+    /// the broadcast. The row's removal then was, and its inputs were released:
+    /// nothing was sent, nothing can send it, and a new call is safe. Unlike [`Self::Persistence`], which
     /// leaves the outcome of a write open, this one is settled.
     ///
     /// `retryable` is whether the store's failure was transient. A new call
@@ -571,7 +571,7 @@ pub enum PlatformWalletError {
     #[error("asset lock fee {fee_duffs} duffs is above the approved {max_fee_duffs} duffs")]
     AssetLockFeeAboveCeiling { fee_duffs: u64, max_fee_duffs: u64 },
 
-    /// A transfer or withdrawal from Platform addresses given a fee limit would keep
+    /// A transfer, withdrawal or shield from Platform addresses given a fee limit would keep
     /// `fee_credits` for its fee, above the `max_fee_credits` the caller agreed to. Nothing was
     /// signed or sent. A host shows `fee_credits` to the user and sends again with it as the
     /// limit once they accept it.
@@ -632,6 +632,25 @@ pub enum PlatformWalletError {
         out_point: dashcore::OutPoint,
         recorded: Identifier,
         requested: Identifier,
+    },
+
+    /// An external Platform-address funding lock (it recorded the Platform
+    /// addresses it pays) is being resumed through a flow that would pay
+    /// something else: an owned top-up, or an external funding to other
+    /// recipients. Nothing was submitted or paid and the lock stays tracked.
+    /// Resume it with the recorded recipients (see
+    /// `PlatformAddressWallet::resume_platform_address_funding_to_recorded_recipients`).
+    /// Also a refund (`PlatformAddressWallet::refund_unpayable_external_funding`) of a payment
+    /// the network can still make, or one that names other recipients than the lock recorded.
+    /// The FFI reports it with the same code as
+    /// [`Self::AssetLockRecipientMismatch`].
+    #[error(
+        "Asset lock {out_point} was built to pay recorded Platform addresses: this request names \
+         other recipients, or asks for a refund while Platform can still credit them"
+    )]
+    AssetLockPlatformAddressRecipientMismatch {
+        out_point: dashcore::OutPoint,
+        recorded: Box<crate::changeset::PlatformAddressRecipients>,
     },
 
     /// An unbound identity top-up lock records no recipient (it was rebuilt
@@ -2330,6 +2349,7 @@ pub(crate) fn sdk_payment_delivery(error: &dash_sdk::Error) -> PaymentDelivery {
         }
         dash_sdk::Error::Config(_)
         | dash_sdk::Error::InvalidRequest(_)
+        | dash_sdk::Error::StaleDataContract { .. }
         | dash_sdk::Error::Drive(_)
         | dash_sdk::Error::DriveProofError(..)
         | dash_sdk::Error::Protocol(_)

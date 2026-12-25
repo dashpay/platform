@@ -2,12 +2,21 @@ use super::super::key_selection::tests::{refused_purposes, signature_refusal_of}
 use super::*;
 use crate::test_support::fixtures::core_address;
 use crate::test_support::prelude::*;
-use crate::test_support::signing::{
+// These helpers used to live in this file and now live in `crate::test_support::signing`. They
+// are re-exported here so that a test file written against the old path, in a pull request
+// opened before the move, still compiles once it lands. New code imports them from
+// `crate::test_support::signing`; delete this re-export when no such pull request is left.
+#[allow(unused_imports)]
+pub(crate) use crate::test_support::signing::{
     assert_no_usable_key, assert_sent_once_with_the_next_key, available, identity,
-    lock_checking_signer, sdk_answering_the_identity_nonce, wallet_with_identity,
-    wallet_with_identity_on, wallet_with_signing_keys, wallet_with_signing_keys_on,
-    wallet_with_transfer_keys, KeyFilter, MismatchedStoredKeys,
+    lock_checking_signer, sdk_answering_the_identity_nonce, sdk_stopping, transfer_public_key,
+    wallet_and_signer_disabling_key_2, wallet_and_signer_replacing_the_wallet,
+    wallet_with_identity, wallet_with_identity_on, wallet_with_signing_keys,
+    wallet_with_signing_keys_on, wallet_with_transfer_keys, CapturingStore,
+    DisablesAKeyWhileRefusingKey1, KeyFilter, MismatchedStoredKeys,
+    ReplacesTheWalletWhileRefusingKey1,
 };
+use dpp::util::hash::ripemd160_sha256;
 use dpp::{
     consensus::{
         basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError,
@@ -978,11 +987,18 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     assert_eq!(signer.asked(), [3, 4], "{error:?}");
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
 
-    let identity = identity(
+    let mut identity = identity(
         Purpose::TRANSFER,
         SecurityLevel::CRITICAL,
         KeyType::ECDSA_HASH160,
     );
+    for key in identity.public_keys_mut().values_mut() {
+        key.set_data(
+            ripemd160_sha256(&transfer_public_key(key.id()))
+                .to_vec()
+                .into(),
+        );
+    }
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
         Arc::new(NoPlatformPersistence),

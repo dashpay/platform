@@ -17,6 +17,13 @@ const KEY = {
 };
 
 export const RESULTS: Readonly<Record<string, unknown>> = {
+  provisionNewIdentity: {
+    identityIndex: 2,
+    keys: [KEY],
+    takesClassicalDashPayKeys: false,
+    includesClassicalDashPayKeys: false,
+    fundingMinimumCredits: '210000',
+  },
   prepareNewIdentityKeys: {
     identityIndex: 0,
     keys: [KEY],
