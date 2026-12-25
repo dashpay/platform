@@ -121,7 +121,7 @@ echo '  > Address: test-address'
         for mode in ["missing", "duplicate", "empty", "key", "fail", "success"]:
             with self.subTest(mode=mode):
                 result = self.configure(
-                    {"local_1": self.node(True, True)}, "--mint",
+                    {"local_1": self.node(True, True, "10s")}, "--mint",
                     PATH=f'{self.root}:{os.environ["PATH"]}', MARKER="test-key",
                     TMPDIR=str(self.root), MODE=mode,
                 )
@@ -134,5 +134,6 @@ echo '  > Address: test-address'
                         self.assertNotIn("test-key", path.read_text())
                 self.assertFalse(list(self.root.glob("e2e-mint.*")))
         self.assertEqual(stat.S_IMODE(self.default.stat().st_mode), 0o600)
+        self.assertIn("DASH_E2E_CORE_BLOCK_SECONDS=10", self.default.read_text().splitlines())
         self.assertIn("DASH_E2E_FAUCET_PRIVATE_KEY=test-key\n", self.default.read_text())
         self.assertIn("DASH_E2E_FAUCET_ADDRESS=test-address\n", self.default.read_text())
