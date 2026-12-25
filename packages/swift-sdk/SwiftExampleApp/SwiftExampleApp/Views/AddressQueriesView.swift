@@ -2948,9 +2948,11 @@ struct TransferIdentityToAddressesView: View {
     }
     .navigationTitle("Transfer Identity → Addresses")
     .navigationBarTitleDisplayMode(.inline)
-    // The transfer's state lives in this view: leaving while it runs would offer
-    // a second transfer in a fresh form before the first one's result is known.
-    .navigationBarBackButtonHidden(isLoading)
+    // The transfer's state lives in this view, so a fresh form would offer a
+    // second transfer: there is no way back while one runs, or while its result
+    // is not confirmed. The other tabs stay reachable to check it, and
+    // `ReleasePaymentHoldButton` gives the way back.
+    .navigationBarBackButtonHidden(isLoading || !permitsTransfer)
   }
 
   /// The storage bytes of the address to pay, read by Rust.
