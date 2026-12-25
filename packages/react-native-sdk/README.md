@@ -421,6 +421,9 @@ await unlockWalletWithMnemonic(manager, walletId, mnemonic); // the host reads i
 - Identity private keys are not covered. The SDKs derive them from the
   mnemonic and store them in the Keychain and in Keystore-wrapped storage
   under either value; `deleteWallet` removes them.
+- Nor is the key `syncKeyExchangeContactRequests` keeps in the same store: one
+  random key per wallet, never derived from the mnemonic, that the secrets of
+  the wallet's key exchanges are wrapped under. `deleteWallet` removes it too.
 - `unlockWalletWithMnemonic` also works on a `stored` wallet: its calls then
   read the held phrase until `lockWallet`, and the stored copy stays.
 - `unlockWallet`, without a mnemonic, is a different call: it verifies the
@@ -568,7 +571,11 @@ sends them. On Android the read starts only with `startDashPaySync`, or with
 `dashPaySyncNow` pass before either sends no event (see [Events](#events)).
 
 Neither SDK announces an incoming contact request. Run `syncContactRequests`
-or `dashPaySyncNow` and read `contactLists`.
+or `dashPaySyncNow` and read `contactLists`. Neither of the two reads the
+private requests: `syncPrivateContactRequests` (`core.ts`) reads those of
+protocol version 15, and `syncKeyExchangeContactRequests` (`dashpay.ts`) those
+that came through a key exchange (protocol version 16). An app that shows
+requests runs both when the user refreshes the list.
 
 Core SPV sync (`startSpv`, `stopSpv`) and the Platform address balance sync
 (`startPlatformAddressSync`, `syncPlatformAddressNow`) are started from
@@ -777,6 +784,24 @@ are:
 `reviewShieldedTip` rejects with the first three, `sendShieldedTip` with all
 four.
 
+Wallet codes 120 to 127 say why a key exchange was not written, each with
+`notSent`. `KEY_EXCHANGE_ERROR_CODES` names them:
+
+| Code | Name | What to do |
+|---|---|---|
+| 120 | `noShieldedFunds` | Wait for pending spends to settle, or shield funds into the account |
+| 121 | `shieldedBalanceNotKnown` | Run the shielded sync, then call again |
+| 122 | `signingKeyMissing` | Add the keys: `prepareKeyExchangeKeys`, then `updateIdentity` |
+| 123 | `recipientUnavailable` | Nothing: the recipient holds no key for key exchanges, or does not exist |
+| 124 | `pending` | Show the pair as pending; the shielded sync settles it |
+| 125 | `alreadyEstablished` | Use the exchange the wallet keeps |
+| 126 | `readNotSettled` | Call again when `retryable` is `true` |
+| 127 | `signingTurnedOff` | Nothing: the network turned ECDSA P-384 off |
+
+No call of this version writes a key exchange, so none gives them yet.
+`syncKeyExchangeContactRequests` rejects with code 70 on a network below
+protocol version 16.
+
 `reviewShieldedTip`'s `unresolved` is not part of the rule for code 85. `true`
 means a saved payment to the recipient may still execute. `false` does not mean
 an earlier payment failed, and it does not cover a tip that is still being sent.
@@ -880,10 +905,22 @@ On iOS:
   no slot for them, so `storeMasternodeKey('owner' | 'payout')` rejects on
   Android and stores them on iOS only. Stored-key votes need only the voting
   key, which `loadAndStoreMasternodeIdentity` stores on both platforms.
-- Contacts for identities created at protocol version 16 need the
-  post-quantum contact flow, which is not built in the SDKs yet (see
-  [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16)).
-  `prepareShieldedIdentityAddress` refuses such identities until
+- **Sending a contact request through a key exchange.** Of the post-quantum
+  contact flow of protocol version 16 (see
+  [Contacts](https://github.com/dashpay/platform/blob/v5.2-dev/book/src/dashpay/contacts.md#protocol-version-16))
+  the package reads the requests (`syncKeyExchangeContactRequests`) and adds the
+  keys an identity created earlier lacks for it (`identityNeedsKeyExchangeKeys`,
+  `prepareKeyExchangeKeys`). Neither SDK can send one yet
+  ([#7318](https://github.com/dashpay/platform/issues/7318)), and
+  `acceptContactRequest` answers one with a private request of the older kind.
+  An identity created at version 16 makes contacts with the calls of this
+  package once it has added the classical DashPay keys
+  (`identityNeedsClassicalDashPayKeys`, `prepareClassicalDashPayKeys`). Either
+  kind of keys is added by passing the prepared rows to `updateIdentity`
+  unchanged, one kind at a time: until one update has landed both kinds are
+  given the same key ids.
+- `prepareShieldedIdentityAddress` refuses identities created at protocol
+  version 16 until
   [#6651](https://github.com/dashpay/platform/issues/6651).
 
 ## Packaging

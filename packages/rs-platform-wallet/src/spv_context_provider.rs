@@ -3,9 +3,11 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use dash_context_provider::ContextProvider;
 use dash_context_provider::ContextProviderError;
 use dash_context_provider::{is_platform_quorum_type, platform_activation_height};
+use dash_context_provider::{ContextProvider, SpvReadiness};
+use dash_spv::error::MasternodeListResult;
+use dash_spv::MasternodeListNotCurrentError::{BehindTip, Disabled, NotRunning, Syncing, TipStale};
 use dashcore::sml::llmq_type::network::NetworkLLMQExt;
 use dashcore::Network;
 use dpp::data_contract::TokenConfiguration;
@@ -14,6 +16,14 @@ use dpp::version::PlatformVersion;
 use tokio::runtime::RuntimeFlavor;
 
 use crate::spv::SpvRuntime;
+
+fn quorum_readiness(check: MasternodeListResult<()>) -> SpvReadiness {
+    match check {
+        Ok(()) => SpvReadiness::Ready,
+        Err(TipStale { .. }) => SpvReadiness::TipStale,
+        Err(Disabled | NotRunning | Syncing | BehindTip { .. }) => SpvReadiness::NotReady,
+    }
+}
 
 fn hex_prefix(bytes: &[u8; 32]) -> String {
     use std::fmt::Write;
@@ -66,8 +76,9 @@ impl SpvQuorumSource {
 
     /// Query dash-spv's existing progress snapshot without mirroring sync
     /// state in a parallel readiness flag.
-    pub fn is_ready(&self) -> Result<bool, ContextProviderError> {
-        self.block_on_runtime(self.spv.is_ready())
+    pub fn readiness(&self) -> Result<SpvReadiness, ContextProviderError> {
+        self.block_on_runtime(self.spv.check_masternode_list())
+            .map(quorum_readiness)
     }
 }
 
@@ -160,12 +171,35 @@ mod tests {
     use key_wallet_manager::WalletManager;
     use tokio::sync::RwLock;
 
-    use super::SpvQuorumSource;
+    use super::{
+        quorum_readiness, BehindTip, Disabled, NotRunning, SpvQuorumSource, SpvReadiness, Syncing,
+        TipStale,
+    };
     use crate::events::PlatformEventManager;
     use crate::spv::SpvRuntime;
     use crate::wallet::platform_wallet::PlatformWalletInfo;
 
     const NETWORK: Network = Network::Testnet;
+
+    #[test]
+    fn should_map_every_list_refusal_to_a_quorum_readiness() {
+        assert_eq!(quorum_readiness(Ok(())), SpvReadiness::Ready);
+        assert_eq!(
+            quorum_readiness(Err(TipStale { tip_time: 1 })),
+            SpvReadiness::TipStale
+        );
+        for reason in [
+            NotRunning,
+            Disabled,
+            Syncing,
+            BehindTip {
+                list_height: 1,
+                header_tip: 5,
+            },
+        ] {
+            assert_eq!(quorum_readiness(Err(reason)), SpvReadiness::NotReady);
+        }
+    }
 
     fn unstarted_source() -> SpvQuorumSource {
         let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
@@ -181,7 +215,7 @@ mod tests {
 
     #[test]
     fn should_refuse_a_lookup_outside_a_tokio_runtime() {
-        let error = unstarted_source().is_ready().unwrap_err();
+        let error = unstarted_source().readiness().unwrap_err();
         std::assert_matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
                 if message.contains("outside a Tokio runtime"),
             "{error}");
@@ -194,7 +228,7 @@ mod tests {
             .build()
             .unwrap();
         let source = unstarted_source();
-        let error = runtime.block_on(async { source.is_ready() }).unwrap_err();
+        let error = runtime.block_on(async { source.readiness() }).unwrap_err();
         std::assert_matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
                 if message.contains("multi-threaded Tokio runtime"),
             "{error}");
@@ -203,7 +237,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn should_reach_the_spv_runtime_from_a_multi_thread_runtime() {
         let source = unstarted_source();
-        assert!(!source.is_ready().expect("readiness"));
+        assert_eq!(source.readiness().unwrap(), SpvReadiness::NotReady);
         let error = source
             .get_quorum_public_key(platform_quorum_type(), [7; 32], 1)
             .unwrap_err();

@@ -1173,7 +1173,7 @@ final class ErrorHandlingTests: XCTestCase {
         )
         XCTAssertEqual(code, .errorIdentityKeysUpdateRefused)
         XCTAssertEqual(code.rawValue, 119)
-        let detail = "key 4 is a temporary key, whose total budget may be at most 1000000000000 credits"
+        let detail = "key 4 is a temporary key, whose total budget may be at most 10 DASH"
         let error = PlatformWalletError(code: code, message: detail)
         guard case .identityKeysUpdateRefused(let message, _) = error else {
             return XCTFail("lost typed refused-keys-update error")

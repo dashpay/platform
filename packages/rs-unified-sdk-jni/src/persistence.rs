@@ -63,7 +63,7 @@ use platform_wallet_ffi::{
     OutPointFFI, PaymentRestoreEntryFFI, PersistenceCallbacks, PersistenceCallbacksExtension,
     PlatformAddressFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
     ProviderSpecialTxRestoreEntryFFI, SpentOutPointFFI, SweepBatchFFI, TokenBalanceRemovalFFI,
-    TokenBalanceUpsertFFI, TransactionAccountingFFI, TransactionRecordFFI,
+    TokenBalanceUpsertFFI, TrackedMasternodeFFI, TransactionAccountingFFI, TransactionRecordFFI,
     UnresolvedAssetLockTxRecordFFI, UtxoCreditVerdictFFI, UtxoEntryFFI, UtxoRestoreEntryFFI,
     WalletChangeSetFFI, WalletRestoreEntryFFI,
     PLATFORM_WALLET_ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS_MAX_LEN,
@@ -272,6 +272,14 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
 /// external payment looking like the wallet's own. A bridge that declares the
 /// capability and whose loader could not be probed fails its load instead of
 /// losing them.
+///
+/// The tracked-masternode trio is wired only when the bridge OVERRIDES
+/// `onPersistTrackedMasternodes` and `onLoadTrackedMasternodes`.
+/// `FFIPersister` derives `TRACKED_MASTERNODES` from the three slots: an
+/// inherited no-op store would acknowledge a set it never kept, and the
+/// masternodes a person tracked would be gone after a restart while the
+/// host was told they are kept. Unwired, tracking stays session-scoped and
+/// the capability says so.
 pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> PersistenceCallbacksExtension {
     let loads_asset_lock_platform_address_recipients = bridge_overrides(
         env,
@@ -391,6 +399,17 @@ pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> Persistence
             "onLoadWalletP2pqkhAddresses",
             LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR,
         ),
+        tracked_masternodes: bridge_overrides(
+            env,
+            bridge,
+            "onPersistTrackedMasternodes",
+            PERSIST_TRACKED_MASTERNODES_DESCRIPTOR,
+        ) && bridge_overrides(
+            env,
+            bridge,
+            "onLoadTrackedMasternodes",
+            LOAD_TRACKED_MASTERNODES_DESCRIPTOR,
+        ),
     })
 }
 
@@ -478,6 +497,9 @@ struct BridgeOverrides {
     /// inherited no-op store would acknowledge an address it never kept,
     /// and the wallet could not watch it after a restart.
     p2pqkh_addresses: bool,
+    /// `onPersistTrackedMasternodes` and `onLoadTrackedMasternodes`: an
+    /// inherited no-op store would acknowledge a tracked set it never kept.
+    tracked_masternodes: bool,
 }
 
 /// The extension slots wired for a bridge with `overrides` (see
@@ -546,6 +568,15 @@ fn extension_for(overrides: BridgeOverrides) -> PersistenceCallbacksExtension {
         on_load_wallet_p2pqkh_addresses_free_fn: overrides
             .p2pqkh_addresses
             .then_some(tramp_load_wallet_p2pqkh_addresses_free),
+        on_persist_tracked_masternodes_fn: overrides
+            .tracked_masternodes
+            .then_some(tramp_persist_tracked_masternodes),
+        on_load_tracked_masternodes_fn: overrides
+            .tracked_masternodes
+            .then_some(tramp_load_tracked_masternodes),
+        on_load_tracked_masternodes_free_fn: overrides
+            .tracked_masternodes
+            .then_some(tramp_load_tracked_masternodes_free),
         // Wired for every bridge: the base class's no-op body is exactly
         // the behaviour of a host without the slot (verdicts only ever
         // refine what the changeset callback writes), so there is no
@@ -1633,6 +1664,178 @@ unsafe extern "C" fn tramp_load_wallet_p2pqkh_addresses_free(
             count,
         )));
     }
+}
+
+/// Descriptor of `NativePersistenceBridge.onPersistTrackedMasternodes`:
+/// `(network, proTxHashes, labels, addedAts, snapshots) -> int`. The
+/// proTxHashes ride as ONE flat `byte[]` of 32-byte wire-order hashes, the
+/// labels as a `String[]` with a null for a masternode without one, the
+/// tracked-at times as a `long[]` and the snapshot documents as a
+/// `String[]`, all N long.
+const PERSIST_TRACKED_MASTERNODES_DESCRIPTOR: &str =
+    "(Ljava/lang/String;[B[Ljava/lang/String;[J[Ljava/lang/String;)I";
+
+/// Descriptor of `NativePersistenceBridge.onLoadTrackedMasternodes`:
+/// `(network) -> rows`.
+const LOAD_TRACKED_MASTERNODES_DESCRIPTOR: &str =
+    "(Ljava/lang/String;)[Lorg/dashfoundation/dashsdk/ffi/TrackedMasternodeData;";
+
+/// One tracked masternode read from a Kotlin `TrackedMasternodeData`, owned
+/// until the whole load succeeded ([`seal_tracked_masternodes`]).
+struct TrackedMasternodeStaged {
+    pro_tx_hash: [u8; 32],
+    label: Option<CString>,
+    added_at: u64,
+    snapshot_json: CString,
+}
+
+/// The rows [`tramp_load_tracked_masternodes`] lends Rust. Each string is a
+/// raw `CString` from here on, reclaimed by
+/// [`tramp_load_tracked_masternodes_free`], so mint them only once the whole
+/// load succeeded.
+fn seal_tracked_masternodes(staged: Vec<TrackedMasternodeStaged>) -> Vec<TrackedMasternodeFFI> {
+    staged
+        .into_iter()
+        .map(|row| TrackedMasternodeFFI {
+            pro_tx_hash: row.pro_tx_hash,
+            label: opt_cstring_into_raw(row.label),
+            added_at: row.added_at,
+            snapshot_json: row.snapshot_json.into_raw() as *const c_char,
+        })
+        .collect()
+}
+
+/// Replace the stored tracked-masternode set of `network` with `rows` (see
+/// `PersistTrackedMasternodesFn`): one bridge call for the whole set, which
+/// is what the host stores in place of the one it holds. The network crosses
+/// as Rust names it. A null array that claims rows fails the write rather
+/// than storing an empty set, and so does a row without its snapshot.
+unsafe extern "C" fn tramp_persist_tracked_masternodes(
+    context: *mut c_void,
+    network: *const c_char,
+    rows: *const TrackedMasternodeFFI,
+    rows_count: usize,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        if network.is_null() {
+            return Err(jni::errors::Error::NullPtr("tracked masternode network"));
+        }
+        let rows = slice_or_fail(rows, rows_count)?;
+        let count = i32::try_from(rows.len())
+            .map_err(|_| jni::errors::Error::JniCall(jni::errors::JniError::InvalidArguments))?;
+        let network = cstr(env, network)?;
+        let mut hashes = Vec::with_capacity(rows.len() * 32);
+        let mut added_ats = Vec::with_capacity(rows.len());
+        for row in rows {
+            hashes.extend_from_slice(&row.pro_tx_hash);
+            // Unix seconds as their bit pattern.
+            added_ats.push(row.added_at as i64);
+        }
+        let hashes = env.byte_array_from_slice(&hashes)?;
+        let added_at_array = env.new_long_array(count)?;
+        env.set_long_array_region(&added_at_array, 0, &added_ats)?;
+        let string_class = env.find_class("java/lang/String")?;
+        let labels = env.new_object_array(count, &string_class, JObject::null())?;
+        let snapshots = env.new_object_array(count, &string_class, JObject::null())?;
+        for (i, row) in rows.iter().enumerate() {
+            if row.snapshot_json.is_null() {
+                return Err(jni::errors::Error::NullPtr("tracked masternode snapshot"));
+            }
+            // A frame per row: the set must not pile up local refs.
+            env.with_local_frame(4, |env| -> Result<(), jni::errors::Error> {
+                let label = cstr_opt(env, row.label)?;
+                env.set_object_array_element(&labels, i as i32, &label)?;
+                let snapshot = cstr(env, row.snapshot_json)?;
+                env.set_object_array_element(&snapshots, i as i32, &snapshot)
+            })?;
+        }
+        env.call_method(
+            bridge,
+            "onPersistTrackedMasternodes",
+            PERSIST_TRACKED_MASTERNODES_DESCRIPTOR,
+            &[
+                (&network).into(),
+                (&hashes).into(),
+                (&labels).into(),
+                (&added_at_array).into(),
+                (&snapshots).into(),
+            ],
+        )?
+        .i()
+    })
+}
+
+/// Hand Rust the tracked masternodes the store holds for `network` (see
+/// `LoadTrackedMasternodesFn`). The rows are staged in owned values and
+/// minted as raw strings only once the whole read succeeded; a failed read,
+/// an exception, a proTxHash that is not 32 bytes or a row without its
+/// snapshot returns `ERR_JNI`, which fails the load.
+unsafe extern "C" fn tramp_load_tracked_masternodes(
+    context: *mut c_void,
+    network: *const c_char,
+    out_rows: *mut *const TrackedMasternodeFFI,
+    out_count: *mut usize,
+) -> i32 {
+    *out_rows = ptr::null();
+    *out_count = 0;
+    if network.is_null() {
+        return ERR_JNI;
+    }
+    let staged = with_bridge_load(context, |env, bridge| {
+        let network = cstr(env, network)?;
+        let array: JObjectArray = env
+            .call_method(
+                bridge,
+                "onLoadTrackedMasternodes",
+                LOAD_TRACKED_MASTERNODES_DESCRIPTOR,
+                &[(&network).into()],
+            )?
+            .l()?
+            .into();
+        let count = env.get_array_length(&array)?;
+        let mut staged = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            staged.push(env.with_local_frame(
+                8,
+                |env| -> Result<TrackedMasternodeStaged, jni::errors::Error> {
+                    let holder = env.get_object_array_element(&array, i)?;
+                    let hash = env.get_field(&holder, "proTxHash", "[B")?.l()?;
+                    if hash.is_null() {
+                        return Err(jni::errors::Error::NullPtr("tracked masternode proTxHash"));
+                    }
+                    Ok(TrackedMasternodeStaged {
+                        pro_tx_hash: read_id32_field(env, &holder, "proTxHash")?,
+                        label: read_opt_cstring_field(env, &holder, "label")?,
+                        // Unix seconds as their bit pattern.
+                        added_at: env.get_field(&holder, "addedAt", "J")?.j()? as u64,
+                        snapshot_json: read_req_cstring_field(env, &holder, "snapshotJson")?,
+                    })
+                },
+            )?);
+        }
+        Ok(staged)
+    });
+    let Some(staged) = staged else {
+        return ERR_JNI;
+    };
+    (*out_rows, *out_count) = vec_into_raw(seal_tracked_masternodes(staged));
+    0
+}
+
+/// Release the rows [`tramp_load_tracked_masternodes`] minted, with their
+/// strings.
+unsafe extern "C" fn tramp_load_tracked_masternodes_free(
+    _context: *mut c_void,
+    rows: *const TrackedMasternodeFFI,
+    count: usize,
+) {
+    free_boxed_slice(rows, count, |row| {
+        // SAFETY: minted by `seal_tracked_masternodes` and freed only here.
+        unsafe {
+            free_raw_cstring(row.label);
+            free_raw_cstring(row.snapshot_json);
+        }
+    });
 }
 
 /// Descriptor of `NativePersistenceBridge.onWalletChangesetUtxoVerdicts`:
@@ -6511,6 +6714,17 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
         "onLoadWalletP2pqkhAddresses",
         LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR,
     ),
+    // Wired the same way; a drifted descriptor would silently drop the
+    // tracked-masternode slots and the capability, and tracking would end
+    // with the process.
+    (
+        "onPersistTrackedMasternodes",
+        PERSIST_TRACKED_MASTERNODES_DESCRIPTOR,
+    ),
+    (
+        "onLoadTrackedMasternodes",
+        LOAD_TRACKED_MASTERNODES_DESCRIPTOR,
+    ),
     ("onPersistInvitationUpsert", "([B[BIJIIZI)I"),
     ("onPersistInvitationRemoval", "([B[B)I"),
     #[cfg(feature = "shielded")]
@@ -6737,6 +6951,7 @@ mod tests {
                 asset_lock_platform_address_recipients: false,
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
+                tracked_masternodes: false,
             });
             assert_eq!(
                 extension.on_persist_wallet_dashpay_backfill_fn.is_some(),
@@ -6755,6 +6970,7 @@ mod tests {
             asset_lock_platform_address_recipients: false,
             loads_asset_lock_platform_address_recipients: false,
             p2pqkh_addresses: false,
+            tracked_masternodes: false,
         });
         assert!(sweeps_only.on_persist_wallet_changeset_sweeps_fn.is_some());
         assert!(sweeps_only.on_persist_wallet_dashpay_backfill_fn.is_none());
@@ -6778,6 +6994,7 @@ mod tests {
                 asset_lock_platform_address_recipients: false,
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
+                tracked_masternodes: false,
             });
             assert_eq!(
                 extension.on_persist_private_contact_scan_state_fn.is_some(),
@@ -6848,6 +7065,7 @@ mod tests {
                 asset_lock_platform_address_recipients: false,
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
+                tracked_masternodes: false,
             });
             assert_eq!(
                 extension.on_persist_asset_lock_operation_id_fn.is_some(),
@@ -6900,6 +7118,7 @@ mod tests {
                 asset_lock_platform_address_recipients: false,
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
+                tracked_masternodes: false,
             });
             assert_eq!(
                 extension
@@ -6961,6 +7180,7 @@ mod tests {
                 asset_lock_platform_address_recipients: false,
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: false,
+                tracked_masternodes: false,
             });
             assert_eq!(
                 extension
@@ -7153,6 +7373,7 @@ mod tests {
                 asset_lock_platform_address_recipients: false,
                 loads_asset_lock_platform_address_recipients: false,
                 p2pqkh_addresses: wired,
+                tracked_masternodes: false,
             });
             assert_eq!(extension.on_persist_p2pqkh_addresses_fn.is_some(), wired);
             assert_eq!(
@@ -7180,6 +7401,121 @@ mod tests {
             method_descriptor(&names(&["[B"]), "[B"),
             LOAD_WALLET_P2PQKH_ADDRESSES_DESCRIPTOR
         );
+    }
+
+    /// The tracked-masternode trio is wired only for a bridge that stores
+    /// and loads the set; `FFIPersister` attests `TRACKED_MASTERNODES`
+    /// (declared by the host) only with all three wired, since an inherited
+    /// no-op store would acknowledge a set it never kept.
+    #[test]
+    fn should_wire_the_tracked_masternode_slots_only_for_a_bridge_that_stores_and_loads_them() {
+        use platform_wallet_ffi::manager::effective_persistence_capabilities;
+        use platform_wallet_ffi::{
+            PersistenceCapabilitiesFFI, PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+            PLATFORM_WALLET_PERSISTENCE_CAPABILITY_TRACKED_MASTERNODES as TRACKED,
+        };
+        for (declared_bits, wired, attested) in [
+            (TRACKED, false, false),
+            (0, true, false),
+            (TRACKED, true, true),
+        ] {
+            let declared = PersistenceCapabilitiesFFI {
+                version: PLATFORM_WALLET_PERSISTENCE_CAPABILITIES_VERSION,
+                reserved: 0,
+                bits: declared_bits,
+            };
+            let extension = extension_for(BridgeOverrides {
+                tracked_masternodes: wired,
+                ..Default::default()
+            });
+            assert_eq!(extension.on_persist_tracked_masternodes_fn.is_some(), wired);
+            assert_eq!(extension.on_load_tracked_masternodes_fn.is_some(), wired);
+            assert_eq!(
+                extension.on_load_tracked_masternodes_free_fn.is_some(),
+                wired
+            );
+
+            let mut vtable = build_vtable(ptr::null_mut());
+            // `release_fn` must not run on the null context.
+            vtable.release_fn = None;
+            let bits =
+                unsafe { effective_persistence_capabilities(vtable, &declared, &extension) }.bits();
+            assert_eq!(
+                bits & TRACKED != 0,
+                attested,
+                "declared: {declared_bits:#x}, wired: {wired}"
+            );
+        }
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            method_descriptor(
+                &names(&[
+                    "java.lang.String",
+                    "[B",
+                    "[Ljava.lang.String;",
+                    "[J",
+                    "[Ljava.lang.String;",
+                ]),
+                "int"
+            ),
+            PERSIST_TRACKED_MASTERNODES_DESCRIPTOR
+        );
+        assert_eq!(
+            method_descriptor(
+                &names(&["java.lang.String"]),
+                "[Lorg.dashfoundation.dashsdk.ffi.TrackedMasternodeData;"
+            ),
+            LOAD_TRACKED_MASTERNODES_DESCRIPTOR
+        );
+    }
+
+    /// The rows lent to Rust carry what was staged, a missing label as null,
+    /// and the free trampoline reclaims every string.
+    #[test]
+    fn should_lend_and_reclaim_the_tracked_masternode_rows() {
+        let staged = vec![
+            TrackedMasternodeStaged {
+                pro_tx_hash: [7u8; 32],
+                label: Some(CString::new("my node").expect("no NUL")),
+                added_at: 1_700_000_000,
+                snapshot_json: CString::new("{\"v\":1}").expect("no NUL"),
+            },
+            TrackedMasternodeStaged {
+                pro_tx_hash: [8u8; 32],
+                label: None,
+                added_at: u64::MAX,
+                snapshot_json: CString::new("{}").expect("no NUL"),
+            },
+        ];
+        let (rows, count) = vec_into_raw(seal_tracked_masternodes(staged));
+        assert_eq!(count, 2);
+        {
+            // SAFETY: minted just above, freed below.
+            let lent = unsafe { std::slice::from_raw_parts(rows, count) };
+            assert_eq!(lent[0].pro_tx_hash, [7u8; 32]);
+            assert_eq!(
+                unsafe { CStr::from_ptr(lent[0].label) }.to_str(),
+                Ok("my node")
+            );
+            assert_eq!(lent[0].added_at, 1_700_000_000);
+            assert_eq!(
+                unsafe { CStr::from_ptr(lent[0].snapshot_json) }.to_str(),
+                Ok("{\"v\":1}")
+            );
+            assert!(lent[1].label.is_null());
+            assert_eq!(lent[1].added_at, u64::MAX);
+        }
+        unsafe { tramp_load_tracked_masternodes_free(ptr::null_mut(), rows, count) };
+        // Nothing to free is a no-op.
+        unsafe { tramp_load_tracked_masternodes_free(ptr::null_mut(), ptr::null(), 0) };
+    }
+
+    /// A load of no tracked masternodes hands Rust no array.
+    #[test]
+    fn should_hand_over_no_array_for_an_empty_tracked_masternode_set() {
+        let (rows, count) = vec_into_raw(seal_tracked_masternodes(Vec::new()));
+        assert!(rows.is_null());
+        assert_eq!(count, 0);
     }
 
     /// A `P2pqkh` address row survives the packing both ways, flags and
@@ -7434,6 +7770,7 @@ mod tests {
             asset_lock_platform_address_recipients: false,
             loads_asset_lock_platform_address_recipients: false,
             p2pqkh_addresses: false,
+            tracked_masternodes: false,
         });
         assert!(extension.on_persist_transaction_accounting_fn.is_some());
         assert!(extension.on_load_core_history_for_accounting_fn.is_some());

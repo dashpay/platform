@@ -223,10 +223,11 @@ mod shielded {
 #[cfg(feature = "shielded")]
 pub(crate) use shielded::*;
 
-/// An unpinned mock SDK that starts at protocol version `started_at`, on a network whose epoch
-/// reads answer at `network_at`: `Sdk::refresh_protocol_version` moves it there.
+/// An unpinned mock SDK for testnet that starts at protocol version `started_at`, on a network whose
+/// epoch reads answer at `network_at`: `Sdk::refresh_protocol_version` moves it there.
 pub(crate) async fn sdk_behind_its_network(started_at: u32, network_at: u32) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
         .with_initial_version(PlatformVersion::get(started_at).unwrap())
         .build()
         .unwrap();

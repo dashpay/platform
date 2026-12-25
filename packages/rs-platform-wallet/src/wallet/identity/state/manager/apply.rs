@@ -19,6 +19,22 @@ impl IdentityManager {
 
         let id = entry.id;
 
+        // Observed first and taken into the wallet later: the later row says where it belongs.
+        if let (Some(IdentityLocation::OutOfWallet), Some(wallet_id), Some(identity_index)) = (
+            self.location_index().get(&id).copied(),
+            entry.wallet_id,
+            entry.identity_index,
+        ) {
+            if let Err(error) = self.take_observed_into_wallet(&id, identity_index, wallet_id) {
+                tracing::warn!(
+                    identity = %id,
+                    identity_index,
+                    %error,
+                    "an identity entry of the wallet leaves the identity observed during apply"
+                );
+            }
+        }
+
         if let Some(existing) = self.locate_mut(&id) {
             if entry.revision >= existing.identity.revision() {
                 existing.restore_persisted_balance(

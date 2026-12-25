@@ -25,6 +25,7 @@ import org.dashfoundation.dashsdk.persistence.dao.PublicKeyDao
 import org.dashfoundation.dashsdk.persistence.dao.ShieldedDao
 import org.dashfoundation.dashsdk.persistence.dao.StorageCountsDao
 import org.dashfoundation.dashsdk.persistence.dao.TokenDao
+import org.dashfoundation.dashsdk.persistence.dao.TrackedMasternodeDao
 import org.dashfoundation.dashsdk.persistence.dao.TransactionDao
 import org.dashfoundation.dashsdk.persistence.dao.TxoDao
 import org.dashfoundation.dashsdk.persistence.dao.WalletDao
@@ -63,6 +64,7 @@ import org.dashfoundation.dashsdk.persistence.entities.ShieldedViewingKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenHistoryEventEntity
+import org.dashfoundation.dashsdk.persistence.entities.TrackedMasternodeEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionAccountInvolvementEntity
 import org.dashfoundation.dashsdk.persistence.entities.TxoEntity
@@ -315,9 +317,16 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
  * this column, whose payees only its host saved. A trigger refuses changing
  * a stored record, and triggers refuse storing one that is not a blob of 1 to
  * 8192 bytes (see `createPlatformAddressRecipientsTriggers`).
+ *
+ * Version 29 (tracked masternodes): adds the `tracked_masternodes` table, the
+ * masternodes the user follows without owning them
+ * ([TrackedMasternodeEntity], Swift `PersistentTrackedMasternode`), which
+ * native writes whole per network through `onPersistTrackedMasternodes` and
+ * reads back through `onLoadTrackedMasternodes`. Created empty: before this
+ * version a tracked masternode lasted only as long as the process.
  */
 @Database(
-    version = 28,
+    version = 29,
     exportSchema = true,
     entities = [
         WalletEntity::class,
@@ -359,6 +368,7 @@ import org.dashfoundation.dashsdk.persistence.entities.WalletManagerMetadataEnti
         PrivateShieldedAddressEntity::class,
         WalletDrainOperationEntity::class,
         PlatformP2pqkhAddressEntity::class,
+        TrackedMasternodeEntity::class,
     ],
 )
 @TypeConverters(Converters::class)
@@ -385,6 +395,7 @@ abstract class DashDatabase : RoomDatabase() {
     abstract fun privateContactScanStateDao(): PrivateContactScanStateDao
     abstract fun walletDrainOperationDao(): WalletDrainOperationDao
     abstract fun platformP2pqkhAddressDao(): PlatformP2pqkhAddressDao
+    abstract fun trackedMasternodeDao(): TrackedMasternodeDao
 
     companion object {
         const val DATABASE_NAME: String = "dash-sdk.db"
@@ -1234,6 +1245,22 @@ abstract class DashDatabase : RoomDatabase() {
         }
 
         /**
+         * v28 -> v29: the `tracked_masternodes` table, see the version-29
+         * class doc above. Created empty.
+         */
+        val MIGRATION_28_29: Migration = object : Migration(28, 29) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `tracked_masternodes` (" +
+                        "`networkRaw` INTEGER NOT NULL, `proTxHash` BLOB NOT NULL, " +
+                        "`label` TEXT, `addedAt` INTEGER NOT NULL, " +
+                        "`snapshotJson` TEXT NOT NULL, " +
+                        "PRIMARY KEY(`networkRaw`, `proTxHash`))",
+                )
+            }
+        }
+
+        /**
          * [createIdentityRecipientTrigger]'s rule for the Platform addresses
          * an external funding pays: the record is a blob of 1 to 8192 bytes,
          * permanent once stored, as the SQLite store's
@@ -1315,6 +1342,7 @@ abstract class DashDatabase : RoomDatabase() {
                     MIGRATION_25_26,
                     MIGRATION_26_27,
                     MIGRATION_27_28,
+                    MIGRATION_28_29,
                 )
                 .addCallback(assetLockRecipientTriggersCallback)
                 .build()

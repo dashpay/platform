@@ -1925,6 +1925,9 @@ struct CoreAddressDetailView: View {
                     value: record.lastSeenHeight == 0 ? "—" : "\(record.lastSeenHeight)"
                 )
             }
+            Section("Ownership") {
+                FieldRow(label: "Wallet ID", value: hexString(record.walletId))
+            }
             Section("Relationships") {
                 FieldRow(label: "Account", value: record.account?.accountTypeName ?? "—")
                 FieldRow(label: "TXOs", value: "\(record.txos.count)")

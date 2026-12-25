@@ -12,9 +12,9 @@ pub enum ContextProviderMode {
     /// counts as not ready. Only as strong as the trusted provider, see
     /// [`AdaptiveContextProvider`](crate::AdaptiveContextProvider).
     Auto = 0,
-    /// SPV only; lookups fail whenever its source is not published and
-    /// synced, or declares another network, and never fall back to the
-    /// trusted provider.
+    /// SPV only. Lookups fail if the source is unpublished, is still syncing,
+    /// has a stale header tip or declares another network. They never fall
+    /// back to the trusted provider.
     Spv = 1,
     /// The trusted provider only.
     Trusted = 2,
