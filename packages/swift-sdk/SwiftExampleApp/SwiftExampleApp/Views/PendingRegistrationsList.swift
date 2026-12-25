@@ -170,8 +170,8 @@ struct PendingRegistrationRow: View {
         switch controller.phase {
         case .idle, .preparingKeys, .inFlight: return "clock.fill"
         case .completed: return "checkmark.circle.fill"
-        case .failed: return "xmark.octagon.fill"
-        case .unconfirmed: return "exclamationmark.triangle.fill"
+        case .failed(let failure): return failure.mark.icon
+        case .unconfirmed: return FailureMark.unsettled.icon
         }
     }
 
@@ -179,8 +179,8 @@ struct PendingRegistrationRow: View {
         switch controller.phase {
         case .idle, .preparingKeys, .inFlight: return .blue
         case .completed: return .green
-        case .failed: return .red
-        case .unconfirmed: return .orange
+        case .failed(let failure): return failure.mark.tint
+        case .unconfirmed: return FailureMark.unsettled.tint
         }
     }
 
