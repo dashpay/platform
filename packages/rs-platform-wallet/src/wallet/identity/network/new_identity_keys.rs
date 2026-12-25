@@ -945,8 +945,8 @@ impl IdentityWallet {
     /// key exchanges, lacks both, as does one created by an invitation reclaim before; an
     /// identity that holds only a DECRYPTION key lacks the ENCRYPTION key; and one that holds an
     /// ENCRYPTION key lacks nothing, with or without a DECRYPTION key, since requests reach it
-    /// at that key. A key bound to another contract is no key a request can use, so it counts
-    /// as absent. The answer is the same at every protocol version: the keys are not tied to
+    /// at that key. A key bound to anything but DashPay as a whole or its contact requests
+    /// is no key a request can use, so it counts as absent. The answer is the same at every protocol version: the keys are not tied to
     /// one, and Platform admits them by identity update at each
     /// ([`Self::refuse_if_classical_dashpay_keys_cannot_be_added`] asks it).
     ///

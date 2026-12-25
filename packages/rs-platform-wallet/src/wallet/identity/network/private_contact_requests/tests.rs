@@ -54,6 +54,7 @@ use dpp::{
     dashcore::crypto::ecdsa::EcdsaSecretKey,
     data_contract::{DataContract, TokenConfiguration},
     document::{Document, DocumentV0},
+    identity::contract_bounds::ContractBounds,
     identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0,
     platform_value::Value,
     state_transition::{batch_transition::BatchTransition, StateTransition},
@@ -10743,21 +10744,12 @@ async fn should_give_a_slot_only_for_the_classical_dashpay_key_a_request_would_m
         .get_mut(&ENCRYPTION_KEY_ID)
         .unwrap()
         .set_disabled_at(BLOCK_TIME_MS);
-    let mut encryption_bound_elsewhere = pair.clone();
-    match encryption_bound_elsewhere
-        .public_keys_mut()
-        .get_mut(&ENCRYPTION_KEY_ID)
-        .unwrap()
-    {
-        IdentityPublicKey::V0(key) => {
-            key.contract_bounds = Some(
-                dpp::identity::contract_bounds::ContractBounds::SingleContract {
-                    id: Identifier::from([0xCC; 32]),
-                },
-            )
-        }
-        other => panic!("the fixture builds version 0 keys, got {other:?}"),
-    }
+    let encryption_bound_elsewhere = with_encryption_key_bounds(
+        &pair,
+        ContractBounds::SingleContract {
+            id: Identifier::from([0xCC; 32]),
+        },
+    );
     let bob = identity(BOB_PHRASE, BOB);
     let latest = PlatformVersion::latest();
 
@@ -11024,7 +11016,38 @@ async fn should_sign_a_private_request_with_the_next_key_the_signer_holds() {
 
 #[tokio::test]
 async fn should_publish_contact_info_with_the_next_key_the_signer_holds() {
-    let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
+    publish_contact_info_as(identity(ALICE_PHRASE, ALICE)).await;
+}
+
+/// `contactInfo` is encrypted to the identity itself, so its root key is not held to the bounds
+/// a contact request holds its keys to: an identity whose only ENCRYPTION key is bound to
+/// `contactInfo`, which no contact request may use, still publishes it.
+#[tokio::test]
+async fn should_publish_contact_info_with_an_encryption_key_no_contact_request_may_use() {
+    let alice = with_encryption_key_bounds(
+        &identity(ALICE_PHRASE, ALICE),
+        ContractBounds::SingleContractDocumentType {
+            id: dashpay_contract().unwrap().id(),
+            document_type_name: "contactInfo".to_string(),
+        },
+    );
+    assert!(select_own_encryption_key(&alice).is_err());
+    publish_contact_info_as(alice).await;
+}
+
+/// `identity` with its ENCRYPTION key bound to `bounds`.
+fn with_encryption_key_bounds(identity: &Identity, bounds: ContractBounds) -> Identity {
+    let mut identity = identity.clone();
+    let key = identity.public_keys_mut().get_mut(&ENCRYPTION_KEY_ID);
+    let Some(IdentityPublicKey::V0(key)) = key else {
+        panic!("the fixture builds version 0 keys, got {key:?}");
+    };
+    key.contract_bounds = Some(bounds);
+    identity
+}
+
+async fn publish_contact_info_as(alice: Identity) {
+    let alice = with_a_second_signing_key(ALICE_PHRASE, &alice);
     let bob = identity(BOB_PHRASE, BOB);
     let carol = identity(CAROL_PHRASE, CAROL);
     let alice_crypto = crypto_for(ALICE_PHRASE);

@@ -1125,8 +1125,9 @@ unsafe fn platform_wallet_identity_needs_key_exchange_keys_unguarded(
 /// request is sent by, on the identity as the network holds it now: the ENCRYPTION key is
 /// given where the identity holds no key it can send a request with, the DECRYPTION key where
 /// it holds no key a request can be encrypted to. An identity that holds an enabled secp256k1
-/// ENCRYPTION key not bound to another contract lacks neither. It picks the key ids, the ones after the identity's highest,
-/// ENCRYPTION key first, and derives the keys there
+/// ENCRYPTION key that is unbound, or bound to DashPay as a whole, to `contactRequest` or to
+/// `privateContactRequest`, lacks neither. It picks the key ids, the ones after the identity's
+/// highest, ENCRYPTION key first, and derives the keys there
 /// (`IdentityWallet::classical_dashpay_keys_at`) at DIP-9's ECDSA identity path of their key
 /// id. Where none is needed `out_keys` is left empty (`count` 0) and neither the resolver nor
 /// the persister is called. Otherwise the wallet's seed is resolved through
