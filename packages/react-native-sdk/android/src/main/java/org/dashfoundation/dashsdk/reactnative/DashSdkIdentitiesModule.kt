@@ -529,6 +529,44 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     // ── Keys ───────────────────────────────────────────────────────────
 
+    /** `identityRegistration.identityNeedsClassicalDashPayKeys(walletHandle, identityId)`. */
+    override fun identityNeedsClassicalDashPayKeys(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val id = identityIdBytes(identityId, "identityId")
+        val wallet = wallet(managerId, walletId)
+        manager(managerId).identityRegistration.identityNeedsClassicalDashPayKeys(wallet.handle, id)
+    }
+
+    /**
+     * `identityRegistration.classicalDashPayKeys(walletHandle, mnemonicResolverHandle, identityId)`,
+     * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)` for each key,
+     * as the Kotlin SDK asks its caller to, then `close()`, which zeroes the private keys. The rows
+     * are those `updateIdentity` takes as `addPublicKeys`.
+     */
+    override fun prepareClassicalDashPayKeys(
+        managerId: String?,
+        walletId: String?,
+        identityId: String?,
+        promise: Promise,
+    ) = calls.run(promise) {
+        val id = identityIdBytes(identityId, "identityId")
+        val entry = entry(managerId)
+        val walletBytes = walletIdBytes(walletId)
+        val wallet = entry.wallet(walletBytes)
+        entry.manager.identityRegistration
+            .classicalDashPayKeys(wallet.handle, entry.manager.mnemonicResolverHandle, id)
+            .use { keys ->
+                for (key in keys.keys) {
+                    entry.walletStorage.storePrivateKey(key.publicKeyHex, key.privateKey, ownerWalletId = walletBytes)
+                }
+                array(keys.identityUpdateRows().map { map(IdentitiesMarshal.identityKey(it)) })
+            }
+    }
+
     /**
      * `identityUpdates.update(walletHandle, identityId, addPublicKeys, disablePublicKeyIds, signerHandle,
      * externalKeyIds)`.

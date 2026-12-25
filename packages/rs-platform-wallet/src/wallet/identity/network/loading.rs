@@ -267,6 +267,15 @@ impl IdentityWallet {
     /// one they hold); a failed store is returned and leaves the cache unchanged so a retry still
     /// includes those keys.
     ///
+    /// With `key_seed`, the keys no refresh has checked yet are then checked against the wallet's
+    /// seed, and each one it derives at the identity's index and the key's id is stored with the
+    /// breadcrumb of that slot, as a load stores it. That makes a key added on another device with
+    /// the same recovery phrase usable here. A key the seed does not derive there never gets one.
+    /// The seed is read at most once, and only when there is a key to check: on the first such
+    /// refresh after a start, then only once a new key arrived. When it cannot be read, or is
+    /// another wallet's, the refresh still succeeds and the next one asks again. Pass `None` where
+    /// nothing may ask for the seed, as a background read.
+    ///
     /// Returns the identity the cache holds afterwards.
     ///
     /// The identity's nonces are read from Platform again for its next transition
@@ -279,10 +288,15 @@ impl IdentityWallet {
     ///   the manager.
     /// * An error if Platform does not return the identity (e.g. it was
     ///   deleted).
-    /// * [`PlatformWalletError::PersisterStore`] if the refreshed state cannot
-    ///   be stored.
-    pub async fn refresh_identity(&self, identity_id: &Identifier) -> WalletResult<Identity> {
-        self.fetch_and_fold_identity(identity_id, FoldStoreFailure::Return)
+    /// * [`PlatformWalletError::PersisterStore`] if the refreshed state, or a breadcrumb found
+    ///   for one of its keys, cannot be stored. A retry stores what is missing.
+    pub async fn refresh_identity(
+        &self,
+        identity_id: &Identifier,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
+    ) -> WalletResult<Identity> {
+        let identity = self
+            .fetch_and_fold_identity(identity_id, FoldStoreFailure::Return)
             .await
             .map(|(identity, _)| identity)
             .map_err(|error| match error {
@@ -291,7 +305,12 @@ impl IdentityWallet {
                     identity_id, e
                 )),
                 other => other,
-            })
+            })?;
+        if let Some(resolve_seed) = key_seed {
+            self.link_keys_the_seed_derives(identity_id, resolve_seed)
+                .await?;
+        }
+        Ok(identity)
     }
 
     /// Refresh an identity using an externally-provided identity ID.

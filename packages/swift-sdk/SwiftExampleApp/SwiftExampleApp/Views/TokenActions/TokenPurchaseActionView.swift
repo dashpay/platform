@@ -574,7 +574,7 @@ struct TokenPurchaseActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.formAlert = FormAlert(title: "Shielded purchase", message: "The purchase may have gone through; a shielded sync confirms it once it lands. Do not retry.", closesForm: true)
+                    self.formAlert = FormAlert(title: "Shielded purchase", message: PlatformRefusalText.maybeSentMessage("The purchase may have gone through; a shielded sync confirms it once it lands. Do not retry.", for: unconfirmed), closesForm: true)
                 }
             } catch {
                 await MainActor.run {
@@ -641,7 +641,7 @@ struct TokenPurchaseActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.formAlert = FormAlert(title: "Shielded purchase", message: "The purchase may have gone through. Run a shielded sync and check the price, this identity's credits and Wallet > Shielded Tokens before buying again.\n\n\(PlatformRefusalText.detail(for: unconfirmed))", closesForm: true)
+                    self.formAlert = FormAlert(title: "Shielded purchase", message: PlatformRefusalText.maybeSentMessage("The purchase may have gone through. Run a shielded sync and check the price, this identity's credits and Wallet > Shielded Tokens before buying again.", for: unconfirmed), closesForm: true)
                 }
             } catch {
                 // Every other refusal, an earlier deposit still unsettled

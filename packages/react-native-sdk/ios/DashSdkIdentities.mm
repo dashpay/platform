@@ -179,6 +179,16 @@ RCT_EXPORT_MODULE(DashSdkIdentities)
 
 // MARK: - Keys
 
+- (void)identityNeedsClassicalDashPayKeys:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl identityNeedsClassicalDashPayKeys:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
+- (void)prepareClassicalDashPayKeys:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [_impl prepareClassicalDashPayKeys:managerId walletId:walletId identityId:identityId resolve:resolve reject:reject];
+}
+
 - (void)updateIdentity:(NSString *)managerId walletId:(NSString *)walletId identityId:(NSString *)identityId args:(NSDictionary *)args resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   [_impl updateIdentity:managerId walletId:walletId identityId:identityId args:args resolve:resolve reject:reject];

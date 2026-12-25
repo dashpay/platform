@@ -59,7 +59,7 @@ export function ContactsScreen() {
 
       <Action
         call="sendContactRequest"
-        note="Uses managerId, walletId and identityId (senderId). Needs the sender's classical DashPay keys, which identities created at protocol version 16 do not have."
+        note="Uses managerId, walletId and identityId (senderId). Both identities need the classical DashPay keys. One created at protocol version 16 has none until it adds them: Identities > Identity > Keys > Add or disable keys."
         run={() =>
           sendContactRequest(
             managerId,

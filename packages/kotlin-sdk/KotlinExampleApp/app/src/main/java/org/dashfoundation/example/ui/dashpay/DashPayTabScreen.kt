@@ -312,7 +312,7 @@ fun DashPayTabScreen(navController: NavHostController) {
 
                         val activeManager = manager
                         if (activeManager != null && managed != null) {
-                            KeyExchangeKeysCard(
+                            MissingDashPayKeysCards(
                                 manager = activeManager,
                                 wallet = managed,
                                 identityId = identity.identityId,
