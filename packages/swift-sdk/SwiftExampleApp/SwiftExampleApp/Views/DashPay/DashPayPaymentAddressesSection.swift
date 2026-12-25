@@ -362,11 +362,22 @@ final class DashPayPaymentAddressEditorModel: ObservableObject {
         }
     }
 
-    /// True when any row is set to Set.
-    var setsAddress: Bool { Self.setsAddress(rows) }
+    /// True when any address would change (← Kotlin `hasChanges`).
+    var hasChanges: Bool { Self.hasChanges(rows, published: published) }
 
-    static func setsAddress(_ rows: [DashPayPaymentAddressKind: Row]) -> Bool {
-        rows.values.contains { $0.mode == .set }
+    /// Remove changes an address, and so does Set, unless its bytes are the
+    /// published ones (a fill that returns the published address).
+    static func hasChanges(
+        _ rows: [DashPayPaymentAddressKind: Row],
+        published: (DashPayPaymentAddressKind) -> Data?
+    ) -> Bool {
+        rows.contains { kind, row in
+            switch row.mode {
+            case .keep: return false
+            case .remove: return true
+            case .set: return row.bytes == nil || row.bytes != published(kind)
+            }
+        }
     }
 
     func update(for kind: DashPayPaymentAddressKind) throws -> DashPayPaymentAddressUpdate {
