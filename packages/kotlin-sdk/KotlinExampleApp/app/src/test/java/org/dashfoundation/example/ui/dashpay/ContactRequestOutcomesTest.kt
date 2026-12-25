@@ -940,12 +940,15 @@ class ContactRequestOutcomesTest {
             ContactRequestSubmissionOutcome.MayHaveGoneThrough,
             ContactRequestSubmissionOutcome.of(unclassified, KEY_EXCHANGE),
         )
-        for (route in listOf(CLASSICAL, null)) {
-            assertEquals(
-                ContactRequestSubmissionOutcome.Failed("no class"),
-                ContactRequestSubmissionOutcome.of(unclassified, route),
-            )
-        }
+        assertEquals(
+            ContactRequestSubmissionOutcome.Failed("no class"),
+            ContactRequestSubmissionOutcome.of(unclassified, CLASSICAL),
+        )
+        assertEquals(
+            "an error that is no ordinary exception says nothing about the payment",
+            ContactRequestSubmissionOutcome.MayHaveGoneThrough,
+            ContactRequestSubmissionOutcome.of(OutOfMemoryError("heap"), KEY_EXCHANGE),
+        )
         assertEquals(
             ContactRequestSubmissionOutcome.Failed("no shielded support"),
             ContactRequestSubmissionOutcome.of(DashSdkError.InvalidState("no shielded support"), KEY_EXCHANGE),
@@ -1157,25 +1160,28 @@ class ContactRequestOutcomesTest {
             DashSdkError.PlatformWallet.WalletOperation("read failed", classed(PaymentDelivery.MAYBE_SENT)),
             DashSdkError.PlatformWallet.WalletOperation("read failed", DashSDKException(1006, "read failed")),
             DashSdkError.StateTransitionResultUnconfirmed("read failed"),
+            DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed("read failed", classed(PaymentDelivery.MAYBE_SENT)),
+            OutOfMemoryError("read failed"),
         )) {
-            val before = ContactRequestSubmissionOutcome.ofAttempt(error, sentOn = null)
-            assertEquals(ContactRequestSubmissionOutcome.Failed("read failed"), before)
+            val before = ContactRequestSubmissionOutcome.of(error, sentOn = null)
+            val message = error.message!!
+            assertEquals(ContactRequestSubmissionOutcome.Failed(message), before)
             assertNull("the screen stays open", ContactRequestClosingNotice.after(before, error, "may have gone"))
             assertEquals(
-                FailedKeyExchangeRequest("read failed", unsettled = false),
+                FailedKeyExchangeRequest(message, unsettled = false),
                 failedKeyExchangeRequest(error, sentOn = null, contactId = "01") { ContactRequestHolds() },
             )
 
             assertEquals(
                 "the same failure of the send itself",
                 ContactRequestSubmissionOutcome.MayHaveGoneThrough,
-                ContactRequestSubmissionOutcome.ofAttempt(error, sentOn = KEY_EXCHANGE),
+                ContactRequestSubmissionOutcome.of(error, sentOn = KEY_EXCHANGE),
             )
         }
         assertEquals(
             "a refusal before the send keeps its own text",
             ContactRequestSubmissionOutcome.PrivateStoreNotRead,
-            ContactRequestSubmissionOutcome.ofAttempt(
+            ContactRequestSubmissionOutcome.of(
                 DashSdkError.PlatformWallet.PrivateContactStoreNotRead("74", classed(PaymentDelivery.NOT_SENT)),
                 sentOn = null,
             ),
@@ -1193,6 +1199,10 @@ private fun heldForAKeyExchangeSnapshot() =
 /** A contact that was held, after a retry that ended in [outcome] and the read that follows, which finds it held still. */
 private fun retried(outcome: ContactRequestSubmissionOutcome): PrivateRepliesPendingSnapshot =
     heldForAKeyExchangeSnapshot().withOutcome(outcome, "01").recorded(heldForAKeyExchange("01"), listOf("01"))
+
+/** How an older send or accept that was called ended. */
+private fun ContactRequestSubmissionOutcome.Companion.of(error: Throwable): ContactRequestSubmissionOutcome =
+    of(error, sentOn = CLASSICAL)
 
 /** Code 71 with the class that says which of its two meanings it has. */
 private fun pending(delivery: PaymentDelivery) =

@@ -283,7 +283,7 @@ fun ContactRequestsScreen(identityIdHex: String, navController: NavHostControlle
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.ofAttempt(e, acceptingOn)
+                val outcome = ContactRequestSubmissionOutcome.of(e, acceptingOn)
                 walletPending = walletPending.withOutcome(outcome, hex)
                 refusals = refusals + (hex to outcome)
                 if (isRetry) retryAnswers = retryAnswers + (hex to outcome.text(e))

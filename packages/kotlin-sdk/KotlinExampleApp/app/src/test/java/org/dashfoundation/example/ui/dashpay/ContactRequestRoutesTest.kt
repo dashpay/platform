@@ -3,12 +3,15 @@ package org.dashfoundation.example.ui.dashpay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.PaymentDelivery
+import org.dashfoundation.dashsdk.ffi.DashSDKException
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.CLASSICAL_KEYS_MISSING
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE
 import org.dashfoundation.dashsdk.tokens.Dashpay.ContactRequestRoute.KEY_EXCHANGE_KEYS_MISSING
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -72,12 +75,48 @@ class ContactRequestRoutesTest {
     @Test
     fun `should stay quiet where the network has no key exchanges`() {
         assertNull(ContactRequestRouteReader.unfinished(DashSdkError.PlatformWallet.ProtocolVersionNotActive("15")))
-        assertNull(ContactRequestRouteReader.unfinished(secureStoreLocked = false))
-        assertTrue(ContactRequestRouteReader.unfinished(secureStoreLocked = true)!!.contains("Unlock the device"))
+        assertNull(ContactRequestRouteReader.unfinished(secureStoreLocked = false, unpersistedIdentityCount = 0))
         assertTrue(
             ContactRequestRouteReader.unfinished(DashSdkError.NetworkError("no node answered"))!!
                 .endsWith("Try again. no node answered"),
         )
+    }
+
+    /** Each reason names what the user can do about it. */
+    @Test
+    fun `should say why a read that ended is unfinished`() {
+        val locked = ContactRequestRouteReader.unfinished(secureStoreLocked = true, unpersistedIdentityCount = 1)
+        assertTrue(locked!!, locked.contains("Unlock the device"))
+        assertEquals(
+            "Your contact requests were read but could not be saved, so nothing was sent. Try again.",
+            ContactRequestRouteReader.unfinished(secureStoreLocked = false, unpersistedIdentityCount = 1),
+        )
+    }
+
+    /**
+     * Code 31, which Rust classes as maybe sent although the read pays for
+     * nothing. It is said as what it is, and with no advice to try again.
+     */
+    @Test
+    fun `should say that the recovery phrase is missing`() {
+        val error = DashSdkError.fromNative(
+            DashSDKException(
+                code = DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 31,
+                message = "signer_error:key_unavailable: x",
+                consensusError = null,
+                paymentDelivery = PaymentDelivery.MAYBE_SENT,
+            ),
+        )
+        for (text in listOf(
+            ContactRequestRouteReader.unfinished(error),
+            KeyExchangeContactRefreshNotice.notice(error),
+        )) {
+            assertTrue(text, text!!.contains("recovery phrase is not stored on this device"))
+            for (wrong in listOf("signer_error", "ry again", "may have gone through")) {
+                assertFalse(text, text.contains(wrong))
+            }
+        }
+        assertNull(ContactRequestRouteReader.missingRecoveryPhrase(DashSdkError.NetworkError("no node answered")))
     }
 
     /** A paid request is never sent on a tap that did not say so. */

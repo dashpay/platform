@@ -222,17 +222,23 @@ sealed interface ContactRequestSubmissionOutcome {
          * or "may have gone through". An rs-sdk-ffi unconfirmed transition
          * carries no native class and keeps its own arm.
          *
-         * For the failure of a send or accept itself: a screen reads its own
-         * attempts with [ofAttempt]. [route] is the one the failed call took,
-         * when Rust was asked for it. A call through a key exchange pays, so a native failure of it with
+         * [sentOn] is the route a send or an accept was called on, null while
+         * none was. Then a read that comes first failed and nothing was sent,
+         * whatever class the error carries: Rust gives every wallet failure
+         * one, and that of a failed name lookup is maybe sent. Every screen
+         * says here what it called; nothing else decides "possibly sent".
+         *
+         * A call through a key exchange pays, so a native failure of it with
          * no class is unconfirmed, as on every payment screen
-         * ([PaymentFailure]). A failure Kotlin raised itself, before anything
-         * was called, stays an ordinary one.
+         * ([PaymentFailure]), and so is one that is no ordinary exception. A
+         * failure Kotlin raised itself, before anything was called, stays an
+         * ordinary one.
          */
         fun of(
             error: Throwable,
-            route: Dashpay.ContactRequestRoute? = null,
+            sentOn: Dashpay.ContactRequestRoute?,
         ): ContactRequestSubmissionOutcome {
+            if (sentOn == null) return failureOutcome(error)
             val delivery = (error as? DashSdkError)?.delivery
             return when {
                 error is DashSdkError.PlatformWallet.PrivateContactRequestPending ->
@@ -241,26 +247,15 @@ sealed interface ContactRequestSubmissionOutcome {
                 delivery == PaymentDelivery.MAYBE_SENT || delivery == PaymentDelivery.LOCK_HELD -> MayHaveGoneThrough
                 delivery == PaymentDelivery.NOT_SENT -> failureOutcome(error)
                 error is DashSdkError.StateTransitionResultUnconfirmed -> MayHaveGoneThrough
-                route == Dashpay.ContactRequestRoute.KEY_EXCHANGE &&
+                sentOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE && error !is Exception -> MayHaveGoneThrough
+                sentOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE &&
                     (error as? DashSdkError)?.nativeResultCode != null &&
                     PaymentFailure.of(error).holdsSlot -> MayHaveGoneThrough
                 else -> failureOutcome(error)
             }
         }
 
-        /**
-         * How an attempt that threw [error] ended. [sentOn] is the route its
-         * send or accept was called on, null while none was: then a read that
-         * comes first failed and nothing was sent, whatever class the error
-         * carries. Rust gives one to every failure of the wallet, and that of a
-         * failed name lookup is maybe sent.
-         */
-        fun ofAttempt(
-            error: Throwable,
-            sentOn: Dashpay.ContactRequestRoute?,
-        ): ContactRequestSubmissionOutcome =
-            if (sentOn == null) failureOutcome(error) else of(error, sentOn)
-
+        /** The outcome of an attempt that sent nothing. */
         private fun failureOutcome(error: Throwable): ContactRequestSubmissionOutcome = when (error) {
             is DashSdkError.PlatformWallet.PrivateContactPaymentsNotRestored -> PrivatePaymentsNotRestored
             is DashSdkError.PlatformWallet.PrivateContactStoreNotRead -> PrivateStoreNotRead
@@ -323,7 +318,7 @@ data class FailedKeyExchangeRequest(val message: String?, val unsettled: Boolean
 /**
  * Reads the wallet's holds ([readHolds]) after a send or accept to [contactId]
  * (lower hex) threw [error]. [sentOn] as in
- * [ContactRequestSubmissionOutcome.ofAttempt].
+ * [ContactRequestSubmissionOutcome.of].
  * A read that fails shows no hold.
  */
 suspend fun failedKeyExchangeRequest(
@@ -332,7 +327,7 @@ suspend fun failedKeyExchangeRequest(
     contactId: String,
     readHolds: suspend () -> ContactRequestHolds?,
 ): FailedKeyExchangeRequest {
-    val outcome = ContactRequestSubmissionOutcome.ofAttempt(error, sentOn)
+    val outcome = ContactRequestSubmissionOutcome.of(error, sentOn)
     val holds = readHolds()
     if (holds != null && (contactId in holds.privatelyHeld || contactId in holds.publicUnconfirmed)) {
         return FailedKeyExchangeRequest(message = null, unsettled = false)
@@ -886,6 +881,7 @@ object KeyExchangeContactRefreshNotice {
         is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> null
         is DashSdkError.PlatformWallet.SdkPinnedBelowProtocolVersion ->
             ContactRequestSubmissionOutcome.SDK_PINNED_MESSAGE
-        else -> "Contact requests could not be read: ${error.message ?: "unknown error"}"
+        else -> "Contact requests could not be read: " +
+            (ContactRequestRouteReader.missingRecoveryPhrase(error) ?: error.message ?: "unknown error")
     }
 }

@@ -125,20 +125,40 @@ internal object ContactRequestRouteReader {
         }
     }
 
-    /** Why a read that ended without an error is unfinished, for a form where the user can try again. */
-    fun unfinished(secureStoreLocked: Boolean): String? = if (secureStoreLocked) {
-        "Your contact requests could not be opened because this device's secure storage was locked. " +
-            "Nothing was sent. Unlock the device, then try again."
-    } else {
-        null
+    /**
+     * Why a read that ended without an error is unfinished, for a form where
+     * the user can try again. Rust counts an identity whose request was not
+     * saved as not read.
+     */
+    fun unfinished(secureStoreLocked: Boolean, unpersistedIdentityCount: Long): String? = when {
+        secureStoreLocked ->
+            "Your contact requests could not be opened because this device's secure storage was locked. " +
+                "Nothing was sent. Unlock the device, then try again."
+        unpersistedIdentityCount > 0 ->
+            "Your contact requests were read but could not be saved, so nothing was sent. Try again."
+        else -> null
     }
 
     /** The same for a read that failed; null when the network has no key exchanges yet. */
     fun unfinished(error: Throwable): String? = when (error) {
         is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> null
-        else -> "Your contact requests could not be read, so nothing was sent. Try again. " +
-            errorMessageWithCode(error).orEmpty()
+        else -> "Your contact requests could not be read, so nothing was sent. " +
+            (missingRecoveryPhrase(error) ?: "Try again. ${errorMessageWithCode(error).orEmpty()}")
     }
+
+    /**
+     * Plain words for the one error of the read that trying again never mends,
+     * null for any other (code 31): no recovery phrase is stored, and the
+     * wallet knows the requests it sent by a key that comes from it. The
+     * requests received are kept all the same.
+     */
+    fun missingRecoveryPhrase(error: Throwable): String? =
+        if (error is DashSdkError.PlatformWallet.SigningKeyUnavailable) {
+            "This wallet's recovery phrase is not stored on this device, and the wallet needs it to " +
+                "tell which requests it sent."
+        } else {
+            null
+        }
 }
 
 /**
@@ -154,7 +174,10 @@ internal suspend fun readContactRequestRoute(
     sync = {
         try {
             val result = manager.syncKeyExchangeContactRequests(wallet.walletId)
-            ContactRequestRouteReader.unfinished(secureStoreLocked = result.wrappingKeyUnavailable)
+            ContactRequestRouteReader.unfinished(
+                secureStoreLocked = result.wrappingKeyUnavailable,
+                unpersistedIdentityCount = result.unpersistedIdentityCount,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -350,7 +350,7 @@ fun ClaimInvitationSheet(
                 // read back (71), or that the wallet refused while an earlier
                 // one is not settled (71, 76, 124) is not a failure: a sync
                 // settles it. ← Swift `ClaimInvitationSheet.sendContact`.
-                val outcome = ContactRequestSubmissionOutcome.ofAttempt(t, sendingOn)
+                val outcome = ContactRequestSubmissionOutcome.of(t, sendingOn)
                 closingNotice = ContactRequestClosingNotice.after(
                     outcome,
                     t,

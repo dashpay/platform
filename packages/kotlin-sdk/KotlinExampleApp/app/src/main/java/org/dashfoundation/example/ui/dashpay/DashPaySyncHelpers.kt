@@ -75,6 +75,29 @@ suspend fun contactRequestHolds(
     )
 }
 
+/**
+ * Whether [ourIdentityId]'s latest request to [contactId] went through a key
+ * exchange, as the wallet knows it (`Dashpay.sentThroughKeyExchange`): only
+ * such a one can be followed by a rotation. False where there is none, null
+ * when it could not be read. Read it again after each sync.
+ * ← Swift `sentThroughKeyExchange` (`ContactsView.swift`), which answers false
+ * for a failed read.
+ */
+suspend fun sentThroughKeyExchange(
+    wallet: ManagedPlatformWallet?,
+    ourIdentityId: ByteArray,
+    contactId: ByteArray,
+): Boolean? {
+    if (wallet == null) return null
+    return try {
+        wallet.dashpay.sentThroughKeyExchange(ourIdentityId, contactId) ?: false
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+}
+
 /** The wallet's readiness for an identity's contact requests and, when it flags a failed restoration, why. */
 data class PrivateContactReadinessRead(
     val readiness: Dashpay.PrivateContactReadiness,

@@ -112,7 +112,9 @@ internal fun KeyExchangeRotationSection(
                 State.Sent
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Not only exceptions: what is thrown before the send was called
+                // sent nothing, and must not hold the contact as if it had.
                 val failed = failedKeyExchangeRequest(e, sendingOn, contactHex) {
                     contactRequestHolds(wallet, identityId, listOf(contactId))
                 }

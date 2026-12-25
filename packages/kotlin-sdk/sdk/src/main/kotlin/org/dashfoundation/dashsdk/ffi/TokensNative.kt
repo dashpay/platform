@@ -396,4 +396,40 @@ internal object TokensNative {
      * [contactRequestDestroy].
      */
     external fun getIncomingContactRequest(identityHandle: Long, senderId: ByteArray): Long
+
+    /**
+     * The `ContactRequest` handle of the request sent to [recipientId] and not
+     * answered yet (`managed_identity_get_sent_contact_request`), or 0 when
+     * there is none in local state. That of an established contact is
+     * [establishedContactOutgoingRequest]'s. Release via [contactRequestDestroy].
+     */
+    external fun getSentContactRequest(identityHandle: Long, recipientId: ByteArray): Long
+
+    /**
+     * The `EstablishedContact` handle of [contactId]
+     * (`managed_identity_get_established_contact`), or 0 when the contact is not
+     * established in local state. Release via [establishedContactDestroy].
+     */
+    external fun getEstablishedContact(identityHandle: Long, contactId: ByteArray): Long
+
+    /**
+     * The `ContactRequest` handle of our latest request to an established
+     * contact (`established_contact_get_outgoing_request`). Release via
+     * [contactRequestDestroy].
+     */
+    external fun establishedContactOutgoingRequest(contactHandle: Long): Long
+
+    /**
+     * The `ContactRequest` handle of an established contact's latest request to
+     * us (`established_contact_get_incoming_request`). Release via
+     * [contactRequestDestroy].
+     */
+    external fun establishedContactIncomingRequest(contactHandle: Long): Long
+
+    /**
+     * Whether a `ContactRequest` came through a key exchange (protocol version
+     * 16) rather than as one of DashPay's older types
+     * (`contact_request_came_through_key_exchange`).
+     */
+    external fun contactRequestCameThroughKeyExchange(requestHandle: Long): Boolean
 }

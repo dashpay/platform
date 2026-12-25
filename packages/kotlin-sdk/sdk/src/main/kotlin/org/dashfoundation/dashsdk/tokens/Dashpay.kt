@@ -570,9 +570,9 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * Run
      * [org.dashfoundation.dashsdk.wallet.PlatformWalletManager.syncKeyExchangeContactRequests]
      * first, then ask, then send or accept. Until that read has run since the
-     * app started, this and the older sends are refused with
-     * [DashSdkError.PlatformWallet.PrivateContactStoreNotRead] where the two
-     * identities may share a key exchange. Asking again alone does not help
+     * app started, and saved what it read, this and the older sends are refused
+     * with [DashSdkError.PlatformWallet.PrivateContactStoreNotRead] where the
+     * two identities may share a key exchange. Asking again alone does not help
      * then; the read does. Nothing is sent, so any failure may be asked again.
      */
     suspend fun contactRequestRoute(
@@ -603,6 +603,62 @@ class Dashpay internal constructor(private val walletHandle: Long,
             withManagedIdentity(ourIdentityId) { handle ->
                 DashpayNative.managedIdentityPrivateContact(handle, contactId)
             }?.let(PrivateContactInfo::fromJson)
+        }
+    }
+
+    /**
+     * Whether the latest request [ourIdentityId] sent to [contactId] went
+     * through a key exchange (`privateContactRequestV2`, protocol version 16)
+     * rather than as one of DashPay's older types, as the wallet knows it
+     * (`ContactRequest::came_through_key_exchange`). Only such a one can be
+     * followed by a
+     * [org.dashfoundation.dashsdk.wallet.KeyExchangeRequestIntent.ROTATION].
+     * Null when the wallet has no request to that contact, or does not manage
+     * the identity. A local read of a snapshot taken for it: read it again
+     * after each sync.
+     * ← Swift `EstablishedContact.getOutgoingRequest()`,
+     * `ManagedIdentity.getSentContactRequest(recipientId:)` and
+     * `ContactRequest.cameThroughKeyExchange()`.
+     */
+    suspend fun sentThroughKeyExchange(ourIdentityId: ByteArray, contactId: ByteArray): Boolean? =
+        throughKeyExchange(
+            ourIdentityId,
+            contactId,
+            ofContact = TokensNative::establishedContactOutgoingRequest,
+            unanswered = TokensNative::getSentContactRequest,
+        )
+
+    /**
+     * The same for the latest request [contactId] sent to [ourIdentityId]. One
+     * that came this way gives no Core address to pay its sender at. Null when
+     * the wallet has no request from that contact, one that is ignored
+     * included.
+     */
+    suspend fun receivedThroughKeyExchange(ourIdentityId: ByteArray, contactId: ByteArray): Boolean? =
+        throughKeyExchange(
+            ourIdentityId,
+            contactId,
+            ofContact = TokensNative::establishedContactIncomingRequest,
+            unanswered = TokensNative::getIncomingContactRequest,
+        )
+
+    private suspend fun throughKeyExchange(
+        ourIdentityId: ByteArray,
+        contactId: ByteArray,
+        ofContact: (contactHandle: Long) -> Long,
+        unanswered: (identityHandle: Long, contactId: ByteArray) -> Long,
+    ): Boolean? = withContext(Dispatchers.IO) {
+        mapNativeErrors {
+            withManagedIdentity(ourIdentityId) { identityHandle ->
+                latestRequestCameThroughKeyExchange(
+                    established = { TokensNative.getEstablishedContact(identityHandle, contactId) },
+                    ofContact = ofContact,
+                    unanswered = { unanswered(identityHandle, contactId) },
+                    came = TokensNative::contactRequestCameThroughKeyExchange,
+                    destroyContact = TokensNative::establishedContactDestroy,
+                    destroyRequest = TokensNative::contactRequestDestroy,
+                )
+            }
         }
     }
 
@@ -1230,6 +1286,40 @@ enum class ContactInfoPublishOutcome(val raw: Int) {
          */
         fun fromRaw(raw: Int): ContactInfoPublishOutcome =
             entries.firstOrNull { it.raw == raw } ?: DEFERRED_UNTIL_TWO_CONTACTS
+    }
+}
+
+/**
+ * Rust's answer for the latest request between an identity and a contact: the
+ * one an [established] contact keeps ([ofContact]), or without a contact the
+ * one that is [unanswered]. 0 is no handle; null when there is no request.
+ * Destroys every handle it opened. Tests replace the native calls, as they
+ * never load the library.
+ */
+@Suppress("LongParameterList")
+internal inline fun latestRequestCameThroughKeyExchange(
+    established: () -> Long,
+    ofContact: (contactHandle: Long) -> Long,
+    unanswered: () -> Long,
+    came: (requestHandle: Long) -> Boolean,
+    destroyContact: (Long) -> Unit,
+    destroyRequest: (Long) -> Unit,
+): Boolean? {
+    val contact = established()
+    val request = if (contact == 0L) {
+        unanswered()
+    } else {
+        try {
+            ofContact(contact)
+        } finally {
+            destroyContact(contact)
+        }
+    }
+    if (request == 0L) return null
+    return try {
+        came(request)
+    } finally {
+        destroyRequest(request)
     }
 }
 

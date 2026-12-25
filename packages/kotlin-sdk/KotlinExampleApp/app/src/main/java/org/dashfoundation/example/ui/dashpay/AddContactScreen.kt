@@ -196,14 +196,18 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         container.database.dashpayDao().observeContactRequests(idBytes)
     }.collectAsStateWithLifecycle(initialValue = null)
     val pairRequests = storedRequests?.filter { it.contactIdentityId.contentEquals(resolvedRecipient) }
+    // Whether our latest request to the recipient went through a key exchange,
+    // as the wallet knows it, read with the holds; null until it was read.
+    var sentThroughKeyExchange by remember(resolvedRecipient?.toHex()) { mutableStateOf<Boolean?>(null) }
     // Whether the wallet may be asked again about the first request, or the
     // reply, the recipient is held for. With a request of ours through a key
-    // exchange there already, what is held is a rotation.
+    // exchange there already, what is held is a rotation. An answer that could
+    // not be read counts as one: a rotation is never tried again.
     val offersRetry = resolvedRecipient != null && pairRequests != null && closingNotice == null &&
         loadedRoute == Dashpay.ContactRequestRoute.KEY_EXCHANGE &&
         recipientPending.offersKeyExchangeRetry(
             resolvedRecipient.toHex(),
-            isRotation = pairRequests.any { it.isOutgoing && it.cameThroughKeyExchange },
+            isRotation = sentThroughKeyExchange != false,
         )
 
     // "Send privately" is the choice between the two older kinds: offered where
@@ -298,7 +302,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.ofAttempt(e, sendingOn)
+                val outcome = ContactRequestSubmissionOutcome.of(e, sendingOn)
                 val mayHaveGoneThrough = if (sendingOn == Dashpay.ContactRequestRoute.KEY_EXCHANGE) {
                     ContactRequestSubmissionOutcome.PRIVATE_MAY_HAVE_GONE_THROUGH_MESSAGE
                 } else {
@@ -383,6 +387,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
         )
         shieldedStoreFailure = refreshed.storeFailure
         val pendingRead = contactRequestHolds(wallet, idBytes, contactIds)
+        sentThroughKeyExchange = resolvedRecipient?.let { sentThroughKeyExchange(wallet, idBytes, it) }
         recipientPending = recipientPending
             .withReadiness(refreshed.read?.readiness, refreshed.read?.restoreFailure)
             .recorded(pendingRead, contactIds.map { it.toHex() })
@@ -531,7 +536,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.ofAttempt(e, sendingOn)
+                val outcome = ContactRequestSubmissionOutcome.of(e, sendingOn)
                 recipientPending = recipientPending.withOutcome(outcome, recipient.toHex())
                 refusal = recipient.toHex() to outcome
                 closingNotice =
@@ -655,7 +660,7 @@ fun AddContactScreen(identityIdHex: String, navController: NavHostController) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val outcome = ContactRequestSubmissionOutcome.ofAttempt(e, acceptingOn)
+                val outcome = ContactRequestSubmissionOutcome.of(e, acceptingOn)
                 recipientPending = recipientPending.withOutcome(outcome, recipient.toHex())
                 refusal = recipient.toHex() to outcome
                 closingNotice =

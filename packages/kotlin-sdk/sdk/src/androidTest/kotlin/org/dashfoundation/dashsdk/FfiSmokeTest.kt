@@ -47,6 +47,7 @@ import org.dashfoundation.dashsdk.ffi.WalletDpnsNative
 import org.dashfoundation.dashsdk.ffi.TokenGroupQueriesNative
 import org.dashfoundation.dashsdk.ffi.TokenHistoryNative
 import org.dashfoundation.dashsdk.ffi.TokenPriceTiersNative
+import org.dashfoundation.dashsdk.ffi.TokensNative
 import org.dashfoundation.dashsdk.ffi.WalletManagerNative
 import org.dashfoundation.dashsdk.ffi.WalletUtilitiesNative
 import org.dashfoundation.dashsdk.identity.IdentityPubkey
@@ -942,6 +943,27 @@ class FfiSmokeTest {
             KeyExchangesNative.destroySecretStore(0L)
             MnemonicNative.destroyResolver(resolver)
         }
+    }
+
+    /**
+     * The `TokensNative` exports that say how a contact's request came bind and
+     * take their arguments. An id of another length is refused by the JNI layer
+     * (1). A lookup on an identity Rust does not know finds nothing (0, with no
+     * exception); a contact or a request it does not know is `NotFound` (98,
+     * shifted by the platform-wallet offset).
+     */
+    @Test
+    fun contactRequestKindSymbolsBindAndRejectUnknownHandles() {
+        NativeLoader.ensureLoaded()
+        fun code(block: () -> Unit): Int = assertThrows(DashSDKException::class.java) { block() }.code
+        val unknown = Long.MAX_VALUE
+        for (lookup in listOf(TokensNative::getSentContactRequest, TokensNative::getEstablishedContact)) {
+            assertEquals(1, code { lookup(unknown, ByteArray(31)) })
+            assertEquals(0L, lookup(unknown, ByteArray(32)))
+        }
+        assertEquals(1000 + 98, code { TokensNative.establishedContactOutgoingRequest(unknown) })
+        assertEquals(1000 + 98, code { TokensNative.establishedContactIncomingRequest(unknown) })
+        assertEquals(1000 + 98, code { TokensNative.contactRequestCameThroughKeyExchange(unknown) })
     }
 
     /** The two payments of [keyExchangeSymbolsBindAndRejectInvalidInput], on a manager Rust does not know. */

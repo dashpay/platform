@@ -49,7 +49,7 @@ data class DashpayContactRequestEntity(
     val accountReference: Int,
     /**
      * ECDH-sealed key bytes, an opaque passthrough. Empty for a request
-     * through a key exchange, which carries none ([cameThroughKeyExchange]).
+     * through a key exchange, which carries none.
      */
     val encryptedPublicKey: ByteArray,
     val encryptedAccountLabel: ByteArray? = null,
@@ -96,19 +96,4 @@ data class DashpayContactRequestEntity(
     val externalAccountReference: Int? = null,
     val createdAt: Date = Date(),
     val lastUpdated: Date = Date(),
-) {
-    /**
-     * Whether this request went through a key exchange
-     * (`privateContactRequestV2`, protocol version 16) rather than as one of
-     * DashPay's older types. It gives no Core address to pay its sender at.
-     *
-     * Not final: this repeats Rust's test
-     * (`ContactRequest::came_through_key_exchange`: no Core height and no
-     * sealed key), the only place in Kotlin that does. JNI does not export
-     * `contact_request_came_through_key_exchange` yet. Once it does, that
-     * export replaces this test.
-     * ← Swift `ContactRequest.cameThroughKeyExchange()`.
-     */
-    val cameThroughKeyExchange: Boolean
-        get() = coreHeightCreatedAt == 0 && encryptedPublicKey.isEmpty()
-}
+)

@@ -214,6 +214,17 @@ fun ContactDetailScreen(
     val isSyncing by syncingFlow.collectAsStateWithLifecycle(false)
     LaunchedEffect(isSyncing) { if (!isSyncing) refreshPayments() }
 
+    // Whether our latest request to the contact went through a key exchange, as
+    // the wallet knows it: read again when a sync ends or a stored row changes.
+    // A read that fails keeps the last answer.
+    val contactWallet = remember(manager, walletId) {
+        walletId?.let { manager?.wallet(forWalletId = it) }
+    }
+    var sentThroughKeyExchange by remember(contactWallet, contactIdHex) { mutableStateOf(false) }
+    LaunchedEffect(contactWallet, contactIdHex, isSyncing, pairRows) {
+        sentThroughKeyExchange(contactWallet, idBytes, contactBytes)?.let { sentThroughKeyExchange = it }
+    }
+
     var paymentSending by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -347,10 +358,7 @@ fun ContactDetailScreen(
 
             // Another request through a key exchange follows one that went that
             // way, so it is offered only then.
-            val contactWallet = remember(manager, walletId) {
-                walletId?.let { manager?.wallet(forWalletId = it) }
-            }
-            if (pairRows.any { it.isOutgoing && it.cameThroughKeyExchange } && contactWallet != null) {
+            if (sentThroughKeyExchange && contactWallet != null) {
                 KeyExchangeRotationSection(
                     manager = manager!!,
                     wallet = contactWallet,
