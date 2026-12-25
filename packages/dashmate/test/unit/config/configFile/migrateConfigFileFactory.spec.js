@@ -53,6 +53,11 @@ describe('migrateConfigFileFactory', () => {
         whitelist.splice(whitelist.indexOf(method), 1);
       };
 
+      if (semver.lt(release, '5.3.0-dev.1')) {
+        delete options.platform.drive.tenderdash.stateSync;
+        delete options.platform.drive.abci.stateSync;
+      }
+
       if (semver.lt(release, '5.2.0-dev.8')) {
         options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:2.0';
       }
