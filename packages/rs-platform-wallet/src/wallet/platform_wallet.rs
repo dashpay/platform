@@ -489,9 +489,10 @@ pub struct PlatformWalletInfo {
     /// Outpoints of this wallet's coins that a ChainLocked transaction
     /// spent, kept for the records the ChainLock dropped.
     pub finalized_spends: std::collections::HashSet<OutPoint>,
-    /// DPNS name states with sale price (username marketplace), keyed by
-    /// domain document id.
-    pub dpns_name_states: BTreeMap<Identifier, crate::changeset::DpnsNameStateEntry>,
+    /// DPNS name states with sale price (username marketplace), one per
+    /// wallet identity and domain document.
+    pub dpns_name_states:
+        BTreeMap<crate::changeset::DpnsNameStateKey, crate::changeset::DpnsNameStateEntry>,
     /// Durable half of the DashPay coreHeight backfill guard: which receival contacts the
     /// historical rescan already covers, from which height each, and how far the rescan reached.
     pub dashpay_backfill: crate::changeset::DashPayBackfillRecord,

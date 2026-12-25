@@ -289,7 +289,7 @@ fn dpns_name_state_lookup_round_trips_and_is_scoped() {
     fn store_rows(persister: &SqlitePersister, wallet: WalletId, rows: Vec<DpnsNameStateEntry>) {
         let mut names = DpnsNameStateChangeSet::default();
         for row in rows {
-            names.names.insert(row.document_id, row);
+            names.names.insert(row.key(), row);
         }
         let mut cs = PlatformWalletChangeSet::default();
         cs.dpns_name_states = Some(names);

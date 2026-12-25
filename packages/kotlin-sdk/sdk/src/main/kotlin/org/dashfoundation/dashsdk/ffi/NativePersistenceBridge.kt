@@ -754,8 +754,15 @@ abstract class NativePersistenceBridge {
         lastSyncedAtMs: Long,
     ): Int = 0
 
-    /** DPNS marketplace removal; descriptor `([B[B)I`. */
-    open fun onRemoveDpnsNameState(walletId: ByteArray, documentId: ByteArray): Int = 0
+    /**
+     * DPNS marketplace removal of [walletIdentityId]'s row for [documentId]; another identity's
+     * row for the same document stays. Descriptor `([B[B[B)I`.
+     */
+    open fun onRemoveDpnsNameState(
+        walletId: ByteArray,
+        documentId: ByteArray,
+        walletIdentityId: ByteArray,
+    ): Int = 0
 
     // ── Identity keys ─────────────────────────────────────────────────
 
@@ -1676,8 +1683,7 @@ class AccountSpecData(
 /**
  * One flat identity-restore row — mirror of `IdentityRestoreEntryFFI`.
  *
- * DPNS names ride separately (empty for this pass; the Rust trampoline
- * passes null/0). `status` uses the `IdentityStatus` discriminant encoding
+ * `status` uses the `IdentityStatus` discriminant encoding
  * (0 Unknown, 1 PendingCreation, 2 Active, 3 FailedCreation, 4 NotFound).
  */
 class IdentityRestoreData(
@@ -1686,6 +1692,13 @@ class IdentityRestoreData(
     @JvmField val revision: Long,
     @JvmField val identityIndex: Int,
     @JvmField val status: Byte,
+    /**
+     * Labels of the DPNS names the identity owns. The marketplace sync finds
+     * a name that was sold or transferred by its absence from Platform's list,
+     * so without them a sale made before the app closed is never recorded.
+     * Mirror of the Swift `buildIdentityRestoreBuffer` names block.
+     */
+    @JvmField val dpnsNames: Array<String>,
     @JvmField val keys: Array<IdentityKeyRestoreData>,
     /**
      * DashPay contact rows (pending + established, with their contactInfo

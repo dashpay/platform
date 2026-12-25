@@ -142,11 +142,9 @@ public final class PersistentIdentity {
 
     /// Confirmed DPNS labels observed for this identity. Cascade-deleted from
     /// the parent — losing the identity row drops the label cache and retained
-    /// marketplace history too. A name that leaves this wallet remains related
-    /// to its departed identity for history with
-    /// `PersistentDPNSName.isOwned == false`. A transfer to another identity in
-    /// the same wallet instead rebinds the schema's single unique-name row to
-    /// the current owner. Owned-name surfaces use
+    /// marketplace history too. A name that leaves this identity remains here
+    /// for history with `PersistentDPNSName.isOwned == false`; an identity on
+    /// this device that receives it has a row of its own. Owned-name surfaces use
     /// `PersistentDPNSName.predicate(identityId:network:)`.
     @Relationship(deleteRule: .cascade, inverse: \PersistentDPNSName.identity)
     public var dpnsNames: [PersistentDPNSName] = []
@@ -303,14 +301,16 @@ public final class PersistentIdentity {
     /// there, and is skipped here once its label row is no longer owned (the
     /// persister keeps the picked name's row for exactly this check). With
     /// no label rows at all, the identity has not been hydrated yet and the
-    /// pick is trusted — unless the label's row, unique per network, now
-    /// belongs to another identity: a transfer within the wallet rebinds it,
-    /// leaving the old owner with no rows. If that lookup fails, the pick is
-    /// not shown.
+    /// pick is trusted, unless another identity on this device owns the
+    /// name. A name another identity only sold or transferred away is no
+    /// evidence against the pick. If that lookup fails, the pick is not
+    /// shown.
     public var ownedMainDpnsName: String? {
         guard let mainDpnsName, !mainDpnsName.isEmpty else { return nil }
         let normalized = PersistentDPNSName.normalize(mainDpnsName)
-        let names = dpnsNames
+        // The relationship also holds the names another network stored for a
+        // shared identity.
+        let names = dpnsNames.filter { $0.networkRaw == self.networkRaw }
         guard names.isEmpty else {
             return names.contains { $0.isOwned && $0.normalizedLabel == normalized } ? mainDpnsName : nil
         }
@@ -322,18 +322,14 @@ public final class PersistentIdentity {
                 $0.networkRaw == networkRaw
                     && $0.normalizedParentDomainName == parent
                     && $0.normalizedLabel == normalized
+                    && $0.isOwned == true
             }
         )
         descriptor.fetchLimit = 1
-        // A failed lookup proves nothing about ownership, so it is not
-        // read as "no other owner".
-        let row: PersistentDPNSName?
-        do {
-            row = try context.fetch(descriptor).first
-        } catch {
-            return nil
-        }
-        if let row, row.identity.identityId != identityId {
+        // This identity has no rows, so a match is another identity's. A
+        // failed lookup proves nothing about ownership, so it is not read as
+        // "no other owner".
+        guard let otherOwners = try? context.fetch(descriptor), otherOwners.isEmpty else {
             return nil
         }
         return mainDpnsName

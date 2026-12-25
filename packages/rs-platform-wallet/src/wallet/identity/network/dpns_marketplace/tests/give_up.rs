@@ -390,7 +390,7 @@ async fn should_forget_a_given_up_name_rows_first_and_keep_the_others() {
     assert_eq!(mirror.store_order()[order_before..], ["rows", "identity"]);
     assert_eq!(
         stored.last().unwrap().removed,
-        [document_id, again].into_iter().collect()
+        [(owner, document_id), (owner, again)].into_iter().collect()
     );
     assert_eq!(
         mirror.stored_label_lists(&owner).last(),
@@ -400,6 +400,45 @@ async fn should_forget_a_given_up_name_rows_first_and_keep_the_others() {
     assert_eq!(
         rows.iter().map(|row| row.document_id).collect::<Vec<_>>(),
         vec![kept]
+    );
+}
+
+#[tokio::test]
+async fn should_keep_the_row_of_the_identity_that_sold_a_given_up_name() {
+    let owner = Identifier::from(OWNER);
+    let seller = identifier(0xC7);
+    let document_id = Identifier::from(DOCUMENT);
+    let (wallet, _mirror) = wallet_with_name(PLAIN_LABEL, owner).await;
+    wallet
+        .core
+        .wallet_manager
+        .write()
+        .await
+        .info_mut(&wallet.core.wallet_id)
+        .identity_manager
+        .add_identity(
+            fixtures::identity(seller, BTreeMap::new()),
+            7,
+            wallet.core.wallet_id,
+            &wallet.persister,
+        )
+        .unwrap();
+    let mut sold = owned_row(document_id, seller, PLAIN_LABEL);
+    sold.status = DpnsNameSaleStatus::Sold { to: owner };
+    wallet
+        .record_dpns_name_states(
+            vec![owned_row(document_id, owner, PLAIN_LABEL), sold.clone()],
+            vec![],
+        )
+        .await;
+
+    wallet
+        .forget_given_up_dpns_name(&owner, &plain_target(owner))
+        .await;
+
+    assert_eq!(
+        wallet.local_dpns_name_states(None).await.unwrap(),
+        vec![sold]
     );
 }
 
@@ -827,7 +866,7 @@ async fn should_keep_the_label_when_the_snapshot_without_it_is_not_stored() {
 
     assert_eq!(
         mirror.stored_dpns_removals(),
-        vec![Identifier::from(DOCUMENT)]
+        vec![(owner, Identifier::from(DOCUMENT))]
     );
     assert!(wallet
         .local_dpns_name_states(Some(&owner))
@@ -903,10 +942,12 @@ async fn should_remove_the_stored_row_of_an_older_registration_of_the_name() {
         .forget_given_up_dpns_name(&owner, &plain_target(owner))
         .await;
 
-    let removed: BTreeSet<Identifier> = mirror.stored_dpns_removals().into_iter().collect();
+    let removed: BTreeSet<DpnsNameStateKey> = mirror.stored_dpns_removals().into_iter().collect();
     assert_eq!(
         removed,
-        [Identifier::from(DOCUMENT), older].into_iter().collect()
+        [(owner, Identifier::from(DOCUMENT)), (owner, older)]
+            .into_iter()
+            .collect()
     );
     assert_eq!(
         dpns_labels(&wallet, &owner).await,
@@ -939,7 +980,7 @@ async fn should_keep_the_label_when_the_stored_rows_can_not_be_read() {
 
     assert_eq!(
         mirror.stored_dpns_removals(),
-        vec![Identifier::from(DOCUMENT)]
+        vec![(owner, Identifier::from(DOCUMENT))]
     );
     assert_eq!(
         dpns_labels(&wallet, &owner).await,
@@ -971,7 +1012,7 @@ async fn should_leave_a_registration_of_the_label_under_another_parent_alone() {
 
     assert_eq!(
         mirror.stored_dpns_removals(),
-        vec![Identifier::from(DOCUMENT)]
+        vec![(owner, Identifier::from(DOCUMENT))]
     );
     let rows = wallet.local_dpns_name_states(Some(&owner)).await.unwrap();
     assert_eq!(rows, vec![sibling_row]);

@@ -3526,13 +3526,15 @@ class PlatformWalletPersistenceHandler(
                 }
             }
 
-            // DPNS labels (last-write-wins; upsert by the unique triple).
+            // DPNS labels (last-write-wins; upsert this identity's row of the name).
             for (i in dpnsNames.indices) {
                 val label = dpnsNames[i]
                 if (label.isEmpty()) continue
                 val acquiredAt = dpnsNamesAcquiredAt.getOrElse(i) { 0L }
                 val normalized = normalizeDpnsLabel(label)
-                val existingName = db.dpnsNameDao().getByUniqueKey(networkRaw, "dash", normalized)
+                val existingName = db.dpnsNameDao().getByUniqueKey(
+                    networkRaw, "dash", normalized, identityId,
+                )
                 db.dpnsNameDao().upsert(
                     DpnsNameEntity(
                         networkRaw = networkRaw,
@@ -3647,12 +3649,12 @@ class PlatformWalletPersistenceHandler(
                 return@stage
             }
             val networkRaw = db.walletDao().getByWalletId(walletId)?.networkRaw ?: NETWORK_TESTNET
-            val existing = db.dpnsNameDao().getByDocumentId(documentId)
-                ?: db.dpnsNameDao().getByUniqueKey(
-                    networkRaw,
-                    normalizedParentDomainName,
-                    normalizedLabel,
-                )
+            val existing = db.dpnsNameDao().getByUniqueKey(
+                networkRaw,
+                normalizedParentDomainName,
+                normalizedLabel,
+                walletIdentityId,
+            )
             db.dpnsNameDao().upsert(
                 DpnsNameEntity(
                     networkRaw = networkRaw,
@@ -3679,9 +3681,13 @@ class PlatformWalletPersistenceHandler(
         0
     }
 
-    override fun onRemoveDpnsNameState(walletId: ByteArray, documentId: ByteArray): Int = guarded {
+    override fun onRemoveDpnsNameState(
+        walletId: ByteArray,
+        documentId: ByteArray,
+        walletIdentityId: ByteArray,
+    ): Int = guarded {
         stage(walletId) { db ->
-            db.dpnsNameDao().clearMarketplaceByDocumentId(documentId, now())
+            db.dpnsNameDao().clearMarketplace(documentId, walletIdentityId, now())
         }
         0
     }
@@ -4971,7 +4977,7 @@ class PlatformWalletPersistenceHandler(
                 // with a populated `public_keys` map — the gap that left
                 // cold-started identities keyless and every write rejected
                 // at DPP validation (mirror of Swift `buildIdentityRestoreBuffer`).
-                val identities = buildIdentityRestoreData(w.walletId)
+                val identities = buildIdentityRestoreData(w.walletId, w.networkRaw ?: NETWORK_TESTNET)
                 // Cached platform-address balances — re-seeds the Rust
                 // provider's per-account balance map + `as_of_height` pins
                 // on cold start so the next BLAST sync resumes from the
@@ -5214,7 +5220,10 @@ class PlatformWalletPersistenceHandler(
      * than coercing it to MASTER/AUTHENTICATION (matches the Swift
      * `UInt8.max` fallback).
      */
-    private suspend fun buildIdentityRestoreData(walletId: ByteArray): Array<IdentityRestoreData> {
+    private suspend fun buildIdentityRestoreData(
+        walletId: ByteArray,
+        networkRaw: Int,
+    ): Array<IdentityRestoreData> {
         val idRows = database.identityDao().observeByWallet(walletId).first()
             .sortedBy { it.identityIndex }
         if (idRows.isEmpty()) return emptyArray()
@@ -5369,6 +5378,14 @@ class PlatformWalletPersistenceHandler(
                 // also lacks it) — fall back to Unknown(0); the next identity
                 // sync round re-stamps it via the identity changeset path.
                 status = 0,
+                // Only what it owns on this wallet's network: a name it sold is history, and
+                // the names another network stored for a shared identity are not this wallet's.
+                dpnsNames = database.dpnsNameDao()
+                    .getAllByIdentityOnNetwork(idRow.identityId, networkRaw)
+                    .filter { it.isOwned }
+                    .sortedWith(compareBy({ it.acquiredAt }, { it.label }))
+                    .map { it.label }
+                    .toTypedArray(),
                 keys = keyRows,
                 contacts = contactRows,
                 ignoredSenders = ignoredRows,

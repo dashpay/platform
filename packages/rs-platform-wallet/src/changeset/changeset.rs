@@ -1428,8 +1428,9 @@ pub enum DpnsNameSaleStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpnsNameStateEntry {
-    /// The DPNS `domain` document id (this record's identity; stable
-    /// across transfers and purchases).
+    /// The DPNS `domain` document id, stable across transfers and
+    /// purchases. Identifies this record together with `wallet_identity_id`
+    /// (see [`DpnsNameStateKey`]).
     pub document_id: Identifier,
     /// The wallet identity this row is tracked for.
     pub wallet_identity_id: Identifier,
@@ -1454,24 +1455,37 @@ pub struct DpnsNameStateEntry {
     pub last_synced_at_ms: u64,
 }
 
+/// What identifies one tracked name row: `(wallet identity, domain document)`. A name that moves
+/// between two identities of one wallet has a row for each of them: `Sold` or `Transferred` on the
+/// identity it left, `Owned` on the one that holds it.
+pub type DpnsNameStateKey = (Identifier, Identifier);
+
+impl DpnsNameStateEntry {
+    /// The key this row is stored and removed under.
+    pub fn key(&self) -> DpnsNameStateKey {
+        (self.wallet_identity_id, self.document_id)
+    }
+}
+
 /// DPNS name-state records emitted by the marketplace sync pass and by the
 /// set-price / delist / purchase / transfer orchestration ops.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DpnsNameStateChangeSet {
-    /// Name states keyed by domain document id.
-    pub names: BTreeMap<Identifier, DpnsNameStateEntry>,
-    /// Document ids removed from tracking entirely.
-    pub removed: BTreeSet<Identifier>,
+    /// Name states, one per wallet identity and domain document.
+    pub names: BTreeMap<DpnsNameStateKey, DpnsNameStateEntry>,
+    /// Rows removed from tracking entirely. A removal names the identity too,
+    /// so it never drops another identity's row of the same document.
+    pub removed: BTreeSet<DpnsNameStateKey>,
 }
 
 impl Merge for DpnsNameStateChangeSet {
     fn merge(&mut self, other: Self) {
-        for document_id in other.names.keys() {
-            self.removed.remove(document_id);
+        for key in other.names.keys() {
+            self.removed.remove(key);
         }
-        for document_id in &other.removed {
-            self.names.remove(document_id);
+        for key in &other.removed {
+            self.names.remove(key);
         }
         self.names.extend(other.names);
         self.removed.extend(other.removed);
