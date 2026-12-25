@@ -109,6 +109,10 @@ pub trait ContextProvider: Send + Sync {
 
     /// Fetches the public key for a specified quorum.
     ///
+    /// Report missing local history as [`ContextProviderError::QuorumHistoryNotCovered`].
+    /// The height comes from an unverified answer. Only the caller knows whether
+    /// the request can legitimately require a historical quorum.
+    ///
     /// # Arguments
     ///
     /// * `quorum_type`: The type of the quorum.
