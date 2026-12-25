@@ -301,10 +301,13 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     case errorProtocolVersionNotActive = 70
     /// A private contact request to that identity is pending: in flight, or
     /// paid for and not yet read back from the store, or a private payment
-    /// the shielded store's journal keeps unresolved holds the pair. Nothing
-    /// new was paid. Do not submit it again: the entry read back by a private
-    /// sync, or the payment proven never to execute, frees it. An unfinished
-    /// private store read is `errorPrivateContactStoreNotRead` (74), not this.
+    /// the shielded store's journal keeps unresolved holds the pair. The
+    /// result's delivery says which: `.notSent` for an earlier request, with
+    /// nothing new paid, `.maybeSent` for this one, paid for and not read back
+    /// yet. Do not submit it again: the entry read back by a private sync (a
+    /// key exchange contact sync for a request through a key exchange), or the
+    /// payment proven never to execute, frees it. An unfinished private store
+    /// read is `errorPrivateContactStoreNotRead` (74), not this.
     case errorPrivateContactRequestPending = 71
     /// The wallet, not one contact, is held: its private payments are not
     /// restored from the shielded store's journal, so no contact request,
@@ -325,7 +328,9 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// DashPay's private contact request store could not be read to its end
     /// for the identity before a contact request or acceptance, public or
     /// private, was decided. Nothing was reserved, sent or paid; calling
-    /// again continues the read. Not a pending request.
+    /// again continues the read. Not a pending request. Also when the wallet
+    /// has not read yet what the identity sent through key exchanges: calling
+    /// again does not help then, a key exchange contact sync does.
     case errorPrivateContactStoreNotRead = 74
     /// The SDK is pinned below the protocol version the request needs, so it
     /// did not send it, whatever the network runs. A network upgrade does not
@@ -614,6 +619,11 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// exchange appended after that. Refused before anything was paid or
     /// sent. Not retryable.
     case errorKeyExchangeSigningTurnedOff = 127
+    /// The identity has sent this contact as many contact requests through a
+    /// key exchange as there can be. Refused before anything was signed, paid
+    /// or sent. Not retryable. The requests sent before, and the contact made
+    /// with them, stay as they are.
+    case errorKeyExchangeRequestsUsedUp = 128
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -849,6 +859,8 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorKeyExchangeReadNotSettled
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_SIGNING_TURNED_OFF:
             self = .errorKeyExchangeSigningTurnedOff
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_KEY_EXCHANGE_REQUESTS_USED_UP:
+            self = .errorKeyExchangeRequestsUsedUp
         default:
             self = .errorUnknown
         }
@@ -1373,6 +1385,11 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// exchange appended after that. Refused before anything was paid or
     /// sent. Not retryable. Code 127; the message is Rust's.
     case keyExchangeSigningTurnedOff(String, payment: PlatformPaymentClass? = nil)
+    /// The identity has sent this contact as many contact requests through a
+    /// key exchange as there can be. Refused before anything was signed, paid
+    /// or sent. Not retryable. The requests sent before, and the contact made
+    /// with them, stay as they are. Code 128; the message is Rust's.
+    case keyExchangeRequestsUsedUp(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1491,8 +1508,13 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// A private contact request to that identity is pending (code 71): in
     /// flight (another private send or reply reserved it), or paid for and
     /// not yet read back from the store, or a private payment the shielded
-    /// store's journal keeps unresolved holds the pair. Nothing new was paid.
-    /// Pending, not failed: do not submit it again. A
+    /// store's journal keeps unresolved holds the pair. Read
+    /// `payment?.delivery` first: `.notSent` means an earlier request, with
+    /// nothing new paid, and `.maybeSent` that this one is paid for and not
+    /// read back yet. Pending, not failed: do not submit it again. For a
+    /// request through a key exchange a
+    /// `ManagedPlatformWallet.syncKeyExchangeContactRequests` reads it. For
+    /// the older private type a
     /// `ManagedPlatformWallet.syncPrivateContactRequests` that reads the
     /// entry back frees it, as does the payment proven never to execute; an
     /// endpoint's refusal of the payment does not.
@@ -1521,6 +1543,10 @@ public enum PlatformWalletError: LocalizedError, Equatable {
     /// private, was decided (code 74): a node behind the store already seen,
     /// or keys that kept changing, stop the read. Nothing was reserved, sent
     /// or paid; calling again continues the read. Not a pending request.
+    /// Also when the wallet has not read yet, since the app started, what the
+    /// identity sent through key exchanges: run
+    /// `ManagedPlatformWallet.syncKeyExchangeContactRequests` and call again,
+    /// as calling again alone does not help.
     case privateContactStoreNotRead(String, payment: PlatformPaymentClass? = nil)
     /// The SDK is pinned below the protocol version the request needs, so it
     /// did not send it, whatever the network runs (code 75). Only raising or
@@ -1965,6 +1991,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeAlreadyEstablished(_, let payment),
              .keyExchangeReadNotSettled(_, let payment),
              .keyExchangeSigningTurnedOff(_, let payment),
+             .keyExchangeRequestsUsedUp(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -2123,6 +2150,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
         case .keyExchangeAlreadyEstablished: return .errorKeyExchangeAlreadyEstablished
         case .keyExchangeReadNotSettled: return .errorKeyExchangeReadNotSettled
         case .keyExchangeSigningTurnedOff: return .errorKeyExchangeSigningTurnedOff
+        case .keyExchangeRequestsUsedUp: return .errorKeyExchangeRequestsUsedUp
         case .assetLockRecipientMismatch: return .errorAssetLockRecipientMismatch
         case .assetLockRecipientUnknown: return .errorAssetLockRecipientUnknown
         case .assetLockConsumptionUnknown: return .errorAssetLockConsumptionUnknown
@@ -2232,6 +2260,7 @@ public enum PlatformWalletError: LocalizedError, Equatable {
              .keyExchangeAlreadyEstablished(let m, _),
              .keyExchangeReadNotSettled(let m, _),
              .keyExchangeSigningTurnedOff(let m, _),
+             .keyExchangeRequestsUsedUp(let m, _),
              .publicContactRequestUnconfirmed(let m, _), .shieldedPlanChanged(let m, _),
              .shieldedSpendTooManyNotes(let m, _), .shieldedWithdrawalAmountOutOfRange(let m, _),
              .networkProtocolVersionUnsupported(let m, _),
@@ -2548,6 +2577,8 @@ public enum PlatformWalletError: LocalizedError, Equatable {
             self = .keyExchangeReadNotSettled(detail, payment: payment)
         case .errorKeyExchangeSigningTurnedOff:
             self = .keyExchangeSigningTurnedOff(detail, payment: payment)
+        case .errorKeyExchangeRequestsUsedUp:
+            self = .keyExchangeRequestsUsedUp(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
