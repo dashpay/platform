@@ -2484,6 +2484,7 @@ mod whole_send {
                     Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                         operation: "private document create from shielded pool",
                         reason: "the node stopped answering".to_string(),
+                        refusal: None,
                     })
                 },
             )
@@ -2668,6 +2669,7 @@ mod whole_send {
                         Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                             operation: "private document create from shielded pool",
                             reason: "the node stopped answering".to_string(),
+                            refusal: None,
                         })
                     }
                 },

@@ -428,6 +428,7 @@ async fn should_keep_an_unconfirmed_transfer_pending_with_its_notes_held() {
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: TOKEN_SHIELDED_TRANSFER_OPERATION,
                 reason: "the result wait timed out".to_string(),
+                refusal: None,
             },
         )),
     )

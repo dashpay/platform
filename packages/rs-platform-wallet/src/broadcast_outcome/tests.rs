@@ -723,3 +723,27 @@ async fn should_stop_stored_replay_on_indexed_consensus_refusal() {
         assert_eq!(count, if uncertain { BUDGET } else { 1 });
     }
 }
+
+#[cfg(feature = "shielded")]
+#[test]
+fn should_take_a_refusal_as_the_reason_only_when_nothing_was_sent_before_it() {
+    let refused = rejection();
+    assert_eq!(
+        refusal_of_the_only_dispatch(&refused, 1),
+        refused.consensus_error()
+    );
+    assert!(refused.consensus_error().is_some());
+
+    assert_eq!(refusal_of_the_only_dispatch(&refused, 2), None);
+    assert_eq!(
+        refusal_of_the_only_dispatch(
+            &dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(rejection())),
+            1
+        ),
+        None
+    );
+    assert_eq!(
+        refusal_of_the_only_dispatch(&grpc(Code::Unavailable), 1),
+        None
+    );
+}

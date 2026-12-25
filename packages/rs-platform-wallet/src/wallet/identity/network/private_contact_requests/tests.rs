@@ -1706,6 +1706,7 @@ async fn should_make_a_private_payment_s_marker_durable_before_paying() {
                 PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "private document create",
                     reason: "the process ends here".to_string(),
+                    refusal: None,
                 },
             ))
         }
@@ -1898,6 +1899,7 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
                 Err::<ResponseMetadata, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "private document create",
                     reason: "the result wait timed out".to_string(),
+                    refusal: None,
                 })
             }
         };
@@ -2495,6 +2497,7 @@ async fn should_keep_an_unconfirmed_private_request_pending() {
                 std::future::ready(Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "private document create",
                     reason: "the proof fetch timed out".to_string(),
+                    refusal: None,
                 }))
             },
         )
@@ -4942,6 +4945,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
                 PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "private document create",
                     reason: "the proof fetch timed out".to_string(),
+                    refusal: None,
                 },
             ))
         }
@@ -6867,6 +6871,7 @@ async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
             Err::<ResponseMetadata, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "private document create from shielded pool",
                 reason: "the endpoint answered with a consensus verdict".to_string(),
+                refusal: None,
             })
         }
     };
@@ -6947,6 +6952,7 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
             Err::<ResponseMetadata, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "private document create from shielded pool",
                 reason: "the result wait timed out".to_string(),
+                refusal: None,
             })
         }
     };
@@ -7254,6 +7260,7 @@ impl ExpiryFixture {
                 Err::<ResponseMetadata, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "private document create from shielded pool",
                     reason: "the result wait timed out".to_string(),
+                    refusal: None,
                 })
             }
         };
@@ -9267,6 +9274,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
             Err::<ResponseMetadata, _>(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "private document create",
                 reason: "the result wait timed out".to_string(),
+                refusal: None,
             })
         }
     };

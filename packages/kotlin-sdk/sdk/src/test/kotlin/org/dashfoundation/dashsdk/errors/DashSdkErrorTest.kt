@@ -403,6 +403,18 @@ class DashSdkErrorTest {
         )
         // The message must warn against retrying, like the broadcast sibling.
         assertTrue(spendUnconfirmed.message!!.contains("do NOT retry"))
+        assertNull(spendUnconfirmed.consensusError)
+
+        // A node's refusal gives the reason and settles nothing: still no retry.
+        val spendRefused = DashSdkError.fromNative(
+            DashSDKException(offset + 18, "refused", 40719, 4, MAYBE_SENT, false),
+        )
+        assertTrue(spendRefused is DashSdkError.PlatformWallet.ShieldedSpendUnconfirmed)
+        assertEquals(
+            PlatformConsensusError(40719, ConsensusErrorKind.STATE),
+            spendRefused.consensusError,
+        )
+        assertFalse(spendRefused.isRetryable)
 
         val broadcastUnconfirmed =
             DashSdkError.fromNative(DashSDKException(offset + 20, "ambiguous broadcast"))

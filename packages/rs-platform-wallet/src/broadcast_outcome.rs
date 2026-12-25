@@ -3,6 +3,8 @@
 use dash_sdk::dapi_client::TenderdashErrorCode;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
+#[cfg(feature = "shielded")]
+use dpp::consensus::ConsensusError;
 use dpp::state_transition::split_form::RawStateTransition;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
@@ -51,6 +53,25 @@ pub(crate) fn broadcast_was_refused(e: &dash_sdk::Error) -> bool {
         dash_sdk::Error::NoAvailableAddressesToRetry(inner) => broadcast_was_refused(inner),
         _ => false,
     }
+}
+
+/// The decoded consensus refusal `error` holds, when it answered the only dispatch of a broadcast
+/// (`dispatches` counts them).
+///
+/// No other node was given the transition, so there is no result to wait for unless the node that
+/// refused it passed it on all the same. The refusal is that node's word and not a proof: the
+/// broadcast stays [`BroadcastDelivery::MaybeDelivered`], and what the transition spends stays
+/// held.
+///
+/// `None` after an earlier dispatch, which may have been delivered: the later refusal can be its
+/// effect (the nullifiers it spent), so the result is still to be waited for and the refusal must
+/// not be shown as the reason.
+#[cfg(feature = "shielded")]
+pub(crate) fn refusal_of_the_only_dispatch(
+    error: &dash_sdk::Error,
+    dispatches: usize,
+) -> Option<&ConsensusError> {
+    error.consensus_error().filter(|_| dispatches == 1)
 }
 
 /// What the dispatches of one transition's broadcast proved about its
@@ -366,6 +387,20 @@ pub(crate) mod test_sdks {
     use dpp::version::PlatformVersion;
     use std::str::FromStr;
     use std::sync::Arc;
+    #[cfg(feature = "shielded")]
+    use {
+        dash_sdk::dapi_client::{
+            transport::TransportError, DapiClientError, DumpData, ExecutionError,
+        },
+        dash_sdk::dapi_grpc::tonic::{
+            metadata::{MetadataMap, MetadataValue},
+            Code, Status,
+        },
+        dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition,
+        dpp::consensus::ConsensusError,
+        dpp::serialization::PlatformSerializableWithPlatformVersion,
+        dpp::state_transition::StateTransition,
+    };
 
     /// A context provider that knows no contract and no quorum key: the
     /// tests' requests fail before a proof is verified.
@@ -425,6 +460,38 @@ pub(crate) mod test_sdks {
                     .unwrap()
             })
             .collect::<AddressList>())
+    }
+
+    /// A mock SDK whose node refuses `transition` with `refusal` as it is sent, and answers
+    /// nothing else.
+    #[cfg(feature = "shielded")]
+    pub(crate) fn sdk_refusing(
+        transition: &StateTransition,
+        refusal: &ConsensusError,
+    ) -> dash_sdk::Sdk {
+        let bytes = refusal
+            .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
+            .unwrap();
+        let mut metadata = MetadataMap::new();
+        metadata.insert_bin(
+            "dash-serialized-consensus-error-bin",
+            MetadataValue::from_bytes(&bytes),
+        );
+        let status = Status::with_metadata(Code::InvalidArgument, refusal.to_string(), metadata);
+        let request = transition.broadcast_request_for_state_transition().unwrap();
+        let answer = Err(ExecutionError {
+            inner: DapiClientError::Transport(TransportError::Grpc(status)),
+            possibly_accepted: false,
+            retries: 0,
+            address: None,
+        });
+        let dump = DumpData::new(&request, &answer);
+        let directory = tempfile::tempdir().unwrap();
+        dump.save(&directory.path().join(dump.filename().unwrap()))
+            .unwrap();
+        let mut sdk = dash_sdk::Sdk::new_mock();
+        sdk.mock().load_expectations_sync(directory.path()).unwrap();
+        sdk
     }
 
     /// A loopback port that refuses every connection for as long as this is
