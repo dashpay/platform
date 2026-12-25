@@ -1,4 +1,5 @@
 use super::*;
+use dash_sdk::platform::identity_keys::master_key_hash_of_type;
 
 /// Test [`ContactCryptoProvider`] that derives from a resident test seed via `key_wallet` — the
 /// seedless-test stand-in for the production Keychain signer. It derives at exactly the Rust-built
@@ -7,6 +8,8 @@ use super::*;
 /// faithful, unlike the canned/stub providers used by the queue-mechanics drain tests.
 pub(crate) struct SeedCryptoProvider {
     wallet: key_wallet::wallet::Wallet,
+    /// The seed itself, for the post-quantum keys, which no extended key derives.
+    seed: zeroize::Zeroizing<[u8; 64]>,
     pub(crate) scan_key_derivations: std::sync::atomic::AtomicUsize,
     pub(crate) public_key_batches: std::sync::atomic::AtomicUsize,
 }
@@ -18,6 +21,7 @@ impl SeedCryptoProvider {
         Self {
             wallet: Wallet::from_seed_bytes(seed, network, WalletAccountCreationOptions::None)
                 .unwrap(),
+            seed: zeroize::Zeroizing::new(seed),
             scan_key_derivations: std::sync::atomic::AtomicUsize::new(0),
             public_key_batches: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -49,6 +53,16 @@ impl ContactCryptoProvider for SeedCryptoProvider {
                 )
             })
             .collect()
+    }
+
+    async fn master_key_hash(
+        &self,
+        network: key_wallet::Network,
+        key_type: KeyType,
+        identity_index: u32,
+    ) -> Result<[u8; 20], PlatformWalletError> {
+        master_key_hash_of_type(&self.seed, network, key_type, identity_index)
+            .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
     }
 
     async fn ecdh_shared_secret(
