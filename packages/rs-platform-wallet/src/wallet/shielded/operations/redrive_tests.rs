@@ -2825,8 +2825,9 @@ async fn should_give_a_shield_the_fee_its_receipt_proves_and_no_other() {
                 },
                 "{case}: the status is the scan's"
             );
-            let handed_over: Vec<_> = host
-                .stored_changesets()
+            // Committed, not only buffered: a stop now must not lose the fee.
+            let on_disk: Vec<_> = host
+                .committed(&id.wallet_id)
                 .into_iter()
                 .filter_map(|changeset| changeset.shielded)
                 .flat_map(|shielded| shielded.activity_entries.into_values().flatten())
@@ -2836,10 +2837,7 @@ async fn should_give_a_shield_the_fee_its_receipt_proves_and_no_other() {
             } else {
                 vec![]
             };
-            assert_eq!(
-                handed_over, expected_rows,
-                "{case}: what the host was handed"
-            );
+            assert_eq!(on_disk, expected_rows, "{case}: what the host has on disk");
         }
     }
 }
