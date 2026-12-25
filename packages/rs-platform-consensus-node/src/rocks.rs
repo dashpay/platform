@@ -33,8 +33,9 @@ impl RocksDatabase {
     }
 
     /// Opens a database that is to get much at once. It writes everything one time: there is no
-    /// log, so a crash loses more of the last batches, and the files are left as they are for
-    /// whoever opens it next.
+    /// log, so a crash loses more of the last batches, and nothing is compacted while it fills.
+    /// Everything lands on level zero, where RocksDB slows writes down at 20 files and stops them
+    /// at 36, so [`RocksDatabase::tidy`] must put it in order before a node opens it to run.
     pub fn open_to_fill(directory: &Path) -> io::Result<Self> {
         let mut options = options();
         options.set_write_buffer_size(FILL_BUFFER);
@@ -74,6 +75,11 @@ impl Database for RocksDatabase {
             true => self.database.flush().map_err(io::Error::other),
             false => Ok(()),
         }
+    }
+
+    fn tidy(&self) -> io::Result<()> {
+        self.database.compact_range::<&[u8], &[u8]>(None, None);
+        Ok(())
     }
 
     fn scan(&self, from: &[u8], to: &[u8], limit: usize) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {

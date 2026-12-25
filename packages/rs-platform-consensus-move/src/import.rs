@@ -110,13 +110,17 @@ impl Display for Imported {
     }
 }
 
-/// Checks the commits of blocks in a row, on many threads. The ID of a block covers the commit it
-/// holds for the last one, so the signature of the last commit proves those before it that are the
-/// same as in the next block.
-fn check_commits(chain_id: &str, blocks: &[Kept]) -> Result<(), MoveError> {
+/// Checks the commits of blocks in a row, on many threads. The next block holds the last one's
+/// commit and was decided by the same quorum, so the signature on that quorum's own last block
+/// vouches for the commits before it that this quorum also decided. The last commit of every
+/// quorum is still verified, so a different quorum never vouches for another one's blocks.
+pub(crate) fn check_commits(chain_id: &str, blocks: &[Kept]) -> Result<(), MoveError> {
     let next = blocks.iter().skip(1).map(Some).chain([None]);
     let is_proven = |kept: &Kept, next: Option<&Kept>| {
-        next.is_some_and(|next| next.block.last_commit == kept.commit)
+        next.is_some_and(|next| {
+            next.block.last_commit == kept.commit
+                && next.validators.hash() == kept.validators.hash()
+        })
     };
     let unproven: Vec<_> = blocks
         .iter()
@@ -250,6 +254,8 @@ pub fn import(node: &Node<'_>, verify_commits: bool) -> Result<Imported, MoveErr
         }
         take_evidence(&mut source, &store)?;
     }
+    // It was filled without compaction, so put it in order before a node opens it to run.
+    store.database().tidy()?;
     store.database().write(Vec::new(), true)?;
     let all = store.range()?;
     drop(store);
