@@ -33,8 +33,8 @@ uv run --project <abs-path> dash-roadmap show --team platform --refresh
 
 Omit `--refresh` to reuse a recent snapshot. Narrow or reshape the view with:
 
-- `--release <id>`: one release, for example `5.2`.
-- `--epic R-n`: one epic, by its register ID.
+- `--release <id>`: one release. The default is the active release, currently `5.2`.
+- `--epic R-n`: one epic, by its register ID, within the selected release only. For an epic of another release, pass both, for example `--release 5.3 --epic R-8`; an epic missing from the output does not mean it does not exist. An epic assigned to no release shows only under the active release, while it has an open pull request in that release.
 - `--mine` or `--owner <login>`: actions assigned to that login, and pull requests it authored or is asked to approve or has objected to.
 - `--format json`: structured output, including coverage and warnings.
 
@@ -54,9 +54,11 @@ Never fabricate progress, readiness or status. An unread source is unknown, not 
 The CLI cannot write. A pull request joins an epic in one of two ways:
 
 - someone adds it to the epic in PR Status, or
-- it closes an issue that the epic lists.
+- it closes an issue that the epic lists, as long as no epic lists the pull request itself.
 
-When the developer asks to link a pull request, tell them which of these applies, and run `show --refresh` afterwards to confirm it. Change a pull request description only if the developer asks for that edit.
+A direct listing takes precedence: once any epic lists the pull request, closing an issue does not add it to another one, so it has to be added to that epic in PR Status.
+
+When the developer asks to link a pull request, tell them which of these applies, and run `show --refresh` afterwards to confirm it, adding `--release <id>` when the epic belongs to another release. Change a pull request description only if the developer asks for that edit.
 
 ## Guardrails
 
