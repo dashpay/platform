@@ -306,6 +306,7 @@ Most Platform actions have hard preconditions. Establish these fixtures before s
 | DOC-25 | Replace a document as an identity its type's permissions grant, and read `$editorId` (PV16) | Platform | Uncommon | ✅ | permissions, devnet | `DocumentActionsScreen` (the replace form of `DOC-03`) → `DocumentTransactions.replace` → `platform_wallet_document_replace`. From protocol version 16 a `permissions` rule can grant a replace to an identity that is not the document's owner: it signs with its own key and contract nonce, the document keeps its owner and records the editor in `$editorId`. On a type with `permissions` the screen offers Replace, Delete and Transfer to any identity of the wallet and says so (`documentActions.actingIdentityNote`); Platform judges the rules. Needs protocol version 16 and the `ACL-18` `noticeboard` contract owned by C, with a `notice` created by A (`ACL-19` step 1). Steps: open the notice's **Actions…**, pick C (`documentActions.identityPicker`), keep `text`, set `status` to `pinned` (rule `contractOwnerPins`) and submit (`replaceDocument.submitButton`). Pass: accepted; **Get Document** (`queries.row.getDocument`) shows `$ownerId` A, the revision one higher and `"$editorId"` C. Then, still as C, change `text`: refused with `40156` (no rule grants C that field), and the document is unchanged. A later replace by A leaves no `$editorId`. On a type without `permissions` (`DOC-03`) an identity that is not the owner still finds the three buttons off. Mirrors Swift `DOC-25`, which runs it through its builder. The owner's own writes under rules are `ACL-19`. *`DocumentActionOfferTest`; not yet run on an emulator.* |
 | DOC-26 | Delete an indexOnly document by its values | Platform | Uncommon | 🔌 |  | `DocumentTransactions.deleteByValues` → JNI `TransactionsNative.documentDeleteByValues` → `platform_wallet_document_delete_by_values`. An `indexOnly` document type keeps no document row, so its delete carries the values that identify its entries: the document's own properties as created, plus `"$createdAt"` (ms) for a type whose entries commit to it. Rust picks the owner's AUTHENTICATION key and refuses any other document type before signing. Returns the document id once a proof shows the entry absent, which for an index-only type does not prove this call removed it. A refusal and a failed broadcast both arrive as "may have been sent" (dashpay/platform#6977): read the state before trying again. No UI calls it: **Delete…** (`DOC-04`) deletes by id, which an indexOnly type refuses; `DocumentTypeDetailsScreen` marks such a type **Index Only**. *Binding: `DocumentDeleteByValuesFfiTest`.* |
 | DOC-27 | Page a document search with a startAfter document id | Platform | Uncommon | ✅ | read-only | `QueriesListScreen` → **Get Documents** (`queries.row.getDocuments`) → `QueryDetailScreen` → `sdk.documents.search(startAfter = …)` → JNI `QueriesNative.documentSearch` → `dash_sdk_document_search`. Enter the DPNS contract id (`queryDetail.input.contractId`), type `domain` (`queryDetail.input.documentType`) and Limit 5 (`queryDetail.input.limit`), run (`queryDetail.executeButton`), then copy the last document's `$id` into **Start After (base58 id)** (`queryDetail.input.startAfter`) and run again. Pass: the second page holds up to 5 documents, none of them from the first page, continuing in the same order. A cursor that is no base58 id is refused with "Invalid start_after id" in `queryDetail.errorText`. The page starts after the cursor document's current values on the ordered field, so a document that changed between pages can be skipped or repeated. *Testnet paging: `TestnetQueriesTest`. Not yet run on an emulator.* |
+| DOC-28 | Read the values Platform draws for a document at random (PV17) | Platform | Uncommon | 🧪 | read-only, devnet | Mirrors Swift `DOC-28`. `QueriesListScreen` → **Wait for Random Values** (`queries.row.waitForRandomValues` → `sdk.documents.waitForRandomValues` → JNI `QueriesNative.documentWaitForRandomValues` → `dash_sdk_document_wait_for_random_values`) and **Get Pending Random Values** (`queries.row.getDocumentPendingRandomValues` → `sdk.documents.pendingRandomValues` → JNI `QueriesNative.documentPendingRandomValues` → `dash_sdk_document_fetch_pending_random_values`). Needs a protocol version 17 network (a local one) and a contract with a type that has a property generated from `sys.random.uniform`. (1) Create a document of that type and run **Wait for Random Values** with a timeout of 30000 (`queryDetail.input.timeoutMs`): the document with the drawn property. (2) Run **Get Pending Random Values** for it: the same value in `document`, and `pending` is empty; run within the block after the create it names the property instead, and `document` lacks it. (3) Wait for a document id that does not exist with a timeout of 1000: a timeout error after about a second. *Not yet run on an emulator against a network.* |
 | ACL-19 | Rules decide the owner's own writes, and the app shows a refusal (PV16, mirrors Swift `ACL-19`) | Platform | Common | ✅ | testnet, permissions, negative | `DOC-02` / `DOC-03` / `DOC-04` screens on the `ACL-18` `noticeboard` contract owned by C, acting as identity A (not C; rehearse on PV16 devnet first). **Steps & pass:** (1) Create `notice` with `status: open`: created. (2) Create `notice` with `status: pinned`: refused, Platform's message (`40156`) shown, nothing created. (3) Replace `text`: accepted. (4) Replace `status` → `pinned`: refused with `40156` shown; after `DOC-01` refresh document is unchanged. (5) Create `sealed` document: refused (`40156`). (6) Delete own `notice`: deleted. No crash, no stuck spinner, no retry loop. |
 | SW-13 | Kotlin/Android TransitionPair broadcast, receipt verification, and witness-disabled batch retry (#7214) | Platform | Common | ⚠️ | devnet, segwit, proof, restart | `TransitionNative` / `BatchNative` (`#7214`, mirrors Swift `SW-12`). **Prerequisites:** Booted Android Emulator (`KotlinExampleApp` / `kotlin-sdk` integration test) against PV15→PV16 or PV16 DevNet. **Steps & pass:** Verify `TransitionPair` split broadcast, receipt verification (with witness, omitted witness, tampered rejection), and `-32008` batch retry classification recovering via legacy form without duplicate spend. (Also run existing `SYS-10..13` against a PV16 split-tx block.) |
 
@@ -464,7 +465,7 @@ Shielded notes/balance/activity have **no read-side FFI** by design — Rust pus
 
 ## 5. Summary matrix
 
-Recounted from the catalog: 302 rows. Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`🚫`/stub rows are excluded. `Tier=Manual` rows are reachable but **not automatable**: counted separately, excluded from by-layer automatable totals.
+Recounted from the catalog: 303 rows. Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`🚫`/stub rows are excluded. `Tier=Manual` rows are reachable but **not automatable**: counted separately, excluded from by-layer automatable totals.
 
 **By tier:**
 
@@ -473,7 +474,7 @@ Recounted from the catalog: 302 rows. Counts are of rows reachable in the app (S
 | Essential | 23 | yes |
 | Common | 58 | yes |
 | Thorough | 83 | yes |
-| Uncommon | 88 | yes |
+| Uncommon | 89 | yes |
 | Manual | 3 (`CORE-08`, `ID-17`, `DP-10`) | no, physical device |
 
 **By layer (automatable only):**
@@ -481,7 +482,7 @@ Recounted from the catalog: 302 rows. Counts are of rows reachable in the app (S
 | Layer | Count |
 |---|---|
 | Core | 24 |
-| Platform | 166 |
+| Platform | 167 |
 | Cross | 22 |
 | Shielded | 39 |
 
@@ -492,7 +493,7 @@ Recounted from the catalog: 302 rows. Counts are of rows reachable in the app (S
 | Status | Count |
 |---|---|
 | ✅ | 243 |
-| 🧪 | 7 |
+| 🧪 | 8 |
 | ⚠️ | 5 |
 | 🔌 | 34 |
 | 🚫 | 4 |
@@ -511,7 +512,7 @@ Membership of each feature category across **all** sections (primary section mem
 - **DPNS**: `DPNS-01..15`, `DPNS-17`
 - **Voting**: `VOTE-01..23`, `VOTE-28`, `VOTE-27`, `DPNS-05`, `DPNS-08`
 - **Contract**: `DC-01..14`, `ACL-18`, `ACL-20`, `ACL-26`
-- **Document**: `DOC-01..17`, `DOC-19..27`, `ACL-19`, `SW-13`
+- **Document**: `DOC-01..17`, `DOC-19..28`, `ACL-19`, `SW-13`
 - **Token**: `TOK-01..20`, `TOK-27..30`, `TOK-31`, `TOK-32`
 - **Shielded**: `SH-01..28`, `SH-35`, `SH-36`, `SH-39`, `SH-40`, `SH-41`, `DOC-19`
 - **DashPay**: `DP-01..41`, `DP-58`, `DP-43`, `DP-48`, `DP-50`, `DP-57` (`DP-12..19` = invitation create, claim, persistence, reclaim; funded run 2026-07-23; `DP-20..21` = profile payment addresses, mirroring Swift `DP-31..32`; `DP-22..32` = private contact requests, mirroring Swift `DP-20..30`; `DP-33..39` = shielded tips, `DP-33..38` mirroring Swift `DP-33..38`; `DP-40` = a post-quantum Platform address on a profile at protocol version 16, mirroring Swift `DP-40`; `DP-41`, `DP-58`, `DP-43` = contact requests at protocol version 16)
@@ -526,7 +527,7 @@ Tags are cross-cutting modalities. A test may appear under multiple tags. Recoun
 - **contested**: `DPNS-05`, `DPNS-08`, `DPNS-11`, `DPNS-14`, `DPNS-17`, `VOTE-01..06`, `VOTE-28`
 - **withdrawal**: `CORE-26`, `CORE-45`, `ID-10`, `ID-19`, `ID-20`, `ID-48`, `ADDR-04`, `ADDR-05`, `ADDR-17`, `SH-08`, `SH-16`
 - **regression**: `ID-18`, `VOTE-21`, `ACL-26`, `TOK-17`, `SH-39`, `DP-10`, `DP-50`
-- **read-only**: `CORE-25`, `ID-19`, `ID-52`, `ADDR-10..12`, `DPNS-14`, `DPNS-17`, `VOTE-02..06`, `VOTE-08`, `VOTE-10`, `VOTE-13`, `VOTE-14`, `VOTE-16`, `VOTE-20`, `VOTE-23`, `DC-05..10`, `DC-13`, `DC-14`, `DOC-17`, `DOC-27`, `TOK-18`, `TOK-19`, `TOK-28`, `SH-13`, `SH-25`, `DP-05`, `DP-21`, `SYS-02`, `SYS-05`, `SYS-06`, `SYS-10..16`, `SYS-18`, `SYS-21`, `SYS-25`
+- **read-only**: `CORE-25`, `ID-19`, `ID-52`, `ADDR-10..12`, `DPNS-14`, `DPNS-17`, `VOTE-02..06`, `VOTE-08`, `VOTE-10`, `VOTE-13`, `VOTE-14`, `VOTE-16`, `VOTE-20`, `VOTE-23`, `DC-05..10`, `DC-13`, `DC-14`, `DOC-17`, `DOC-27`, `DOC-28`, `TOK-18`, `TOK-19`, `TOK-28`, `SH-13`, `SH-25`, `DP-05`, `DP-21`, `SYS-02`, `SYS-05`, `SYS-06`, `SYS-10..16`, `SYS-18`, `SYS-21`, `SYS-25`
 - **masternode**: `CORE-25`, `CORE-26`, `VOTE-01`, `VOTE-12`, `VOTE-13`, `VOTE-19..22`, `VOTE-28`, `VOTE-27`
 - **proposal** (decision proposals, yes/no and multiple choice, protocol version 15): `VOTE-08..20`
 - **restart** (the flow is killed mid-way, or the app is relaunched, and must recover): `CORE-35`, `CORE-43`, `ID-48`, `ADDR-14`, `ADDR-20`, `DOC-21`, `SW-13`, `SH-19`, `SH-20`, `SH-23`, `SH-28`, `DP-20`, `DP-31`, `DP-35`, `DP-40`, `DP-50`, `SYS-15`, `SYS-23`, `SYS-24`
@@ -541,5 +542,5 @@ Tags are cross-cutting modalities. A test may appear under multiple tags. Recoun
 - **permissions**: `ACL-18..20`, `ACL-26`, `DOC-25`
 - **batch**: `DOC-20`, `DOC-21`
 - **segwit**: `SW-13`
-- **devnet** (needs a protocol version 16 network: local or devnet): `ID-49`, `ID-50`, `ADDR-24`, `DOC-25`, `SW-13`, `DP-41`, `ID-29`, `DP-43`
+- **devnet** (needs a protocol version 16 network, `DOC-28` a version 17 one: local or devnet): `ID-49`, `ID-50`, `ADDR-24`, `DOC-25`, `DOC-28`, `SW-13`, `DP-41`, `ID-29`, `DP-43`
 - **testnet**: `CORE-46`, `ACL-18..20`, `ACL-26`, `DOC-20`, `DOC-21`

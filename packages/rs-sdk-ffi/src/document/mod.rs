@@ -41,7 +41,9 @@ pub use queries::info::dash_sdk_document_get_info;
 pub use queries::sum::dash_sdk_document_sum;
 pub use queries::{
     dash_sdk_document_count, dash_sdk_document_fetch, dash_sdk_document_fetch_history,
-    dash_sdk_document_search, DashSDKDocumentHistoryFilter, DashSDKDocumentSearchParams,
+    dash_sdk_document_fetch_pending_random_values, dash_sdk_document_search,
+    dash_sdk_document_wait_for_random_values, DashSDKDocumentHistoryFilter,
+    DashSDKDocumentSearchParams,
 };
 pub use replace::{
     dash_sdk_document_replace_on_platform, dash_sdk_document_replace_on_platform_and_wait,

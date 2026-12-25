@@ -1369,6 +1369,55 @@ class Documents internal constructor(private val sdk: Sdk) {
         history(contractId, documentType, documentId, DocumentHistoryFilter.StartAtTime(0), 1)
             ?.let(DocumentLifecycle::fromHistoryJson)
 
+    /**
+     * Fetch a document together with the names of its properties whose values
+     * Platform still has to draw at random (`sys.random`, protocol version
+     * 17); returns the JSON object `{"document":{…},"pending":["rarity"]}`.
+     * The document lacks these properties until the block after the one that
+     * created it writes them; [waitForRandomValues] gives them earlier.
+     * `document` is null if it does not exist. [contractId] is base58 and is
+     * resolved through the SDK's current context provider. Mirrors Swift's
+     * `SDK.documentGetPendingRandomValues` in `PlatformQueryExtensions.swift`.
+     */
+    suspend fun pendingRandomValues(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+    ): String? = sdk.queryGate.op {
+        mapNativeErrors {
+            QueriesNative.documentPendingRandomValues(
+                sdk.handle, contractId, documentType, documentId,
+            )
+        }
+    }
+
+    /**
+     * Fetch a document with the values Platform draws for it at random
+     * (`sys.random`, protocol version 17), as soon as they can be known,
+     * which is before the next block writes them; returns the document's JSON
+     * object. Call it once the state transition that creates the document was
+     * executed. Fails when they cannot be read within [timeoutMs], for
+     * example because the document does not exist, and when they are not
+     * written yet and the network runs a protocol version newer than this SDK
+     * knows. The native call cannot be interrupted, so cancelling the
+     * coroutine does not cut it short, and closing the SDK waits for it.
+     * Mirrors Swift's `SDK.documentWaitForRandomValues` in
+     * `PlatformQueryExtensions.swift`.
+     */
+    suspend fun waitForRandomValues(
+        contractId: String,
+        documentType: String,
+        documentId: String,
+        timeoutMs: Long,
+    ): String? = sdk.queryGate.op {
+        require(timeoutMs >= 0) { "timeoutMs must be non-negative, got $timeoutMs" }
+        mapNativeErrors {
+            QueriesNative.documentWaitForRandomValues(
+                sdk.handle, contractId, documentType, documentId, timeoutMs,
+            )
+        }
+    }
+
     /** Count documents; returns the JSON count result. */
     suspend fun count(
         contract: DataContractRef,

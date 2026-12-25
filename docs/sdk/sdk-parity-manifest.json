@@ -302,7 +302,9 @@
     "platform_wallet_manager_send_key_exchange": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "platform_wallet_forget_key_exchange_wrapping_key": "packages/rs-platform-wallet-ffi/src/key_exchanges.rs",
     "platform_wallet_sync_private_contact_requests_v2": "packages/rs-platform-wallet-ffi/src/key_exchange_contact_requests.rs",
-    "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs"
+    "contact_request_came_through_key_exchange": "packages/rs-platform-wallet-ffi/src/contact_request.rs",
+    "dash_sdk_document_fetch_pending_random_values": "packages/rs-sdk-ffi/src/document/queries/random_values.rs",
+    "dash_sdk_document_wait_for_random_values": "packages/rs-sdk-ffi/src/document/queries/random_values.rs"
   },
   "capabilities": [
     {
@@ -10721,6 +10723,94 @@
           "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeyExchangeWrappingKeysTest.kt",
           "id": "should give back the key it kept, for its wallet only",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeyExchangeWrappingKeysTest'",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "documents.random_values_read",
+      "title": "Read the values Platform draws for a document at random before the next block writes them, and which are still to be drawn (protocol version 17)",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_document_wait_for_random_values",
+        "dash_sdk_document_fetch_pending_random_values"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "SDK.documentWaitForRandomValues and documentGetPendingRandomValues (FFI/PlatformQueryExtensions.swift) return the FFI's JSON as a dictionary and throw its typed errors, a timeout as SDKError.timeout; PlatformQueryOffMainTests checks the errors. The example app reaches both from the Platform Queries catalog (TEST_PLAN DOC-28); it has not been run against a network at protocol version 17. The reads keep nothing, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Documents.waitForRandomValues and pendingRandomValues (PlatformQueries.kt) wrap the reads through rs-unified-sdk-jni's QueriesNative and return the FFI's JSON; RandomValuesFfiTest checks the symbols, the descriptors and the refusals on a device. KotlinExampleApp reaches both from the Platform Queries catalog, as Swift does (TEST_PLAN DOC-28); it has not been run against a network at protocol version 17. The reads keep nothing, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk/src/platform/documents/random_values.rs",
+          "id": "should_draw_as_soon_as_the_seed_is_known",
+          "command": "cargo test -p dash-sdk --lib random_values",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/document/queries/random_values.rs",
+          "id": "should_give_the_document_with_its_values",
+          "command": "cargo test -p rs-sdk-ffi --lib random_values",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/document/queries/random_values.rs",
+          "id": "should_report_a_wait_that_takes_too_long_as_a_timeout",
+          "command": "cargo test -p rs-sdk-ffi --lib random_values",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/document/queries/random_values.rs",
+          "id": "should_name_the_values_that_are_still_to_be_drawn",
+          "command": "cargo test -p rs-sdk-ffi --lib random_values",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformQueryOffMainTests.swift",
+          "id": "testWaitForRandomValuesPreservesNativeErrors",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/PlatformQueryOffMainTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "DOC-28",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/RandomValuesFfiTest.kt",
+          "id": "shouldRefuseANullSdkHandle",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.RandomValuesFfiTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "manual",
+          "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
+          "id": "DOC-28",
           "covers_restart": false
         }
       ]

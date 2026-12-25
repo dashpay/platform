@@ -261,7 +261,9 @@ struct QueryCategoryDetailView: View {
             return [
                 QueryDefinition(name: "getDocuments", label: "Get Documents", description: "Query documents from a data contract"),
                 QueryDefinition(name: "getDocument", label: "Get Document", description: "Fetch a specific document by ID"),
-                QueryDefinition(name: "getDocumentHistory", label: "Get Document History", description: "Read a keep-history document's revisions and lifecycle state")
+                QueryDefinition(name: "getDocumentHistory", label: "Get Document History", description: "Read a keep-history document's revisions and lifecycle state"),
+                QueryDefinition(name: "getDocumentPendingRandomValues", label: "Get Pending Random Values", description: "Fetch a document and the names of the values Platform still has to draw for it (protocol version 17)"),
+                QueryDefinition(name: "waitForRandomValues", label: "Wait for Random Values", description: "Fetch a document with the values Platform draws for it, before the next block writes them (protocol version 17)")
             ]
 
         case .dpns:

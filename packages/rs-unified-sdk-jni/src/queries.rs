@@ -27,7 +27,8 @@ use rs_sdk_ffi::{
     dash_sdk_data_contract_get_property_constraints,
     dash_sdk_data_contract_json_expand_property_type_shorthands,
     dash_sdk_data_contracts_fetch_by_range, dash_sdk_document_average, dash_sdk_document_count,
-    dash_sdk_document_fetch_history, dash_sdk_document_search, dash_sdk_document_sum,
+    dash_sdk_document_fetch_history, dash_sdk_document_fetch_pending_random_values,
+    dash_sdk_document_search, dash_sdk_document_sum, dash_sdk_document_wait_for_random_values,
     dash_sdk_dpns_check_availability, dash_sdk_dpns_get_usernames,
     dash_sdk_dpns_normalize_username, dash_sdk_dpns_resolve, dash_sdk_dpns_search,
     dash_sdk_evonode_get_proposed_epoch_blocks_by_ids,
@@ -539,6 +540,71 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
                 time_ms as u64,
                 revision as u64,
                 limit as u32,
+            )
+        };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// Fetch a document together with the names of its properties whose values Platform still has
+/// to draw; returns the JSON object `dash_sdk_document_fetch_pending_random_values` produces.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documentPendingRandomValues(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk: jlong,
+    contract_id: JString,
+    document_type: JString,
+    document_id: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let contract_c = require_cstr!(env, contract_id, "contractId");
+        let doc_type = require_cstr!(env, document_type, "documentType");
+        let doc_id = require_cstr!(env, document_id, "documentId");
+        let result = unsafe {
+            dash_sdk_document_fetch_pending_random_values(
+                sdk as *const SDKHandle,
+                contract_c.as_ptr(),
+                doc_type.as_ptr(),
+                doc_id.as_ptr(),
+            )
+        };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// Fetch a document with the values Platform draws for it, as soon as they can be known;
+/// returns the JSON object `dash_sdk_document_wait_for_random_values` produces. Blocks for
+/// `timeout_ms` at most. A negative number is rejected before the unsigned conversion.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documentWaitForRandomValues(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk: jlong,
+    contract_id: JString,
+    document_type: JString,
+    document_id: JString,
+    timeout_ms: jlong,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Ok(timeout_ms) = u64::try_from(timeout_ms) else {
+            throw_sdk_exception(env, 1, "timeoutMs must be non-negative");
+            return ptr::null_mut();
+        };
+        let contract_c = require_cstr!(env, contract_id, "contractId");
+        let doc_type = require_cstr!(env, document_type, "documentType");
+        let doc_id = require_cstr!(env, document_id, "documentId");
+        let result = unsafe {
+            dash_sdk_document_wait_for_random_values(
+                sdk as *const SDKHandle,
+                contract_c.as_ptr(),
+                doc_type.as_ptr(),
+                doc_id.as_ptr(),
+                timeout_ms,
             )
         };
         unsafe { unwrap_string(env, result) }

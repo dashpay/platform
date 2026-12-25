@@ -1296,11 +1296,15 @@
   is a source change for Rust code whichever protocol version it runs: a `GeneratedFrom`
   literal sets `range: None` for every function but a random one, and an exhaustive match on
   either `SystemFunction` needs an arm for the new function.
-- **sdk, evo-sdk, wasm-sdk, dapi-grpc, rs-sdk-ffi:** the values Platform draws at random for a
-  document can be read before the next block writes them. `getBlockSeed` serves the seed of a
-  block. `Sdk::wait_for_random_values` (`sdk.documents.waitForRandomValues` in JavaScript,
+- **sdk, evo-sdk, wasm-sdk, swift-sdk, kotlin-sdk, dapi-grpc, rs-sdk-ffi:** the values Platform
+  draws at random for a document can be read before the next block writes them. `getBlockSeed`
+  serves the seed of a block. `Sdk::wait_for_random_values` (`sdk.documents.waitForRandomValues` in JavaScript,
+  `SDK.documentWaitForRandomValues` in Swift, `sdk.documents.waitForRandomValues` in Kotlin,
   `dash_sdk_document_wait_for_random_values` over the FFI) verifies it and returns the document
-  with its values.
+  with its values. `Sdk::fetch_document_with_pending_random_values`
+  (`SDK.documentGetPendingRandomValues` in Swift, `sdk.documents.pendingRandomValues` in Kotlin,
+  `dash_sdk_document_fetch_pending_random_values` over the FFI) returns a document with the names
+  of the properties whose values are still to be drawn.
 
 ### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
 

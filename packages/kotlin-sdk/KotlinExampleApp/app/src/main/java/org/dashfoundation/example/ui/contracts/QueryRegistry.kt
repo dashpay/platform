@@ -353,6 +353,42 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         }
     },
     QueryDefinition(
+        name = "getDocumentPendingRandomValues",
+        label = "Get Pending Random Values",
+        description = "Fetch a document and the names of the values Platform still has to draw for it (protocol version 17).",
+        inputs = listOf(
+            QueryInput("contractId", "Contract ID", required = true),
+            QueryInput("documentType", "Document Type", required = true, placeholder = "card"),
+            QueryInput("documentId", "Document ID", required = true),
+        ),
+    ) { sdk, inputs ->
+        sdk.documents.pendingRandomValues(
+            contractId = inputs.getValue("contractId"),
+            documentType = inputs.getValue("documentType"),
+            documentId = inputs.getValue("documentId"),
+        )
+    },
+    QueryDefinition(
+        name = "waitForRandomValues",
+        label = "Wait for Random Values",
+        description = "Fetch a document with the values Platform draws for it, before the next block writes them (protocol version 17).",
+        inputs = listOf(
+            QueryInput("contractId", "Contract ID", required = true),
+            QueryInput("documentType", "Document Type", required = true, placeholder = "card"),
+            QueryInput("documentId", "Document ID", required = true),
+            QueryInput("timeoutMs", "Timeout (milliseconds)", required = true, placeholder = "30000"),
+        ),
+    ) { sdk, inputs ->
+        sdk.documents.waitForRandomValues(
+            contractId = inputs.getValue("contractId"),
+            documentType = inputs.getValue("documentType"),
+            documentId = inputs.getValue("documentId"),
+            timeoutMs = requireNotNull(inputs.getValue("timeoutMs").trim().toLongOrNull()) {
+                "Timeout must be a number of milliseconds"
+            },
+        )
+    },
+    QueryDefinition(
         name = "countDocuments",
         label = "Count Documents",
         description = "Count documents of a contract's document type (aggregate).",

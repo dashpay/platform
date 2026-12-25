@@ -517,6 +517,25 @@ struct QueryDetailView: View {
                 limit: limit
             )
 
+        case "getDocumentPendingRandomValues":
+            return try await sdk.documentGetPendingRandomValues(
+                dataContractId: queryInputs["dataContractId"] ?? "",
+                documentType: queryInputs["documentType"] ?? "",
+                documentId: queryInputs["documentId"] ?? ""
+            )
+
+        case "waitForRandomValues":
+            let timeout = (queryInputs["timeoutMs"] ?? "").trimmingCharacters(in: .whitespaces)
+            guard let timeoutMs = UInt64(timeout) else {
+                throw SDKError.invalidParameter("Timeout must be a number of milliseconds")
+            }
+            return try await sdk.documentWaitForRandomValues(
+                dataContractId: queryInputs["dataContractId"] ?? "",
+                documentType: queryInputs["documentType"] ?? "",
+                documentId: queryInputs["documentId"] ?? "",
+                timeoutMs: timeoutMs
+            )
+
         // DPNS Queries
         case "getDpnsUsername":
             let identityId = queryInputs["identityId"] ?? ""
@@ -1356,6 +1375,21 @@ struct QueryDetailView: View {
                 QueryInput(name: "startAfterRevision", label: "Start After Revision", required: false, placeholder: "Next page: last entry's revision"),
                 QueryInput(name: "startAtRevision", label: "Start At Revision", required: false, placeholder: "Revision range instead of time"),
                 QueryInput(name: "revision", label: "Revision", required: false, placeholder: "One revision (limit 1)")
+            ]
+
+        case "getDocumentPendingRandomValues":
+            return [
+                QueryInput(name: "dataContractId", label: "Data Contract ID", required: true),
+                QueryInput(name: "documentType", label: "Document Type", required: true, placeholder: "A type with generatedFrom values"),
+                QueryInput(name: "documentId", label: "Document ID", required: true)
+            ]
+
+        case "waitForRandomValues":
+            return [
+                QueryInput(name: "dataContractId", label: "Data Contract ID", required: true),
+                QueryInput(name: "documentType", label: "Document Type", required: true, placeholder: "A type with generatedFrom values"),
+                QueryInput(name: "documentId", label: "Document ID", required: true),
+                QueryInput(name: "timeoutMs", label: "Timeout (milliseconds)", required: true, placeholder: "e.g., 30000")
             ]
 
         // DPNS Queries

@@ -357,6 +357,7 @@ The app is a full multi-wallet client: `PlatformWalletManager` holds N wallets c
 | DOC-25 | Replace a document as an identity its type's permissions grant, and read `$editorId` (PV16) | Platform | Uncommon | 🧪 | permissions, devnet | *Settings → Platform State Transitions → Replace Document* (`documentReplace`, `TransitionDetailView`) → `SDK.documentReplace(contractId:documentType:documentId:ownerIdentity:properties:signer:)`, which signs as the identity picked in **Identity**: the document's owner, or an identity a `permissions` rule grants the replace, which signs with its own key and contract nonce while the document keeps its owner. Needs protocol version 16 (a local network or devnet) and the `ACL-18` `noticeboard` contract owned by C, with a `notice` created by A (`ACL-19` step 1). Steps: pick C in **Identity**, enter the contract id, `notice` and the document id, keep `text` and set `status` to `pinned` (rule `contractOwnerPins`). Pass: accepted; **Get Document** (Platform Queries → Documents, `getDocument` → `SDK.documentGet` → `dash_sdk_document_get_info`) shows `$ownerId` A, the revision one higher and `"$editorId"` C. Then, still as C, change `text`: refused with 40156 (no rule grants C that field), and the document is unchanged. A later replace by A (`DOC-03`) leaves no `$editorId`. The production **⋯** menu (`DOC-03`..`DOC-07`) signs only as the owner, and reading which rules grant what has no Swift wrapper. Rust coverage: `should_export_the_editor_of_a_revision_another_identity_wrote`, `should_carry_the_signer_identity_only_when_it_is_given`. |
 | DOC-26 | Delete an index-only document by its values | Platform | Uncommon | 🔌 |  | `ManagedPlatformWallet.deleteDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:)` → `platform_wallet_document_delete_by_values` (`IdentityWallet::delete_document_by_values_with_signer`). An `indexOnly` type keeps no document row, so the delete carries the values that identify its index entries: `documentId` is the `$id` a search returns, `propertiesJSON` the document's own properties as created (the format `createDocument` takes), plus `"$createdAt"` in milliseconds for a type whose entries commit to it. A type that is not `indexOnly`, an undeclared property or any other `$` field is refused before signing (delivery `.notSent`). No UI: **Delete** on Browse Documents (`DocumentsView`, `documentDelete.submitButton`) calls the id-only `deleteDocument(...)`, which is refused for an index-only type; `DocumentTypeDetailsView` only labels such a type "Index Only (entries are the documents)". A delete for an index-only type would pass the document's stored properties to this overload. Check from a test: create a document of an index-only type (`DOC-02`), search it (`DOC-01`) for its `$id`, delete it by values, and the search no longer returns it. Rust coverage: `should_refuse_null_pointers_for_delete_by_values`. |
 | DOC-27 | Page a document search with a startAfter document id | Platform | Uncommon | ✅ | read-only | `getDocuments` (Settings → Platform Queries → Document → **Get Documents**, `QueryDetailView`) → `SDK.documentList(dataContractId:documentType:whereClause:orderByClause:limit:startAfter:startAt:)`. **Steps & pass:** (1) Enter the DPNS contract id, type `domain` and **Limit** 5 and run: 5 documents. (2) Copy the last document's `$id` into **Start After (Document ID)** and run again: the next 5, none of them from the first page. (3) Clear the field and run: the first page again. (4) Enter text that is no document id: an error, not an empty page. **Start At (Position)** is not supported by Platform, as its placeholder says; leave it empty. A document whose ordered value changes between two pages can be skipped or repeated. |
+| DOC-28 | Read the values Platform draws for a document at random (PV17) | Platform | Uncommon | 🧪 | read-only, devnet | *Settings → Platform Queries → Document* → **Wait for Random Values** (`waitForRandomValues` → `SDK.documentWaitForRandomValues` → `dash_sdk_document_wait_for_random_values`) and **Get Pending Random Values** (`getDocumentPendingRandomValues` → `SDK.documentGetPendingRandomValues` → `dash_sdk_document_fetch_pending_random_values`). Needs a protocol version 17 network (a local one) and a contract with a type that has a property generated from `sys.random.uniform`. **Steps & pass:** (1) Create a document of that type and run **Wait for Random Values** with a timeout of 30000: the document with the drawn property. (2) Run **Get Pending Random Values** for it: the same value in `document`, and `pending` is empty; run within the block after the create it names the property instead, and `document` lacks it. (3) Wait for a document id that does not exist with a timeout of 1000: a timeout error after about a second. |
 | ACL-19 | Rules decide the owner's own writes, and the app shows a refusal (PV16) | Platform | Common | ✅ | testnet, permissions, negative | `DOC-02` / `DOC-03` / `DOC-04` on the `ACL-18` `noticeboard` contract owned by C, acting as identity A (not C; rehearse on PV16 devnet first). **Steps & pass:** (1) Create `notice` with `status: open`: created. (2) Create `notice` with `status: pinned`: refused, Platform's message (`40156`) shown, nothing created. (3) Replace `text`: accepted. (4) Replace `status` → `pinned`: refused with `40156` shown; after `DOC-01` refresh document is unchanged. (5) Create `sealed` document: refused (`40156`). (6) Delete own `notice`: deleted. No crash, no stuck spinner, no retry loop. |
 | SW-12 | Swift/iOS TransitionPair broadcast, receipt verification, and witness-disabled batch retry (#7214) | Platform | Common | 🔌 | devnet, segwit, proof, restart | `SDK.broadcastTransition(transaction:witness:)`, `SDK.verifiedTransitionReceipt` and the `TransitionPair` type. No UI: no screen calls them, so both parts are checked from a test that uses `SwiftDashSDK`. **Prerequisites:** a local network or devnet at protocol version 16. **Steps & pass:** (1) Build a `TransitionPair`, broadcast it with its witness, then ask for the verified receipt with the witness and again without it: both verify and name the same block; with one byte of the transaction changed it does not verify. (2) A wallet batch (`DOC-20`, `DOC-21`) sent to a node that has witness data disabled (`-32008`) is reported as a `BatchError`, and the retry, also after a restart, sends the older form once, with no second execution. This part needs batches of two or more items, which the network does not take yet (`max_transitions_in_documents_batch` is 1). On the device, `SYS-09` to `SYS-12` against a version 16 block with a split transaction cover the reading side. Unit coverage: `BatchMarshallingTests`. |
 
@@ -556,7 +557,7 @@ Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`
 | Essential | 22 | yes |
 | Common | 60 | yes |
 | Thorough | 99 | yes |
-| Uncommon | 116 | yes |
+| Uncommon | 117 | yes |
 | Manual | 3 (`CORE-08`, `ID-34`, `DP-10`) | no — physical device |
 
 **By layer (automatable only):**
@@ -564,11 +565,11 @@ Counts are of rows reachable in the app (Status `✅`/`🧪`/`⚠️`); `🔌`/`
 | Layer | Count |
 |---|---|
 | Core | 26 |
-| Platform | 190 |
+| Platform | 191 |
 | Cross | 36 |
 | Shielded | 44 |
 
-`SYS-05` (the on-device storage, Keychain and wallet-memory explorers) reads only local state, so it has no layer and is not in the by-layer totals: 300 reachable rows = 3 Manual + 296 by layer + `SYS-05`.
+`SYS-05` (the on-device storage, Keychain and wallet-memory explorers) reads only local state, so it has no layer and is not in the by-layer totals: 301 reachable rows = 3 Manual + 297 by layer + `SYS-05`.
 
 **Headline intersection — `Essential ∩ Platform` (the most common QA request):** `ID-02`, `ID-03`, `ID-04`, `ADDR-07`, `DPNS-01`, `DPNS-02`, `DPNS-03`, `DPNS-04`. Essential Core lives in §4.1 (`CORE-01..07`); Essential cross-layer identity creation is `ID-01`; Essential shielded is `SH-01..06`.
 
@@ -586,7 +587,7 @@ Each row's **primary home** is its §4 section, but a few rows are cross-cutting
 - **DPNS** — `DPNS-01..16`
 - **Voting** — `VOTE-01..18`, `VOTE-21`, `VOTE-24..27`, `DPNS-05`
 - **Contract** — `DC-01..14`, `DC-11a`, `DC-11b`, `DC-11c`, `DC-11d`, `ACL-18`, `ACL-20`, `ACL-26`
-- **Document** — `DOC-01..27`, `ACL-19`, `SW-12`
+- **Document** — `DOC-01..28`, `ACL-19`, `SW-12`
 - **Token** — `TOK-01..29`
 - **Shielded** — `SH-01..39`, `DOC-19`
 - **DashPay** — `DP-01..44`, `DP-46..56`, `DP-58`, `DP-59` (`DP-12..19` = shipped invitation create, claim, persistence, and reclaim UI; funded testnet acceptance is not automated; `DP-20..30` = private contact requests at protocol version 15, paid from the shielded pool, most with `Layer=Shielded`; none driven on a simulator yet; `DP-31..32` = profile payment addresses; `DP-33..38` = shielded tips to a username, `Layer=Shielded`, none driven on a simulator yet; `DP-39` = the shielded address a contact request carries, read-only, not driven yet; `DP-40` = a post-quantum Platform address on a profile at protocol version 16, not driven yet)
@@ -608,7 +609,7 @@ Each row's **primary home** is its §4 section, but a few rows are cross-cutting
 - **post-quantum**: `ID-26`, `ID-31`, `ID-32`, `ID-47`, `ADDR-17`, `ADDR-21`, `DP-42`, `DP-43`, `DP-58`, `DP-59`
 - **signing**: `CORE-29`, `CORE-40`, `ID-31`, `ID-32`, `ID-44`, `ID-45`, `DP-42`, `DP-52`
 - **batch**: `DOC-20`, `DOC-21`
-- **devnet**: `ID-43`, `ADDR-21`, `VOTE-27`, `DOC-25`, `SW-12`, `DP-42..44`, `DP-58`, `DP-59`, `SYS-19`
+- **devnet**: `ID-43`, `ADDR-21`, `VOTE-27`, `DOC-25`, `DOC-28`, `SW-12`, `DP-42..44`, `DP-58`, `DP-59`, `SYS-19`
 - **fees**: `SH-19`, `SH-36`, `DP-52`, `DP-54`, `SYS-02`
 - **funding**: `ID-25`, `ID-39..41`, `ADDR-18..22`, `SH-19`, `SH-37`, `DP-12`, `DP-17`, `DP-18`, `DP-46`
 - **negative** (a refusal is the expected result): `CORE-27`, `ACL-19`, `ACL-20`, `DOC-23`, `DOC-24`, `DP-46`
@@ -662,6 +663,7 @@ The complete Platform read surface, mapped to where each RPC is exercised in the
 |---|---|---|---|
 | getDocuments (incl. V1 COUNT/SUM/AVG, group_by, having) | Common | ✅ / 🧪 | `DocumentsView` / catalog. COUNT (total/`where`/`group_by`) has a **Count Documents** read view — `DOC-10/11/12`. SUM/AVG now have a **Sum / Average Documents** read view — `DOC-13/14`; sums are decimal strings (`Int128` in Swift) and the average is computed in Rust, so sums past 64 bits read whole (`DOC-18`). `having` is not exposed by the FFI. Paging with a document id: `DOC-27`. |
 | getDocumentHistory | Thorough | ✅ | catalog |
+| getBlockSeed | Uncommon | 🧪 | catalog, through **Wait for Random Values** (`DOC-28`) |
 | getPrivateDocumentEntries | Uncommon | ✅ | `PrivateDocumentEntriesView` (`DOC-17`), proof-verified page by page; also the DashPay private contact request sync. Not in the catalog: an entry is opened with wallet keys, so the read goes through the wallet. |
 
 ### Token

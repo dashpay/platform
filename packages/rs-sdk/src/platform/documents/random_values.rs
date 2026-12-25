@@ -82,6 +82,32 @@ impl Sdk {
         }
     }
 
+    /// Fetch the document `document_id` of the type `document_type_name` in `data_contract`
+    /// together with the names of its properties whose values Platform still has to draw.
+    /// `None` if it does not exist.
+    ///
+    /// The document lacks these properties. The block after the one that created it writes
+    /// them. [`Sdk::wait_for_random_values`] gives them earlier.
+    pub async fn fetch_document_with_pending_random_values(
+        &self,
+        data_contract: Arc<DataContract>,
+        document_type_name: &str,
+        document_id: Identifier,
+        settings: Option<RequestSettings>,
+    ) -> Result<Option<(Document, Vec<String>)>, Error> {
+        let query = DocumentQuery::new(Arc::clone(&data_contract), document_type_name)?
+            .with_document_id(&document_id);
+        let document_type = data_contract
+            .document_type_for_name(document_type_name)
+            .map_err(ProtocolError::from)?;
+        let (document, _) = Document::fetch_with_metadata(self, query, settings).await?;
+        Ok(document.map(|document| {
+            let pending = document_type.pending_random_properties(document.properties());
+            let pending = pending.into_iter().map(String::from).collect();
+            (document, pending)
+        }))
+    }
+
     /// Fetch the seed of the block that a verified answer is about, given its `proof` and
     /// `metadata`, and verify it ([`verify_block_seed`]). `None` if the node knows none: the
     /// block has no seed, or the quorum has not signed it yet. The caller must have verified
