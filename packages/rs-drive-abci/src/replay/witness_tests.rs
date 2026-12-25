@@ -1,7 +1,8 @@
 //! Round-trip the actual Rust debug format through the JSON log stream and the replay runner.
 use super::witness_blocks::{create, finalize, proposal, top_up, VERSION};
 use super::{
-    execute_request, LoadedRequest, LogRequestStream, ReplayArgs, RequestSequenceValidator,
+    execute_request, LoadedRequest, LogRequestStream, ReplayArgs, ReplayChecks,
+    RequestSequenceValidator,
 };
 use crate::abci::app::FullAbciApplication;
 use crate::config::{PlatformConfig, PlatformTestConfig};
@@ -159,6 +160,7 @@ fn replay(file: &NamedTempFile, flags: &[&str]) -> Vec<([u8; 32], [u8; 32])> {
     let app = FullAbciApplication::new(&p);
     let mut stream = LogRequestStream::open(&args.log).unwrap();
     let mut validator = RequestSequenceValidator::new(args.log);
+    let mut checks = ReplayChecks::default();
     let mut roots = vec![];
     while let Some(item) = stream.next_item().unwrap() {
         validator.observe(&item).unwrap();
@@ -170,7 +172,9 @@ fn replay(file: &NamedTempFile, flags: &[&str]) -> Vec<([u8; 32], [u8; 32])> {
             LoadedRequest::Process(r) => Some(r.witnesses_omitted || args.omit_witnesses),
             _ => None,
         };
-        if let Some(height) = execute_request(&app, item, args.omit_witnesses, None).unwrap() {
+        if let Some(height) =
+            execute_request(&app, item, args.omit_witnesses, None, &mut checks).unwrap()
+        {
             let state = p.state.load();
             assert_eq!(state.last_committed_block_height(), height);
             let root = p
