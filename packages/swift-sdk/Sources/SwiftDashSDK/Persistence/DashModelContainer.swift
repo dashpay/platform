@@ -193,7 +193,7 @@ public enum DashModelContainer {
                     configurations: [configuration])
             }
             // Before anything else reads the store.
-            try CoreAddressWalletBackfill.run(in: container)
+            try AddressRowUpgrade.run(in: container)
             SDKLogger.event("store_open_succeeded", category: .persistence,
                             fields: ["target_version": .publicText("7.0.0")])
             return container
@@ -449,7 +449,7 @@ public enum DashSchemaV6: VersionedSchema {
 /// unique per wallet and address, where V6 has one row per address. Each new
 /// key contains the published one, so no two migrated rows can collide. The
 /// wallet of a Core address is a new column, filled when the store is opened
-/// (`CoreAddressWalletBackfill`).
+/// (`AddressRowUpgrade`).
 public enum DashSchemaV7: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(7, 0, 0) }
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }

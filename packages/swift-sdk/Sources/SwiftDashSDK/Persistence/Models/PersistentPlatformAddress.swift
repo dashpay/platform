@@ -29,8 +29,9 @@ public final class PersistentPlatformAddress {
     /// One row per wallet and address, not per address: testnet, devnet and
     /// regtest share the `tdash1…` form, so one phrase imported on two of
     /// them gives two wallets with the same addresses, each with its own
-    /// balance and nonce.
-    #Unique<PersistentPlatformAddress>([\.walletId, \.address], [\.walletId, \.addressHash])
+    /// balance and nonce. `walletId` comes last so that the signer's lookup
+    /// by hash alone has an index too.
+    #Unique<PersistentPlatformAddress>([\.address, \.walletId], [\.addressHash, \.walletId])
 
     /// DIP-0018 bech32m-encoded address (`dash1…` / `tdash1…`).
     public var address: String

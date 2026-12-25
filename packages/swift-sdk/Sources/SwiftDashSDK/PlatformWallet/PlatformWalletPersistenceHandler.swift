@@ -6579,9 +6579,10 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             // filtering nil-coreAddress in Swift after the fetch.
             //
             // Candidates come from `txosForAddressBackfill` above. Another
-            // wallet's coin at the same address is not this row's.
+            // wallet's coin at the same address is not this row's, and one
+            // whose wallet is not known waits until its own reports it.
             for txo in backfillTxos(at: address, from: backfill)
-            where txo.coreAddress == nil && (txo.owningWalletId ?? walletId) == walletId {
+            where txo.coreAddress == nil && txo.owningWalletId == walletId {
                 txo.coreAddress = row
                 // This write happened outside any keyed lookup, so
                 // register the row: a later first-touch

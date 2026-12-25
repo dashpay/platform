@@ -20,7 +20,7 @@ public final class PersistentCoreAddress {
 
     /// 32-byte id of the owning wallet, `account.wallet.walletId`. Empty only
     /// on a row migrated from an older schema that has no account; the others
-    /// get theirs when the store is opened (`CoreAddressWalletBackfill`).
+    /// get theirs when the store is opened (`AddressRowUpgrade`).
     public var walletId: Data = Data()
     /// Base58check-encoded address.
     public var address: String

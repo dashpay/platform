@@ -668,16 +668,17 @@ final class DashModelMigrationTests: XCTestCase {
         let nameKey = ["networkRaw", "normalizedParentDomainName", "normalizedLabel"]
         XCTAssertEqual(publishedName.uniquenessConstraints, [nameKey])
         XCTAssertEqual(liveName.uniquenessConstraints, [nameKey + ["identity"]])
-        for (name, addedColumns, publishedKeys) in [
-            ("PersistentCoreAddress", ["walletId"], [["address"]]),
-            ("PersistentPlatformAddress", [], [["address"], ["addressHash"]]),
-        ] as [(String, Set<String>, [[String]])] {
+        for (name, addedColumns, publishedKeys, liveKeys) in [
+            ("PersistentCoreAddress", ["walletId"], [["address"]], [["walletId", "address"]]),
+            ("PersistentPlatformAddress", [], [["address"], ["addressHash"]],
+             [["address", "walletId"], ["addressHash", "walletId"]]),
+        ] as [(String, Set<String>, [[String]], [[String]])] {
             let published = try XCTUnwrap(v6.entities.first { $0.name == name })
             let live = try XCTUnwrap(v7.entities.first { $0.name == name })
             XCTAssertEqual(
                 Set(live.attributesByName.keys).symmetricDifference(published.attributesByName.keys), addedColumns)
             XCTAssertEqual(Set(published.uniquenessConstraints), Set(publishedKeys))
-            XCTAssertEqual(Set(live.uniquenessConstraints), Set(publishedKeys.map { ["walletId"] + $0 }))
+            XCTAssertEqual(Set(live.uniquenessConstraints), Set(liveKeys))
         }
     }
 

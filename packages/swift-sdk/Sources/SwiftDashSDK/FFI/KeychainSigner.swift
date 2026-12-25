@@ -342,7 +342,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     ///     when its path is that network's identity path. Mainnet has its
     ///     own identity path and testnet, devnet and regtest share one, so a
     ///     mainnet signer cannot sign a key of the others (or the reverse)
-    ///     when it has no stored private key for it.
+    ///     when it has no stored private key for it. A Platform address signs
+    ///     only with the wallet that holds it on this network.
     ///   - keychain: defaults to `KeychainManager.shared`.
     ///   - storage: mnemonic source for the resolver-based signing
     ///     paths. Defaults to a fresh `WalletStorage()` — overridable
@@ -975,10 +976,11 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// queue + a per-call private `ModelContext` so the fetch is safe
     /// off the main actor.
     ///
-    /// The request names no wallet, and several can hold the address: one
-    /// phrase on two test networks. The hash pins the key, so any of their
-    /// rows with a path and a stored mnemonic signs the same; one whose
-    /// wallet has no mnemonic here is taken only when there is no other.
+    /// The request names no wallet, and two can hold the address: one phrase
+    /// on two test networks. The row is the one of the wallet on the signer's
+    /// network, or of a wallet stored without a network. The row of a wallet
+    /// on another network is never taken, although it names the same key:
+    /// that wallet can be unlocked while the one that signs is locked.
     fileprivate func resolvePlatformAddressContext(
         addressHash: Data
     ) -> PlatformAddressResolution {
@@ -991,7 +993,10 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 }
             )
             let rows = (try? context.fetch(descriptor)) ?? []
-            guard !rows.isEmpty else {
+            let networkRaw = self.network.rawValue
+            guard let row = rows.first(where: { $0.account?.wallet.networkRaw == networkRaw })
+                ?? rows.first(where: { $0.account?.wallet.networkRaw == nil })
+            else {
                 resolved = .noMatch
                 return
             }
@@ -1001,11 +1006,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             // Surface as a distinct case so the caller can map to
             // `.derivationPathMissing` rather than a misleading
             // `.platformAddressNotFound`.
-            let withPath = rows.filter { !$0.derivationPath.isEmpty }
-            guard let row = withPath.count < 2
-                ? withPath.first
-                : withPath.first(where: { mnemonicStorage.hasMnemonic(for: $0.walletId) }) ?? withPath.first
-            else {
+            guard !row.derivationPath.isEmpty else {
                 resolved = .rowMatchedButPathEmpty
                 return
             }

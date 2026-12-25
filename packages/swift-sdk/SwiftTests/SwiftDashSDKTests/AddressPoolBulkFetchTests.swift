@@ -91,7 +91,9 @@ final class AddressPoolBulkFetchTests: XCTestCase {
         let context = ModelContext(container)
         let tx = PersistentTransaction(txid: Data(repeating: seed, count: 32), transactionData: Data())
         context.insert(tx)
-        context.insert(PersistentTxo(transaction: tx, vout: 0, amount: 1_000, address: address))
+        let coin = PersistentTxo(transaction: tx, vout: 0, amount: 1_000, address: address)
+        coin.walletId = walletId
+        context.insert(coin)
         try context.save()
     }
 

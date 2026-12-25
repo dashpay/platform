@@ -139,6 +139,19 @@ final class AddressRowsPerWalletTests: XCTestCase {
             XCTAssertTrue(try coreRows(container, id).allSatisfy { $0.walletId == id })
         }
 
+        // What `AddressRowUpgrade` tells the wallets of one phrase by: their
+        // keys are stored alike but for the first byte, the network.
+        func keys(_ id: Data) throws -> [String: Data] {
+            Dictionary(uniqueKeysWithValues: try wallet(container, id).accounts
+                .filter { [0, 1, 14].contains($0.accountType) }
+                .map { ("\($0.accountType) \($0.standardTag)", try XCTUnwrap($0.accountExtendedPubKeyBytes)) })
+        }
+        let (devnetKeys, testnetKeys) = (try keys(devnet), try keys(testnet))
+        XCTAssertEqual(devnetKeys.count, 4)
+        XCTAssertEqual(devnetKeys.mapValues { $0.dropFirst() }, testnetKeys.mapValues { $0.dropFirst() })
+        XCTAssertEqual(Set(devnetKeys.values.map(\.first)), [2])
+        XCTAssertEqual(Set(testnetKeys.values.map(\.first)), [1])
+
         // The mock SDK's network, which the manager stored on both rows.
         try Handler(modelContainer: container, network: sdk.network).deleteWalletData(walletId: testnet)
         XCTAssertTrue(Set(try coreRows(container, devnet).map(\.address)) == core)
@@ -177,6 +190,29 @@ final class AddressRowsPerWalletTests: XCTestCase {
         try testnet.deleteWalletData(walletId: testnetId)
         XCTAssertEqual(try coins(container).keys.sorted(), [1])
         XCTAssertEqual(try coins(container)[1]?.coreAddress?.walletId, devnetId)
+    }
+
+    /// A coin that names no wallet and no account can be of any wallet with
+    /// its address, so no wallet's pool takes it.
+    func testShouldNotLinkACoinWhoseWalletIsNotKnown() throws {
+        let container = try makeStore()
+        let context = ModelContext(container)
+        let transaction = PersistentTransaction(txid: Data(repeating: 4, count: 32), transactionData: Data())
+        context.insert(transaction)
+        context.insert(PersistentTxo(transaction: transaction, vout: 0, amount: 1_000, address: shared))
+        try context.save()
+        let testnet = handler(container, testnetId)
+        round(testnet, testnetId) { emit(testnet, testnetId, shared) }
+        XCTAssertNil(try XCTUnwrap(coins(container)[4]).coreAddress)
+
+        let devnet = handler(container, devnetId)
+        round(devnet, devnetId) {
+            emit(devnet, devnetId, shared)
+            receive(devnet, devnetId, txid: 4, at: shared)
+        }
+        XCTAssertEqual(try coins(container)[4]?.coreAddress?.walletId, devnetId)
+        try testnet.deleteWalletData(walletId: testnetId)
+        XCTAssertEqual(try coins(container).keys.sorted(), [4])
     }
 
     /// A coin stored before it had a wallet, and linked to a row of another
@@ -236,33 +272,58 @@ final class AddressRowsPerWalletTests: XCTestCase {
         }
     }
 
-    /// The signer is asked by hash alone. It must not stop at the row of a
-    /// wallet whose phrase is not on the device.
-    func testShouldSignForAnAddressWithTheWalletThatHasAMnemonic() throws {
+    /// The signer is asked by hash alone. It signs with the wallet of its own
+    /// network, and a locked one stays locked while the other is not.
+    func testShouldSignForAnAddressOnlyWithTheWalletOfTheSignersNetwork() throws {
         let container = try makeStore()
         let context = ModelContext(container)
-        for id in [devnetId, testnetId] {
-            context.insert(PersistentPlatformAddress(
+        func addRow(_ id: Data) throws {
+            let row = PersistentPlatformAddress(
                 address: "tdash1shared", addressType: 0, addressHash: platformHash, accountIndex: 0,
-                addressIndex: 0, derivationPath: "m/9'/1'/17'/0'/0'/0", walletId: id))
+                addressIndex: 0, derivationPath: "m/9'/1'/17'/0'/0'/0", walletId: id)
+            context.insert(row)
+            row.account = try context.fetch(FetchDescriptor<PersistentAccount>())
+                .first { $0.wallet.walletId == id && $0.accountType == 14 }
+            try context.save()
         }
+        func canSign(_ network: Network, unlocked: Data) -> Bool {
+            KeychainSigner(
+                modelContainer: container, network: network, storage: OneMnemonicStorage(owner: unlocked)
+            ).canSign(publicKey: platformHash, keyType: 0xFF)
+        }
+        try addRow(testnetId)
+        XCTAssertFalse(canSign(.devnet, unlocked: testnetId))
+        XCTAssertTrue(canSign(.testnet, unlocked: testnetId))
+        try addRow(devnetId)
+        for (network, own, other) in [(Network.devnet, devnetId, testnetId), (.testnet, testnetId, devnetId)] {
+            XCTAssertTrue(canSign(network, unlocked: own))
+            XCTAssertFalse(canSign(network, unlocked: other))
+        }
+        XCTAssertFalse(canSign(.regtest, unlocked: devnetId))
+
+        // A wallet stored without its network is no other network's.
+        let id = devnetId
+        try XCTUnwrap(context.fetch(FetchDescriptor<PersistentWallet>(
+            predicate: #Predicate { $0.walletId == id })).first).networkRaw = nil
         try context.save()
-        XCTAssertEqual(try context.fetchCount(FetchDescriptor<PersistentPlatformAddress>()), 2)
-        for (owner, signs) in [(devnetId, true), (testnetId, true), (Data(count: 32), false)] {
-            let signer = KeychainSigner(
-                modelContainer: container, network: .testnet, storage: OneMnemonicStorage(owner: owner))
-            XCTAssertEqual(signer.canSign(publicKey: platformHash, keyType: 0xFF), signs)
-        }
+        XCTAssertTrue(canSign(.regtest, unlocked: devnetId))
+        XCTAssertFalse(canSign(.testnet, unlocked: devnetId))
     }
 
     // MARK: - Stores of schema V6
 
     private typealias V6 = DashSchemaSnapshotV6
 
+    private let mainnetId = Data(repeating: 0xAA, count: 32)
+    private let otherId = Data(repeating: 0xBB, count: 32)
+
     /// A V6 store in which testnet took devnet's rows: both wallets have the
     /// Standard and the identity invitation account, testnet owns every
     /// address, and devnet's coins link to testnet's rows. Beside them a
-    /// mainnet wallet of the phrase, and a row and a coin without an account.
+    /// mainnet wallet of the phrase, with the same key, a wallet that is said
+    /// to be of the phrase and on devnet but has other keys, and a row and a
+    /// coin without an account. The devnet wallet has the network of the
+    /// manager that created it, which was another.
     private func writeDamagedV6Store(at url: URL) throws {
         let schema = Schema(versionedSchema: DashSchemaV6.self)
         let container = try ModelContainer(for: schema, configurations: [
@@ -270,9 +331,10 @@ final class AddressRowsPerWalletTests: XCTestCase {
         ])
         let context = ModelContext(container)
         var accounts: [String: V6.PersistentAccount] = [:]
-        for (id, network, name) in [
-            (devnetId, Network.devnet, "devnet"), (testnetId, .testnet, "testnet"),
-            (Data(repeating: 0xAA, count: 32), .mainnet, "mainnet"),
+        for (id, network, name, keyNetwork, key) in [
+            (devnetId, Network.mainnet, "devnet", UInt8(2), UInt8(7)),
+            (testnetId, .testnet, "testnet", 1, 7), (mainnetId, .mainnet, "mainnet", 0, 7),
+            (otherId, .devnet, "other", 2, 8),
         ] {
             let wallet = V6.PersistentWallet(walletId: id, walletGroupId: phraseId, network: network)
             context.insert(wallet)
@@ -281,6 +343,7 @@ final class AddressRowsPerWalletTests: XCTestCase {
                     wallet: wallet, accountType: type, accountIndex: 0, accountTypeName: "\(type)")
                 account.userIdentityId = Data(count: 32)
                 account.friendIdentityId = Data(count: 32)
+                account.accountExtendedPubKeyBytes = Data([keyNetwork, UInt8(type)] + [UInt8](repeating: key, count: 71))
                 context.insert(account)
                 accounts["\(name)\(type)"] = account
             }
@@ -315,12 +378,33 @@ final class AddressRowsPerWalletTests: XCTestCase {
             coin.account = account
             coin.coreAddress = row
         }
-        let platform = V6.PersistentPlatformAddress(
-            address: "tdash1shared", addressType: 0, addressHash: platformHash, accountIndex: 0,
-            addressIndex: 0, derivationPath: "m/p", balance: 77, nonce: 2, walletId: testnetId)
-        context.insert(platform)
-        platform.account = accounts["testnet14"]
+        // Testnet's row still has what devnet's scan stored in it.
+        for (address, hash, name, id) in [
+            (try platformAddress(), platformHash, "testnet14", testnetId),
+            ("dash1mainnet", Data(repeating: 0x5D, count: 20), "mainnet14", mainnetId),
+        ] {
+            let platform = V6.PersistentPlatformAddress(
+                address: address, addressType: 0, addressHash: hash, publicKey: Data([9]), accountIndex: 0,
+                addressIndex: 6, derivationPath: "m/p", isUsed: true, balance: 77, nonce: 2, walletId: id)
+            platform.lastSeenHeight = 9_000
+            context.insert(platform)
+            platform.account = accounts[name]
+            context.insert(V6.PersistentPlatformAddressesSyncState(
+                walletId: id, network: .testnet, syncHeight: 9_000, syncTimestamp: 5, lastKnownRecentBlock: 9))
+        }
         try context.save()
+    }
+
+    private func platformAddress() throws -> String {
+        try XCTUnwrap(Bech32m.encode(
+            hrp: Bech32m.platformHrp(mainnet: false), data: Data([0xb0]) + platformHash))
+    }
+
+    private func describe(_ rows: [PersistentPlatformAddress]) -> [String] {
+        rows.map {
+            "\($0.address.prefix(5)) \([UInt8]($0.publicKey)) \($0.accountIndex) \($0.addressIndex) \($0.derivationPath) "
+                + "used:\($0.isUsed) \($0.balance)/\($0.nonce)/\($0.lastSeenHeight) own:\($0.walletId == $0.account?.wallet.walletId)"
+        }
     }
 
     private func describe(_ rows: [PersistentCoreAddress]) -> Set<String> {
@@ -361,8 +445,20 @@ final class AddressRowsPerWalletTests: XCTestCase {
             XCTAssertNil(try XCTUnwrap(coins[3]).coreAddress)
             XCTAssertEqual(coins[4]?.coreAddress?.walletId, devnetId)
             XCTAssertTrue(coins.values.allSatisfy { $0.account != nil })
-            XCTAssertEqual(try platformRows(container, testnetId).map(\.balance), [77])
-            XCTAssertEqual(try platformRows(container, testnetId).map(\.nonce), [2])
+            XCTAssertTrue(try coreRows(container, otherId).isEmpty)
+
+            // Both test network wallets have the address, and neither the
+            // balance or the height that was stored for one of them.
+            for id in [testnetId, devnetId] {
+                XCTAssertEqual(
+                    describe(try platformRows(container, id)), ["tdash [9] 0 6 m/p used:false 0/0/0 own:true"])
+            }
+            XCTAssertEqual(
+                describe(try platformRows(container, mainnetId)), ["dash1 [9] 0 6 m/p used:true 77/2/9000 own:true"])
+            XCTAssertTrue(try platformRows(container, otherId).isEmpty)
+            XCTAssertEqual(
+                try ModelContext(container).fetch(FetchDescriptor<PersistentPlatformAddressesSyncState>())
+                    .map(\.walletId), [mainnetId])
         }
         try autoreleasepool { try check(try DashModelContainer.create(url: url)) }
         // Opening again changes nothing.
@@ -371,21 +467,50 @@ final class AddressRowsPerWalletTests: XCTestCase {
 
         // Both keys hold in the migrated store, not only in a new one.
         let devnet = handler(container, devnetId)
-        let address = try XCTUnwrap(Bech32m.encode(
-            hrp: Bech32m.platformHrp(mainnet: false), data: Data([0xb0]) + platformHash))
+        let address = try platformAddress()
         round(devnet, devnetId) {
             emit(devnet, devnetId, "yInvitation")
             emit(devnet, devnetId, "yPaid", isUsed: true)
             emit(devnet, devnetId, address, type: 14)
+            devnet.persistAddressBalances(walletId: devnetId, entries: [(0, platformHash, 500, 1, 0, 6, 12)])
         }
         XCTAssertEqual(try coreRows(container, devnetId).count, 3)
         XCTAssertEqual(try coreRows(container, testnetId).count, 3)
-        XCTAssertEqual(try platformRows(container, devnetId).map(\.balance), [0])
-        XCTAssertEqual(try platformRows(container, testnetId).map(\.balance), [77])
+        XCTAssertEqual(try platformRows(container, devnetId).map(\.balance), [500])
+        XCTAssertEqual(try platformRows(container, testnetId).map(\.balance), [0])
+        // What a scan stored after the upgrade stays at the next open.
+        XCTAssertEqual(
+            try platformRows(try DashModelContainer.create(url: url), devnetId).map(\.balance), [500])
 
         try handler(container, testnetId).deleteWalletData(walletId: testnetId)
         XCTAssertEqual(try coins(container).keys.sorted(), [1, 3, 4])
         XCTAssertEqual(try coreRows(container, devnetId).count, 3)
+        XCTAssertEqual(try platformRows(container, devnetId).map(\.balance), [500])
+    }
+
+    /// The wallet whose balance it was can be deleted by now, so a wallet
+    /// that is alone in the store is no proof that its balances are its own.
+    func testShouldForgetPlatformBalancesOfAV6StoreWithOneWallet() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("v6.store")
+        try autoreleasepool {
+            try writeDamagedV6Store(at: url)
+            let schema = Schema(versionedSchema: DashSchemaV6.self)
+            let context = ModelContext(try ModelContainer(for: schema, configurations: [
+                ModelConfiguration(schema: schema, url: url, allowsSave: true, cloudKitDatabase: .none)
+            ]))
+            for wallet in try context.fetch(FetchDescriptor<V6.PersistentWallet>())
+            where wallet.walletId != testnetId { context.delete(wallet) }
+            try context.save()
+        }
+        let container = try DashModelContainer.create(url: url)
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<PersistentWallet>()), 1)
+        XCTAssertEqual(try coreRows(container, testnetId).count, 3)
+        XCTAssertEqual(
+            describe(try platformRows(container, testnetId)), ["tdash [9] 0 6 m/p used:false 0/0/0 own:true"])
     }
 
     /// An upgrade cut off after the schema changed is finished by the next
