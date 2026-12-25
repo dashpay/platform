@@ -25,9 +25,9 @@ pub(crate) fn can_sign_credit_transition<S: Signer<IdentityPublicKey>>(
         && signer.can_sign_with(key)
 }
 
-/// The TRANSFER key a transition from `identity` signs with: `signing_key` when `signer` can
-/// sign with it, or else the identity's first TRANSFER key of one of `security_levels` that
-/// `signer` can sign with.
+/// The TRANSFER key a transition from `identity` signs with. A `signing_key` the caller names is
+/// used or refused, never replaced by another. When none is named, it is the identity's first
+/// TRANSFER key of one of `security_levels` that `signer` can sign with.
 pub(crate) fn transfer_signing_key<'a, S: Signer<IdentityPublicKey>>(
     identity: &'a Identity,
     signer: &S,
@@ -51,6 +51,18 @@ pub(crate) fn transfer_signing_key<'a, S: Signer<IdentityPublicKey>>(
                     && can_sign_credit_transition(key, signer, platform_version)
             })
             .ok_or_else(|| {
+                for (key_id, key) in identity.public_keys() {
+                    tracing::debug!(
+                        identity_id = %identity.id(),
+                        key_id,
+                        purpose = ?key.purpose(),
+                        security_level = ?key.security_level(),
+                        key_type = ?key.key_type(),
+                        disabled = key.is_disabled(),
+                        signer_holds = signer.can_sign_with(key),
+                        "no transfer key to sign with: key passed over"
+                    );
+                }
                 ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(
                     "no transfer public key the signer can sign with".to_string(),
                 )

@@ -20,7 +20,7 @@ use crate::state_transition::identity_credit_withdrawal_transition::methods::{
 };
 use crate::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use crate::state_transition::shield_from_identity_transition::methods::ShieldFromIdentityTransitionMethodsV0;
-use crate::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
+use crate::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use crate::state_transition::StateTransition;
 use crate::withdrawal::Pooling;
 use crate::ProtocolError;
@@ -216,7 +216,7 @@ async fn shield<S: Signer<IdentityPublicKey>>(
     identity: &Identity,
     signer: &S,
 ) -> Result<StateTransition, ProtocolError> {
-    ShieldFromIdentityTransitionV0::try_from_bundle_with_identity_signer(
+    ShieldFromIdentityTransition::try_from_bundle_with_identity_signer(
         identity,
         1_000_000,
         vec![],
