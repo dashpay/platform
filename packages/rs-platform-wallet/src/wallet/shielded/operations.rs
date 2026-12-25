@@ -47,12 +47,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::batch::VerifiedTransactionReceipt;
 use dash_sdk::platform::transition::broadcast::{
     identity_top_up_from_shielded_pool_requirement, shield_from_identity_requirement,
     token_purchase_from_shielded_pool_requirement,
     token_shielded_transfer_with_shielded_fee_requirement,
     token_unshield_with_shielded_fee_requirement, transition_protocol_requirement,
-    BroadcastStateTransition,
+    BroadcastStateTransition, TypedWaitResult,
 };
 use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::identity_create_from_shielded_pool::identity_create_from_shielded_pool_transition_at;
@@ -225,6 +226,9 @@ pub(crate) fn shield_size_budget_for_inputs(
         .map_err(PlatformWalletError::shielded_build)
 }
 
+/// The least a signed shield from addresses must be able to pay: the flat minimum and the archive
+/// fee of its bytes. Not what Platform charges, which meters the storage and processing of the
+/// shield's writes and is known only once it executed ([`charged_fee`]).
 fn signed_shield_fee(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
@@ -238,6 +242,17 @@ fn signed_shield_fee(
         .serialize_to_bytes()
         .map_err(PlatformWalletError::shielded_build)?;
     with_archive(base, bytes.len(), platform_version).map_err(PlatformWalletError::shielded_build)
+}
+
+/// The fee Platform charged for a transition, read from the receipt its wait verified: Drive
+/// reports the whole charge (storage, processing and archive) as the transaction's gas, and the
+/// receipt proves that number under the block's quorum signature. A difference of proved balances
+/// would not do, as another payment can touch the same address. `None` without a receipt, which a
+/// node leaves out when it cannot build it, and below protocol version 16.
+fn charged_fee(receipt: Option<VerifiedTransactionReceipt>) -> Option<Credits> {
+    receipt
+        .filter(|receipt| receipt.code == 0)
+        .and_then(|receipt| Credits::try_from(receipt.gas_used).ok())
 }
 
 fn addresses_not_enough_funds(
@@ -522,11 +537,11 @@ pub(crate) async fn shield_to_at_version<
     .await
     .map_err(PlatformWalletError::shielded_build)?;
 
-    let fee = signed_shield_fee(&state_transition, version)?;
-    if fee > claimed_fee {
+    let minimum_fee = signed_shield_fee(&state_transition, version)?;
+    if minimum_fee > claimed_fee {
         // Drive consumes the principal first and charges input zero's
         // remaining balance. Verify that residue without signing twice.
-        let required = reserve_shield_fee_on_input_0(inputs, fee - claimed_fee)?;
+        let required = reserve_shield_fee_on_input_0(inputs, minimum_fee - claimed_fee)?;
         fetch_inputs_with_nonce(sdk, &required)
             .await
             .map_err(|error| map_shield_input_fetch_error(&error))?;
@@ -543,7 +558,8 @@ pub(crate) async fn shield_to_at_version<
             kind,
             direction,
             amount,
-            fee: Some(fee),
+            // Known once Platform charged it ([`settle_shield`]).
+            fee: None,
             counterparty: external_counterparty,
             memo: non_zero_memo(&memo),
             actions: shielded_actions(&state_transition),
@@ -649,7 +665,10 @@ where
         state_transition.inputs().unwrap_or(&no_inputs),
         broadcast,
         describe,
-        || state_transition.wait_for_affected_state::<StateTransitionProofResult>(sdk, None),
+        || {
+            state_transition
+                .wait_for_affected_state_with_wait_result::<StateTransitionProofResult>(sdk, None)
+        },
     )
     .await
 }
@@ -670,7 +689,7 @@ where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
     W: FnOnce() -> Fut,
-    Fut: Future<Output = Result<StateTransitionProofResult, dash_sdk::Error>>,
+    Fut: Future<Output = Result<TypedWaitResult<StateTransitionProofResult>, dash_sdk::Error>>,
 {
     let TrackedBroadcast { delivery, refusal } = broadcast;
     let broadcast_answer = match delivery {
@@ -712,8 +731,13 @@ where
     };
 
     let unproved = match wait().await {
-        Ok(snapshot) => match shield_inputs_read_spent(signed_inputs, &snapshot) {
-            Ok(()) => return Ok(()),
+        Ok(waited) => match shield_inputs_read_spent(signed_inputs, &waited.value) {
+            Ok(()) => {
+                if let Some(fee) = charged_fee(waited.receipt) {
+                    record_charged_fee(store, persister, id, pending_entry, fee).await;
+                }
+                return Ok(());
+            }
             Err(unproved) => {
                 warn!(
                     account = id.account_index,

@@ -4,7 +4,10 @@ use crate::error::Error;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::{Fetch, Identifier};
 use crate::Sdk;
-use dpp::identity::identity_nonce::{IDENTITY_NONCE_VALUE_FILTER, MAX_MISSING_IDENTITY_REVISIONS};
+use dpp::identity::identity_nonce::{
+    validate_identity_nonce_update, validate_new_identity_nonce, IDENTITY_NONCE_VALUE_FILTER,
+    MAX_MISSING_IDENTITY_REVISIONS,
+};
 use dpp::prelude::IdentityNonce;
 use drive_proof_verifier::types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
 use lru::LruCache;
@@ -13,12 +16,14 @@ pub use persisted::{PersistedBatchNonceSource, PersistedBatchNonces};
 pub(crate) use ranges::NonceRange;
 pub use ranges::PersistedBatchNonceResolution;
 use ranges::Reservations;
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fmt::Debug;
 use std::future::Future;
 use std::hash::Hash;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Mutex as StdMutex, MutexGuard as StdMutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use web_time::Instant;
@@ -95,6 +100,31 @@ pub(crate) struct NonceReservation {
     /// When the cache last handed out a nonce Platform could accept before
     /// this one, which a release restores.
     previous_last_reservation: Option<Instant>,
+    /// Whether the nonce is one a caller asked back
+    /// ([`NonceCache::reuse_identity_nonce`]). A release makes it ready for
+    /// the next transition again, and leaves the cache's own nonce as it is.
+    asked_back: bool,
+}
+
+/// The identity nonces callers asked back ([`NonceCache::reuse_identity_nonce`]):
+/// each with when the cache handed it out since and the id of the reservation
+/// that took it, or `None` while it is ready for the next transition.
+type AskedBackNonces = BTreeMap<(Identifier, IdentityNonce), Option<(Instant, u64)>>;
+
+/// What became of the nonces asked back for an identity when a transition
+/// asked for its nonce ([`NonceCache::asked_back_identity_nonce`]).
+enum AskedBack {
+    /// One was handed to the transition.
+    HandedOut(NonceReservation),
+    /// None was, and Platform's nonce was read to find that out: the usual
+    /// path reconciles with this read in place of one of its own.
+    NotHandedOut {
+        /// The nonce Platform stores, as it was read.
+        stored: Option<IdentityNonce>,
+    },
+    /// None waits for a transition: the usual path runs as if nothing had
+    /// been asked back.
+    NotAsked,
 }
 
 /// Compound key for identity-contract nonce lookups.
@@ -132,9 +162,10 @@ pub(crate) struct IdentityContractPair {
 /// [`NonceCache::release_identity_contract_nonce`]) and the next builder is
 /// handed the same number, but only while it is the newest reservation of its
 /// key and the cache has not reconciled with Platform since. Every other
-/// nonce that does not reach Platform stays unused for good: one whose give-back
-/// came too late, one held by a cancelled builder, one whose send may have
-/// reached the network, and one handed out through the public readers.
+/// nonce that does not reach Platform stays unused, unless its holder asks it
+/// back ("Nonces asked back" below): one whose give-back came too late, one
+/// held by a cancelled builder, one whose send may have reached the network,
+/// and one handed out through the public readers.
 /// Nonces are served from the cache until the next one would
 /// leave the window; then the cache asks Platform. If Platform has not caught
 /// up, the cache starts again just above Platform's nonce, reusing the nonces
@@ -149,11 +180,38 @@ pub(crate) struct IdentityContractPair {
 /// refused, or the one that reused its nonce is: whichever Platform sees
 /// second. The 20-minute stale timer provides an additional backstop.
 ///
+/// # Nonces asked back
+///
+/// The one other way a nonce is handed out twice is on request
+/// ([`NonceCache::reuse_identity_nonce`]): the caller holds a signed
+/// transition on an identity nonce that Platform has not used, and wants the
+/// identity's next transition to take that nonce. Platform executes one
+/// transition per nonce, so at most one of the two executes, and once the
+/// next one has, proved reads show that the first no longer can. Such a nonce
+/// goes to the next reservation of the identity while Platform still accepts
+/// it, which is read from Platform when it is handed out, and is handed out
+/// once a minute at most ([`RESERVATION_SETTLE_TIME`]), however often it is
+/// asked back: the transition that took it may still be on its way.
+///
+/// The cache takes the caller's word for who holds the nonce. It cannot tell
+/// the caller's transition from another one it handed the same number to in
+/// the usual way: the two leave the same entry. That happens only once the
+/// cache has forgotten the nonce (after a restart or an eviction, or when a
+/// full window started again) and counts up to it anew. A transition that
+/// took the nonce that way just before it was asked back, or at the same
+/// moment on another thread, then shares it with the one that takes it as
+/// asked back, and Platform refuses whichever comes second, unpaid.
+///
 /// # First-time interactions
 ///
 /// `None` from Platform → nonce `0` (matches Drive's `unwrap_or_default()`).
 pub(crate) struct NonceCache {
     reservations: Reservations,
+    asked_back_identity_nonces: StdMutex<AskedBackNonces>,
+    /// The highest block a read made for a nonce asked back was proved at. An
+    /// SDK built without a height tolerance keeps no mark of its own
+    /// ([`Sdk::last_seen_height`]), and these reads are still held to one.
+    asked_back_read_height: AtomicU64,
     /// Where callers keep batches signed earlier, read before an identity-contract nonce is
     /// handed out.
     persisted_sources: PersistedBatchSources,
@@ -174,6 +232,8 @@ impl Default for NonceCache {
     fn default() -> Self {
         Self {
             reservations: Default::default(),
+            asked_back_identity_nonces: Default::default(),
+            asked_back_read_height: AtomicU64::new(0),
             persisted_sources: Default::default(),
             identity_nonces: Mutex::new(LruCache::new(DEFAULT_NONCE_CACHE_SIZE)),
             contract_nonces: Mutex::new(LruCache::new(DEFAULT_NONCE_CACHE_SIZE)),
@@ -260,13 +320,172 @@ impl NonceCache {
     }
 
     /// Give back `reservation`, an identity nonce of `identity_id` whose
-    /// transition was never sent ([`Self::release`]).
+    /// transition was never sent ([`Self::release`]). One that was asked back
+    /// ([`Self::reuse_identity_nonce`]) is ready for the next transition again.
     pub(crate) async fn release_identity_nonce(
         &self,
         identity_id: Identifier,
         reservation: NonceReservation,
     ) -> bool {
+        if reservation.asked_back {
+            // A compare-and-set, as `release` is: once the nonce was asked
+            // back anew and handed to a later transition, this reservation no
+            // longer holds it, and that transition's hold stands.
+            let mut asked_back = self.asked_back();
+            let Some(handed_out) = asked_back.get_mut(&(identity_id, reservation.nonce)) else {
+                return false;
+            };
+            if handed_out.is_none_or(|(_, id)| id != reservation.id) {
+                return false;
+            }
+            *handed_out = None;
+            return true;
+        }
         Self::release(&self.identity_nonces, identity_id, reservation).await
+    }
+
+    /// Ask `nonce` back: have the next transition of `identity_id` that takes
+    /// an identity nonce take this one ("Nonces asked back" on [`NonceCache`]).
+    ///
+    /// For a nonce a signed transition of the caller holds and Platform has
+    /// not used, when the caller wants that transition ruled out. Asking again
+    /// changes nothing while the nonce waits for a transition, or was handed
+    /// out within [`RESERVATION_SETTLE_TIME`]. A nonce no transition can carry
+    /// is not kept, and neither is one asked back while as many wait as the
+    /// cache holds entries ([`DEFAULT_NONCE_CACHE_SIZE`]): its holder asks
+    /// again.
+    pub(crate) fn reuse_identity_nonce(&self, identity_id: Identifier, nonce: IdentityNonce) {
+        if nonce == 0 || nonce > IDENTITY_NONCE_VALUE_FILTER {
+            return;
+        }
+        let mut asked_back = self.asked_back();
+        // One handed out long enough ago is asked back anew, or forgotten.
+        asked_back.retain(|_, handed_out| {
+            handed_out.is_none_or(|(at, _)| at.elapsed() < RESERVATION_SETTLE_TIME)
+        });
+        let key = (identity_id, nonce);
+        if asked_back.len() < DEFAULT_NONCE_CACHE_SIZE.get() || asked_back.contains_key(&key) {
+            asked_back.entry(key).or_insert(None);
+        }
+    }
+
+    fn asked_back(&self) -> StdMutexGuard<'_, AskedBackNonces> {
+        self.asked_back_identity_nonces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hand the lowest nonce of `identity_id` that was asked back, is ready
+    /// for a transition and Platform still accepts to one transition. With
+    /// none ready, which is the usual case, nothing is read.
+    ///
+    /// Platform's nonce is read here, with the nonces below it that Platform
+    /// has not seen, and what it no longer accepts is forgotten: a nonce that
+    /// was used meanwhile, by the transition that held it or by another
+    /// client, is never signed again. A response from a node that is behind
+    /// decides nothing: one proved at a block below the highest this SDK has
+    /// taken an answer from ([`Sdk::last_seen_height`]) or an earlier read
+    /// made here was proved at, or showing a lower nonce than the cache has
+    /// seen Platform hold. It could show a nonce unused that the later state
+    /// has used, so nothing is handed out on it and nothing is forgotten.
+    ///
+    /// The entry of the identity is reconciled with that read as with any
+    /// other. When a nonce is handed out, it keeps the higher of its own and
+    /// Platform's nonce and is raised to the nonce handed out when it is
+    /// below it (after a restart, with Platform still behind), so the
+    /// reservation after this one does not hand out the same number. When none
+    /// is, the entry is marked stale and the read is passed on, so the usual
+    /// path reconciles with it and reads nothing a second time.
+    async fn asked_back_identity_nonce(
+        &self,
+        sdk: &Sdk,
+        identity_id: Identifier,
+        settings: &PutSettings,
+    ) -> Result<AskedBack, Error> {
+        let of_identity = (identity_id, 0)..=(identity_id, IdentityNonce::MAX);
+        if !self
+            .asked_back()
+            .range(of_identity.clone())
+            .any(|(_, handed_out)| handed_out.is_none())
+        {
+            return Ok(AskedBack::NotAsked);
+        }
+        // With the nonces below it that Platform has not seen, in its upper
+        // bits. A read that fails fails the transition, as a failed read of a
+        // new nonce does, and leaves the request for the next one: nothing is
+        // read a second time.
+        let (stored, metadata) = IdentityNonceFetcher::fetch_with_metadata(
+            sdk,
+            identity_id,
+            Some(settings.request_settings),
+        )
+        .await?;
+        let stored = stored.map(|fetcher| fetcher.0);
+        let accepted = |nonce| match stored {
+            Some(stored) => validate_identity_nonce_update(stored, nonce, identity_id).is_valid(),
+            None => validate_new_identity_nonce(nonce, identity_id).is_valid(),
+        };
+        let platform_nonce = stored.unwrap_or(0) & IDENTITY_NONCE_VALUE_FILTER;
+        let current_time_s = get_current_time_seconds()?;
+        // Held until the entry holds the nonce, as a reservation holds it.
+        let mut entries = self.identity_nonces.lock().await;
+        let cached = entries.peek(&identity_id).copied();
+        // Proved at a block below one this SDK already took an answer from, or
+        // below an earlier read made here, or showing a lower nonce than
+        // Platform was seen to hold.
+        let read_before = self
+            .asked_back_read_height
+            .fetch_max(metadata.height, AtomicOrdering::AcqRel);
+        let lagging = metadata.height < sdk.last_seen_height().max(read_before)
+            || cached.is_some_and(|entry| entry.last_fetched_platform_nonce > platform_nonce);
+        let reservation_id = next_reservation_id();
+        let nonce = if lagging {
+            None
+        } else {
+            let mut asked_back = self.asked_back();
+            asked_back.retain(|&(identity, nonce), _| identity != identity_id || accepted(nonce));
+            asked_back
+                .range_mut(of_identity)
+                .find(|(_, handed_out)| handed_out.is_none())
+                .map(|(&(_, nonce), handed_out)| {
+                    *handed_out = Some((Instant::now(), reservation_id));
+                    nonce
+                })
+        };
+        let Some(nonce) = nonce else {
+            // The read passed the SDK's own freshness check, as every read the
+            // usual path makes does; only the stricter one above failed. So
+            // the usual path counts on from it, as it would from a read of its
+            // own, which the same node could answer the same way.
+            if let Some(entry) = entries.peek_mut(&identity_id) {
+                entry.last_fetch_timestamp = STALE_TIMESTAMP;
+            }
+            return Ok(AskedBack::NotHandedOut { stored });
+        };
+        entries.put(
+            identity_id,
+            NonceCacheEntry {
+                current_nonce: cached
+                    .map_or(platform_nonce, |entry| entry.current_nonce)
+                    .max(platform_nonce)
+                    .max(nonce),
+                last_fetch_timestamp: current_time_s,
+                // Not below the one seen before: the response does not lag.
+                last_fetched_platform_nonce: platform_nonce,
+                // A nonce Platform accepts was handed out now.
+                last_reservation: Some(Instant::now()),
+                // This reconciliation ends what earlier reservations may give
+                // back.
+                releasable: 0,
+            },
+        );
+        tracing::debug!(identity_id = %identity_id, nonce, "nonce cache: handed out a nonce that was asked back");
+        Ok(AskedBack::HandedOut(NonceReservation {
+            nonce,
+            id: reservation_id,
+            previous_last_reservation: None,
+            asked_back: true,
+        }))
     }
 
     async fn identity_nonce(
@@ -276,14 +495,30 @@ impl NonceCache {
         bump_first: bool,
         settings: &PutSettings,
     ) -> Result<(IdentityNonce, Option<NonceReservation>), Error> {
+        let asked_back = if bump_first {
+            self.asked_back_identity_nonce(sdk, identity_id, settings)
+                .await?
+        } else {
+            AskedBack::NotAsked
+        };
+        // Platform's nonce, when it was just read for a nonce asked back that
+        // was not handed out.
+        let read_already = match asked_back {
+            AskedBack::HandedOut(reservation) => return Ok((reservation.nonce, Some(reservation))),
+            AskedBack::NotHandedOut { stored } => Some(stored),
+            AskedBack::NotAsked => None,
+        };
         let request_settings = settings.request_settings;
-        Self::get_or_fetch_nonce(
+        let handed_out = Self::get_or_fetch_nonce(
             &self.identity_nonces,
             identity_id,
             bump_first,
             settings,
             self.default_stale_time_s,
             || async move {
+                if let Some(stored) = read_already {
+                    return Ok(stored.unwrap_or(0));
+                }
                 // None = first interaction (or missing identity — GroveDB
                 // can't distinguish). Matches Drive's unwrap_or_default().
                 let nonce =
@@ -301,7 +536,17 @@ impl NonceCache {
                 Ok(nonce)
             },
         )
-        .await
+        .await?;
+        // The usual path can hand out a nonce that waits to be asked back: on
+        // a read from a node that is behind, or with a cache that holds
+        // nothing of the identity. It is the same hand-out, so the nonce does
+        // not go to a second transition as one asked back.
+        if let (nonce, Some(reservation)) = &handed_out {
+            if let Some(waiting @ None) = self.asked_back().get_mut(&(identity_id, *nonce)) {
+                *waiting = Some((Instant::now(), reservation.id));
+            }
+        }
+        Ok(handed_out)
     }
 
     /// Get or fetch identity-contract nonce from cache, querying Platform via
@@ -586,6 +831,7 @@ impl NonceCache {
                             nonce: insert_nonce,
                             id: next_reservation_id(),
                             previous_last_reservation: entry.last_reservation,
+                            asked_back: false,
                         };
                         entry.current_nonce = insert_nonce;
                         entry.releasable = reservation.id;
@@ -670,6 +916,7 @@ impl NonceCache {
             nonce: insert_nonce,
             id: next_reservation_id(),
             previous_last_reservation: last_reservation,
+            asked_back: false,
         });
         // A nonce past the window does not hold off reuse: Platform refuses
         // it unless it catches up first, and then the window moves with it.
@@ -702,6 +949,7 @@ mod nonce_cache_tests {
     use crate::platform::transition::put_settings::PutSettings;
     use dpp::identity::identity_nonce::{
         validate_identity_nonce_update, validate_new_identity_nonce,
+        IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES,
     };
     use test_case::test_case;
 
@@ -1605,6 +1853,357 @@ mod nonce_cache_tests {
         .unwrap()
         .0;
         assert_eq!(nonce, 6);
+    }
+
+    /// The upper bit by which Platform, whose nonce is `tip`, marks the lower
+    /// `nonce` as one it has not seen.
+    fn not_seen(tip: u64, nonce: u64) -> u64 {
+        1 << (tip - nonce - 1 + IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES)
+    }
+
+    /// A mock SDK on which Platform stores `stored` as the nonce of the
+    /// identity it returns.
+    async fn sdk_storing_identity_nonce(stored: u64) -> (crate::Sdk, Identifier) {
+        let mut sdk = crate::Sdk::new_mock();
+        let identity_id = Identifier::from([7; 32]);
+        store_identity_nonce(&mut sdk, identity_id, stored).await;
+        (sdk, identity_id)
+    }
+
+    async fn store_identity_nonce(sdk: &mut crate::Sdk, identity_id: Identifier, stored: u64) {
+        sdk.mock()
+            .remove_fetch_expectation::<IdentityNonceFetcher, _>(identity_id)
+            .await;
+        sdk.mock()
+            .expect_fetch::<IdentityNonceFetcher, _>(
+                identity_id,
+                Some(IdentityNonceFetcher(stored)),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Dates every hand-out of a nonce asked back to the settle time ago.
+    fn let_asked_back_nonces_settle(sdk: &crate::Sdk) {
+        for handed_out in sdk.nonce_cache.asked_back().values_mut() {
+            *handed_out = handed_out.map(|(at, id)| (moved_back_by_settle_time(at), id));
+        }
+    }
+
+    async fn next_identity_nonce(sdk: &crate::Sdk, identity_id: Identifier) -> u64 {
+        sdk.get_identity_nonce(identity_id, true, None)
+            .await
+            .unwrap()
+    }
+
+    /// #7700: a transition signed on nonce 1 was refused when it arrived, and
+    /// the identity went on to nonce 4. Asked back, nonce 1 goes to the
+    /// identity's next transition, once, and the transitions after it count on
+    /// from where the cache was.
+    #[tokio::test]
+    async fn should_hand_a_nonce_asked_back_to_the_next_transition_once() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4 | not_seen(4, 1)).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+
+        sdk.reuse_identity_nonce(identity_id, 1);
+        // A read without a bump is no transition, and takes nothing.
+        assert_eq!(
+            sdk.get_identity_nonce(identity_id, false, None)
+                .await
+                .unwrap(),
+            5
+        );
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 1);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+
+        // Asked back again while the transition that took it may be on its
+        // way: not handed out a second time.
+        sdk.reuse_identity_nonce(identity_id, 1);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 7);
+    }
+
+    /// A nonce asked back that Platform has used since, or that fell out of
+    /// the window it accepts, is not signed again, and the request is dropped.
+    #[test_case(4, 1 ; "used since")]
+    #[test_case(4, 4 ; "used at the tip")]
+    #[test_case(30, 1 ; "too far in the past")]
+    #[test_case(4, 40 ; "too far ahead")]
+    #[tokio::test]
+    async fn should_not_hand_out_a_nonce_asked_back_that_platform_refuses(
+        stored: u64,
+        asked_back: u64,
+    ) {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(stored).await;
+        let tip = stored & IDENTITY_NONCE_VALUE_FILTER;
+
+        sdk.reuse_identity_nonce(identity_id, asked_back);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, tip + 1);
+        assert!(sdk.nonce_cache.asked_back().is_empty());
+    }
+
+    /// Nonces no transition can carry are not kept.
+    #[tokio::test]
+    async fn should_not_keep_a_nonce_no_transition_can_carry() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4).await;
+
+        sdk.reuse_identity_nonce(identity_id, 0);
+        sdk.reuse_identity_nonce(identity_id, IDENTITY_NONCE_VALUE_FILTER + 1);
+
+        assert!(sdk.nonce_cache.asked_back().is_empty());
+    }
+
+    /// After a restart the cache holds nothing of the identity, and Platform
+    /// is still at the nonce below the one asked back. The reservation after
+    /// the one that takes it must not be handed the same number.
+    #[tokio::test]
+    async fn should_count_on_above_a_nonce_asked_back_that_is_platforms_next() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(3).await;
+
+        sdk.reuse_identity_nonce(identity_id, 4);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 4);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+    }
+
+    /// A nonce asked back for another identity is not handed to this one.
+    #[tokio::test]
+    async fn should_hand_a_nonce_asked_back_to_its_own_identity_only() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(4 | not_seen(4, 1)).await;
+        let other = Identifier::from([8; 32]);
+        store_identity_nonce(&mut sdk, other, 4 | not_seen(4, 1)).await;
+
+        sdk.reuse_identity_nonce(other, 1);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+        assert_eq!(next_identity_nonce(&sdk, other).await, 1);
+    }
+
+    /// The transition that took a nonce asked back was never signed (the user
+    /// declined): the nonce goes to the next transition instead.
+    #[tokio::test]
+    async fn should_hand_out_a_nonce_asked_back_again_when_its_transition_is_not_signed() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4 | not_seen(4, 1)).await;
+        sdk.reuse_identity_nonce(identity_id, 1);
+
+        let declined = sdk
+            .sign_with_identity_nonce(identity_id, None, |nonce| async move {
+                assert_eq!(nonce, 1);
+                Err::<dpp::state_transition::StateTransition, _>(Error::Generic(
+                    "the user declined".to_string(),
+                ))
+            })
+            .await;
+
+        assert!(declined.is_err());
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 1);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+    }
+
+    /// The transition that took a nonce asked back did not use it (a node
+    /// refused that one too). Asked back once the settle time has passed, the
+    /// nonce is handed out again.
+    #[tokio::test]
+    async fn should_hand_out_a_nonce_asked_back_again_after_the_settle_time() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4 | not_seen(4, 1)).await;
+        sdk.reuse_identity_nonce(identity_id, 1);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 1);
+
+        let_asked_back_nonces_settle(&sdk);
+        sdk.reuse_identity_nonce(identity_id, 1);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 1);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+    }
+
+    /// A signer that answers late: the nonce it took was asked back anew
+    /// meanwhile and handed to a second transition. When the first one fails
+    /// to sign, its give-back must not take the nonce from the second, so no
+    /// third transition is handed it.
+    #[tokio::test]
+    async fn should_not_give_back_a_nonce_asked_back_that_a_later_transition_holds() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4 | not_seen(4, 1)).await;
+        let settings = PutSettings::default();
+        let cache = &sdk.nonce_cache;
+        sdk.reuse_identity_nonce(identity_id, 1);
+        let first = cache
+            .reserve_identity_nonce(&sdk, identity_id, &settings)
+            .await
+            .unwrap();
+        let_asked_back_nonces_settle(&sdk);
+        sdk.reuse_identity_nonce(identity_id, 1);
+        let second = cache
+            .reserve_identity_nonce(&sdk, identity_id, &settings)
+            .await
+            .unwrap();
+        assert_eq!((first.nonce, second.nonce), (1, 1));
+
+        assert!(!cache.release_identity_nonce(identity_id, first).await);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+
+        // The transition that holds it gives it back.
+        assert!(cache.release_identity_nonce(identity_id, second).await);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 1);
+    }
+
+    /// A node behind the highest nonce the cache has seen Platform hold shows
+    /// nonce 6 as unused. Nothing is handed out on its word, the cache counts
+    /// on from where it was, and the request waits for a read that is not
+    /// behind.
+    #[tokio::test]
+    async fn should_not_hand_out_a_nonce_asked_back_on_a_lagging_response() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(10).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 11);
+        store_identity_nonce(&mut sdk, identity_id, 5).await;
+
+        sdk.reuse_identity_nonce(identity_id, 6);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 12);
+        assert_eq!(sdk.nonce_cache.asked_back().len(), 1);
+        store_identity_nonce(&mut sdk, identity_id, 10 | not_seen(10, 6)).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+    }
+
+    /// The same for a node one block behind that shows the same nonce as
+    /// Platform's highest: which lower nonces it has not seen is the older
+    /// state's word, and the later state may have used the one asked back.
+    #[tokio::test]
+    async fn should_not_hand_out_a_nonce_asked_back_on_a_read_proved_at_an_older_block() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(10 | not_seen(10, 6)).await;
+        sdk.mock().set_response_height(100);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 11);
+        assert_eq!(sdk.last_seen_height(), 100);
+        sdk.mock()
+            .set_response_height_for::<IdentityNonceFetcher, _>(identity_id, 99);
+
+        sdk.reuse_identity_nonce(identity_id, 6);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 12);
+        assert_eq!(sdk.nonce_cache.asked_back().len(), 1);
+        sdk.mock()
+            .set_response_height_for::<IdentityNonceFetcher, _>(identity_id, 100);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+    }
+
+    /// A node that is behind answers a transition of an identity the cache
+    /// holds nothing of, and the usual path hands out the very nonce that
+    /// waits to be asked back. That is its hand-out: the next transition is
+    /// not handed the same nonce as one asked back.
+    #[tokio::test]
+    async fn should_not_hand_out_twice_a_nonce_asked_back_that_the_usual_path_handed_out() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(10).await;
+        let other = Identifier::from([8; 32]);
+        store_identity_nonce(&mut sdk, other, 3).await;
+        sdk.mock().set_response_height(100);
+        assert_eq!(next_identity_nonce(&sdk, other).await, 4);
+        assert_eq!(sdk.last_seen_height(), 100);
+        sdk.mock()
+            .set_response_height_for::<IdentityNonceFetcher, _>(identity_id, 99);
+
+        sdk.reuse_identity_nonce(identity_id, 11);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 11);
+        sdk.mock()
+            .set_response_height_for::<IdentityNonceFetcher, _>(identity_id, 100);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 12);
+    }
+
+    /// An SDK built without a height tolerance keeps no mark of the blocks its
+    /// answers were proved at. A read for a nonce asked back is still held to
+    /// the earlier reads made for one.
+    #[tokio::test]
+    async fn should_hold_reads_for_a_nonce_asked_back_to_their_own_height_mark() {
+        let mut sdk = crate::SdkBuilder::new_mock()
+            .with_height_tolerance(None)
+            .build()
+            .unwrap();
+        let identity_id = Identifier::from([7; 32]);
+        store_identity_nonce(&mut sdk, identity_id, 10 | not_seen(10, 6)).await;
+        sdk.mock().set_response_height(100);
+        sdk.reuse_identity_nonce(identity_id, 6);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+        assert_eq!(sdk.last_seen_height(), 0);
+        let_asked_back_nonces_settle(&sdk);
+        sdk.mock().set_response_height(99);
+
+        sdk.reuse_identity_nonce(identity_id, 6);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 11);
+        sdk.mock().set_response_height(100);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+    }
+
+    /// A read that fails fails the transition and keeps the request: the next
+    /// transition is handed the nonce asked back.
+    #[tokio::test]
+    async fn should_keep_a_nonce_asked_back_when_platform_cannot_be_read() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(4 | not_seen(4, 1)).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+        sdk.reuse_identity_nonce(identity_id, 1);
+        sdk.mock()
+            .remove_fetch_expectation::<IdentityNonceFetcher, _>(identity_id)
+            .await;
+
+        sdk.get_identity_nonce(identity_id, true, None)
+            .await
+            .expect_err("no node answers the nonce read");
+
+        store_identity_nonce(&mut sdk, identity_id, 4 | not_seen(4, 1)).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 1);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 6);
+    }
+
+    /// The read that finds a nonce asked back already used also shows that
+    /// Platform moved on (another client). The transition is handed the nonce
+    /// after Platform's, not the one after the cache's older view.
+    #[tokio::test]
+    async fn should_count_on_from_the_read_that_refused_a_nonce_asked_back() {
+        let (mut sdk, identity_id) = sdk_storing_identity_nonce(4).await;
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 5);
+        store_identity_nonce(&mut sdk, identity_id, 9).await;
+
+        sdk.reuse_identity_nonce(identity_id, 5);
+
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 10);
+    }
+
+    /// Builders asking at the same moment: one is handed the nonce asked
+    /// back, and the others distinct new ones.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn should_hand_a_nonce_asked_back_to_one_of_several_concurrent_transitions() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4 | not_seen(4, 1)).await;
+        sdk.reuse_identity_nonce(identity_id, 1);
+
+        let builders: Vec<_> = (0..8)
+            .map(|_| {
+                let sdk = sdk.clone();
+                tokio::spawn(async move { next_identity_nonce(&sdk, identity_id).await })
+            })
+            .collect();
+        let mut nonces = Vec::new();
+        for builder in builders {
+            nonces.push(builder.await.unwrap());
+        }
+
+        nonces.sort_unstable();
+        assert_eq!(nonces, [1, 5, 6, 7, 8, 9, 10, 11]);
+    }
+
+    /// A nonce handed out and never asked back again is forgotten, so the
+    /// requests do not pile up.
+    #[tokio::test]
+    async fn should_forget_a_nonce_asked_back_once_it_was_handed_out_and_settled() {
+        let (sdk, identity_id) = sdk_storing_identity_nonce(4 | not_seen(4, 1)).await;
+        sdk.reuse_identity_nonce(identity_id, 1);
+        assert_eq!(next_identity_nonce(&sdk, identity_id).await, 1);
+        let_asked_back_nonces_settle(&sdk);
+
+        sdk.reuse_identity_nonce(Identifier::from([9; 32]), 2);
+
+        assert_eq!(
+            sdk.nonce_cache.asked_back().keys().collect::<Vec<_>>(),
+            [&(Identifier::from([9; 32]), 2)]
+        );
     }
 
     /// Reserves the next nonce of key 1, as a builder does, Platform reporting

@@ -24,4 +24,16 @@ class ShieldedActivityAmountTest {
         // A restored spend whose fee Rust could not derive shows none.
         assertNull(activityFeeText(hasFee = false, fee = 0))
     }
+
+    @Test
+    fun `should say Unknown for a rebuilt spend whose amount the notes do not tell`() {
+        fun text(kindTag: Int, amount: Long, hasFee: Boolean = false, direction: Int = 1) =
+            activityAmountText(kindTag, direction, amount, hasFee)
+        assertEquals("Unknown", text(KIND_SHIELDED_SPEND, 0))
+        assertEquals("Unknown", text(KIND_SHIELDED_SPEND, 0, direction = 2))
+        assertEquals("−0.00144 DASH", text(KIND_SHIELDED_SPEND, 144_000_000))
+        // Recorded when it was paid: it moved no value.
+        assertEquals("−0 DASH", text(KIND_SHIELDED_SPEND, 0, hasFee = true))
+        assertEquals("−0 DASH", text(3, 0))
+    }
 }

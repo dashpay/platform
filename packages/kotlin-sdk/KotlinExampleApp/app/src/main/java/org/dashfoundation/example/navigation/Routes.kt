@@ -91,6 +91,15 @@ import kotlinx.serialization.Serializable
 /** Re-scan a wallet's identity tree (← `SearchWalletsForIdentitiesView.swift`). */
 @Serializable object SearchWalletsForIdentities
 
+/** The masternodes followed without owning them (← `TrackedMasternodesView.swift`, dashpay/platform#7743). */
+@Serializable object TrackedMasternodes
+
+/**
+ * One tracked masternode (← `TrackedMasternodeDetailView.swift`, dashpay/platform#7743).
+ * [proTxHashHex] is the proTxHash in wire order, as the SDK's records carry it.
+ */
+@Serializable data class TrackedMasternodeDetail(val proTxHashHex: String)
+
 /** DPNS availability tester (← `DPNSTestView.swift`). */
 @Serializable object DpnsTest
 

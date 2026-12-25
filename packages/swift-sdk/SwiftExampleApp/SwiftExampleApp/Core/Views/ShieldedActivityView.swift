@@ -83,6 +83,20 @@ enum ShieldedActivityKindDisplay {
     /// Not the fee-only spends (13, 14): Rust classifies those.
     static func isUnclassifiedResidual(_ tag: Int) -> Bool { tag == 7 }
 
+    /// Whether a row's amount is unknown rather than 0: a residual spend a
+    /// restored wallet rebuilt from chain data, whose amount Rust leaves at 0
+    /// when the notes do not tell it. Such a row has no fee; one that has was
+    /// recorded by the device that paid, and moved no value.
+    static func amountIsUnknown(tag: Int, amount: UInt64, hasFee: Bool) -> Bool {
+        isUnclassifiedResidual(tag) && amount == 0 && !hasFee
+    }
+
+    /// When Rust recorded the row, `nil` when it does not know (0): a restored
+    /// wallet has no time for what its first scan found.
+    static func recordedDate(createdAtMs: UInt64) -> Date? {
+        createdAtMs == 0 ? nil : Date(timeIntervalSince1970: Double(createdAtMs) / 1000)
+    }
+
     /// `true` for the kinds whose `amount` is a token count in the token's
     /// smallest unit rather than credits: 11 (TokenShieldedTransfer, the
     /// tokens sent) and 12 (TokenUnshield, the tokens moved to the
@@ -101,8 +115,10 @@ extension PersistentShieldedActivity {
     /// Exact signed amount, e.g. `-0.5 DASH` for an out and `+1 DASH` for
     /// an in, down to one credit. `direction`: 0 In, 1 Out, 2 Self.
     /// A token transfer (kind 11) shows its token count in the token's
-    /// smallest unit instead, as Rust records it.
+    /// smallest unit instead, as Rust records it. "Unknown" when the amount is
+    /// (`ShieldedActivityKindDisplay.amountIsUnknown`).
     var signedAmountText: String {
+        if hasUnknownAmount { return "Unknown" }
         if ShieldedActivityKindDisplay.amountIsTokens(kindTag) {
             return Self.sign(direction) + "\(amount) token units"
         }
@@ -111,6 +127,10 @@ extension PersistentShieldedActivity {
 
     static func signedAmountText(amount: UInt64, direction: Int) -> String {
         sign(direction) + formatCreditsAsDash(amount)
+    }
+
+    private var hasUnknownAmount: Bool {
+        ShieldedActivityKindDisplay.amountIsUnknown(tag: kindTag, amount: amount, hasFee: hasFee)
     }
 
     private static func sign(_ direction: Int) -> String {
@@ -123,6 +143,7 @@ extension PersistentShieldedActivity {
 
     /// Tint for the amount label by direction.
     var amountColor: Color {
+        if hasUnknownAmount { return .secondary }
         switch direction {
         case 0: return .green
         case 1: return .primary
@@ -566,8 +587,9 @@ struct ShieldedActivityDetailView: View {
 
                 Section("Details") {
                     LabeledContent("Entry ID", value: entry.entryIdHexShort)
-                    let when = Date(timeIntervalSince1970: Double(entry.createdAtMs) / 1000.0)
-                    LabeledContent("Recorded", value: when.formatted(date: .abbreviated, time: .shortened))
+                    if let when = ShieldedActivityKindDisplay.recordedDate(createdAtMs: entry.createdAtMs) {
+                        LabeledContent("Recorded", value: when.formatted(date: .abbreviated, time: .shortened))
+                    }
                     if entry.noteCmxs.count >= 32 {
                         LabeledContent("Visible Outputs", value: "\(entry.noteCmxs.count / 32)")
                     }

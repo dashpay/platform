@@ -486,11 +486,9 @@ pub enum PlatformWalletFFIResultCode {
     /// [`Self::ErrorShieldedSpendUnconfirmed`],
     /// [`Self::ErrorTransactionBroadcastUnconfirmed`].
     ErrorMasternodeWithdrawalUnconfirmed = 42,
-    /// The deterministic masternode list isn't available yet (SPV not
-    /// running or masternode sync incomplete), so a list-backed query —
-    /// `platform_wallet_manager_locate_masternode` — has nothing to search.
-    /// Transient: retry once `platform_wallet_manager_sync_progress` reports
-    /// the masternode list synced.
+    /// The list is not current. Enable masternode sync and start SPV if needed.
+    /// Even after sync catches up, an out-of-range header time can require a
+    /// new block or a clock correction before a list-backed call can succeed.
     ErrorMasternodeListUnavailable = 46,
 
     /// Maps `PlatformWalletError::AssetLockInputConflict`. **RESERVED —
@@ -2267,7 +2265,7 @@ impl PlatformWalletFFIResult {
             // The core-transaction sibling of the shielded pair above: the
             // do-not-retry signal must survive the boundary as a typed code
             // so hosts can distinguish it from a definitive rejection.
-            PlatformWalletError::MasternodeListUnavailable => {
+            PlatformWalletError::MasternodeListUnavailable(_) => {
                 PlatformWalletFFIResultCode::ErrorMasternodeListUnavailable
             }
             PlatformWalletError::TransactionBroadcastUnconfirmed(..) => {
@@ -2736,6 +2734,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::FinalityTimeout(..)
             | PlatformWalletError::SpvAlreadyRunning
             | PlatformWalletError::SpvError(..)
+            | PlatformWalletError::QuorumHistoryNotCovered(_)
             | PlatformWalletError::QuorumNotVerified { .. }
             // Platform addresses.
             | PlatformWalletError::AddressSync(..)
@@ -3196,6 +3195,40 @@ mod tests {
     use dash_sdk::error::StateTransitionBroadcastError;
     use dpp::consensus::state::identity::IdentityInsufficientBalanceError;
     use dpp::consensus::state::state_error::StateError;
+
+    use platform_wallet::spv::MasternodeListNotCurrentError::{
+        BehindTip, Disabled, NotRunning, Syncing, TipStale,
+    };
+    use std::ffi::CStr;
+
+    #[test]
+    fn should_name_the_reason_in_the_masternode_list_unavailable_message() {
+        for reason in [
+            Disabled,
+            NotRunning,
+            Syncing,
+            BehindTip {
+                list_height: 1,
+                header_tip: 9,
+            },
+            TipStale { tip_time: 42 },
+        ] {
+            let mut result = PlatformWalletFFIResult::from(
+                PlatformWalletError::MasternodeListUnavailable(reason),
+            );
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorMasternodeListUnavailable
+            );
+            assert_eq!(result.code as i32, 46);
+            assert!(!result.message.is_null());
+            let message = unsafe { CStr::from_ptr(result.message) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { platform_wallet_ffi_result_free(&mut result) };
+            assert!(message.contains(&reason.to_string()), "{message}");
+        }
+    }
 
     /// A failure a host detects after a reported success crosses back with
     /// the class Rust gives its own handback failures, under the host's code

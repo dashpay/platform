@@ -22,7 +22,8 @@ pub use crate::wallet::identity::types::key_storage::{
     self, DpnsFetch, DpnsNameInfo, IdentityStatus, KeyStorage, PrivateKeyData,
 };
 
-use dpp::identity::Identity;
+use dpp::identity::{Identity, KeyID};
+use std::collections::BTreeSet;
 
 /// A managed identity that combines an Identity with wallet-specific metadata.
 ///
@@ -67,6 +68,11 @@ pub struct ManagedIdentity {
     /// Wallet identifier (`SHA256(root_pub_key || chain_code)`) of the wallet that owns this
     /// identity, if known. Set during gap-limit scan and identity recovery.
     pub wallet_id: Option<[u8; 32]>,
+
+    /// The keys a refresh has checked against the wallet's seed since this identity was loaded,
+    /// whatever the check found, so that a later refresh reads the seed only for a new key. In
+    /// memory only: which stored rows hold a derivation breadcrumb is the host's to know.
+    seed_checked_keys: BTreeSet<KeyID>,
 
     dashpay: DashPayState,
 

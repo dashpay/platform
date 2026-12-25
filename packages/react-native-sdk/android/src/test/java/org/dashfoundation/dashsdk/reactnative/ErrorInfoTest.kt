@@ -56,6 +56,20 @@ class ErrorInfoTest {
             )
         }
 
+        // Why a key exchange was not written (`KEY_EXCHANGE_ERROR_CODES` in `src/errors.ts`), each with
+        // the retry Rust's wallet classes it with (`PlatformWalletError::class`). 126 has both: it is
+        // final only for a recipient with more keys than the wallet reads.
+        val refusals = listOf(
+            120 to false, 121 to true, 122 to false, 123 to false, 124 to false, 125 to false,
+            126 to true, 126 to false, 127 to false,
+        )
+        for ((code, retryable) in refusals) {
+            assertEquals(
+                ErrorInfo("wallet", code, null, null, "notSent", retryable, "exchange refused"),
+                ErrorInfo.of(wallet(code, "exchange refused", delivery = NOT_SENT, retryable = retryable)),
+            )
+        }
+
         val lockHeld = wallet(20, "lock held", delivery = LOCK_HELD, retryable = false)
         assertEquals("lockHeld", ErrorInfo.of(lockHeld).delivery)
 

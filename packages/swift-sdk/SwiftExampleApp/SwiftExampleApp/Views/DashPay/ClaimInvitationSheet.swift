@@ -372,8 +372,9 @@ struct ClaimInvitationSheet: View {
                 switch ContactRequestSubmissionOutcome.of(error) {
                 case .mayHaveGoneThrough, .publicRequestUnconfirmed:
                     kickDashPaySync(walletManager)
-                    errorMessage = "Identity claimed. "
-                        + ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage
+                    errorMessage = "Identity claimed. Contact request: "
+                        + PlatformRefusalText.instruction(
+                            ContactRequestSubmissionOutcome.publicRequestUnconfirmedMessage, withRefusalOf: error)
                 case .failed(let message):
                     errorMessage = "Identity claimed, but the contact request was not sent: \(message)"
                 default:

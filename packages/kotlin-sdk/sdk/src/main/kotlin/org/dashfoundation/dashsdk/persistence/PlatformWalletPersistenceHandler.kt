@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.AccountSpecData
 import org.dashfoundation.dashsdk.ffi.ContactProfileRestoreData
@@ -36,6 +37,7 @@ import org.dashfoundation.dashsdk.ffi.ShieldedOutgoingNoteData
 import org.dashfoundation.dashsdk.ffi.ShieldedSyncStateData
 import org.dashfoundation.dashsdk.ffi.ShieldedViewingKeyData
 import org.dashfoundation.dashsdk.ffi.TrackedAssetLockRestoreData
+import org.dashfoundation.dashsdk.ffi.TrackedMasternodeData
 import org.dashfoundation.dashsdk.ffi.UnresolvedAssetLockTxRecordData
 import org.dashfoundation.dashsdk.ffi.WalletRestoreData
 import org.dashfoundation.dashsdk.persistence.entities.AccountEntity
@@ -62,6 +64,7 @@ import org.dashfoundation.dashsdk.persistence.entities.ShieldedOutgoingNoteEntit
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedSyncStateEntity
 import org.dashfoundation.dashsdk.persistence.entities.ShieldedViewingKeyEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenBalanceEntity
+import org.dashfoundation.dashsdk.persistence.entities.TrackedMasternodeEntity
 import org.dashfoundation.dashsdk.persistence.UInt64Value
 import org.dashfoundation.dashsdk.persistence.entities.PendingInputEntity
 import org.dashfoundation.dashsdk.persistence.entities.TransactionEntity
@@ -155,7 +158,8 @@ class PlatformWalletPersistenceHandler(
      * `org.dashfoundation.dashsdk.wallet.settlePendingIdentityKeyDeletes`).
      * The manager wires `WalletStorage`; null (tests) records nothing.
      */
-    private val recordRemovedIdentityKeys: (suspend (List<PendingIdentityKeyDelete>) -> Unit)? = null,
+    private val recordRemovedIdentityKeys:
+        (suspend (identityId: ByteArray, List<PendingIdentityKeyDelete>) -> Unit)? = null,
     /**
      * Settles pending identity-key deletes, leaving alone the aliases passed
      * in (still staged by another open round). Called when a round that
@@ -197,6 +201,7 @@ class PlatformWalletPersistenceHandler(
             CAPABILITY_WALLET_RESTORE or
             CAPABILITY_DPNS_NAME_STATES or
             CAPABILITY_TRACKED_ASSET_LOCKS or
+            CAPABILITY_TRACKED_MASTERNODES or
             CAPABILITY_CORE_SWEEP_REMOVAL or
             CAPABILITY_ASSET_LOCK_OPERATION_IDS or
             CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS or
@@ -1210,6 +1215,69 @@ class PlatformWalletPersistenceHandler(
         loadOrThrow {
             runBlockingResult {
                 P2pqkhAddressRows.pack(database.platformP2pqkhAddressDao().byWallet(walletId))
+            }
+        }
+
+    /**
+     * Port of `PlatformWalletPersistenceHandler.swift`'s
+     * `persistTrackedMasternodes`: [network]'s stored set is replaced by the
+     * one handed over, in one transaction that has committed before this
+     * returns. The write arrives outside any changeset round and belongs to
+     * no wallet, so it is never staged into a round: a wallet's round can
+     * neither absorb it nor roll it back. A network name this build does not
+     * know fails the write instead of filing the rows under another network.
+     */
+    override fun onPersistTrackedMasternodes(
+        network: String,
+        proTxHashes: ByteArray,
+        labels: Array<String?>,
+        addedAts: LongArray,
+        snapshots: Array<String>,
+    ): Int = guarded {
+        val networkRaw = Network.fromNetworkName(network)?.ffiValue
+        if (networkRaw == null) {
+            Log.e(TAG, "tracked masternodes arrived for an unknown network")
+            return@guarded 1
+        }
+        val count = addedAts.size
+        if (proTxHashes.size != count * 32 || labels.size != count || snapshots.size != count) {
+            Log.e(TAG, "tracked masternodes arrived as arrays of different lengths")
+            return@guarded 1
+        }
+        val rows = List(count) { i ->
+            TrackedMasternodeEntity(
+                networkRaw = networkRaw,
+                proTxHash = proTxHashes.copyOfRange(i * 32, i * 32 + 32),
+                label = labels[i],
+                addedAt = addedAts[i],
+                snapshotJson = snapshots[i],
+            )
+        }
+        runBlockingCatching { database.trackedMasternodeDao().replaceForNetwork(networkRaw, rows) }
+        0
+    }
+
+    /**
+     * Every tracked masternode stored for [network], in the order they were
+     * tracked. A row whose proTxHash is not 32 bytes names no masternode and
+     * is left out, as Swift's `loadTrackedMasternodes` leaves it out.
+     */
+    override fun onLoadTrackedMasternodes(network: String): Array<TrackedMasternodeData> =
+        loadOrThrow {
+            val networkRaw = requireNotNull(
+                Network.fromNetworkName(network)?.ffiValue,
+            ) { "tracked masternodes asked for an unknown network" }
+            runBlockingResult {
+                database.trackedMasternodeDao().byNetwork(networkRaw)
+                    .filter { row ->
+                        (row.proTxHash.size == 32).also { usable ->
+                            if (!usable) {
+                                Log.w(TAG, "skipped a tracked masternode row of ${row.proTxHash.size} hash bytes")
+                            }
+                        }
+                    }
+                    .map { TrackedMasternodeData(it.proTxHash, it.label, it.addedAt, it.snapshotJson) }
+                    .toTypedArray()
             }
         }
 
@@ -3619,6 +3687,7 @@ class PlatformWalletPersistenceHandler(
             recordRemovedIdentityKeys?.let { record ->
                 val owner = db.identityDao().getByIdentityId(identityId)?.walletId
                 record(
+                    identityId,
                     db.publicKeyDao().getByIdentityId(identityBase58)
                         .map { PendingIdentityKeyDelete(it.publicKeyData.toHex(), owner) },
                 )
@@ -7340,6 +7409,8 @@ class PlatformWalletPersistenceHandler(
         internal const val CAPABILITY_WALLET_RESTORE: Long = 0x80
         internal const val CAPABILITY_DPNS_NAME_STATES: Long = 0x100
         internal const val CAPABILITY_TRACKED_ASSET_LOCKS: Long = 0x200
+        internal const val CAPABILITY_TRACKED_MASTERNODES: Long =
+            NativePersistenceBridge.CAPABILITY_TRACKED_MASTERNODES
         /**
          * Bytes per receival account in the opaque cover set
          * [onWalletChangesetDashPayBackfill] delivers: owner id (32),

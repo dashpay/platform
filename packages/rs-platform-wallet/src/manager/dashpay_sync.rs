@@ -253,7 +253,7 @@ impl DashPaySyncManager {
     /// The keys are folded as [`IdentityWallet::refresh_identity`] folds them: a key the wallet
     /// did not hold is stored without a derivation breadcrumb, and a key it held keeps the one
     /// it has. Another device may have added a key this wallet cannot derive, and nothing here
-    /// has the seed to check.
+    /// has the seed to check: the next `refresh_identity` that can read the seed does.
     ///
     /// [`IdentityWallet::refresh_identity`]: crate::wallet::identity::network::IdentityWallet::refresh_identity
     async fn read_identity(&self, identity_id: &Identifier, keys: bool) -> (Option<u64>, bool) {

@@ -35,6 +35,7 @@ import org.dashfoundation.dashsdk.ffi.MnemonicNative
 import org.dashfoundation.dashsdk.ffi.NativeKeyExchangeSecretStoreBridge
 import org.dashfoundation.dashsdk.ffi.NativeMnemonicBridge
 import org.dashfoundation.dashsdk.ffi.NativePersistenceBridge
+import org.dashfoundation.dashsdk.ffi.TrackedMasternodeData
 import org.dashfoundation.dashsdk.ffi.NativeLoader
 import org.dashfoundation.dashsdk.ffi.PlatformInfoNative
 import org.dashfoundation.dashsdk.ffi.QueriesNative
@@ -814,8 +815,8 @@ class FfiSmokeTest {
             IdentityKeyLimitsNative.updateKeyLimitsAsReviewed(unknownWallet, id, 2, LongArray(6), 1L)
         })
 
-        assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33)) })
-        assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id) })
+        assertEquals(1, code { IdentityKeyLimitsNative.refreshIdentity(1L, ByteArray(33), 0L) })
+        assertEquals(1000 + 98, code { IdentityKeyLimitsNative.refreshIdentity(unknownWallet, id, 0L) })
 
         assertEquals(1, code { IdentityKeyLimitsNative.latestKeyExpiry(1L, ByteArray(31), 2) })
         assertEquals(1000 + 98, code { IdentityKeyLimitsNative.latestKeyExpiry(unknownWallet, id, 2) })
@@ -1009,6 +1010,29 @@ class FfiSmokeTest {
         assertEquals(
             1000 + 98,
             refusal { IdentityNative.identityNeedsKeyExchangeKeys(unknownWallet, identityId) }.code,
+        )
+    }
+
+    /**
+     * `IdentityNative.classicalDashPayKeys` binds with its descriptor
+     * `(JJ[B)[B` and `IdentityNative.identityNeedsClassicalDashPayKeys` with
+     * `(J[B)Z`, refusing the same input with the same codes as the pair in
+     * [keyExchangeKeySymbolsBindAndRejectInvalidInput].
+     */
+    @Test
+    fun classicalDashPayKeySymbolsBindAndRejectInvalidInput() {
+        NativeLoader.ensureLoaded()
+        fun refusal(block: () -> Unit): DashSDKException = assertThrows(DashSDKException::class.java) { block() }
+        val unknownWallet = Long.MAX_VALUE
+        val shortId = ByteArray(31)
+        val identityId = ByteArray(32) { 1 }
+
+        assertEquals(1, refusal { IdentityNative.classicalDashPayKeys(unknownWallet, 0L, shortId) }.code)
+        assertEquals(1, refusal { IdentityNative.identityNeedsClassicalDashPayKeys(unknownWallet, shortId) }.code)
+        assertEquals(1000 + 3, refusal { IdentityNative.classicalDashPayKeys(unknownWallet, 0L, identityId) }.code)
+        assertEquals(
+            1000 + 98,
+            refusal { IdentityNative.identityNeedsClassicalDashPayKeys(unknownWallet, identityId) }.code,
         )
     }
 
@@ -1637,6 +1661,45 @@ class FfiSmokeTest {
                 PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined),
             )
             assertEquals("the Room handler attests it", bit, handlerBits and bit)
+        } finally {
+            db.close()
+        }
+    }
+
+    /**
+     * Tracked masternodes are attested as kept across a restart only for a
+     * bridge that stores and loads the set and declares the capability. JNI
+     * wires the three slots only for a bridge that overrides both callbacks:
+     * one that inherits either no-op would acknowledge a set it never kept,
+     * so it must not have the capability, and tracking then ends with the
+     * process. The Room handler has it.
+     */
+    @Test
+    fun trackedMasternodeCapabilityNeedsBothOverrides() {
+        NativeLoader.ensureLoaded()
+        val bit = NativePersistenceBridge.CAPABILITY_TRACKED_MASTERNODES
+        fun effective(bridge: NativePersistenceBridge): Boolean =
+            WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge) and bit == bit
+
+        assertTrue("both overrides", effective(TrackedMasternodesBridge.Full()))
+        assertFalse("no store", effective(TrackedMasternodesBridge.WithoutStore()))
+        assertFalse("no load", effective(TrackedMasternodesBridge.WithoutLoad()))
+        assertFalse(
+            "both overrides, not declared",
+            effective(object : TrackedMasternodesBridge.Full() {
+                override fun persistenceCapabilitiesBits(): Long = 0L
+            }),
+        )
+
+        val db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
+        try {
+            val handler = PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined)
+            val handlerBits = WalletManagerNative.nativeEffectivePersistenceCapabilityBits(handler)
+            assertEquals("the Room handler attests it", bit, handlerBits and bit)
+            assertNull(
+                "every bridge method resolves",
+                WalletManagerNative.nativeVerifyPersistenceBridgeDescriptors(handler),
+            )
         } finally {
             db.close()
         }
@@ -2292,5 +2355,43 @@ private abstract class PlatformAddressRecipientsBridge : NativePersistenceBridge
             walletId: ByteArray,
             outPoint: ByteArray,
         ): ByteArray? = null
+    }
+}
+
+/**
+ * Bridges that declare the tracked-masternode capability with or without the
+ * overrides it depends on, for
+ * [FfiSmokeTest.trackedMasternodeCapabilityNeedsBothOverrides]. Each concrete
+ * class declares exactly the overrides its name says.
+ */
+private abstract class TrackedMasternodesBridge : NativePersistenceBridge() {
+    override fun persistenceCapabilitiesVersion(): Int = 1
+
+    override fun persistenceCapabilitiesBits(): Long = CAPABILITY_TRACKED_MASTERNODES
+
+    open class Full : TrackedMasternodesBridge() {
+        override fun onPersistTrackedMasternodes(
+            network: String,
+            proTxHashes: ByteArray,
+            labels: Array<String?>,
+            addedAts: LongArray,
+            snapshots: Array<String>,
+        ): Int = 0
+
+        override fun onLoadTrackedMasternodes(network: String): Array<TrackedMasternodeData> = emptyArray()
+    }
+
+    class WithoutStore : TrackedMasternodesBridge() {
+        override fun onLoadTrackedMasternodes(network: String): Array<TrackedMasternodeData> = emptyArray()
+    }
+
+    class WithoutLoad : TrackedMasternodesBridge() {
+        override fun onPersistTrackedMasternodes(
+            network: String,
+            proTxHashes: ByteArray,
+            labels: Array<String?>,
+            addedAts: LongArray,
+            snapshots: Array<String>,
+        ): Int = 0
     }
 }
