@@ -4,6 +4,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import org.dashfoundation.example.util.LenientJson
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,6 +30,18 @@ class SystemQueriesCatalogTest {
     fun shouldOfferTheStatusAndTheFinalizedEpochs() {
         assertTrue(query("getStatus").inputs.isEmpty())
         assertTrue(query("getFinalizedEpochInfos").inputs.none { it.required })
+    }
+
+    @Test
+    fun shouldRefuseAnOrderThatIsNotTrueOrFalse() {
+        fun read(text: String?) =
+            optionalBoolean(listOfNotNull(text?.let { "ascending" to it }).toMap(), "ascending", "Ascending Order")
+        assertNull(read(null))
+        assertNull(read(" "))
+        assertEquals(true, read("true"))
+        assertEquals(false, read(" False "))
+        val refused = assertThrows(IllegalArgumentException::class.java) { read("newest") }
+        assertEquals("Ascending Order must be true or false", refused.message)
     }
 
     /** A query Run All Queries starts must get every input it needs. */

@@ -826,7 +826,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
         sdk.finalizedEpochInfos(
             startEpoch = optionalWholeNumber(inputs, "startEpoch", "Start Epoch"),
             count = optionalWholeNumber(inputs, "count", "Count")?.toIntOrThrow("Count") ?: 0,
-            ascending = inputs["ascending"]?.toBooleanStrictOrNull() ?: true,
+            ascending = optionalBoolean(inputs, "ascending", "Ascending Order") ?: true,
         )
     },
     QueryDefinition(
@@ -1202,6 +1202,15 @@ private fun requiredWholeNumber(inputs: Map<String, String>, key: String, label:
 /** The form input [key] as [requiredWholeNumber] reads it, or null when it is left empty. */
 internal fun optionalWholeNumber(inputs: Map<String, String>, key: String, label: String): Long? =
     if (inputs[key].isNullOrBlank()) null else requiredWholeNumber(inputs, key, label)
+
+/** The form input [key] read as true or false, null when it is left empty, refused with its [label] otherwise. */
+internal fun optionalBoolean(inputs: Map<String, String>, key: String, label: String): Boolean? =
+    when (inputs[key]?.trim()?.lowercase()) {
+        null, "" -> null
+        "true" -> true
+        "false" -> false
+        else -> throw IllegalArgumentException("$label must be true or false")
+    }
 
 /** This whole number as an Int, refused with its [label] when it does not fit. */
 private fun Long.toIntOrThrow(label: String): Int =
