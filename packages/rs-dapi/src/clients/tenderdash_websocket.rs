@@ -134,8 +134,10 @@ impl TenderdashWebSocketClient {
 
     /// Keep the event for [`Self::newest_block_event`], then send it to the subscribers.
     ///
-    /// It is kept first, so that whoever subscribes too late to receive it finds it kept.
-    pub(crate) fn publish(&self, event: TransactionEvent) {
+    /// It is kept first, so that whoever subscribes too late to receive it finds it kept. Only
+    /// the listener calls this, one event after another in the order Tenderdash sent them: an
+    /// event of another block drops the kept ones, which the index must hold by then.
+    fn publish(&self, event: TransactionEvent) {
         {
             let mut newest = self
                 .newest_block_events
@@ -167,6 +169,12 @@ impl TenderdashWebSocketClient {
     #[cfg(test)]
     pub(crate) fn set_connected_for_test(&self) {
         self.is_connected.store(true, Ordering::Relaxed);
+    }
+
+    /// Publish an event as the listener does, for a test without a connection.
+    #[cfg(test)]
+    pub(crate) fn publish_for_test(&self, event: TransactionEvent) {
+        self.publish(event);
     }
 
     /// Test WebSocket connection without establishing a persistent connection

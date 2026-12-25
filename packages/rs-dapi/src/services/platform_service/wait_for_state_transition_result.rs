@@ -2134,12 +2134,15 @@ mod tests {
             tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
             let tx = single_item_batch_bytes();
             let hash = hash_single(&tx);
-            fixture.service.websocket_client.publish(TransactionEvent {
-                hash: hex::encode_upper(hash),
-                height: EXECUTED_HEIGHT,
-                result: TransactionResult::Success,
-                tx: TransactionBytes::Present(tx),
-            });
+            fixture
+                .service
+                .websocket_client
+                .publish_for_test(TransactionEvent {
+                    hash: hex::encode_upper(hash),
+                    height: EXECUTED_HEIGHT,
+                    result: TransactionResult::Success,
+                    tx: TransactionBytes::Present(tx),
+                });
 
             fixture
                 .service
@@ -4568,7 +4571,7 @@ mod tests {
             let hash = [8u8; 32];
             service
                 .websocket_client
-                .publish(failed_transaction_event(hash, 7));
+                .publish_for_test(failed_transaction_event(hash, 7));
 
             let answer = service
                 .wait_for_state_transition_result_impl(Request::new(unflagged_wait(hash)))
@@ -4590,7 +4593,7 @@ mod tests {
                 failed_transaction_event(hash, 7),
                 failed_transaction_event([10; 32], 8),
             ] {
-                service.websocket_client.publish(event);
+                service.websocket_client.publish_for_test(event);
             }
 
             let answer = service
@@ -4609,7 +4612,7 @@ mod tests {
             // The newest block holds another transaction
             service
                 .websocket_client
-                .publish(failed_transaction_event([12; 32], 7));
+                .publish_for_test(failed_transaction_event([12; 32], 7));
 
             // The event comes after the time a repeated lookup would take to come
             let deliver_event = async {
