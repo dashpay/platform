@@ -201,7 +201,9 @@ pub enum PlatformWalletFFIResultCode {
     /// and keeps no record: its activity row stays pending until the scan
     /// sees its note. The host must NOT auto-retry: a retry would select
     /// different unreserved notes, or sign a second shield with the inputs'
-    /// next nonces, and could double-send if the original landed.
+    /// next nonces, and could double-send if the original landed. When the only
+    /// node the transition was sent to refused it, the result carries that
+    /// refusal in `consensus_code` and comes back without the result wait.
     ErrorShieldedSpendUnconfirmed = 18,
     /// Maps `PlatformWalletError::ShieldedNoRecordedAnchor`. The wallet could
     /// not build the spend against any Platform-recorded anchor yet: its local
@@ -1539,7 +1541,9 @@ pub struct PlatformWalletFFIResult {
     pub message: *mut c_char,
     /// The rs-dpp consensus error code Platform rejected the operation with,
     /// or 0 when the failure was not a consensus rejection. Real codes start
-    /// at 10000, so 0 is unambiguous.
+    /// at 10000, so 0 is unambiguous. It is the reason, not the outcome: a
+    /// payment one node refused as it was sent carries the code and is still
+    /// `MaybeSent` in `payment_delivery`.
     pub consensus_code: u32,
     /// The family `consensus_code` belongs to, or
     /// [`PlatformWalletFFIConsensusErrorKind::None`] when there is no code.
@@ -1642,7 +1646,7 @@ impl PlatformWalletFFIResult {
     /// actionable family (see [`PlatformWalletFFIConsensusErrorKind::of`])
     /// leaves the result untouched, so `consensus_code == 0` always means
     /// "no rejection to branch on".
-    fn with_consensus_error(mut self, error: &ConsensusError) -> Self {
+    pub(crate) fn with_consensus_error(mut self, error: &ConsensusError) -> Self {
         let kind = PlatformWalletFFIConsensusErrorKind::of(error);
         if kind != PlatformWalletFFIConsensusErrorKind::None {
             self.consensus_code = error.code();
@@ -4063,6 +4067,7 @@ mod tests {
         let unconfirmed = PlatformWalletError::ShieldedBroadcastUnconfirmed {
             identity_id: dpp::prelude::Identifier::from([7u8; 32]),
             reason: "result proof fetch failed".to_string(),
+            refusal: None,
         };
         let rendered = unconfirmed.to_string();
         let result: PlatformWalletFFIResult = unconfirmed.into();
@@ -4079,6 +4084,7 @@ mod tests {
         let spend_unconfirmed = PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: "unshield",
             reason: "wait timed out".to_string(),
+            refusal: None,
         };
         let rendered = spend_unconfirmed.to_string();
         let result: PlatformWalletFFIResult = spend_unconfirmed.into();
@@ -6303,6 +6309,7 @@ mod payment_delivery_tests {
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "transfer",
                 reason: "timeout".into(),
+                refusal: None,
             },
             PlatformWalletError::ShieldedBroadcastMaybeDelivered("transport".into()),
             PlatformWalletError::ShieldedNoRecordedAnchor("mid-block".into()),

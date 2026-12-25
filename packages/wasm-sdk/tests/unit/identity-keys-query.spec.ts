@@ -99,6 +99,42 @@ describe('Reading the keys of an identity', () => {
     });
   }
 
+  for (const method of ['getIdentitiesContractKeys', 'getIdentitiesContractKeysWithProofInfo'] as const) {
+    describe(`${method}()`, () => {
+      const CONTRACT_ID = new Uint8Array(32).fill(9);
+      const documentTypeName = 'contactRequest';
+      // GetIdentitiesContractKeysRequestV0 { identities_ids, contract_id, .., purposes: [1, 2],
+      // prove: true }, with document_type_name (field 3) between when the query names one.
+      const request = (documentType: number[]) => {
+        const message = [
+          10, 32, ...IDENTITY_ID, 18, 32, ...CONTRACT_ID, ...documentType, 34, 2, 1, 2, 40, 1,
+        ];
+        return [10, message.length, ...message];
+      };
+
+      it('should ask for the keys bound to the named document type', async () => {
+        const { requests } = await refusedBy(INVALID_ARGUMENT, (client) => client[method]({
+          identityIds: [IDENTITY_ID], contractId: CONTRACT_ID, documentTypeName, purposes: [1, 2],
+        }));
+        const documentType = [26, documentTypeName.length, ...Buffer.from(documentTypeName)];
+        expect(requests).to.deep.equal([
+          { method: 'getIdentitiesContractKeys', body: request(documentType) },
+        ]);
+      });
+
+      it('should ask for the keys bound to the contract when no document type is named', async () => {
+        for (const unnamed of [{}, { documentTypeName: undefined }]) {
+          const { requests } = await refusedBy(INVALID_ARGUMENT, (client) => client[method]({
+            identityIds: [IDENTITY_ID], contractId: CONTRACT_ID, purposes: [1, 2], ...unnamed,
+          }));
+          expect(requests).to.deep.equal([
+            { method: 'getIdentitiesContractKeys', body: request([]) },
+          ]);
+        }
+      });
+    });
+  }
+
   describe('getIdentityUnproved()', () => {
     it('should reject an unknown identity with the kind NotFound', async () => {
       const { error, requests } = await refusedBy(
