@@ -1219,11 +1219,13 @@ pub enum PlatformWalletError {
     /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
     /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
     /// documents, which a new identity no longer registers where the network has the key
-    /// exchange contract (from protocol version 16). There its DashPay contacts are key
-    /// exchanges. Platform still admits the pair; the wallet refuses it, before anything is
-    /// funded or sent, on every way it creates an identity. A retry of the same keys meets the
-    /// same refusal: the host registers the identity without them. An identity that already
-    /// holds the pair keeps it, and an identity update is not checked.
+    /// exchange contract (from protocol version 16). There the keys for key exchanges fill its
+    /// create, and it adds the pair afterwards by identity update
+    /// (`IdentityWallet::classical_dashpay_key_slot`). Platform still admits the pair; the
+    /// wallet refuses it, before anything is funded or sent, on every way it creates an
+    /// identity. A retry of the same keys meets the same refusal: the host registers the
+    /// identity without them. An identity that already holds the pair keeps it, and an identity
+    /// update is not checked.
     #[error(
         "A new identity no longer registers the classical DashPay keys {key_ids:?} (secp256k1 \
          ENCRYPTION or DECRYPTION keys bound to DashPay's contactRequest) on a network with key \
