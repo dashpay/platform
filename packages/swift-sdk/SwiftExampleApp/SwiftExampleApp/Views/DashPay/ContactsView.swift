@@ -289,6 +289,23 @@ func syncPrivateContactRequests(_ wallet: ManagedPlatformWallet) async -> String
     }
 }
 
+/// Read the contact requests written through a key exchange (protocol version
+/// 16) for `wallet`, which tracks what it finds, so the lists show it from
+/// their stored rows. Returns what the refresh should tell the user, or nil.
+@MainActor
+func syncKeyExchangeContactRequests(_ wallet: ManagedPlatformWallet) async -> String? {
+    do {
+        let result = try await wallet.syncKeyExchangeContactRequests(
+            secretStore: KeyExchangeSecretStore())
+        return KeyExchangeContactRefreshNotice.notice(
+            secureStoreLocked: result.wrappingKeyUnavailable,
+            unpersistedIdentityCount: result.unpersistedIdentityCount
+        )
+    } catch {
+        return KeyExchangeContactRefreshNotice.notice(for: error)
+    }
+}
+
 // MARK: - Row model + view
 
 /// UI model for one established contact row, resolved from the

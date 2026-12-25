@@ -331,22 +331,13 @@ impl OperationKind {
         }
     }
 
-    /// Whether an operation of this kind takes a further signed attempt
-    /// after it is dispatched
-    /// ([`PendingOperation::record_attempt`] has the rule). Only a kind
-    /// whose transitions all spend one asset lock outpoint may: Platform
-    /// consumes the outpoint for one of them, so the attempts exclude each
-    /// other. A proved paid failure of one attempt closes the operation
-    /// without waiting for the others, so such a kind may opt in only once
-    /// it is shown that a paid failure of one attempt rules the others out.
-    /// The same identity keys in every attempt are needed for that and may
-    /// not be enough: a check that depends on the block, such as a key's
-    /// expiry against the block time, can fail one attempt and pass a later
-    /// one. No kind does yet.
+    /// Whether a dispatched operation may record mutually exclusive attempts.
+    /// [`PendingOperation::record_attempt`] checks the shared inputs. An
+    /// address top-up spends the same address nonces in either wire form.
     pub fn allows_further_attempts(&self) -> bool {
         match self {
-            OperationKind::IdentityTopUpFromAddresses(_)
-            | OperationKind::IdentityCreditWithdrawal(_) => false,
+            OperationKind::IdentityTopUpFromAddresses(_) => true,
+            OperationKind::IdentityCreditWithdrawal(_) => false,
             #[cfg(any(test, feature = "test-utils"))]
             OperationKind::Probe(probe) => probe.further_attempts,
         }

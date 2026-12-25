@@ -217,14 +217,15 @@ class PlatformWalletPersistenceHandlerTest {
             wallet, 0, 0, 0, 0, 0, ByteArray(0), ByteArray(0), ByteArray(78) { xpubFill },
         )
         val account = db.accountDao().observeByWallet(wallet).first().single()
-        saveCoreAddress(account.id, address)
+        saveCoreAddress(account.id, address, wallet)
     }
 
     /** Save the BIP44 `core_addresses` row for [address] under [accountId]
      *  (null: a row with no account), as a real wallet load leaves it. */
-    private suspend fun saveCoreAddress(accountId: Long?, address: String) {
+    private suspend fun saveCoreAddress(accountId: Long?, address: String, wallet: ByteArray = walletId) {
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = wallet,
                 address = address,
                 poolTypeTag = 0,
                 addressIndex = 0,
@@ -242,8 +243,9 @@ class PlatformWalletPersistenceHandlerTest {
 
         assertEquals(1, handler.persistenceCapabilitiesVersion())
         // The private contact request scan state is bit 15 (0x8000); the
-        // asset-lock sidecars are bits 13, 14 and 18 (0x2000, 0x4000, 0x40000).
-        assertEquals(0x4ebbfL, handler.persistenceCapabilitiesBits())
+        // asset-lock sidecars are bits 13, 14, 18 and 19 (0x2000, 0x4000,
+        // 0x40000, 0x80000).
+        assertEquals(0xcebbfL, handler.persistenceCapabilitiesBits())
         // Android has no pending-contact-crypto callback, so it must not
         // attest that semantic contract.
         assertEquals(0L, handler.persistenceCapabilitiesBits() and 0x40L)
@@ -265,6 +267,11 @@ class PlatformWalletPersistenceHandlerTest {
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_OPERATION_IDS))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_SHIELDED_RECIPIENTS))
         assertTrue(diagnostic.contains(PlatformWalletPersistenceCapabilities.ASSET_LOCK_IDENTITY_RECIPIENTS))
+        assertTrue(
+            diagnostic.contains(
+                PlatformWalletPersistenceCapabilities.ASSET_LOCK_PLATFORM_ADDRESS_RECIPIENTS,
+            ),
+        )
     }
 
     @Test
@@ -1280,7 +1287,7 @@ class PlatformWalletPersistenceHandlerTest {
         assertEquals(400L, retained.marketplaceUpdatedAt)
 
         handler.onChangesetBegin(walletId)
-        handler.onRemoveDpnsNameState(walletId, documentId)
+        handler.onRemoveDpnsNameState(walletId, documentId, identityId)
         handler.onChangesetEnd(walletId, success = true)
         assertNull(db.dpnsNameDao().getByDocumentId(documentId))
         val labelCache = db.dpnsNameDao().observeMarketplaceByIdentity(identityId, testnet).first().single()
@@ -5622,12 +5629,14 @@ class PlatformWalletPersistenceHandlerTest {
         val accountB = db.accountDao().observeByWallet(walletB).first().single()
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletA,
                 address = "yWalletA", poolTypeTag = 0, addressIndex = 0,
                 derivationPath = "m/44'/1'/0'/0/0", accountId = accountA.id,
             ),
         )
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletB,
                 address = "yWalletB", poolTypeTag = 0, addressIndex = 0,
                 derivationPath = "m/44'/1'/0'/0/0", accountId = accountB.id,
             ),
@@ -7186,6 +7195,7 @@ class PlatformWalletPersistenceHandlerTest {
         val pubkey = ByteArray(33) { 4 }
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = "yFarAddr",
                 publicKey = pubkey,
                 poolTypeTag = 0,
@@ -7200,6 +7210,7 @@ class PlatformWalletPersistenceHandlerTest {
         // by pool type emits a distinct pool for the change chain.
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = "yChangeAddr",
                 publicKey = ByteArray(0),
                 poolTypeTag = 1,
@@ -10241,6 +10252,7 @@ class PlatformWalletPersistenceHandlerTest {
         //   claim to check, so it is counted rather than asked about.
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = "yOrphanAddr",
                 publicKey = ByteArray(33),
                 poolTypeTag = 0,
@@ -10297,6 +10309,7 @@ class PlatformWalletPersistenceHandlerTest {
         val account = db.accountDao().observeByWallet(walletId).first().single()
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = reconcileAddress,
                 poolTypeTag = 0,
                 addressIndex = 0,
@@ -10389,6 +10402,7 @@ class PlatformWalletPersistenceHandlerTest {
         )
         db.coreAddressDao().upsert(
             CoreAddressEntity(
+                walletId = walletId,
                 address = address,
                 publicKey = ByteArray(33),
                 poolTypeTag = 0,
@@ -10810,6 +10824,7 @@ class PlatformWalletPersistenceHandlerTest {
                 val account = store.accountDao().observeByWallet(walletId).first().single()
                 store.coreAddressDao().upsert(
                     CoreAddressEntity(
+                        walletId = walletId,
                         address = address,
                         poolTypeTag = 0,
                         addressIndex = 0,

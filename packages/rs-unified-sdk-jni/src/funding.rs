@@ -9,8 +9,8 @@
 //!
 //! Three support entry points back the shielded funding screens'
 //! prover-status indicator and fee preview:
-//! - [`platform_wallet_shielded_warm_up_prover`] — kick the ~30s Halo 2
-//!   proving-key build onto a background thread (process-global, no
+//! - [`platform_wallet_shielded_warm_up_prover`] — build the Halo 2
+//!   proving key (~30s, blocks the calling thread; process-global, no
 //!   handle).
 //! - [`platform_wallet_shielded_prover_is_ready`] — poll whether that
 //!   build has finished (UI "preparing prover…" affordance; also
@@ -52,6 +52,9 @@ use crate::wallet_manager::asset_lock_built_trampoline;
 use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jbyteArray, jint, jlong, jobjectArray, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use platform_wallet_ffi::error::{
+    platform_wallet_ffi_result_free, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
+};
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
 use platform_wallet_ffi::platform_wallet_string_free;
@@ -70,10 +73,10 @@ use std::ptr;
 
 use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle};
 
-/// Kick the Halo 2 proving-key build onto a background thread so the
-/// first shielded transition doesn't pay the ~30s cost inline. Idempotent
-/// and process-global — safe to call at app start and on every entry to a
-/// shielded screen.
+/// Build the Halo 2 proving key so the first shielded transition doesn't
+/// pay the ~30s cost inline, and return once it is built: it blocks the
+/// calling thread for the whole build. Idempotent and process-global — safe
+/// to call at app start and on every entry to a shielded screen.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_warmUpProver(
     mut env: JNIEnv,
@@ -1121,8 +1124,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_abandon
 /// Keystore identity signer (`mgr.signerHandle`). Blocks for the ~30s Halo 2
 /// proof. Returns a tagged byte array, the tag one byte: on success a `0` tag
 /// and the new 32-byte identity id; on an unconfirmed create
-/// (`ErrorShieldedBroadcastUnconfirmed`, 17) a `1` tag, the 32-byte derived
-/// id and an optional UTF-8 diagnostic. Every other failure throws without a
+/// (`ErrorShieldedBroadcastUnconfirmed`, 17) a `4` tag, the 32-byte derived
+/// id, the result's classes, its Platform refusal marker and an optional
+/// UTF-8 diagnostic ([`shielded_create_payload`] has the layout). Every other failure throws without a
 /// payload, including a create proven to have its inputs consumed without its
 /// identity (`ErrorShieldedIdentityCreateInputsConsumed`, 91, one possible
 /// cause being the penalty path).
@@ -1205,45 +1209,86 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
         // take_pwffi_error: the C ABI writes `out_id` on that outcome too —
         // the identity may already be live on-chain, so the host must
         // retain the id and hold its derivation slot instead of retrying
-        // into a duplicate. Return a tagged variable-length payload
-        // (`[0|2] || identity_id || delivery || retryable || diagnostic_utf8`)
-        // so Kotlin can surface a typed unconfirmed result without losing the
-        // id, the native error, the result's payment-delivery class (the
-        // `PlatformWalletFFIPaymentDelivery` discriminant, `None` = 0 on
-        // success) or whether the wallet allows a retry (`0|1`). The
-        // unconfirmed tag is 2, not the earlier layout's 1 (whose diagnostic
-        // started right after the id), so Kotlin never reads a stale
-        // library's diagnostic bytes as a delivery class and a retry.
-        let unconfirmed = result.code
-            == platform_wallet_ffi::error::PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed;
-        let delivery = result.payment_delivery as u8;
-        let retryable = u8::from(result.retryable);
-        let mut diagnostic = Vec::new();
-        if unconfirmed {
-            // Preserve the native diagnostic (the underlying DAPI /
-            // result-proof confirmation failure) before freeing — the
-            // registration controller surfaces it, and Swift keeps both
-            // fields.
-            let mut result = result;
-            if !result.message.is_null() {
-                diagnostic = unsafe { std::ffi::CStr::from_ptr(result.message) }
-                    .to_bytes()
-                    .to_vec();
-            }
-            unsafe { platform_wallet_ffi::error::platform_wallet_ffi_result_free(&mut result) };
-        } else if take_pwffi_error(env, result) {
+        // into a duplicate. It and the success get a tagged payload
+        // (`shielded_create_payload`), packed before the result is freed
+        // because it copies the result's message (the underlying DAPI /
+        // result-proof confirmation failure, which the registration
+        // controller surfaces, as Swift does).
+        let Some(packed) = shielded_create_payload(&out_id, &result) else {
+            // Every other failure throws without a payload.
+            take_pwffi_error(env, result);
             return ptr::null_mut();
-        }
-        let mut packed = Vec::with_capacity(35 + diagnostic.len());
-        packed.push(if unconfirmed { 2 } else { 0 });
-        packed.extend_from_slice(&out_id);
-        packed.push(delivery);
-        packed.push(retryable);
-        packed.extend_from_slice(&diagnostic);
+        };
+        let mut result = result;
+        // SAFETY: `result` is the fresh result of the call above, already
+        // copied into `packed`; free its message.
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
         // The create already ran: a result the JVM cannot hold is a
         // handback failure.
         paid_byte_array(env, &packed)
     })
+}
+
+/// The unconfirmed tag of the shielded identity create payload, the layout
+/// with the Platform refusal marker. Each layout took a new tag, so Kotlin
+/// never reads a stale library's bytes as fields: `1` put the diagnostic
+/// right after the id, `2` right after the retry, `3` right after the
+/// consensus kind.
+const SHIELDED_CREATE_UNCONFIRMED_TAG: u8 = 4;
+
+/// Bytes of an unconfirmed shielded identity create payload before its
+/// diagnostic: tag (1), identity id (32), delivery (1), retryable (1),
+/// consensus code (4), consensus kind (1), Platform refusal (1).
+const SHIELDED_CREATE_UNCONFIRMED_HEADER_LEN: usize = 1 + 32 + 1 + 1 + 4 + 1 + 1;
+
+/// The tagged payload [`Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedIdentityCreateFromPool`]
+/// returns and Kotlin's `decodeShieldedCreatePayload` reads, from the create's
+/// `result` and the `identity_id` the C ABI wrote:
+///
+/// - success: `0 || identity_id[32] || delivery || retryable`;
+/// - unconfirmed (`ErrorShieldedBroadcastUnconfirmed`, 17):
+///   `4 || identity_id[32] || delivery || retryable || consensus_code_le[4]
+///   || consensus_kind || platform_refusal || diagnostic_utf8`.
+///
+/// `delivery` is the `PlatformWalletFFIPaymentDelivery` discriminant (`None`
+/// = 0 on success), `retryable` and `platform_refusal` are `0|1`, the
+/// consensus code and kind are a node's consensus refusal (both 0 without
+/// one), and the diagnostic is the result's message, empty when it has none.
+/// Every value is the result's, read and never decided here. `None` for any
+/// other failure, which throws without a payload.
+fn shielded_create_payload(
+    identity_id: &[u8; 32],
+    result: &PlatformWalletFFIResult,
+) -> Option<Vec<u8>> {
+    let unconfirmed = match result.code {
+        PlatformWalletFFIResultCode::Success => false,
+        PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed => true,
+        _ => return None,
+    };
+    let diagnostic: &[u8] = if unconfirmed && !result.message.is_null() {
+        // SAFETY: a result's non-null message is a NUL-terminated string the
+        // result owns until it is freed, and `result` is borrowed for as
+        // long as the bytes are read.
+        unsafe { CStr::from_ptr(result.message) }.to_bytes()
+    } else {
+        &[]
+    };
+    let mut packed = Vec::with_capacity(SHIELDED_CREATE_UNCONFIRMED_HEADER_LEN + diagnostic.len());
+    packed.push(if unconfirmed {
+        SHIELDED_CREATE_UNCONFIRMED_TAG
+    } else {
+        0
+    });
+    packed.extend_from_slice(identity_id);
+    packed.push(result.payment_delivery as u8);
+    packed.push(u8::from(result.retryable));
+    if unconfirmed {
+        packed.extend_from_slice(&result.consensus_code.to_le_bytes());
+        packed.push(result.consensus_kind as u8);
+        packed.push(u8::from(result.platform_refusal));
+        packed.extend_from_slice(diagnostic);
+    }
+    Some(packed)
 }
 
 /// Read the optional 32-byte plan digest of a `…WithPlan` spend: `None` for
@@ -2523,6 +2568,80 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 #[cfg(test)]
 mod tests {
     use super::*;
+    use platform_wallet_ffi::error::{
+        PlatformWalletFFIConsensusErrorKind, PlatformWalletFFIPaymentDelivery,
+    };
+
+    /// The unconfirmed layout `decodeShieldedCreatePayload` reads on the
+    /// Kotlin side: tag 4, the id, the result's classes, its consensus
+    /// refusal, its Platform refusal marker, then its message.
+    #[test]
+    fn should_pack_the_platform_refusal_marker_of_an_unconfirmed_create() {
+        let mut result = PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed,
+            "refusé",
+        );
+        result.consensus_code = 40_719;
+        result.consensus_kind = PlatformWalletFFIConsensusErrorKind::State;
+        result.payment_delivery = PlatformWalletFFIPaymentDelivery::MaybeSent;
+        result.platform_refusal = true;
+        let packed = shielded_create_payload(&[7; 32], &result)
+            .expect("an unconfirmed create has a payload");
+        assert_eq!(packed[0], 4, "tag");
+        assert_eq!(packed[1..33], [7; 32]);
+        assert_eq!(packed[33], 2, "MaybeSent");
+        assert_eq!(packed[34], 0, "not retryable");
+        assert_eq!(packed[35..39], 40_719u32.to_le_bytes());
+        assert_eq!(packed[39], 4, "State");
+        assert_eq!(packed[40], 1, "Platform's refusal");
+        assert_eq!(
+            &packed[SHIELDED_CREATE_UNCONFIRMED_HEADER_LEN..],
+            "refusé".as_bytes()
+        );
+
+        // The marker and the retry are the result's, whatever the rest.
+        result.platform_refusal = false;
+        result.retryable = true;
+        let unmarked = shielded_create_payload(&[7; 32], &result)
+            .expect("an unconfirmed create has a payload");
+        assert_eq!(unmarked[34], 1, "retryable");
+        assert_eq!(unmarked[40], 0, "not marked");
+    }
+
+    /// An unconfirmed create without a message ends at the header.
+    #[test]
+    fn should_pack_an_unconfirmed_create_without_a_message() {
+        let mut result = PlatformWalletFFIResult::ok();
+        result.code = PlatformWalletFFIResultCode::ErrorShieldedBroadcastUnconfirmed;
+        result.payment_delivery = PlatformWalletFFIPaymentDelivery::MaybeSent;
+        let packed = shielded_create_payload(&[7; 32], &result)
+            .expect("an unconfirmed create has a payload");
+        assert_eq!(packed.len(), SHIELDED_CREATE_UNCONFIRMED_HEADER_LEN);
+        assert_eq!(packed[0], 4);
+        assert_eq!(packed[35..], [0; 6], "no consensus refusal, not marked");
+    }
+
+    /// A success is its tag, the id and the result's classes, nothing more.
+    #[test]
+    fn should_pack_a_success_as_the_id_and_its_classes() {
+        let packed = shielded_create_payload(&[7; 32], &PlatformWalletFFIResult::ok())
+            .expect("a success has a payload");
+        let mut expected = vec![0];
+        expected.extend_from_slice(&[7; 32]);
+        expected.extend_from_slice(&[0, 0]);
+        assert_eq!(packed, expected);
+    }
+
+    /// Every other failure throws instead, so it gets no payload.
+    #[test]
+    fn should_give_no_payload_for_any_other_failure() {
+        let mut consumed = PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorShieldedIdentityCreateInputsConsumed,
+            "inputs consumed",
+        );
+        consumed.platform_refusal = true;
+        assert_eq!(shielded_create_payload(&[7; 32], &consumed), None);
+    }
 
     /// The layout `decodeShieldedTipReview` reads on the Kotlin side.
     #[test]

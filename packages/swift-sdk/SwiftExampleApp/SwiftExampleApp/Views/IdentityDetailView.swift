@@ -49,7 +49,6 @@ struct IdentityDetailView: View {
 
     @State private var isRefreshing = false
     @State private var showingEditAlias = false
-    @State private var newAlias = ""
     @State private var isLoadingDPNS = false
     @State private var showingRegisterName = false
     @State private var showingSelectMainName = false
@@ -164,6 +163,14 @@ struct IdentityDetailView: View {
                         .fontWeight(.medium)
                 }
 
+                HStack {
+                    Label("Revision", systemImage: "clock.arrow.circlepath")
+                    Spacer()
+                    Text(String(UInt64(bitPattern: identity.revision)))
+                        .foregroundColor(.secondary)
+                        .accessibilityIdentifier("identityDetail.revision")
+                }
+
                 // Top-up entry point. Hidden for identities whose
                 // owning wallet isn't loaded into the manager — that
                 // path would just surface a confusing error from the
@@ -241,13 +248,15 @@ struct IdentityDetailView: View {
             // section always renders.
             Section("DPNS Names") {
                     if hasLoadedWallet(for: identity) {
-                        NavigationLink(destination: DpnsMarketplaceView(identity: identity)) {
+                        NavigationLink(destination: DpnsMarketplaceView(
+                            identity: identity, network: appState.currentNetwork)
+                        ) {
                             Label("Username Marketplace", systemImage: "storefront")
                         }
                         .accessibilityIdentifier("identity.dpnsMarketplace")
                     }
 
-                    if isLoadingDPNS {
+                    if isLoadingDPNS && dpnsNames.isEmpty && contestedDpnsNames.isEmpty {
                         HStack {
                             ProgressView()
                             Text("Loading DPNS names...")
@@ -458,17 +467,29 @@ struct IdentityDetailView: View {
         .navigationTitle("Identity Details")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if identity.alias == nil {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Add Alias") {
-                        newAlias = ""
-                        showingEditAlias = true
-                    }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button(identity.alias == nil ? "Add Alias" : "Edit Alias") {
+                    showingEditAlias = true
                 }
+                .accessibilityIdentifier("identityDetail.aliasEdit")
             }
         }
         .sheet(isPresented: $showingEditAlias) {
-            EditAliasView(identity: identity, newAlias: $newAlias)
+            LocalFieldEditor(
+                title: "Alias",
+                prompt: "Enter alias",
+                footer: "An alias helps you identify this identity in the app. It's stored locally "
+                    + "and not saved to the network. Save an empty field to remove it.",
+                initialValue: identity.alias ?? "",
+                identifierPrefix: "identityDetail.alias",
+                onSave: { alias in
+                    // Direct SwiftData write on the live row; the `@Query`
+                    // above picks the change up.
+                    identity.alias = alias
+                    identity.lastUpdated = Date()
+                    try? modelContext.save()
+                }
+            )
         }
         .sheet(isPresented: $showingRegisterName) {
             // The DPNS name list is now driven by `@Query` over
@@ -476,10 +497,12 @@ struct IdentityDetailView: View {
             // `register_name_with_external_signer` path queues an
             // `IdentityChangeSet` whose persister-callback hop
             // upserts the new label row, which `dpnsNamesRows`
-            // observes — no manual @State poke needed. We still pass
-            // an `onRegistered` closure so `RegisterNameView` can
-            // honor its callback contract, but the body is a no-op.
-            RegisterNameView(identity: identity, onRegistered: { _ in })
+            // observes — no manual @State poke needed. A name that
+            // joined a contest is recorded in the wallet's contested
+            // list instead, which has no rows to observe: read it.
+            RegisterNameView(identity: identity, onRegistered: { _ in
+                loadCachedContestedNames(for: identity)
+            })
                 .environmentObject(appState)
         }
         .sheet(item: $giveUpRequest) { request in
@@ -527,13 +550,14 @@ struct IdentityDetailView: View {
         .onAppear {
             print("🔵 IdentityDetailView onAppear - dpnsName: \(identity.dpnsName ?? "nil"), isLocal: \(identity.isLocal)")
 
-            // Load DPNS names from network if we don't have any cached or if they're empty
-            if dpnsNames.isEmpty && contestedDpnsNames.isEmpty {
-                print("🔵 No cached DPNS names, loading from network...")
-                loadDPNSNames()
-            } else {
-                print("🔵 Using cached DPNS names: \(dpnsNames.count) regular, \(contestedDpnsNames.count) contested")
+            // Show the contested names the wallet knows at once, then read
+            // both lists from the network: a contest can have started or
+            // ended elsewhere, whatever names are already shown. Names on
+            // screen stay: they can be newer than the wallet's.
+            if contestedDpnsNames.isEmpty {
+                loadCachedContestedNames(for: identity)
             }
+            loadDPNSNames()
 
             do {
                 // Read whatever's currently cached synchronously so the
@@ -613,6 +637,17 @@ struct IdentityDetailView: View {
         }
     }
 
+    /// The contested names the wallet holds for the identity, read from its
+    /// memory. A registration that joins a contest is in it once it returns.
+    private func loadCachedContestedNames(for identity: PersistentIdentity) {
+        guard let walletId = identity.wallet?.walletId,
+              let managed = try? walletManager.wallet(for: walletId)?
+                .managedIdentity(identityId: identity.identityId),
+              let names = try? managed.getContestedDpnsNames()
+        else { return }
+        contestedDpnsNames = names
+    }
+
     private func loadDPNSNames() {
         guard identity != nil else { return }
 
@@ -645,11 +680,14 @@ struct IdentityDetailView: View {
         // (different lifecycle: in-flight contest churn vs. settled
         // labels). The contested cache stays a per-view cache for
         // now.
+        // A failed read leaves the names already shown.
         let contested = await fetchContestedDPNSNames(identity: identity)
 
         await MainActor.run {
-            self.contestedDpnsNames = contested.0
-            self.contestedDpnsInfo = contested.1
+            if let contested {
+                self.contestedDpnsNames = contested.0
+                self.contestedDpnsInfo = contested.1
+            }
 
             print("🔵 Updated view with \(dpnsNames.count) regular names and \(contestedDpnsNames.count) contested names")
         }
@@ -723,9 +761,10 @@ struct IdentityDetailView: View {
     /// uses the label list, so the cache is sufficient.
     ///
     /// Falls back to the direct-SDK RPC when the identity isn't
-    /// attached to a loaded `ManagedPlatformWallet`.
+    /// attached to a loaded `ManagedPlatformWallet`. `nil` when the names
+    /// could not be read.
     @MainActor
-    private func fetchContestedDPNSNames(identity: PersistentIdentity) async -> ([String], [String: Any]) {
+    private func fetchContestedDPNSNames(identity: PersistentIdentity) async -> ([String], [String: Any])? {
         if let walletId = identity.wallet?.walletId,
            let wallet = walletManager.wallet(for: walletId) {
             do {
@@ -741,7 +780,7 @@ struct IdentityDetailView: View {
             }
         }
 
-        guard let sdk = appState.sdk else { return ([], [:]) }
+        guard let sdk = appState.sdk else { return nil }
         do {
             print("🔵 Fetching contested DPNS names via direct SDK RPC...")
             let contestsResult = try await sdk.dpnsGetNonResolvedContestsForIdentity(
@@ -758,7 +797,7 @@ struct IdentityDetailView: View {
             return (contestedNames, contestInfo)
         } catch {
             print("❌ Failed to fetch contested DPNS names: \(error)")
-            return ([], [:])
+            return nil
         }
     }
 
@@ -1483,7 +1522,7 @@ struct DashPayProfileEditorView: View {
                 )
             } catch {
                 releaseOwn(running)
-                errorMessage = error.localizedDescription
+                errorMessage = PlatformRefusalText.describe(error)
             }
         }
     }
@@ -1570,57 +1609,5 @@ enum DashPayProfileEditorError: LocalizedError {
         case .avatarFetchFailed(let detail):
             return "Avatar download failed: \(detail)"
         }
-    }
-}
-
-struct EditAliasView: View {
-    let identity: PersistentIdentity
-    @Binding var newAlias: String
-    @Environment(\.modelContext) private var modelContext
-    @Environment(\.dismiss) var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Set Alias") {
-                    TextField("Enter alias", text: $newAlias)
-                        .textFieldStyle(RoundedBorderTextFieldStyle())
-                }
-
-                Section {
-                    Text("An alias helps you identify this identity in the app. It's stored locally and not saved to the network.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-            .navigationTitle("Add Alias")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Cancel") {
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("Save") {
-                        saveAlias()
-                    }
-                    .disabled(newAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-    }
-
-    private func saveAlias() {
-        let trimmedAlias = newAlias.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedAlias.isEmpty else { return }
-
-        // Direct SwiftData write on the live `PersistentIdentity`
-        // row. @Query upstream picks up the change reactively.
-        identity.alias = trimmedAlias
-        identity.lastUpdated = Date()
-        try? modelContext.save()
-
-        dismiss()
     }
 }

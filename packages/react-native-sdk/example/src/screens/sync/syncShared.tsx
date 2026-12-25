@@ -52,8 +52,8 @@ export type ManagerStateUpdate<T> = T | ((current: T) => T);
 export function useManagerState<T>(
   initial: T,
 ): [T, (next: ManagerStateUpdate<T>) => void] {
-  const { managerId, managerNetworks } = useSession();
-  const scope = `${managerId}\n${managerNetworks[managerId] ?? ''}`;
+  const { managerId, managerStoreNames } = useSession();
+  const scope = `${managerId}\n${managerStoreNames[managerId] ?? ''}`;
   const [start] = useState(initial);
   const [state, setState] = useState({ scope, value: start });
   if (state.scope !== scope) {

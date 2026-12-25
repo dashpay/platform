@@ -26,6 +26,7 @@ Evo SDK provides a high-level, strongly-typed interface for interacting with [Da
 - [What a document costs (`documentCreateCost`)](#what-a-document-costs-documentcreatecost)
 - [Chained queries (provable semi-join)](#chained-queries-provable-semi-join)
 - [Composite queries (a page plus its sub-queries)](#composite-queries-a-page-plus-its-sub-queries)
+- [Keys bound to a contract (`contractKeys`)](#keys-bound-to-a-contract-contractkeys)
 - [Giving up a DPNS name](#giving-up-a-dpns-name)
 - [Subscribing to state transitions](#subscribing-to-state-transitions)
 - [Contributing](#contributing)
@@ -68,7 +69,7 @@ console.log('Current epoch:', epoch.index);
 | `checkpoint` | `QuorumProofState` | built-in | Where proofs start from: a ChainLocked block you checked independently. Only valid with `verified: true`. |
 | `continuation` | `QuorumProofContinuation` | — | Where a previous session got to, saved from `sdk.verifiedContinuation()`. Exclusive with `checkpoint`; only valid with `verified: true`. |
 | `quorumRelays` | `string[]` | public quorum service | 1 to 8 relay base URLs serving `/proofs` (`https`, or `http` on loopback only). Only valid with `verified: true`. |
-| `proofs` | `boolean` | `true` | Setting to `false` disables proof requests where supported, but unproved mode is limited — several query paths (e.g. document fetches) force proofs regardless, and some query builders reject the unproved path. Mainly intended for mock/offline replay. |
+| `proofs` | `boolean` | `true` | With `false`, a read whose answer is taken from a proof is refused before anything is sent, in most cases with a `Config` error, and that is most reads: contracts, documents, tokens, groups, votes, balances and more. What still works are the reads that need no proof (such as `system.status()`, `system.currentQuorumsInfo()`, `epoch.finalizedInfos()` and `identities.fetchUnproved()`) and a few that ask for one regardless of this setting (such as `identities.contractKeys()`). Mainly intended for mock/offline replay. |
 | `version` | `number` | — | Pins the platform protocol version. When unset, the SDK follows the network's protocol version. |
 | `logs` | `string` | — | Tracing/log filter for the underlying Wasm SDK. Accepts simple levels (`'info'`, `'debug'`, …) or a full `EnvFilter` string. |
 | `settings` | `{ connectTimeoutMs?, timeoutMs?, retries?, banFailedAddress? }` | — | DAPI client transport settings. |
@@ -148,7 +149,7 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 | [`sdk.system`](src/system/facade.ts) | System status, quorum info, and total credits |
 | [`sdk.group`](src/group/facade.ts) | Group membership, actions, and contested resources |
 | [`sdk.voting`](src/voting/facade.ts) | Contested resource vote states and polls |
-| [`sdk.shielded`](src/shielded/facade.ts) | Query shielded pool state, encrypted notes, anchors, and nullifier status |
+| [`sdk.shielded`](src/shielded/facade.ts) | Query shielded pool state, encrypted notes, anchors, and nullifier status. `encryptedNotes(startIndex, count)` reads from a multiple of 2048 only: see its documentation |
 | [`sdk.encryptedFor`](src/encrypted-for/facade.ts) | Encrypt and decrypt the byte properties a document type declares `encryptedFor`, for any contract |
 | [`sdk.moderationCharters`](src/moderation-charters/facade.ts) | Read a contract's seated charter, its team, proposals and join requests; build join and resignation requests |
 | [`sdk.decisionProposals`](src/decision-proposals/facade.ts) | Build, edit, list and read decision proposals; read their polls and vote on them as a masternode |
@@ -408,7 +409,7 @@ try {
 
 `getLatestVersions` is one of the queries that only protocol 14 nodes serve. Until the network has activated protocol 14, the SDK refuses it without sending it (`ProtocolVersionNotActive`), so no node is banned for an answer it cannot give. The refusal is retriable only when the SDK could not learn the network's version; see [Features from Protocol Version 14](../../book/src/sdk/protocol-version-gate.md).
 
-A seeded contract that the network has since updated is also caught without the check: the SDK drops a cached contract on the first document stamped with a newer `$contractVersion` (see the contract cache note above), and the next query fetches the current one.
+A seeded contract that the network has since updated is also caught without the check: the SDK drops a cached contract on the first document stamped with a newer `$contractVersion` (see the contract cache note above), and the next query fetches the current one. When such a document holds properties the cached contract does not know, the query fails instead, with an error named `StaleDataContract`: call `sdk.contracts.fetch(contractId)`, which replaces the cached contract, and repeat the query. No node is banned for it.
 
 ## Document references (`refersTo`)
 
@@ -1023,7 +1024,40 @@ const next = await sdk.documents.composite({
 });
 ```
 
-`limit` on the page is required (1–100) and bounds every derived clause (at most 100 values reach a sub-query). A sub-query may bind the page (`bind.source: 'page'`, the default) or an earlier `documents` sub-query by index (`bind.source: 1`), so quoted posts can in turn pull their authors' profiles. Every sub-query walks in the page's direction: leave a lookup's ordering out and it inherits that direction, while an ordering that disagrees with the page is refused. Sub-results come back in request order as `{ kind: 'documents', documents }` (a join in first-appearance order of the page's ids, a lookup or sibling in query order) or `{ kind: 'counts', counts }` (a `Map` keyed by the bound value's base58 identifier; a value with no entry counts zero). There is no cursor on this surface; paginate with a range clause on the page's ordering property. `sdk.documents.compositeWithProof(...)` returns the same result with the metadata and proof envelope attached.
+`limit` on the page is required (1–100) and bounds every derived clause (at most 100 values reach a sub-query). A sub-query may bind the page (`bind.source: 'page'`, the default) or an earlier `documents` sub-query by index (`bind.source: 1`), so quoted posts can in turn pull their authors' profiles. Sub-results come back in request order as `{ kind: 'documents', documents }` (a join in first-appearance order of the page's ids, a lookup or sibling in query order) or `{ kind: 'counts', counts }` (a `Map` keyed by the bound value's base58 identifier; a value with no entry counts zero). There is no cursor on this surface; paginate with a range clause on the page's ordering property. `sdk.documents.compositeWithProof(...)` returns the same result with the metadata and proof envelope attached.
+
+Every documents sub-query walks in the page's direction. Leave a lookup's `orderBy` out and it inherits that direction; an ordering that disagrees is refused. The direction is the one the page's outermost index level is walked in, which is not always the page's `orderBy`:
+
+| The page's `where` | Direction |
+|---|---|
+| equality clauses only | ascending, whatever the page's `orderBy` |
+| equality clauses only, on an `indexOnly` type ordered by the index's terminal property | as the terminal is ordered |
+| an `in` or range clause | as that clause's field is ordered (with several, the first in the index) |
+| nothing | as the first `orderBy` field is ordered |
+
+So the first page above counts as ascending and its next page, which adds `['$createdAt', '<', cursor]`, as descending. For sub-queries that must work the same on every page, give the first page a range clause too, for example `['$createdAt', '>', 0]`. That matters for:
+
+- a lookup with an `orderBy`: `['postId', 'asc']` is accepted on the first page above and refused on the next;
+- a lookup with a `limit` and no `orderBy`: when more documents match than the limit allows, it keeps those with the lowest bound values on the first page and those with the highest on the next;
+- a sibling: its own outermost index level follows the same table, so one with equality clauses only is refused on the next page unless it gets a range clause on the property it is ordered by.
+
+## Keys bound to a contract (`contractKeys`)
+
+`sdk.identities.contractKeys` reads, with a proof, the current key identities hold bound to a contract for each purpose. A key is bound either to the contract as a whole (`ContractBounds.SingleContract`) or to one of its document types (`ContractBounds.SingleContractDocumentType`), and one query reads one of the two. Name the document type to read the keys bound to it:
+
+```ts
+const purposes = [1, 2]; // ENCRYPTION, DECRYPTION
+
+// The keys bound to DashPay's `contactRequest` documents:
+const keys = await sdk.identities.contractKeys({
+  identityIds, contractId: dashpayContractId, documentTypeName: 'contactRequest', purposes,
+});
+
+// The keys bound to the contract as a whole; the ones above are not among them:
+await sdk.identities.contractKeys({ identityIds, contractId, purposes });
+```
+
+`contractKeysWithProof` takes the same query. An identity without a matching key is left out of the result.
 
 ## Giving up a DPNS name
 
@@ -1089,7 +1123,7 @@ try {
 }
 ```
 
-- A filter is told apart by `type`: `{ type: 'documents', dataContractId, documentTypeName?, batchOwnerId?, actions? }` or `{ type: 'addresses', addresses, role? }`. An action is `create`, `replace`, `delete`, `transfer`, `updatePrice` or `purchase`, optionally narrowed by `newDocumentWhere` and `originalDocumentWhere` (where clauses in the format `sdk.documents.query` takes), `ownerIds` (the transfer recipient or buyer) and `price` (`[operator, value]`). `role` is `any` (default), `sender` or `recipient`. Unknown keys and values are refused.
+- A filter is told apart by `type`: `{ type: 'documents', dataContractId, documentTypeName?, batchOwnerId?, actions? }` or `{ type: 'addresses', addresses, role? }`. An action is `create`, `replace`, `delete`, `transfer`, `updatePrice` or `purchase`, optionally narrowed by `newDocumentWhere` and `originalDocumentWhere` (where clauses in the format `sdk.documents.query` takes), `ownerIds` (the transfer recipient or buyer) and `price` (`[operator, value]`). `role` is `any` (default), `sender` or `recipient`. Unknown keys and values are refused, and so are filters no node takes, such as 17 of them or an action with clauses in a filter without a `documentTypeName`: the loop throws an error of kind `InvalidArgument` before anything is sent. What only the contract can tell, such as an unknown document type, the node refuses.
 - `options` are `fromBlockHeight`, `sources` (streams read at once, 1 to 4), `idleTimeoutMs`, `maxBackoffMs` and `interruptedAfterFailures`. Each one left out keeps the Rust SDK's default; without `fromBlockHeight` the subscription starts after the newest block a proved read shows.
 - Only transitions that executed successfully are delivered. With proofs on (the default) each one executed in the block the quorum signed at `blockHeight`. `matchedFilters` and `matchedBatchPositions` are the node's word and not proved. `stateTransitionBytes` are the bytes `stateTransitionHash` is the hash of.
 - Leaving the loop, or `subscription.close()`, releases the streams; a `close()` while a read waits ends the loop without an error. An error that ends the subscription (a refused request, such as a network not yet proven at protocol version 16) is thrown by the loop.

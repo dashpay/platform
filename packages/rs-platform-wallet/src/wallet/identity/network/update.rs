@@ -15,6 +15,7 @@ use dpp::identity::{IdentityPublicKey, KeyID, Purpose, TimestampMillis};
 use dpp::prelude::Identifier;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
+use std::collections::BTreeSet;
 use std::future::ready;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -25,13 +26,14 @@ use dash_sdk::platform::transition::put_settings::PutSettings;
 use crate::changeset::{KeyWithBreadcrumb, PersistenceError};
 use crate::error::{as_identity_revision_invalid, PlatformWalletError};
 
-use super::key_limits::refuse_outside_temporary_classical_key_bounds;
+use super::key_limits::key_limits_refusal;
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::{
     master_signing_key, reports_key_unavailable, SigningAttempts, MASTER_SIGNING_LEVELS,
 };
 use super::*;
 use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
+use dash_sdk::platform::identity_keys::{check_added_key_limits_now, check_temporary_key_limits};
 
 impl IdentityWallet {
     /// Update an identity using an externally-supplied signer.
@@ -40,12 +42,17 @@ impl IdentityWallet {
     /// identity's index and the key's id: a key generated or received outside the wallet, such as
     /// a browser's login key, or one derived at another path, such as a DashConnect session key.
     /// They are stored without derivation coordinates. Every other added key on DIP-9's ECDSA
-    /// identity path is stored with the coordinates of that slot.
+    /// identity path is stored with the coordinates of that slot, unchecked, so the caller has to
+    /// name every external one. An id that names no added key is refused as
+    /// [`PlatformWalletError::InvalidParameter`] before anything is read from the network or
+    /// signed.
     ///
-    /// The caller has to say it, because the wallet cannot tell: the path is hardened, so
-    /// checking a key against its slot needs the seed, which this call does not take. An id that
-    /// names no added key is refused as [`PlatformWalletError::InvalidParameter`] before anything
-    /// is read from the network or signed.
+    /// A key of another type the wallet derives (`ML_DSA_65` among them) is stored with the
+    /// coordinates of its slot only when `key_seed` is given and the seed derives that very key
+    /// there. The seed is asked for once, after Platform accepted the update, and only when such
+    /// a key was added; when it cannot be read, the update still succeeds and those keys are
+    /// stored without coordinates.
+    #[allow(clippy::too_many_arguments)]
     pub async fn update_identity_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -53,6 +60,7 @@ impl IdentityWallet {
         external_key_ids: &[KeyID],
         disable_public_keys: Vec<u32>,
         signer: &S,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
         settings: Option<PutSettings>,
     ) -> WalletResult<()>
     where
@@ -188,10 +196,12 @@ impl IdentityWallet {
             added_keys_for_local_apply,
             external_key_ids,
             disabled_ids_for_local_apply,
+            key_seed,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn apply_landed_update(
         &self,
         identity_id: &Identifier,
@@ -200,7 +210,23 @@ impl IdentityWallet {
         added_keys: Vec<IdentityPublicKey>,
         external_key_ids: &[KeyID],
         disabled_ids: Vec<u32>,
+        key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) -> WalletResult<()> {
+        // Before the write lock: the check reads the ledger and derives keys.
+        let seed_verified = match identity_index {
+            Some(identity_index) => {
+                self.seed_verified_key_ids_from(
+                    key_seed,
+                    identity_index,
+                    added_keys
+                        .iter()
+                        .filter(|key| !external_key_ids.contains(&key.id())),
+                    "update_identity",
+                )
+                .await
+            }
+            None => BTreeSet::new(),
+        };
         let mut info = self.core.ledger().write().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(
                 "Wallet info not found in wallet manager".to_string(),
@@ -212,8 +238,9 @@ impl IdentityWallet {
         let breadcrumb_of = |key: &IdentityPublicKey| {
             identity_index
                 .filter(|_| {
-                    takes_a_derivation_breadcrumb(key.key_type())
-                        && !external_key_ids.contains(&key.id())
+                    seed_verified.contains(&key.id())
+                        || takes_a_derivation_breadcrumb(key.key_type())
+                            && !external_key_ids.contains(&key.id())
                 })
                 .map(|idx| (self.core.wallet_id, idx, key.id()))
         };
@@ -336,6 +363,7 @@ impl IdentityWallet {
         use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
         use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
 
+        check_added_key_limits_now(&self.core.sdk, &add_public_keys).await?;
         let identity_nonce = self
             .core
             .sdk
@@ -432,9 +460,9 @@ pub(super) fn refuse_keys_the_identity_already_holds(
 ///   `ECDSA_HASH160` (consensus error 10541), and a temporary classical key with no total
 ///   budget or one above `SystemLimits::max_temporary_classical_key_budget` (10542);
 /// - the bounds a key limits update holds a temporary classical key to
-///   ([`refuse_outside_temporary_classical_key_bounds`]), for the expiry: at most
+///   ([`check_temporary_key_limits`]), for the expiry: at most
 ///   `SystemLimits::max_temporary_classical_key_lifetime_ms` after `proved_time`, the last
-///   block time the wallet proved for the identity. The network counts from the block that
+///   block time proved by the wallet or the SDK. The network counts from the block that
 ///   takes the update and charges for refusing a later expiry (40223). With no proved time
 ///   such a key is refused;
 /// - an expiry of any added key that is not later than `proved_time`
@@ -482,13 +510,8 @@ pub(super) fn refuse_added_keys_the_network_refuses(
                 key.expires_at()
             )));
         }
-        refuse_outside_temporary_classical_key_bounds(
-            key,
-            key.total_budget(),
-            None,
-            proved_time,
-            platform_version,
-        )
+        check_temporary_key_limits(key, None, None, proved_time, platform_version)
+            .map_err(key_limits_refusal)
     })
 }
 

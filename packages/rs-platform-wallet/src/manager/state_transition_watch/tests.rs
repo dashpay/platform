@@ -1,14 +1,18 @@
 use super::*;
 use crate::test_support::fixtures::{identifier, FixtureWallets};
 use crate::test_support::scenario::WalletScenario;
-use crate::test_support::test_platform_wallet_manager;
+use crate::test_support::{test_platform_wallet_manager, P2pqkhStoringTestPersister};
 use crate::wallet::identity::{
     ContactProfileEntry, ContactRequest, DashPayProfile, EstablishedContact,
 };
+use crate::wallet::platform_addresses::p2pqkh::DEFAULT_P2PQKH_KEY_TYPE;
 use dash_sdk::dpp::document::{Document, DocumentV0, DocumentV0Getters};
 use dash_sdk::dpp::identity::{v0::IdentityV0, Identity};
 use dash_sdk::dpp::{
     state_transition::{
+        address_funds_transfer_transition::{
+            v0::AddressFundsTransferTransitionV0, AddressFundsTransferTransition,
+        },
         batch_transition::{
             batched_transition::{
                 document_create_transition::{
@@ -32,6 +36,7 @@ use dash_sdk::dpp::{
     },
     system_data_contracts::load_system_data_contract,
 };
+use dash_sdk::platform::address_sync::AddressFunds;
 
 fn identities(count: u8) -> BTreeSet<Identifier> {
     (0..count).map(identifier).collect()
@@ -43,6 +48,16 @@ fn addresses(count: usize) -> BTreeSet<PlatformAddress> {
             let mut hash = [0u8; 20];
             hash[..8].copy_from_slice(&(n as u64).to_be_bytes());
             PlatformAddress::P2pkh(hash)
+        })
+        .collect()
+}
+
+fn p2pqkh_addresses(count: usize) -> BTreeSet<PlatformAddress> {
+    (0..count)
+        .map(|n| {
+            let mut hash = [0u8; 32];
+            hash[..8].copy_from_slice(&(n as u64).to_be_bytes());
+            PlatformAddress::P2pqkh(hash)
         })
         .collect()
 }
@@ -252,6 +267,23 @@ fn should_leave_out_addresses_beyond_the_request_size() {
         ]
     );
     assert!(fits(&filters));
+}
+
+/// `P2pqkh` addresses are longer, so the size of the request limits them before the number of
+/// filters does. Addresses that do not all fit are not watched, which leaves the platform
+/// address timer at its own pace.
+#[test]
+fn should_watch_post_quantum_addresses_only_when_they_all_fit() {
+    let watched = |filters| Watched {
+        addresses: p2pqkh_addresses(filters * MAX_ADDRESSES_PER_FILTER),
+        ..Default::default()
+    };
+    let fitting = watched(12).filters();
+    assert_eq!(fitting.len(), 12);
+    assert!(resolves(&fitting));
+
+    assert!(watched(13).address_filters().len() < MAX_FILTERS);
+    assert!(watched(13).filters().is_empty());
 }
 
 #[test]
@@ -1611,4 +1643,105 @@ async fn should_not_wait_for_a_sender_longer_than_the_grace_or_past_the_stream()
             assert_eq!(asked.dashpay, Some(true));
         })
         .await;
+}
+
+fn address_transfer_to(recipient: PlatformAddress) -> StateTransition {
+    StateTransition::AddressFundsTransfer(AddressFundsTransferTransition::V0(
+        AddressFundsTransferTransitionV0 {
+            inputs: BTreeMap::from([(PlatformAddress::P2pqkh([0xEE; 32]), (1, 5000))]),
+            outputs: BTreeMap::from([(recipient, 4000)]),
+            ..Default::default()
+        },
+    ))
+}
+
+/// The addresses the `count`th subscribe call named.
+async fn addresses_named(script: &Script, count: usize) -> BTreeSet<PlatformAddress> {
+    script.asked(count).await;
+    let state = script.state.lock().unwrap();
+    state.calls[count - 1]
+        .0
+        .iter()
+        .flat_map(|filter| match filter {
+            StateTransitionFilter::Addresses { addresses, .. } => addresses.clone(),
+            StateTransitionFilter::Documents(_) | StateTransitionFilter::Identities { .. } => {
+                Vec::new()
+            }
+        })
+        .collect()
+}
+
+/// The stream names the wallet's post-quantum addresses, so a credit to one runs a pass at
+/// once. An address derived while it runs joins it at the next look at what the wallets hold.
+#[tokio::test(start_paused = true)]
+async fn should_run_an_address_pass_on_a_credit_to_a_post_quantum_address() {
+    const SEED: [u8; 64] = [7; 64];
+    let sdk = dash_sdk::SdkBuilder::new_mock()
+        .with_network(dashcore::Network::Testnet)
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let (manager, wallet) = WalletScenario::on(sdk)
+        .seed(SEED)
+        .persisting_to(Arc::new(P2pqkhStoringTestPersister))
+        .build()
+        .await;
+    let watch = manager.state_transition_watch();
+    let script = Script::new();
+    *watch.script.lock().unwrap() = Some(Arc::clone(&script));
+    watch.set_stream_platform_addresses(true);
+
+    let platform = wallet.platform();
+    let held = platform.p2pqkh_addresses();
+    let trigger = watch.address_trigger();
+    let steps = async {
+        let named = addresses_named(&script, 1).await;
+        assert!(named.iter().any(PlatformAddress::is_p2pkh));
+        assert!(!held.is_empty());
+        assert!(held.iter().all(|record| named.contains(&record.address())));
+
+        script.checkpoint(LIVE_START).await;
+        assert!(trigger.is_streamed());
+        trigger.take_wake_for_test();
+        let paid = held[0];
+        script
+            .deliver(LIVE_START + 1, address_transfer_to(paid.address()))
+            .await;
+        assert_eq!(trigger.take_wake_for_test(), Some(true));
+
+        // The first address is used now, so the wallet derives one more.
+        platform.p2pqkh_book_mut().apply_proven(
+            &paid.hash,
+            AddressFunds {
+                balance: 4000,
+                nonce: 0,
+                as_of_height: LIVE_START + 1,
+            },
+        );
+        let derived = platform
+            .derive_p2pqkh_addresses(&SEED, DEFAULT_P2PQKH_KEY_TYPE)
+            .await
+            .unwrap();
+        assert_eq!(derived.len(), 1);
+        let new = derived[0].address();
+
+        // From where the first stream was, so no block is left out between the two.
+        assert_eq!(script.asked(2).await, Some(LIVE_START + 1));
+        let named = addresses_named(&script, 2).await;
+        assert!(named.contains(&new));
+        assert!(!trigger.is_streamed(), "until the new stream works");
+        script.checkpoint(LIVE_START + 2).await;
+        assert!(trigger.is_streamed());
+        trigger.take_wake_for_test();
+        script
+            .deliver(LIVE_START + 3, address_transfer_to(new))
+            .await;
+        assert_eq!(trigger.take_wake_for_test(), Some(true));
+    };
+    let cancel = CancellationToken::new();
+    tokio::select! {
+        biased;
+        () = steps => {}
+        () = watch.follow(&cancel) => panic!("the watch stopped following"),
+    }
 }

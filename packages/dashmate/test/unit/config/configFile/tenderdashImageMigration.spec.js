@@ -1,4 +1,5 @@
 import fs from 'fs';
+import lodash from 'lodash';
 import path from 'path';
 import semver from 'semver';
 import getBaseConfigFactory from '../../../../configs/defaults/getBaseConfigFactory.js';
@@ -23,6 +24,21 @@ describe('Tenderdash image migration', () => {
   ]);
   const getMigrations = getConfigFileMigrationsFactory(null, defaults);
   const migrateConfigFile = migrateConfigFileFactory(getMigrations);
+
+  it('should preserve explicit verification and migrate development modes', () => {
+    for (const from of ['5.2.0-dev.6', '5.2.0-dev.8']) {
+      for (const [mode, expected] of Object.entries({ patch: 'patches', minor: 'all', major: 'all', off: null })) {
+        const options = {
+          network: 'devnet',
+          dashmate: { autoUpdate: { mode } },
+          platform: { drive: { tenderdash: { docker: { allowUnverified: false } } } },
+        };
+        const { configs } = migrateConfigFile({ configs: { options }, configFormatVersion: from }, from, version);
+        expect(configs.options.dashmate.autoUpdate.mode).to.equal(expected);
+        expect(configs.options.platform.drive.tenderdash.docker.allowUnverified).to.equal(false);
+      }
+    }
+  });
 
   it('should use the locked Tenderdash 3.0.0-dev.1 image for new configurations', async () => {
     const image = base.get('platform.drive.tenderdash.docker.image');
@@ -56,7 +72,7 @@ describe('Tenderdash image migration', () => {
         expect(migrated.configs[name].platform.drive.tenderdash.docker.image)
           .to.equal('dashpay/tenderdash:3.0.0-dev.1');
       }
-      const dashmate = { autoUpdate: { mode: 'off' } };
+      const dashmate = { autoUpdate: { mode: null } };
       expect(migrated.configs.withoutPlatform).to.deep.equal({ dashmate });
       expect(migrated.configs.withoutDocker).to.deep.equal({
         dashmate,
@@ -117,6 +133,78 @@ describe('Tenderdash image migration', () => {
       expect('allowUnverified' in docker).to.be.false();
     }
     expect(migrated.configFormatVersion).to.equal(getConfigFormatVersion(getMigrations(), version));
+  });
+
+  describe('image notices', () => {
+    const image = 'dashpay/tenderdash:3.0.0-dev.1';
+
+    function migrateAndCaptureNotices(sandbox, fromVersion, images) {
+      const options = getMainnetConfigFactory(null, getBaseConfig)().getStoredOptions();
+      Object.entries({ core: 'dashpay/dashd:24', ...images })
+        .forEach(([service, serviceImage]) => lodash.set(options, `${service}.docker.image`, serviceImage));
+      const stderr = sandbox.stub(process.stderr, 'write');
+      let migrated;
+      try {
+        migrated = migrateConfigFile(
+          { configFormatVersion: fromVersion, configs: { mainnet: options } },
+          fromVersion,
+          version,
+        );
+      } finally {
+        stderr.restore();
+      }
+
+      return {
+        docker: migrated.configs.mainnet.platform.drive.tenderdash.docker,
+        notices: stderr.args.map(([text]) => text).join(''),
+      };
+    }
+
+    for (const [fromVersion, stockImage] of [
+      ['4.1.0', 'dashpay/tenderdash:1.6.0'],
+      ['5.0.3', 'dashpay/tenderdash:1.8'],
+      ['5.1.0-dev.1', 'dashpay/tenderdash:2.0.0-dev.2'],
+      ['5.1.0-rc.2', 'dashpay/tenderdash:2.0.0-dev.3'],
+      ['5.1.2', 'dashpay/tenderdash:2.0'],
+      ['5.1.3', 'dashpay/tenderdash:2.1'],
+      ['5.2.0-dev.7', image],
+    ]) {
+      it(`should print nothing for the stock images of config format ${fromVersion}`, function it() {
+        const { docker, notices } = migrateAndCaptureNotices(this.sinon, fromVersion, {
+          'platform.drive.tenderdash': stockImage,
+        });
+
+        expect(docker.image).to.equal(image);
+        expect(notices).to.equal('');
+      });
+    }
+
+    for (const fromVersion of ['4.1.0', '5.0.3', '5.1.0-rc.2', '5.1.3', '5.2.0-dev.7']) {
+      it(`should say a custom Tenderdash image of config format ${fromVersion} was replaced, by what and why`, function it() {
+        const { docker, notices } = migrateAndCaptureNotices(this.sinon, fromVersion, {
+          'platform.drive.tenderdash': 'operator/tenderdash:custom',
+        });
+
+        expect(docker.image).to.equal(image);
+        expect(notices).to.include(
+          `Replaced custom Tenderdash image on mainnet: 'operator/tenderdash:custom' is now '${image}'`,
+        );
+        expect(notices).to.include('Drive 5.2 needs Tenderdash 3');
+        expect(notices).to.not.include('Preserved');
+      });
+    }
+
+    it('should name only the custom images it preserved', function it() {
+      const { notices } = migrateAndCaptureNotices(this.sinon, '5.1.3', {
+        core: 'operator/dashd:custom',
+        'platform.drive.abci': 'operator/drive:custom',
+        'platform.drive.tenderdash': 'operator/tenderdash:custom',
+      });
+
+      expect(notices).to.include(
+        'Preserved custom images with allowUnverified on mainnet: core, platform.drive.abci\n',
+      );
+    });
   });
 
   describe('P2P settings Tenderdash 2.0 refuses to start with', () => {

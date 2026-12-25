@@ -7,24 +7,22 @@ import SwiftDashSDK
 /// dismissal and network-toggle pressure.
 ///
 /// Mirrors [`RegistrationCoordinator`] for the
-/// `AddressFundingFromAssetLockTransition` flow. Keyed by
-/// `(walletId, platformAccountIndex, recipientHash)` — that's the
+/// `AddressFundingFromAssetLockTransition` flow. A top-up is keyed by
+/// the wallet's address it credits — that's the
 /// natural unit of work since a wallet can fund many addresses
 /// concurrently and "next unused" address allocation happens
-/// Rust-side per call. The single-flight invariant prevents a user
+/// Rust-side per call — and a payment to someone else by the lock that
+/// recorded its payees. The single-flight invariant prevents a user
 /// from double-tapping the same address-funding submission during
 /// the asset-lock broadcast window.
 @MainActor
 final class AddressFundFromAssetLockCoordinator: ObservableObject {
+    typealias Destination = AddressFundFromAssetLockController.Destination
+
     /// Composite key — needs `Hashable` so the map can index by it.
-    /// `walletId` is 32 raw bytes; `recipientHash` is 20 raw bytes
-    /// (P2PKH) or 32 (P2PQKH);
-    /// `platformAccountIndex` is the DIP-17 account that owns the
-    /// recipient address.
     struct SlotKey: Hashable {
         let walletId: Data
-        let platformAccountIndex: UInt32
-        let recipientHash: Data
+        let destination: Destination
     }
 
     /// Active controllers keyed by slot. Stored as `@Published` so
@@ -46,6 +44,17 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// subscription is torn down with the controller it tracks.
     private var phaseObservers: [SlotKey: AnyCancellable] = [:]
 
+    /// Retention sweeps still running. Tests wait on it to know that a sweep
+    /// ended.
+    private(set) var runningRetentionSweeps = 0
+
+    /// How long a completed controller stays listed, in seconds.
+    private let completedRetention: TimeInterval
+
+    init(completedRetention: TimeInterval = 30) {
+        self.completedRetention = completedRetention
+    }
+
     /// True when at least one slot is currently in flight (phase
     /// `.inFlight`). Used by the network toggle's `.disabled(_:)`
     /// modifier — switching testnet ↔ mainnet mid-flight tears down
@@ -63,16 +72,9 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// reuse the existing one.
     func controller(
         walletId: Data,
-        platformAccountIndex: UInt32,
-        recipientHash: Data
+        destination: Destination
     ) -> AddressFundFromAssetLockController? {
-        controllers[
-            SlotKey(
-                walletId: walletId,
-                platformAccountIndex: platformAccountIndex,
-                recipientHash: recipientHash
-            )
-        ]
+        controllers[SlotKey(walletId: walletId, destination: destination)]
     }
 
     /// Snapshot of every active controller, sorted by recency of
@@ -97,17 +99,12 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// FFI calls for the same asset lock.
     func startFunding(
         walletId: Data,
-        platformAccountIndex: UInt32,
-        recipientHash: Data,
-        recipientType: UInt8,
+        destination: Destination,
         resuming: AssetLockBuiltOutPoint? = nil,
+        preSubmitConsumedOutpoints: Set<String>? = nil,
         body: @escaping () async throws -> UInt64?
     ) -> AddressFundFromAssetLockController {
-        let key = SlotKey(
-            walletId: walletId,
-            platformAccountIndex: platformAccountIndex,
-            recipientHash: recipientHash
-        )
+        let key = SlotKey(walletId: walletId, destination: destination)
         if let existing = controllers[key] {
             switch existing.phase {
             case .inFlight, .completed:
@@ -123,21 +120,21 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
             case .idle, .failed:
                 // Legitimate restart paths: a retry the failure's class
                 // allows, or the resume of the lock it holds.
-                existing.submit(resuming: resuming, body: body)
-                // No retention sweep here — the slot is sticky on
-                // .failed (we want the user to see + dismiss the
-                // error) and a duplicate sweep on retry would just
-                // spawn a second 30s poll Task against the same
-                // controller. Sweep was already scheduled when the
-                // controller was first created.
+                existing.submit(
+                    resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, body: body)
+                // The first attempt's sweep ends when it sees `.failed`,
+                // so the retry needs its own: without one, a retry that
+                // succeeds would hold the slot until the user taps Done.
+                // A retry within the first sweep's poll interval leaves
+                // both running, which is harmless: each one checks and
+                // removes in one step, and only its own controller.
+                scheduleRetentionSweep(key: key, controller: existing)
                 return existing
             }
         }
         let controller = AddressFundFromAssetLockController(
             walletId: walletId,
-            platformAccountIndex: platformAccountIndex,
-            recipientHash: recipientHash,
-            recipientType: recipientType
+            destination: destination
         )
         controllers[key] = controller
         // Forward this controller's phase transitions to observers of the
@@ -146,7 +143,8 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
         phaseObservers[key] = controller.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
-        controller.submit(resuming: resuming, body: body)
+        controller.submit(
+            resuming: resuming, preSubmitConsumedOutpoints: preSubmitConsumedOutpoints, body: body)
         scheduleRetentionSweep(key: key, controller: controller)
         return controller
     }
@@ -162,21 +160,16 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// have left, holds a lock, or has no class would let a fresh lock be
     /// funded for the same recipient. Such a slot stays until its lock is
     /// resumed, the user releases it after reconciling (`release`), or the
-    /// app restarts. Returns whether the controller was dropped
-    /// (← `RegistrationCoordinator.dismiss`).
+    /// app restarts. A funding in flight is never dropped either: a retry may
+    /// have started since the button was drawn, and a second funding could
+    /// then run beside it. A no-op once another controller took the slot. Returns
+    /// whether the controller was dropped
+    /// (← `ShieldedFundFromAssetLockCoordinator.dismiss`).
     @discardableResult
-    func dismiss(
-        walletId: Data,
-        platformAccountIndex: UInt32,
-        recipientHash: Data
-    ) -> Bool {
-        let key = SlotKey(
-            walletId: walletId,
-            platformAccountIndex: platformAccountIndex,
-            recipientHash: recipientHash
-        )
-        if let controller = controllers[key], case .failed(let failure) = controller.phase,
-           failure.holdsSlot {
+    func dismiss(_ controller: AddressFundFromAssetLockController) -> Bool {
+        let key = SlotKey(walletId: controller.walletId, destination: controller.destination)
+        guard controllers[key] === controller, !controller.phase.isActive else { return false }
+        if case .failed(let failure) = controller.phase, failure.holdsSlot {
             return false
         }
         controllers.removeValue(forKey: key)
@@ -190,17 +183,9 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
     /// (`PaymentFailure.releasableAfterReconciliation`). A held lock is
     /// resumed instead. Returns whether the controller was dropped.
     @discardableResult
-    func release(
-        walletId: Data,
-        platformAccountIndex: UInt32,
-        recipientHash: Data
-    ) -> Bool {
-        let key = SlotKey(
-            walletId: walletId,
-            platformAccountIndex: platformAccountIndex,
-            recipientHash: recipientHash
-        )
-        guard let controller = controllers[key], case .failed(let failure) = controller.phase,
+    func release(_ controller: AddressFundFromAssetLockController) -> Bool {
+        let key = SlotKey(walletId: controller.walletId, destination: controller.destination)
+        guard controllers[key] === controller, case .failed(let failure) = controller.phase,
               failure.releasableAfterReconciliation else {
             return false
         }
@@ -211,39 +196,62 @@ final class AddressFundFromAssetLockCoordinator: ObservableObject {
 
     // MARK: - Retention sweep
 
-    /// Auto-purge `.completed` controllers ~30s after the success
-    /// transition so the wallet's Pending list doesn't accumulate
-    /// stale rows. `.failed` controllers stay indefinitely until
-    /// the user dismisses them. Same shape as
-    /// `RegistrationCoordinator`.
+    /// Auto-purge `.completed` controllers `completedRetention` seconds
+    /// after the success transition so the wallet's Pending list doesn't
+    /// accumulate stale rows. `.failed` controllers stay indefinitely
+    /// until the user dismisses them. Same shape as
+    /// `ShieldedFundFromAssetLockCoordinator`.
     private func scheduleRetentionSweep(
         key: SlotKey,
         controller: AddressFundFromAssetLockController
     ) {
+        runningRetentionSweeps += 1
         Task { [weak self, weak controller] in
+            defer { self?.runningRetentionSweeps -= 1 }
             guard let controller = controller else { return }
             var completedAt: Date?
             while !Task.isCancelled {
-                let phase = await MainActor.run { controller.phase }
-                switch phase {
-                case .completed:
-                    if completedAt == nil {
-                        completedAt = Date()
-                    } else if let at = completedAt,
-                              Date().timeIntervalSince(at) >= 30 {
-                        await MainActor.run {
-                            _ = self?.controllers.removeValue(forKey: key)
-                            self?.phaseObservers.removeValue(forKey: key)
-                        }
-                        return
+                let observedCompletedAt = completedAt
+                // Ownership, phase and removal in ONE main-actor step. Split
+                // across steps, a retry could put this controller back in
+                // flight, or a new funding could take the slot, between the
+                // check and the removal. A replacement's own sweep is then
+                // in charge, so this one stops without touching the slot.
+                let step: RetentionSweepStep = await MainActor.run {
+                    guard let coordinator = self, coordinator.controllers[key] === controller else {
+                        return .stop
                     }
-                case .failed:
-                    return
-                default:
-                    completedAt = nil
+                    switch controller.phase {
+                    case .completed:
+                        let now = Date()
+                        guard let at = observedCompletedAt else {
+                            return .watch(completedAt: now)
+                        }
+                        guard now.timeIntervalSince(at) >= coordinator.completedRetention else {
+                            return .watch(completedAt: at)
+                        }
+                        coordinator.controllers.removeValue(forKey: key)
+                        coordinator.phaseObservers.removeValue(forKey: key)
+                        return .stop
+                    case .failed:
+                        return .stop
+                    case .idle, .inFlight:
+                        return .watch(completedAt: nil)
+                    }
                 }
+                guard case .watch(let next) = step else { return }
+                completedAt = next
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
         }
+    }
+
+    /// What one retention-sweep check decided.
+    private enum RetentionSweepStep: Sendable {
+        /// Keep watching; `completedAt` is when the controller was first
+        /// seen completed, `nil` while it is not.
+        case watch(completedAt: Date?)
+        /// Exit: the slot was purged, failed, or is not this controller's.
+        case stop
     }
 }

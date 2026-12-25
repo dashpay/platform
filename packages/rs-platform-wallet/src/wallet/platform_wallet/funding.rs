@@ -1,4 +1,5 @@
 use super::*;
+use crate::wallet::shielded::operations::learn_network_version;
 use crate::WalletResult;
 
 impl PlatformWallet {
@@ -22,6 +23,7 @@ impl PlatformWallet {
         kinds: ShieldInputKinds,
         signs_for: Option<&(dyn Fn(&PlatformAddress) -> bool + Sync)>,
     ) -> WalletResult<ShieldedShieldInputPlan> {
+        learn_network_version(self.sdk()).await;
         // Both kinds of balance are read under one hold of the wallet's ledger, which
         // a transition's reconciliation writes both under: a transfer between the wallet's
         // own addresses of the two kinds is counted on one side only. Whether the network

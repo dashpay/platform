@@ -1594,7 +1594,9 @@ fn private_contact_sync_longs(requests: usize, report: &PrivateContactSyncReport
 /// # Safety
 /// `array` must come from a platform-wallet-ffi enumerator and not yet be
 /// freed.
-unsafe fn release_contact_request_handles(array: &mut ContactRequestHandleArray) -> usize {
+pub(crate) unsafe fn release_contact_request_handles(
+    array: &mut ContactRequestHandleArray,
+) -> usize {
     let count = array.count;
     if !array.handles.is_null() && count > 0 {
         for handle in std::slice::from_raw_parts(array.handles, count) {

@@ -59,7 +59,7 @@
 use async_trait::async_trait;
 use dash_sdk::dpp::data_contract::DataContract;
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID};
+use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
 use dash_sdk::dpp::platform_value::BinaryData;
 use dash_sdk::dpp::prelude::Identifier;
 use dash_sdk::dpp::version::PlatformVersion;
@@ -67,8 +67,8 @@ use dash_sdk::platform::dashpay::{
     seal_private_contact_request, PrivateContactRequest, PrivateContactRequestSender,
 };
 use dash_sdk::platform::identity_keys::{
-    decapsulate_with_seed_identity_key, sender_recovery_path, sign_with_seed_identity_key,
-    SeedIdentityKeyDecapsulation,
+    decapsulate_with_seed_identity_key, master_key_hash_of_type, sender_recovery_path,
+    sign_with_seed_identity_key, SeedIdentityKeyDecapsulation,
 };
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::{PrivateDocumentScan, PrivateDocumentScanKeys};
@@ -683,6 +683,29 @@ impl MnemonicResolverCoreSigner {
             kem_ciphertext,
             shared_secret,
         ))
+    }
+
+    /// The hash of the MASTER key of `key_type` the wallet's seed derives at `identity_index` on
+    /// `network`: what proves that an identity the wallet holds at that index is its own. The key
+    /// and its hash are the SDK's (`dash_sdk::platform::identity_keys::master_key_hash_of_type`):
+    /// this resolves the seed and decides nothing itself. A post-quantum key comes from the seed's
+    /// hardened trees, which no path of [`ExtendedPubKeySigner::extended_public_key`] reaches.
+    /// Only the hash crosses the boundary; the key pair is wiped before this returns.
+    ///
+    /// Any failure of the SDK's is [`MnemonicResolverSignerError::DerivationFailed`].
+    pub fn identity_master_key_hash(
+        &self,
+        network: Network,
+        key_type: KeyType,
+        identity_index: u32,
+    ) -> Result<[u8; 20], MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            master_key_hash_of_type(seed, network, key_type, identity_index).map_err(|e| {
+                MnemonicResolverSignerError::DerivationFailed(format!(
+                    "{key_type} master key at identity index {identity_index}: {e}"
+                ))
+            })
+        })
     }
 
     /// `message`, the 32 bytes a key exchange's initiator signs

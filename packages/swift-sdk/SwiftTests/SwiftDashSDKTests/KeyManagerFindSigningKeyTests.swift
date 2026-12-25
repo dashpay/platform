@@ -1,71 +1,144 @@
+import SwiftData
 import XCTest
 
 @testable import SwiftDashSDK
 
 @MainActor
 final class KeyManagerFindSigningKeyTests: XCTestCase {
-    /// A key of a type Rust does not sign with a stored private key is never
-    /// picked, even when it ranks first and its private key is stored: the
-    /// signer would refuse it. Here a critical BLS key and a critical ML-KEM
-    /// key outrank a high ECDSA key, all three with stored private keys, and
-    /// the ECDSA key is the one picked. The ECDSA key's data is derived from
-    /// its stored private key, so the picked key is one the signer can use.
-    /// Without it, no key is picked.
-    func testShouldSkipAKeyTypeRustDoesNotSignAndPickTheNextKeyWithAStoredPrivateKey() throws {
-        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
-        let identityId = Data(repeating: 0x43, count: 32)
-        let ecdsaPrivateKey = Data(repeating: 0x03, count: 32)
-        let bls = IdentityPublicKey(
-            id: 0,
-            purpose: .authentication,
-            securityLevel: .critical,
-            keyType: .bls12_381,
-            readOnly: false,
-            data: Data(repeating: 0x81, count: 48)
-        )
-        let mlKem = IdentityPublicKey(
-            id: 1,
-            purpose: .authentication,
-            securityLevel: .critical,
-            keyType: .mlKem768,
-            readOnly: false,
-            data: Data(repeating: 0x82, count: 1184)
-        )
-        let ecdsa = IdentityPublicKey(
-            id: 2,
-            purpose: .authentication,
-            securityLevel: .high,
-            keyType: .ecdsaSecp256k1,
-            readOnly: false,
-            data: try identityKeyData(privateKey: ecdsaPrivateKey, keyType: .ecdsaSecp256k1)
-        )
-        XCTAssertFalse(IdentityPrivateKeySigner.signsKeyType(bls.keyType.rawValue))
-        XCTAssertFalse(IdentityPrivateKeySigner.signsKeyType(mlKem.keyType.rawValue))
-        XCTAssertTrue(IdentityPrivateKeySigner.signsKeyType(ecdsa.keyType.rawValue))
+    private let identityId = Data(repeating: 0x43, count: 32)
+    private let walletId = Data(repeating: 0x57, count: 32)
 
-        let privateKeys: [(IdentityPublicKey, Data)] = [
-            (bls, Data(repeating: 0x01, count: 32)),
-            (mlKem, Data(repeating: 0x02, count: 64)),
-            (ecdsa, ecdsaPrivateKey),
-        ]
-        for (key, privateKey) in privateKeys {
-            let keyIndex = Int32(key.id)
-            addTeardownBlock { @MainActor in
-                _ = keychain.deletePrivateKey(identityId: identityId, keyIndex: keyIndex)
-            }
-            XCTAssertNotNil(keychain.storePrivateKey(privateKey, identityId: identityId, keyIndex: keyIndex))
+    /// Holds a recovery phrase for one wallet, in memory.
+    private final class OneMnemonicStorage: WalletStorage {
+        let walletId: Data
+
+        init(walletId: Data) {
+            self.walletId = walletId
+            super.init()
         }
-        let identity = DPPIdentity(
+
+        override func hasMnemonic(for walletId: Data) -> Bool {
+            walletId == self.walletId
+        }
+    }
+
+    private func key(
+        _ id: UInt32, _ level: SecurityLevel, _ type: KeyType, data: Data
+    ) -> IdentityPublicKey {
+        IdentityPublicKey(
+            id: id, purpose: .authentication, securityLevel: level, keyType: type,
+            readOnly: false, data: data)
+    }
+
+    private func identity(_ keys: [IdentityPublicKey]) -> DPPIdentity {
+        DPPIdentity(
             id: identityId,
-            publicKeys: [bls.id: bls, mlKem.id: mlKem, ecdsa.id: ecdsa],
+            publicKeys: Dictionary(uniqueKeysWithValues: keys.map { ($0.id, $0) }),
             balance: 0,
             revision: 0
         )
-        let keyManager = KeyManager(keychainManager: keychain)
+    }
 
-        XCTAssertEqual(keyManager.findSigningKey(for: identity, purpose: .authentication), ecdsa)
+    /// The stored row of `key`: with the path its private key is derived at
+    /// when `derivable`, as a restored identity's row, and with no stored
+    /// private key.
+    private func insertRow(for key: IdentityPublicKey, derivable: Bool, in context: ModelContext) {
+        let row = PersistentPublicKey(
+            keyId: Int32(key.id),
+            purpose: key.purpose,
+            securityLevel: key.securityLevel,
+            keyType: key.keyType,
+            publicKeyData: key.data,
+            identityId: identityId.toBase58String()
+        )
+        if derivable {
+            row.walletId = walletId
+            row.identityDerivationPath = "m/9'/1'/5'/0'/0'/0'/\(key.id)'"
+        }
+        context.insert(row)
+    }
 
-        XCTAssertTrue(keychain.deletePrivateKey(identityId: identityId, keyIndex: Int32(ecdsa.id)))
-        XCTAssertNil(keyManager.findSigningKey(for: identity, purpose: .authentication))
+    private func signer(_ rows: [(IdentityPublicKey, derivable: Bool)]) throws -> KeychainSigner {
+        let container = try DashModelContainer.createInMemory()
+        let context = ModelContext(container)
+        for (key, derivable) in rows {
+            insertRow(for: key, derivable: derivable, in: context)
+        }
+        try context.save()
+        return KeychainSigner(
+            modelContainer: container,
+            network: .testnet,
+            keychain: KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)"),
+            storage: OneMnemonicStorage(walletId: walletId)
+        )
+    }
+
+    /// The keys of an identity restored from its recovery phrase have no
+    /// stored private key: the signer derives them when it signs.
+    func testShouldFindAKeyTheSignerDerivesFromTheRecoveryPhrase() throws {
+        let restored = key(1, .high, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x11, count: 32)))
+        let signer = try signer([(restored, derivable: true)])
+
+        XCTAssertEqual(
+            KeyManager.withSharedKeychain().findSigningKey(
+                for: identity([restored]), purpose: .authentication,
+                minimumSecurityLevel: .high, signer: signer.handle),
+            restored
+        )
+    }
+
+    /// Keys that rank first are passed over when the signer does not sign
+    /// with them: a BLS key, whose type it refuses, and a key it neither
+    /// stores nor derives.
+    func testShouldPassOverAKeyTheSignerCannotSignWith() throws {
+        let bls = key(0, .critical, .bls12_381, data: Data(repeating: 0x81, count: 48))
+        let elsewhere = key(1, .critical, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x22, count: 32)))
+        let held = key(2, .high, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x33, count: 32)))
+        let signer = try signer([
+            (bls, derivable: true), (elsewhere, derivable: false), (held, derivable: true),
+        ])
+        let keyManager = KeyManager.withSharedKeychain()
+
+        XCTAssertEqual(
+            keyManager.findSigningKey(
+                for: identity([bls, elsewhere, held]), purpose: .authentication, signer: signer.handle),
+            held
+        )
+        XCTAssertNil(
+            keyManager.findSigningKey(
+                for: identity([bls, elsewhere]), purpose: .authentication, signer: signer.handle))
+    }
+
+    /// A document operation signs at the level its document type asks for,
+    /// also when the signer holds a key below it.
+    func testShouldNotSignADocumentBelowTheRequiredSecurityLevel() throws {
+        let medium = key(0, .medium, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x44, count: 32)))
+        let high = key(1, .high, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x55, count: 32)))
+        let signer = try signer([(medium, derivable: true), (high, derivable: true)])
+        func selected(_ keys: [IdentityPublicKey], _ level: SecurityLevel?) -> IdentityPublicKey? {
+            selectSigningKey(
+                from: identity(keys), operation: "TEST", signer: signer.handle, minimumSecurityLevel: level)
+        }
+
+        XCTAssertEqual(selected([medium, high], .high), high)
+        XCTAssertNil(selected([medium], .high))
+        XCTAssertEqual(selected([medium], nil), medium)
+    }
+
+    /// Platform takes no MASTER key for a document of a type that requires
+    /// another level, although MASTER is stronger.
+    func testShouldNotSignADocumentWithAMasterKey() throws {
+        let master = key(0, .master, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x66, count: 32)))
+        let high = key(1, .high, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x77, count: 32)))
+        let signer = try signer([(master, derivable: true), (high, derivable: true)])
+        func selected(_ keys: [IdentityPublicKey], _ level: SecurityLevel?) -> IdentityPublicKey? {
+            selectSigningKey(
+                from: identity(keys), operation: "TEST", signer: signer.handle, minimumSecurityLevel: level)
+        }
+
+        XCTAssertEqual(selected([master, high], .high), high)
+        XCTAssertNil(selected([master], .high))
+        XCTAssertNil(selected([master], nil))
+        XCTAssertEqual(selected([master, high], .master), master)
     }
 }

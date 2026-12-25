@@ -34,6 +34,9 @@ hyper-util = { version = "0.1.11", default-features = false, features = [
   "tokio",
 ] }
 tower-service = { version = "0.3" }
+# Read from a failed attempt's error whether its connection broke (transport/grpc.rs). It
+# must be the version tonic uses, or a broken connection reads as the node's own failure.
+hyper = { version = "1", default-features = false }
 # The native transport (tonic channel + TLS) comes from dapi-grpc's transport
 # feature; wasm builds use tonic-web-wasm-client instead and must not pull it.
 dapi-grpc = { path = "../dapi-grpc", features = [

@@ -167,6 +167,57 @@ test('openManager passes every chosen option unchanged', async () => {
   });
 });
 
+test('openManager opens a devnet by its name, with a quorum URL only when one is typed', async () => {
+  nativeModule.openManager.mockResolvedValue('manager-4');
+  await open('wallet');
+  expect(shownTestIds().has('openManager-devnetName-input')).toBe(false);
+
+  await press('openManager-network-devnet');
+  await press('openManager-button');
+  await type('openManager-devnetName-input', 'mezcal');
+  await press('openManager-button');
+  await type(
+    'openManager-devnetQuorumUrl-input',
+    'https://quorums.example.org',
+  );
+  await press('openManager-button');
+  // What was typed for the devnet is not sent for another network.
+  await press('openManager-network-testnet');
+  await press('openManager-button');
+
+  expect(nativeCalls()).toStrictEqual({
+    openManager: [
+      [{ network: 'devnet', devnet: { name: '' } }],
+      [{ network: 'devnet', devnet: { name: 'mezcal' } }],
+      [
+        {
+          network: 'devnet',
+          devnet: { name: 'mezcal', quorumUrl: 'https://quorums.example.org' },
+        },
+      ],
+      [{ network: 'testnet' }],
+    ],
+  });
+});
+
+test('the files suggested for a devnet carry its name', async () => {
+  nativeModule.openManager.mockResolvedValue('manager-5');
+  await open('wallet');
+  await press('openManager-network-devnet');
+  await type('openManager-devnetName-input', 'mezcal');
+  await press('openManager-button');
+  // The open manager's devnet counts, not what the form holds next.
+  await type('openManager-devnetName-input', 'other');
+
+  expect(inputValue('configureShielded-dbPath-input')).toBe(
+    `${FILES}/shielded-devnet-mezcal.db`,
+  );
+  await open('syncCore');
+  expect(inputValue('startSpv-dataDir-input')).toBe(
+    `${FILES}/SPV/devnet-mezcal`,
+  );
+});
+
 test('openManager passes storesPostQuantumAddresses false, and leaves it out when omitted', async () => {
   nativeModule.openManager.mockResolvedValue('manager-3');
   await open('wallet');
@@ -237,6 +288,7 @@ test('a DashSdkError rejection shows every field the package set', async () => {
       consensusKind: null,
       delivery: null,
       retryable: false,
+      platformRefusal: false,
       message: 'unknown manager id',
     },
   });

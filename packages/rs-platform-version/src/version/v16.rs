@@ -698,6 +698,12 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       below 128 only.
 ///     - `getIdentityKeys` accepts request V1, which names the key a page of all keys starts
 ///       after and is answered with a proof of that page and of the identity's revision.
+///     - A search for keys by purpose and security level is answered in request V1 of
+///       `getIdentityKeys` from the identity's key index: the last key of a kind, or up to
+///       `max_returned_elements` keys of each. The query of a V0 search selects no key, so its
+///       answer was always empty, with a proof that verified. From this version a V0 search is
+///       refused. No table changes for it: the bounds of `keys` in
+///       `DRIVE_ABCI_QUERY_VERSIONS_V4`, which admit V1, decide both.
 ///     - `fetch_identity_with_keys` `Some(0)` and `prove_identity_with_keys` `Some(0)`
 ///       (`DRIVE_VERSION_V11`) read and prove it, the proof as one GroveDB proof, and
 ///       `verify_identity_with_keys` `Some(0)` (`DRIVE_VERIFY_METHOD_VERSIONS_V5`) verifies

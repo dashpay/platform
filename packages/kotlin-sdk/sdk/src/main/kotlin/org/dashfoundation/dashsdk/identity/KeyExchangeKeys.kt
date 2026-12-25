@@ -22,8 +22,8 @@ import org.dashfoundation.dashsdk.errors.DashSdkError
  * update is signed: the signer makes the signing key's proof of possession
  * from its stored private key.
  *
- * Bridged before either example app calls it, so a host can give identities
- * created before protocol version 16 these keys. For Swift the FFI offers
+ * A host gives these keys to an identity created before protocol version 16,
+ * which cannot make contacts there without them. For Swift the FFI offers
  * `platform_wallet_key_exchange_keys`, whose persister takes the private
  * keys; Kotlin takes them in the rows instead, as it does for a new identity
  * (`platform_wallet_key_exchange_keys_with_private_keys`). The same Rust

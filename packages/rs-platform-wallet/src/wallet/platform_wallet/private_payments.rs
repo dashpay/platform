@@ -426,9 +426,9 @@ impl PlatformWallet {
     ///    ([`PlatformWalletError::KeyExchangeAlreadyEstablished`],
     ///    [`IdentityWallet::find_key_exchange`]'s rule).
     /// 4. The recipient's key is read, proved, both keys are chosen by the
-    ///    SDK's rules, and the entry is signed and sealed
-    ///    (`IdentityWallet::seal_key_exchange_to_send`, which lists its
-    ///    refusals and what the wallet requires of the two proofs).
+    ///    SDK's rules, and the entry is signed and sealed. The wallet proves
+    ///    the signing key again and checks both keys at hand-over
+    ///    (`IdentityWallet::seal_key_exchange_to_send`).
     /// 5. The entry is appended as [`Self::create_private_document_entry`]
     ///    appends one: notes reserved, the transition saved for a redrive
     ///    before it is broadcast, and the spend settled by its proved result.

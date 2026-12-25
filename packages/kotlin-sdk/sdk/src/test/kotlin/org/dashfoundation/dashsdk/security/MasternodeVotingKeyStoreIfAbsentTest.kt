@@ -102,7 +102,7 @@ class MasternodeVotingKeyStoreIfAbsentTest {
     private fun loaded(check: MasternodeVotingKeyCheck?, checkedKeyByte: Int = 2) = MasternodeVotingLoadedIdentity(
         role = MasternodeVotingLoadedIdentity.Role.OWNER,
         identityId = identityId,
-        identityJson = """{"id":"x","balance":1234}""",
+        identityJson = """{"id":"x","balance":1234,"revision":7}""",
         votingKeyCheck = check,
         checkedVotingAddress = check?.let { MasternodeVotingKeyAddress.of(ByteArray(20) { checkedKeyByte.toByte() }) },
     )
@@ -175,6 +175,7 @@ class MasternodeVotingKeyStoreIfAbsentTest {
         assertEquals(testnet, row.networkRaw)
         assertEquals("node", row.alias)
         assertEquals(1234L, row.balance)
+        assertEquals(7L, row.revision)
         assertTrue(row.isLocal)
         assertArrayEquals(proTxHash, row.masternodeProTxHash)
         assertEquals("owner", row.masternodeRoleRaw)

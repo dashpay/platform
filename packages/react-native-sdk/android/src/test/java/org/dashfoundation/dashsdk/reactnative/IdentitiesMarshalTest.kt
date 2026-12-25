@@ -197,7 +197,8 @@ class IdentitiesMarshalTest {
             walletId = ByteArray(32) { 0xaa.toByte() },
             identityIndex = 2,
         )
-        val row = IdentitiesMarshal.storedIdentity(identity)
+        val row = IdentitiesMarshal.storedIdentity(identity.copy(mainDpnsName = "sold"), ownedMainName = null)
+        assertNull(row["mainDpnsName"])
         assertEquals("18446744073709551615", row["balance"])
         assertEquals("4", row["revision"])
         assertEquals("aa".repeat(32), row["walletId"])

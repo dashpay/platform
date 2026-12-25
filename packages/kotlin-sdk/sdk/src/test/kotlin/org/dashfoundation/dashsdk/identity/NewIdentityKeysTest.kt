@@ -543,6 +543,36 @@ class NewIdentityKeysTest {
     }
 
     @Test
+    fun `should hand Rust the account and both signers to register from either address type`() = runTest {
+        var forwarded: List<Any>? = null
+        val identityId = ByteArray(32) { 4 }
+        val registration = IdentityRegistration(
+            registerFromAccountAddressesNative = RegisterFromAccountAddressesNativeCall {
+                    wallet, identityIndex, pubkeysBlob, signer, resolver, account, amount ->
+                forwarded = listOf(wallet, identityIndex, pubkeysBlob.toList(), signer, resolver, account, amount)
+                identityId
+            },
+            managerSignerHandle = { 33 },
+            managerMnemonicResolverHandle = { 44 },
+        )
+        val rows = NewIdentityKeySet.decode(2, blob(postQuantumRows())).use { it.registrationRows() }
+
+        val registered = registration.registerFromAccountAddresses(
+            walletHandle = 11,
+            identityIndex = 2,
+            keys = rows,
+            accountIndex = 1,
+            amountCredits = 30_000_000L,
+        )
+
+        assertArrayEquals(identityId, registered)
+        assertEquals(
+            listOf(11L, 2, IdentityPubkeyCodec.encode(rows).toList(), 33L, 44L, 1, 30_000_000L),
+            forwarded,
+        )
+    }
+
+    @Test
     fun `should refuse a negative index or a non-positive amount before the registration call`() = runTest {
         var called = false
         val registration = IdentityRegistration(

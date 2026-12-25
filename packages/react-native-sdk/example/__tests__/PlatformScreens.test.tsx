@@ -7,6 +7,8 @@
  * @format
  */
 
+import fs from 'fs';
+import path from 'path';
 import { Platform, Share } from 'react-native';
 import {
   allByTestId,
@@ -28,6 +30,7 @@ import {
 } from '../jest/nativeDashSdkMock';
 import { RESULTS } from '../jest/results/platform';
 import { homeOf } from '../src/navigation/registry';
+import { base58OfHex } from '../src/screens/identities/format';
 import { diagnosticQueries, TEST_DATA } from '../src/screens/platform/diagnosticQueries';
 
 beforeEach(async () => {
@@ -183,6 +186,31 @@ test('should run every query of the area once, with the reference inputs, and co
   expect(text('runAllQueries-result-getCurrentEpoch-title')).toContain(
     'failed: getCurrentEpoch',
   );
+});
+
+/** The SDK refuses to count a type whose contract does not make it countable. */
+test('should count a document type that the Document History contract declares countable', async () => {
+  nativeModule.countDocuments.mockResolvedValue(null);
+  await diagnosticQueries()
+    .find(({ name }) => name === 'countDocuments')
+    ?.run('m');
+  const { countableContractId: contractId, countableDocumentType: documentType } = TEST_DATA;
+  expect(nativeCalls().countDocuments).toStrictEqual([['m', { contractId, documentType }]]);
+
+  const contract = path.join(__dirname, '../../../document-history-contract');
+  const source = fs.readFileSync(path.join(contract, 'src/lib.rs'), 'utf8');
+  const bytes = /const ID_BYTES: \[u8; 32\] = \[([\d,\s]+)\]/.exec(source)?.[1] ?? '';
+  const idHex = (bytes.match(/\d+/g) ?? [])
+    .map(byte => Number(byte).toString(16).padStart(2, '0'))
+    .join('');
+  expect(contractId).toBe(base58OfHex(idHex));
+  const schema = JSON.parse(
+    fs.readFileSync(
+      path.join(contract, 'schema/v1/document-history-contract-documents.json'),
+      'utf8',
+    ),
+  );
+  expect(schema[documentType].documentsCountable).toBe(true);
 });
 
 test('should run only the queries the platform SDK has', () => {

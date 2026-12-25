@@ -23,6 +23,12 @@ val LenientJson: Json = Json {
 
 fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
+/**
+ * A Core transaction id or block hash, stored in wire order, as Core and block explorers
+ * write it: the bytes reversed. Not for a proTxHash, which is shown in the order it is stored.
+ */
+fun ByteArray.toDisplayHashHex(): String = reversedArray().toHex()
+
 fun String.hexToBytes(): ByteArray =
     chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 

@@ -658,9 +658,7 @@ async fn should_track_a_request_the_host_did_not_store_on_the_next_read() {
         .with_alice(|alice, _| alice.unignore_sender(&fixture.xavier.id))
         .await;
 
-    fixture
-        .persister
-        .fail_next_store(PersistenceErrorKind::Transient);
+    fixture.refuse_the_store_after_page(&requests, 1, PersistenceErrorKind::Transient);
     let report = fixture.read(&requests).await.expect("read");
     assert_eq!(report.unpersisted_identities, vec![fixture.alice.id]);
     assert_eq!(report.contact_requests, Vec::new());

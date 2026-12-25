@@ -27,43 +27,18 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
 use platform_wallet::{AssetLockFunding, PlatformWalletError};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
-use zeroize::Zeroizing;
 
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
 use crate::error::*;
 use crate::handle::*;
-use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
+use crate::identity_keys_from_mnemonic::resolve_identity_key_seed;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
 use crate::identity_top_up::catch_top_up_panic;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::MnemonicResolverCoreSigner;
 use rs_sdk_ffi::MnemonicResolverHandle;
-
-/// The wallet's BIP39 seed, read through the resolver at `resolver_addr` (a
-/// `*mut MnemonicResolverHandle` carried as an address) keyed by `wallet_id`,
-/// for a registration to check the identity's keys against
-/// (`IdentityKeySeedResolver`): after Platform accepted for a new lock,
-/// before submitting for a resumed one. A failure is reported by its result
-/// code only.
-///
-/// # Safety
-/// `resolver_addr` must be the address of a valid `MnemonicResolverHandle` for
-/// as long as the registration may call this.
-unsafe fn resolve_registration_seed(
-    resolver_addr: usize,
-    wallet_id: &[u8; 32],
-) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
-    resolve_seed_from_resolver(resolver_addr as *mut MnemonicResolverHandle, wallet_id).map_err(
-        |failure| {
-            PlatformWalletError::KeyDerivation(format!(
-                "mnemonic resolver failed ({:?})",
-                failure.code
-            ))
-        },
-    )
-}
 
 fn existing_asset_lock_funding(
     out_point: dashcore::OutPoint,
@@ -189,7 +164,7 @@ unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
             };
             // SAFETY: the same resolver, pinned alive for this call.
             let key_seed =
-                move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
+                move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
             identity_wallet
                 .register_identity_with_funding(
                     AssetLockFunding::FromWalletBalance {
@@ -394,7 +369,7 @@ unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
             };
             // SAFETY: the same resolver, pinned alive for this call.
             let key_seed =
-                move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
+                move || unsafe { resolve_identity_key_seed(core_signer_addr, &wallet_id) };
             let identity = identity_wallet
                 .register_identity_with_funding(
                     existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),

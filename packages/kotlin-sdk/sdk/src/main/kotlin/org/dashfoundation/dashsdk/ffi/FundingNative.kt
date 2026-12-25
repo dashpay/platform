@@ -30,7 +30,7 @@ internal object FundingNative {
         acknowledgePossibleExecution: Boolean,
     )
 
-    /** Kick the ~30s Halo 2 proving-key build onto a background thread. Idempotent. */
+    /** Build the Halo 2 proving key (~30s); blocks the calling thread until it is built. */
     external fun warmUpProver()
 
     /** Whether the Halo 2 proving key is already built (UI "preparing prover…" gate). */
@@ -241,8 +241,9 @@ internal object FundingNative {
      * check. Rust decodes it with its length and refuses a malformed one. [signerAddressHandle] is
      * the Keystore identity signer. Blocks for the ~30s Halo 2 proof. Returns
      * a tagged array, the tag one byte: `0` and the new 32-byte identity id on
-     * success; `1`, the 32-byte derived id and an optional UTF-8 diagnostic on
-     * an unconfirmed create (native code 17). Every other failure throws,
+     * success; `4`, the 32-byte derived id, the result's classes, its Platform
+     * refusal marker and an optional UTF-8 diagnostic on an unconfirmed create
+     * (native code 17). Every other failure throws,
      * code 91 included. `decodeShieldedCreatePayload` reads it.
      */
     external fun shieldedIdentityCreateFromPool(

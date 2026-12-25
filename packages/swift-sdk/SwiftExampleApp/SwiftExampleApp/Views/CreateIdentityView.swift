@@ -287,6 +287,11 @@ struct CreateIdentityView: View {
     /// success, a later `.notSent` failure or the user's confirmed release.
     @State private var platformPaymentFailure: PaymentFailure? = nil
 
+    /// Why the last submission started nothing: an earlier registration holds
+    /// its identity slot (`RegistrationCoordinator.holdAgainst`). It keeps
+    /// Create Identity off until its release or another selection.
+    @State private var registrationHold: RegistrationHold? = nil
+
     /// The selected wallet's P2PQKH address records as Rust last held them,
     /// for the Platform Payment accounts' balances.
     @State private var postQuantumRecords: [ManagedPlatformAddressWallet.P2pqkhAddressRecord] = []
@@ -370,6 +375,7 @@ struct CreateIdentityView: View {
                     // tab; re-prompting would be noise.
                     resumeSummarySection(for: lock)
                     platformPaymentHoldSection
+                    registrationHoldSection
                     if canSubmit {
                         submitSection
                     }
@@ -379,6 +385,7 @@ struct CreateIdentityView: View {
                     amountSection
                     dashpayKeysSection
                     platformPaymentHoldSection
+                    registrationHoldSection
                     if canSubmit {
                         submitSection
                     }
@@ -409,6 +416,7 @@ struct CreateIdentityView: View {
                 await loadClassicalDashPayKeys(for: classicalDashPayKeysRequest)
             }
             .task(id: selectedWalletId) { loadPostQuantumRecords() }
+            .onChange(of: selectedAssetLockId) { registrationHold = nil }
             .onReceive(walletManager.$lastPlatformAddressSyncEvent) { event in
                 // A sync may have brought credits to a post-quantum address.
                 guard let walletId = selectedWalletId,
@@ -610,6 +618,7 @@ struct CreateIdentityView: View {
             }
             .accessibleFormPicker("createIdentity.sourceWalletPicker")
             .onChange(of: walletSelection) { _, _ in
+                registrationHold = nil
                 // Reset downstream selection whenever the wallet
                 // changes so a stale account / proof / denomination
                 // can't leak through.
@@ -737,6 +746,7 @@ struct CreateIdentityView: View {
             }
             .accessibleFormPicker("createIdentity.fundingSourcePicker")
             .onChange(of: fundingSelection) { _, newValue in
+                registrationHold = nil
                 // A Platform Payment account's amount starts empty. A Core
                 // account's amount comes from Rust's minimum, filled in
                 // once it is known. The shielded path uses a fixed
@@ -1066,6 +1076,30 @@ struct CreateIdentityView: View {
         }
     }
 
+    /// An earlier registration that holds the slot this submission asked
+    /// for: why nothing started, and its confirmed release when it has no
+    /// lock to resume.
+    @ViewBuilder
+    private var registrationHoldSection: some View {
+        if let hold = registrationHold, let walletId = selectedWalletId {
+            Section("Registration on hold") {
+                Text(hold.failure.title)
+                    .font(.headline)
+                Text(hold.message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .accessibilityIdentifier("createIdentity.hold")
+                ReleasePaymentHoldButton(failure: hold.failure) {
+                    walletManager.registrationCoordinator.release(
+                        walletId: walletId,
+                        identityIndex: hold.identityIndex
+                    )
+                    registrationHold = nil
+                }
+            }
+        }
+    }
+
     private var submitSection: some View {
         // The active progress / success / error UI lives on the
         // pushed `RegistrationProgressView` destination, NOT
@@ -1091,6 +1125,7 @@ struct CreateIdentityView: View {
             .buttonStyle(.borderedProminent)
             .disabled(
                 !canSubmit || isCreating
+                    || registrationHold != nil
                     || !PaymentFailure.permitsFreshPayment(after: platformPaymentFailure)
             )
         }
@@ -1336,6 +1371,16 @@ struct CreateIdentityView: View {
             // starts.
             isCreating = false
 
+            // An attempt may have failed on this slot while the keys were
+            // derived. A slot provisioned here is not given back, so the
+            // next Create takes another one.
+            registrationHold = walletManager.registrationCoordinator.holdAgainst(
+                walletId: walletId,
+                identityIndex: identityIndex,
+                resuming: plan.resuming
+            )
+            guard registrationHold == nil else { return }
+
             // Dispatch by funding source.
             switch plan {
             case .platformPayment(let accountIndex, let amountCredits):
@@ -1421,11 +1466,19 @@ struct CreateIdentityView: View {
                 )
                 return nil
             }
-            return .resumed(
+            let plan = SubmissionPlan.resumed(
                 identityIndex: UInt32(bitPattern: lock.identityIndexRaw),
                 txid: outPoint.0,
                 vout: outPoint.1
             )
+            // The lock fixes the slot, so one an earlier registration holds
+            // is refused here, before any key is derived.
+            registrationHold = walletManager.registrationCoordinator.holdAgainst(
+                walletId: walletId,
+                identityIndex: UInt32(bitPattern: lock.identityIndexRaw),
+                resuming: plan.resuming
+            )
+            return registrationHold == nil ? plan : nil
         }
         if fundingSelection == .shieldedBalance {
             guard let denomination = selectedDenomination else {
@@ -2435,6 +2488,12 @@ private enum SubmissionPlan {
     /// The shielded pool spends this denomination, with the REQUIRED
     /// Type-20 creation-failure fallback address.
     case shieldedPool(denomination: UInt64, fallbackAddressBytes: Data)
+
+    /// The lock this submission resumes, `nil` for a fresh registration.
+    var resuming: AssetLockBuiltOutPoint? {
+        guard case .resumed(_, let txid, let vout) = self else { return nil }
+        return .resuming(txid: txid, vout: vout)
+    }
 }
 
 /// What the Core-funded amount's minimum is asked for: the wallet whose

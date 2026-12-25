@@ -265,6 +265,7 @@ impl PlatformWalletError {
             | Self::KeyExchangeScanBehind { .. }
             | Self::KeyExchangeShieldedBalanceNotKnown { .. }
             | Self::KeyExchangeKeyNoLongerInForce { .. }
+            | Self::KeyExchangeSigningCutOffRefreshFailed { .. }
             | Self::KeyExchangeSigningCutOffStale { .. } => ErrorClass::retryable(),
             // The payment may have left the wallet, or not every producer of the variant proves it
             // did not.
