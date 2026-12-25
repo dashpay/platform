@@ -4,7 +4,7 @@ use super::key_storage::{DpnsFetch, DpnsNameInfo, IdentityStatus};
 use super::ManagedIdentity;
 use crate::changeset::{
     IdentityChangeSet, IdentityEntry, IdentityKeyEntry, IdentityKeysChangeSet, KeyWithBreadcrumb,
-    PersistenceError,
+    PersistenceError, PlatformWalletChangeSet,
 };
 use crate::wallet::identity::crypto::identity_key_derivation;
 use crate::wallet::persister::WalletPersister;
@@ -413,6 +413,25 @@ impl ManagedIdentity {
         self.take_fetched_identity(fetched, block_time);
         let keys_cs = self.layer_keys(decisions);
         self.store_keys_and_balance(keys_cs, persister)
+    }
+
+    /// The fold of [`Self::store_fetched_identity_keys`] in memory only: the changeset it would
+    /// store, for a caller that has to know it reached the disk
+    /// ([`WalletPersister::store_durably`]).
+    pub(crate) fn fold_fetched_identity_keys(
+        &mut self,
+        fetched: &Identity,
+        decisions: Vec<KeyWithBreadcrumb>,
+        block_time: BlockTime,
+    ) -> PlatformWalletChangeSet {
+        let decisions = self.key_decisions_for_fetch(fetched, decisions);
+        self.take_fetched_identity(fetched, block_time);
+        let keys_cs = self.layer_keys(decisions);
+        PlatformWalletChangeSet {
+            identities: Some(self.snapshot_changeset()),
+            identity_keys: Some(keys_cs),
+            ..Default::default()
+        }
     }
 
     /// The key decisions to store for `decisions` built from `fetched`, each key folded as
