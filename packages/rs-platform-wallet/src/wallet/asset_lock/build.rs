@@ -845,12 +845,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 managed.managed_account_type().address_pools(),
             );
         }
-        let wallet_id = self.core.wallet_id;
-        let rewound_to = info.core_wallet.synced_height();
-        let host_is_ahead = durable_cursors
-            .get(&wallet_id)
-            .is_none_or(|durable| rewound_to < durable.height);
-        if host_is_ahead {
+        // Adding the account put the scan back to the wallet's birth. That is stored whatever
+        // `durable_cursors` holds: a backend that does not commit on store can be ahead of it.
+        let rewound_to = created_managed_side.then(|| info.core_wallet.synced_height());
+        if let Some(rewound_to) = rewound_to {
             cs.core = Some(CoreChangeSet {
                 synced_height: Some(rewound_to),
                 synced_height_is_rewind: true,
@@ -872,8 +870,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 identity_index, e
             )));
         }
-        if host_is_ahead {
-            durable_cursors.insert(wallet_id, DurableCursor::at(rewound_to));
+        if let Some(rewound_to) = rewound_to {
+            durable_cursors.insert(self.core.wallet_id, DurableCursor::at(rewound_to));
         }
 
         Ok(())
