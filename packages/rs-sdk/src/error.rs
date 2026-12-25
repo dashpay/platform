@@ -3,6 +3,7 @@ use crate::platform::encrypted_for::EncryptedForError;
 use crate::platform::transition::batch::VerifiedTransactionReceipt;
 use dapi_grpc::platform::v0::StateTransitionBroadcastError as StateTransitionBroadcastErrorProto;
 use dapi_grpc::tonic::Code;
+use dash_context_provider::is_platform_quorum_type;
 pub use dash_context_provider::ContextProviderError;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::EpochIndex;
@@ -12,6 +13,8 @@ use dpp::consensus::basic::state_transition::{
 };
 use dpp::consensus::state::address_funds::{AddressDoesNotExistError, AddressNotEnoughFundsError};
 use dpp::consensus::ConsensusError;
+use dpp::dashcore::hashes::sha256;
+use dpp::dashcore::Network;
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformDeserializableUntrusted;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -430,8 +433,9 @@ impl Error {
         )
     }
 
-    /// The hash of the quorum an answer names, when this client could not get that quorum's
-    /// key and its quorum source did not say why.
+    /// What names the quorum an answer is signed by, when this client could not get that
+    /// quorum's key and the quorum is of the type that signs Platform blocks: a digest of the
+    /// quorum's type and hash.
     ///
     /// A node that made the quorum up fails this way, and so does every honest node while
     /// the client's quorum source is behind the network: Platform has moved to a quorum the
@@ -440,15 +444,35 @@ impl Error {
     /// ([`AddressList::ban_unless_corroborated`](rs_dapi_client::AddressList::ban_unless_corroborated)).
     /// The answer is not accepted either way.
     ///
-    /// `None` for a source that gave no answer
-    /// ([`ContextProviderError::QuorumSourceUnavailable`]) and for a provider that is not
-    /// set up to give keys ([`ContextProviderError::Config`]): those are not `Proof` errors,
-    /// and never ban a node.
+    /// `None`, so the node is banned as for any proof that does not verify:
+    /// * for a quorum of a type that signs Platform blocks on no network
+    ///   ([`is_platform_quorum_type`]). Every honest node uses that type, so another type is
+    ///   the node's own lie, such as a proof signed by a quorum of a lower threshold, however
+    ///   many nodes send it;
+    /// * for a source that gave no answer ([`ContextProviderError::QuorumSourceUnavailable`])
+    ///   and for a provider that is not set up to give keys ([`ContextProviderError::Config`]),
+    ///   which [`From<drive_proof_verifier::Error>`] turns into errors that are not `Proof`
+    ///   and never ban a node. A `Proof(QuorumKeyUnavailable)` built directly holds such an
+    ///   error only after a fresh answer of the source showed the quorum absent, which is the
+    ///   case this weighs.
+    ///
+    /// The network is not known here, so a Platform type of another network counts too: that
+    /// is an SDK set up for the wrong network, where every node answers alike.
     pub(crate) fn quorum_without_key(&self) -> Option<[u8; 32]> {
         match self {
             Self::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
-                quorum_hash, ..
-            }) => Some(*quorum_hash),
+                quorum_type,
+                quorum_hash,
+                ..
+            }) if PLATFORM_NETWORKS
+                .iter()
+                .any(|network| is_platform_quorum_type(*network, *quorum_type)) =>
+            {
+                let mut named = Vec::with_capacity(4 + quorum_hash.len());
+                named.extend_from_slice(&quorum_type.to_le_bytes());
+                named.extend_from_slice(quorum_hash);
+                Some(sha256::Hash::hash(&named).to_byte_array())
+            }
             _ => None,
         }
     }
@@ -518,6 +542,14 @@ impl Error {
 /// is the request's to change ([`Error::InvalidRequest`]), and a verified document with
 /// properties the client's contract does not know means the contract has to be fetched again
 /// ([`Error::StaleDataContract`]); every other verifier failure stays `Proof`.
+/// Every network, for the quorum types that sign Platform blocks on any of them.
+const PLATFORM_NETWORKS: [Network; 4] = [
+    Network::Mainnet,
+    Network::Testnet,
+    Network::Devnet,
+    Network::Regtest,
+];
+
 impl From<drive_proof_verifier::Error> for Error {
     fn from(value: drive_proof_verifier::Error) -> Self {
         match value {
@@ -1026,13 +1058,43 @@ mod tests {
             core_chain_locked_height: 5232,
             error,
         };
+        let named = Error::from(missing_key(ContextProviderError::InvalidQuorum(
+            "not listed".to_string(),
+        )))
+        .quorum_without_key()
+        .expect("a Platform quorum without a key");
         for miss in [
             ContextProviderError::InvalidQuorum("not listed".to_string()),
             ContextProviderError::Generic("quorum not found".to_string()),
         ] {
             let error = Error::from(missing_key(miss));
-            assert_eq!(error.quorum_without_key(), Some([0x5c; 32]), "{error}");
+            assert_eq!(error.quorum_without_key(), Some(named), "{error}");
             assert!(error.can_retry(), "{error}");
+        }
+
+        // The same hash under another Platform type names another quorum.
+        let other_type = Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+            quorum_type: 106,
+            quorum_hash: [0x5c; 32],
+            core_chain_locked_height: 5232,
+            error: ContextProviderError::InvalidQuorum("not listed".to_string()),
+        });
+        assert!(other_type
+            .quorum_without_key()
+            .is_some_and(|other| other != named));
+
+        // A type that signs Platform blocks on no network is the node's own lie.
+        for quorum_type in [1, 2, 3, 5, 100, 255, u32::MAX] {
+            let not_platform = Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type,
+                quorum_hash: [0x5c; 32],
+                core_chain_locked_height: 5232,
+                error: ContextProviderError::InvalidQuorum(format!(
+                    "quorum type {quorum_type} is not the Platform quorum"
+                )),
+            });
+            assert_eq!(not_platform.quorum_without_key(), None, "{quorum_type}");
+            assert!(not_platform.can_retry());
         }
 
         let never_bans = [

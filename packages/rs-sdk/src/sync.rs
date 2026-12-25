@@ -133,19 +133,19 @@ pub(crate) fn ban_unless_quorum_is_shared(
     error: &Error,
     reason: String,
 ) -> Option<bool> {
-    let quorum_hash = error.quorum_without_key()?;
-    let spared = address_list.ban_unless_corroborated(address, quorum_hash, Some(reason));
+    let quorum = error.quorum_without_key()?;
+    let spared = address_list.ban_unless_corroborated(address, quorum, Some(reason));
     if spared {
         address_list.evict_from_rotation(address);
         tracing::debug!(
             ?address,
-            quorum_hash = %hex::encode(quorum_hash),
+            %error,
             "not banning {address}: more than one node names a quorum this client has no key for"
         );
     } else {
         tracing::warn!(
             ?address,
-            quorum_hash = %hex::encode(quorum_hash),
+            %error,
             "ban address {address}: it names a quorum this client has no key for, and no other node has named it"
         );
     }
@@ -262,7 +262,9 @@ where
                 // An attempt whose lower layer failed on other nodes first, and may have
                 // banned them, did not fail only on answers that spare their node.
                 every_attempt_spared &= error.inner.spares_responder() && error.retries == 0;
-                every_attempt_lacked_a_quorum_key &= quorum_shared.is_some() && error.retries == 0;
+                // Transport failures before the attempt's answer do not change what the answer
+                // was, so they do not clear this.
+                every_attempt_lacked_a_quorum_key &= quorum_shared.is_some();
 
                 // Count requests sent in this attempt
                 let requests_sent = error.retries + 1;
@@ -1255,6 +1257,63 @@ mod quorum_without_key_tests {
             error.inner
         );
         assert!(banned(&list).is_empty(), "{:#?}", list.ban_info());
+    }
+
+    /// An attempt whose lower layer first failed over a node that gave no answer still ends
+    /// with an answer signed by the quorum. The request reports the quorum source as well.
+    #[tokio::test]
+    async fn should_report_the_quorum_source_after_attempts_that_failed_over_first() {
+        let list = nodes(4);
+        let closure = |_settings: RequestSettings| {
+            let node = list.get_live_address().expect("a live node");
+            async move {
+                Err::<rs_dapi_client::ExecutionResponse<()>, _>(ExecutionError {
+                    possibly_accepted: false,
+                    inner: names_unlisted_quorum([0x5c; 32]),
+                    // A transport failure on another node before this answer.
+                    retries: 1,
+                    address: Some(node),
+                })
+            }
+        };
+
+        let error = retry(&list, FIVE_RETRIES, closure)
+            .await
+            .expect_err("no answer can be verified yet");
+
+        assert!(
+            error.inner.is_quorum_source_unavailable(),
+            "{:?}",
+            error.inner
+        );
+    }
+
+    /// Nodes that agree on a quorum of a type that signs Platform blocks on no network are
+    /// all banned: honest nodes never send one.
+    #[tokio::test]
+    async fn should_ban_nodes_that_agree_on_a_quorum_of_another_type() {
+        let list = nodes(3);
+        let lower_threshold = || {
+            Error::Proof(drive_proof_verifier::Error::QuorumKeyUnavailable {
+                quorum_type: 1,
+                quorum_hash: [0x5c; 32],
+                core_chain_locked_height: 5232,
+                error: ContextProviderError::InvalidQuorum(
+                    "quorum type 1 is not the Platform quorum".to_string(),
+                ),
+            })
+        };
+
+        let error = request_answered_with(&list, |_node| Err(lower_threshold()), FIVE_RETRIES)
+            .await
+            .expect_err("no answer verifies");
+
+        assert!(
+            matches!(&error.inner, Error::NoAvailableAddressesToRetry(inner) if matches!(**inner, Error::Proof(_))),
+            "{:?}",
+            error.inner
+        );
+        assert_eq!(banned(&list).len(), 3);
     }
 
     /// With banning turned off no node is banned for anything, and the request ends with the

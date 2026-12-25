@@ -388,15 +388,19 @@ impl AddressList {
     /// shares is: a proof signed by a quorum the client has no key for comes from a node that
     /// made the quorum up, and from every honest node while the client's quorum source is
     /// behind the network. One report cannot tell which. A second node failing for the same
-    /// `cause` can: `cause` names what the failure was about, such as that quorum's hash.
+    /// `cause` can: `cause` names what the failure was about, such as that quorum.
     ///
     /// * The first address that fails for a cause is banned on the exponential ladder, as
-    ///   [AddressList::ban_with_reason] does, and again each time it fails for it after that
-    ///   ban ran out. While the ban runs, a further report changes nothing: it comes from a
-    ///   request sent before the ban.
-    /// * Once a second address fails for the same cause, no address is banned for it. This
-    ///   one is not, and the first gets back the status it had before, unless it was banned
-    ///   for something else since.
+    ///   [AddressList::ban_with_reason] does, and again each time it fails for it while it
+    ///   is live. While any ban of the address runs, a report changes nothing: it comes from
+    ///   a request sent before that ban.
+    /// * Once a second address in the list fails for the same cause, no address is banned
+    ///   for it. This one is not, and the first gets back the status it had before the cause
+    ///   banned it, unless it was banned for something else since.
+    ///
+    /// Taking a ban back never removes a ban for another cause: what is restored is the
+    /// status the address had when the cause last banned it, and only while the address
+    /// still holds that ban.
     ///
     /// So a node that alone fails for a cause is banned exactly as before, and nodes that
     /// agree with each other are not. Two nodes that fail for the same made-up cause escape
@@ -405,7 +409,8 @@ impl AddressList {
     /// The last 16 causes are remembered.
     ///
     /// Returns true when the address is not banned for this failure, and false when it was
-    /// banned for it or is not in the list.
+    /// banned for it, was banned already, or is not in the list. An address that is not in
+    /// the list does not count as a second witness either.
     pub fn ban_unless_corroborated(
         &self,
         address: &Address,
@@ -415,7 +420,11 @@ impl AddressList {
         let mut causes = self.shared_causes.write().unwrap();
         let mut guard = self.addresses.write().unwrap();
 
-        let before = match causes.get_mut(&cause) {
+        let Some(current) = guard.get(address).cloned() else {
+            return false;
+        };
+
+        match causes.get_mut(&cause) {
             Some(known) if known.corroborated => return true,
             Some(known) if known.first != *address => {
                 known.corroborated = true;
@@ -426,22 +435,38 @@ impl AddressList {
                 }
                 return true;
             }
-            Some(known) => {
-                let ban_is_running = guard.get(address).is_some_and(|status| {
-                    status.banned_until == known.banned_until && !status.is_live(Utc::now())
-                });
-                if ban_is_running {
-                    return false;
-                }
-                Some(known.before.clone())
-            }
-            None => None,
-        };
+            _ => {}
+        }
 
+        // The address is banned already, for this cause or another: the report comes from a
+        // request sent before that ban, and changes nothing. The address is still noted as
+        // the first to name the cause, with the ban it holds, so that a second address can
+        // corroborate it; taking back "its" ban then leaves the status as it is.
+        if !current.is_live(Utc::now()) {
+            if causes.peek(&cause).is_none() {
+                causes.put(
+                    cause,
+                    SharedCause {
+                        first: address.clone(),
+                        before: current.clone(),
+                        banned_until: current.banned_until,
+                        corroborated: false,
+                    },
+                );
+            }
+            return false;
+        }
+
+        // The status to restore when the ban is taken back: from before the cause first
+        // banned the address while nothing else has banned it since, and otherwise the
+        // current one, so that a ban for another cause is never taken back with it.
+        let before = match causes.peek(&cause) {
+            Some(known) if current.banned_until == known.banned_until => known.before.clone(),
+            _ => current,
+        };
         let Some(status) = guard.get_mut(address) else {
             return false;
         };
-        let before = before.unwrap_or_else(|| status.clone());
         status.ban_with_reason(&self.base_ban_period, reason);
         causes.put(
             cause,
@@ -1577,6 +1602,83 @@ mod tests {
         assert_eq!(status.ban_count, 2);
         assert_eq!(status.ban_reason.as_deref(), Some("does not answer"));
         assert!(!status.is_live(chrono::Utc::now()));
+    }
+
+    /// An address removed from the list while its request was in flight is no witness.
+    #[test]
+    fn should_not_let_a_removed_address_corroborate_a_cause() {
+        let mut list = list_with_addresses(2);
+        let addresses = list.get_live_addresses();
+
+        assert!(!list.ban_unless_corroborated(&addresses[0], [7; 32], None));
+        list.remove(&addresses[1]);
+        assert!(!list.ban_unless_corroborated(&addresses[1], [7; 32], None));
+
+        assert!(
+            ban_left(&list, &addresses[0]).is_some(),
+            "the first stays banned"
+        );
+        // A listed second address still corroborates it.
+        let third: Address = "http://127.0.0.1:3999".parse().unwrap();
+        list.add(third.clone());
+        assert!(list.ban_unless_corroborated(&third, [7; 32], None));
+        assert!(ban_left(&list, &addresses[0]).is_none());
+    }
+
+    /// A report while the address holds a ban for another cause changes nothing, and taking
+    /// the cause's ban back later does not take the other ban with it.
+    #[test]
+    fn should_never_take_back_a_ban_for_another_cause() {
+        let list = list_with_addresses(2);
+        let addresses = list.get_live_addresses();
+
+        assert!(!list.ban_unless_corroborated(&addresses[0], [7; 32], None));
+        // A health ban for something else, then the same cause again.
+        run_out_ban(&list, &addresses[0]);
+        list.ban_with_reason(&addresses[0], Some("does not answer".into()));
+        assert!(!list.ban_unless_corroborated(&addresses[0], [7; 32], None));
+        let status = list.addresses.read().unwrap()[&addresses[0]].clone();
+        assert_eq!(status.ban_reason.as_deref(), Some("does not answer"));
+
+        assert!(list.ban_unless_corroborated(&addresses[1], [7; 32], None));
+        let status = list.addresses.read().unwrap()[&addresses[0]].clone();
+        assert_eq!(status.ban_reason.as_deref(), Some("does not answer"));
+        assert!(!status.is_live(chrono::Utc::now()));
+
+        // The same once the other ban ran out and the cause banned the address again: what
+        // is taken back is that last ban, not the one for the other cause before it.
+        run_out_ban(&list, &addresses[0]);
+        assert!(!list.ban_unless_corroborated(&addresses[0], [8; 32], None));
+        assert!(list.ban_unless_corroborated(&addresses[1], [8; 32], None));
+        let status = list.addresses.read().unwrap()[&addresses[0]].clone();
+        assert_eq!(status.ban_reason.as_deref(), Some("does not answer"));
+        assert!(status.is_live(chrono::Utc::now()));
+    }
+
+    /// One address names two causes, the second while the first one's ban runs. Both causes
+    /// are then corroborated, in either order: the address ends up live both ways.
+    #[test]
+    fn should_leave_the_address_live_whichever_cause_is_corroborated_first() {
+        for first_corroborated in [[1; 32], [2; 32]] {
+            let list = list_with_addresses(2);
+            let addresses = list.get_live_addresses();
+
+            assert!(!list.ban_unless_corroborated(&addresses[0], [1; 32], None));
+            assert!(!list.ban_unless_corroborated(&addresses[0], [2; 32], None));
+            assert_eq!(list.addresses.read().unwrap()[&addresses[0]].ban_count, 1);
+
+            let second_corroborated = if first_corroborated == [1; 32] {
+                [2; 32]
+            } else {
+                [1; 32]
+            };
+            assert!(list.ban_unless_corroborated(&addresses[1], first_corroborated, None));
+            assert!(list.ban_unless_corroborated(&addresses[1], second_corroborated, None));
+
+            let status = list.addresses.read().unwrap()[&addresses[0]].clone();
+            assert!(status.is_live(chrono::Utc::now()), "{first_corroborated:?}");
+            assert_eq!(status.ban_count, 0, "{first_corroborated:?}");
+        }
     }
 
     #[test]
