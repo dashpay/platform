@@ -255,17 +255,21 @@ impl<C> Platform<C> {
             }
 
             // A proof needs the platform state of its checkpoint, and address queries read the
-            // latest checkpoint only, so one without a state would fail them all. The scan times
-            // a checkpoint by its directory's modification time, which is when the database was
-            // last opened, while checkpoints are scheduled by block time.
+            // latest checkpoint only, so one without a state would fail them all. It is deleted:
+            // pruning only visits registered checkpoints, and a leftover one would keep the
+            // database's old files on disk for good.
+            //
+            // The scan times a checkpoint by its directory's modification time, which is when the
+            // database was last opened, while checkpoints are scheduled by block time.
             let usable_checkpoints: BTreeMap<_, _> = checkpoints
                 .iter()
                 .filter_map(|(&block_height, info)| {
                     let Some(state) = checkpoint_platform_states.get(&block_height) else {
                         tracing::warn!(
                             block_height,
-                            "skipping a checkpoint without a readable platform state"
+                            "deleting a checkpoint without a readable platform state"
                         );
+                        info.checkpoint.mark_for_deletion();
                         return None;
                     };
                     let timestamp_ms = state

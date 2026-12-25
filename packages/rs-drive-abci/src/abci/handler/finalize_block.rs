@@ -1544,7 +1544,7 @@ mod tests {
     /// A node stopped between a checkpoint's database and its platform state is left with a
     /// latest checkpoint that no proof can be served from.
     #[test]
-    fn a_restart_should_skip_a_checkpoint_without_a_readable_platform_state() {
+    fn a_restart_should_delete_a_checkpoint_without_a_readable_platform_state() {
         for unreadable in [None, Some(b"not a state".as_slice())] {
             let platform = checkpointing_platform();
             let app = FullAbciApplication::new(&platform.platform);
@@ -1554,12 +1554,8 @@ mod tests {
                 .expect("second block");
             assert_eq!(registered_checkpoint_heights(&platform), vec![1, 2]);
             drop(app);
-            let state_path = platform
-                .config
-                .db_path
-                .join("checkpoints")
-                .join("2")
-                .join("platform_state.bin");
+            let checkpoints_path = platform.config.db_path.join("checkpoints");
+            let state_path = checkpoints_path.join("2").join("platform_state.bin");
             match unreadable {
                 None => std::fs::remove_file(&state_path).expect("remove the state"),
                 Some(bytes) => std::fs::write(&state_path, bytes).expect("overwrite the state"),
@@ -1568,6 +1564,8 @@ mod tests {
             let platform = restart(platform);
 
             assert_eq!(registered_checkpoint_heights(&platform), vec![1]);
+            assert!(checkpoints_path.join("1").is_dir());
+            assert!(!checkpoints_path.join("2").exists());
             assert_eq!(
                 platform
                     .checkpoint_platform_states
@@ -1602,6 +1600,30 @@ mod tests {
             &platform,
             interval_start + 1_000,
             interval_start + 200
+        ));
+    }
+
+    /// Without a checkpoint a node serves no address proofs, so it takes one part way through
+    /// an interval too, though not in the interval of an attempt that failed.
+    #[test]
+    fn a_node_without_a_checkpoint_should_not_wait_for_a_boundary() {
+        let platform = checkpointing_platform();
+        let now = now_ms();
+        let attempt_time = now - now % 1_000 - 5_000;
+        platform
+            .last_checkpoint_attempt_block_time_ms
+            .store(attempt_time, Ordering::Relaxed);
+        assert!(registered_checkpoint_heights(&platform).is_empty());
+
+        assert!(!checkpoint_is_due(
+            &platform,
+            attempt_time + 200,
+            attempt_time + 100
+        ));
+        assert!(checkpoint_is_due(
+            &platform,
+            attempt_time + 3_200,
+            attempt_time + 3_100
         ));
     }
 
