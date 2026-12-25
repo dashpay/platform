@@ -51,7 +51,9 @@ use std::{
 };
 use tokio::time::Instant;
 
-const AMOUNT: u64 = 2_000_000;
+// Keep the payout above the processing fee so a fee-only debit fails the balance check.
+const PAYOUT_CREDITS: u64 = 500_000_000;
+const LISTING_CREDITS: u64 = 2_000_000;
 const CORE_FEE_PER_BYTE: u32 = 1;
 const SCENARIO_FUNDING: u64 = 2_000_000;
 const REFUSAL_FUNDING: u64 = 1_000_000;
@@ -115,7 +117,12 @@ pub fn cases() -> Vec<Case> {
 
 fn scenario(case: Case) -> Case {
     Case {
-        requires: &[Requirement::Faucet, Requirement::FastBlocks],
+        // Protocol 14 deducts the Core fee from the payout and honors descending update order.
+        requires: &[
+            Requirement::Faucet,
+            Requirement::FastBlocks,
+            Requirement::MinProtocol(14),
+        ],
         timeout: Duration::from_secs(600),
         core_blocks: 4,
         funding: &[Funding::AssetLock(SCENARIO_FUNDING)],
@@ -132,6 +139,7 @@ fn fresh_address(ctx: &CaseContext) -> Result<Address> {
 async fn withdraw(
     ctx: &CaseContext,
     owner: &TestIdentity,
+    amount: u64,
 ) -> Result<(Address, TypedWaitResult<u64>)> {
     let address = fresh_address(ctx)?;
     ctx.permit_broadcast()?;
@@ -140,7 +148,7 @@ async fn withdraw(
         .withdraw_with_wait_result(
             &ctx.e2e().sdk,
             Some(address.clone()),
-            AMOUNT,
+            amount,
             Some(CORE_FEE_PER_BYTE),
             Some(&owner.keys[3].0),
             owner.signer.clone(),
@@ -216,7 +224,7 @@ async fn payout(ctx: Arc<CaseContext>) -> Result<()> {
     let owner = ctx.new_identity(SCENARIO_FUNDING).await?;
     let id = owner.identity.id();
     let contract = contract(&ctx).await?;
-    let (address, waited) = withdraw(&ctx, &owner).await?;
+    let (address, waited) = withdraw(&ctx, &owner, PAYOUT_CREDITS).await?;
 
     ctx.step("document complete")?;
     let (doc, _) = first_complete(&ctx, &listing(&contract, id)?).await?;
@@ -224,7 +232,7 @@ async fn payout(ctx: Arc<CaseContext>) -> Result<()> {
     ensure!(
         row.owner_id == id
             && row.destination.as_ref() == Some(&address)
-            && row.amount == AMOUNT
+            && row.amount == PAYOUT_CREDITS
             && row.core_fee_per_byte == CORE_FEE_PER_BYTE,
         "Completed withdrawal differs from request: {row:?}"
     );
@@ -233,10 +241,7 @@ async fn payout(ctx: Arc<CaseContext>) -> Result<()> {
     check_payout(&ctx, &address, &row).await?;
 
     ctx.step("identity balance fell")?;
-    ensure!(
-        waited.value < owner.identity.balance(),
-        "Withdrawal did not reduce the balance"
-    );
+    check_debit(owner.identity.balance(), waited.value)?;
     ctx.eventually("withdrawal balance", || async {
         let (current, meta) = Identity::fetch_with_metadata(sdk, id, None).await?;
         Ok(
@@ -262,6 +267,17 @@ async fn payout(ctx: Arc<CaseContext>) -> Result<()> {
         Ok((meta.height >= result.metadata.height && found.is_none()).then_some(()))
     })
     .await
+}
+
+fn check_debit(before: u64, after: u64) -> Result<()> {
+    let debit = before
+        .checked_sub(after)
+        .context("Balance increased after withdrawal")?;
+    ensure!(
+        debit > PAYOUT_CREDITS,
+        "Debited {debit} credits, expected {PAYOUT_CREDITS} plus processing fees"
+    );
+    Ok(())
 }
 
 async fn check_payout(
@@ -315,14 +331,17 @@ async fn check_payout(
             && output.value > 0,
         "Payout output differs from the confirmed UTXO at {address}"
     );
-    let fee = convert_credits_to_duffs(row.amount)?
-        .checked_sub(output.value)
+    check_fee(output.value, payload.base.fee, serialize(&tx).len())
+}
+
+fn check_fee(output: u64, payload_fee: u32, size: usize) -> Result<()> {
+    let fee = convert_credits_to_duffs(PAYOUT_CREDITS)?
+        .checked_sub(output)
         .context("Payout exceeds withdrawal")?;
-    let limit = u64::from(row.core_fee_per_byte) * serialize(&tx).len() as u64;
+    let expected = u64::from(CORE_FEE_PER_BYTE) * size as u64;
     ensure!(
-        fee == u64::from(payload.base.fee) && fee <= limit,
-        "Deducted {fee} duffs, asset unlock fee {}, limit {limit}",
-        payload.base.fee
+        fee == u64::from(payload_fee) && fee == expected,
+        "Deducted {fee} duffs, asset unlock fee {payload_fee}, expected {expected}"
     );
     Ok(())
 }
@@ -445,7 +464,7 @@ async fn list_and_guard(ctx: Arc<CaseContext>) -> Result<()> {
     let id = owner.identity.id();
     let contract = contract(&ctx).await?;
     let all = listing(&contract, id)?;
-    withdraw(&ctx, &owner).await?;
+    withdraw(&ctx, &owner, LISTING_CREDITS).await?;
     let (older, cutoff) = first_complete(&ctx, &all).await?;
     ensure!(
         older.owner_id() == id && older.updated_at().is_some_and(|t| t <= cutoff),
@@ -453,7 +472,7 @@ async fn list_and_guard(ctx: Arc<CaseContext>) -> Result<()> {
     );
 
     ctx.step("second withdrawal")?;
-    let (address, waited) = withdraw(&ctx, &owner).await?;
+    let (address, waited) = withdraw(&ctx, &owner, LISTING_CREDITS).await?;
     let started = Instant::now();
     let window = BroadcastWindow::from_wait(&waited);
 
@@ -508,8 +527,7 @@ async fn list_and_guard(ctx: Arc<CaseContext>) -> Result<()> {
         target.id() == older.id() && read(&ctx, &target)?.status == WithdrawalStatus::COMPLETE,
         "Replace target is not the completed withdrawal"
     );
-    target.set_u8(properties::STATUS, WithdrawalStatus::QUEUED.into());
-    target.increment_revision()?;
+    prepare_replace(&mut target)?;
     let transition = DocumentReplaceTransitionBuilder::new(contract, NAME.into(), target)
         .sign(sdk, &owner.keys[1].0, &owner.signer, sdk.version())
         .await?;
@@ -517,6 +535,15 @@ async fn list_and_guard(ctx: Arc<CaseContext>) -> Result<()> {
         .await?
         .expect_code(40500)?
         .expect_message_containing("Action is not allowed")?;
+    Ok(())
+}
+
+fn prepare_replace(target: &mut Document) -> Result<()> {
+    target.set_u8(properties::STATUS, WithdrawalStatus::QUEUED.into());
+    // Drive numbers withdrawals from zero, but the replacement schema requires at least one.
+    // Use a valid index so even the first withdrawal reaches the reject trigger.
+    target.set_u64(properties::TRANSACTION_INDEX, 1);
+    target.increment_revision()?;
     Ok(())
 }
 
@@ -618,6 +645,7 @@ mod tests {
         batch::VerifiedTransactionReceipt, broadcast::StateBeforeBlockVerification,
     };
     use dpp::{
+        document::DocumentV0,
         identity::IdentityV0,
         native_bls::NativeBlsModule,
         state_transition::{
@@ -628,6 +656,63 @@ mod tests {
     };
     use rand::{rngs::StdRng, SeedableRng};
     use WithdrawalStatus::{BROADCASTED, COMPLETE, POOLED, QUEUED};
+
+    #[test]
+    fn should_prepare_a_schema_valid_index_even_for_the_first_withdrawal() -> Result<()> {
+        let mut target: Document = DocumentV0 {
+            revision: Some(4),
+            ..Default::default()
+        }
+        .into();
+        target.set_u8(properties::STATUS, COMPLETE.into());
+        target.set_u64(properties::TRANSACTION_INDEX, 0);
+        prepare_replace(&mut target)?;
+        let schema = withdrawals_contract::load_documents_schemas(PlatformVersion::latest())?;
+        let minimum = schema[NAME]["properties"][properties::TRANSACTION_INDEX]["minimum"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(
+            target.get(properties::TRANSACTION_INDEX),
+            Some(&Value::U64(minimum))
+        );
+        assert_eq!(
+            target.get(properties::STATUS),
+            Some(&Value::U8(QUEUED.into()))
+        );
+        assert_eq!(target.revision(), Some(5));
+        Ok(())
+    }
+
+    #[test]
+    fn should_reject_a_processing_fee_without_the_withdrawal_debit() {
+        let before = 1_500_000_000;
+        let processing_fee = 234_069_750;
+        assert!(check_debit(before, before - processing_fee).is_err());
+        assert!(check_debit(before, before - PAYOUT_CREDITS).is_err());
+        assert!(check_debit(before, before + 1).is_err());
+        assert!(check_debit(before, before - PAYOUT_CREDITS - processing_fee).is_ok());
+    }
+
+    #[test]
+    fn should_require_the_requested_core_fee_even_when_the_payload_agrees() {
+        let duffs = convert_credits_to_duffs(PAYOUT_CREDITS).unwrap();
+        assert!(check_fee(duffs - 190, 190, 190).is_ok());
+        assert!(check_fee(duffs, 0, 190).is_err());
+        assert!(check_fee(duffs - 191, 191, 190).is_err());
+        assert!(check_fee(duffs - 190, 189, 190).is_err());
+    }
+
+    #[test]
+    fn should_gate_the_payout_and_listing_on_protocol_14() {
+        for case in cases() {
+            assert_eq!(
+                case.requires.contains(&Requirement::MinProtocol(14)),
+                case.requires.contains(&Requirement::FastBlocks),
+                "{}",
+                case.name
+            );
+        }
+    }
 
     #[test]
     fn should_require_evidence_of_broadcast_within_twenty_blocks() {
