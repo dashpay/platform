@@ -7,9 +7,9 @@
 
 use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::platform::address_sync::{AddressFunds, AddressIndex, AddressProvider};
-use dash_sdk::platform::{
-    DataContract, DocumentQuery, DocumentQuerySdk, Fetch, FetchMany, Identifier, Identity,
-};
+#[cfg(feature = "mocks")]
+use dash_sdk::platform::DocumentQuery;
+use dash_sdk::platform::{DataContract, DocumentQuerySdk, Fetch, FetchMany, Identifier, Identity};
 use dash_sdk::{Error, Sdk};
 use std::collections::BTreeMap;
 use std::sync::Arc;
