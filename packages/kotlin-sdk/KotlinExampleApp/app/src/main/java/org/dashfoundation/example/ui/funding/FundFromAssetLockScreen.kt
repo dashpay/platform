@@ -40,6 +40,7 @@ import androidx.navigation.NavHostController
 import org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet
 import org.dashfoundation.dashsdk.wallet.deriveP2pqkhAddresses
+import org.dashfoundation.dashsdk.wallet.p2pqkhAddresses
 import org.dashfoundation.dashsdk.wallet.p2pqkhAddressesToDerive
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.navigation.AddressFundProgress
@@ -49,20 +50,28 @@ import org.dashfoundation.example.services.assetlock.RefundNotStartedException
 import org.dashfoundation.example.ui.components.ErrorAlertDialog
 import org.dashfoundation.example.ui.components.FormSection
 import org.dashfoundation.example.ui.components.SubmitButton
+import org.dashfoundation.example.ui.credits.OwnRecipientActions
+import org.dashfoundation.example.ui.credits.OwnRecipientAsking
+import org.dashfoundation.example.ui.credits.OwnRecipientState
 import org.dashfoundation.example.ui.credits.rememberManagedWalletFor
+import org.dashfoundation.example.ui.credits.rememberOwnRecipient
+import org.dashfoundation.example.util.OwnFundingRecipient
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
+import org.dashfoundation.example.util.truncateMiddle
 
 /**
  * Fund a Platform address from an asset lock — port of
- * `FundFromAssetLockPlatformAddressView.swift`. On submit it picks a fresh
- * unused (zero-balance) Platform-payment address as the fee-absorbing
- * remainder recipient, then drives the funding through the dismissal-safe
+ * `FundFromAssetLockPlatformAddressView.swift`. It asks Rust which of the
+ * wallet's own addresses the network credits ([OwnFundingTarget]): from
+ * protocol version 16 the next unused post-quantum one, below it a fresh
+ * unused (zero-balance) P2PKH one. That address is the fee-absorbing
+ * remainder recipient of a funding driven through the dismissal-safe
  * [org.dashfoundation.example.services.assetlock.AddressFundFromAssetLockCoordinator],
  * whose body invokes the now-bridged
- * `platform_address_wallet_fund_from_asset_lock_signer`
- * ([ManagedPlatformWallet.fundFromAssetLock]) with the manager's
+ * `platform_address_wallet_fund_from_asset_lock_signer_typed`
+ * ([ManagedPlatformWallet.fundFromAssetLockToDestinations]) with the manager's
  * platform-address signer + core mnemonic resolver. After start it navigates
  * to the live progress screen.
  *
@@ -82,7 +91,7 @@ import org.dashfoundation.example.util.toHex
  * - Any other lock may still be such a payment, one tracked before recipients
  *   were recorded. Only once the user confirmed it was not does the screen
  *   pick a fresh recipient and route Submit to
- *   [ManagedPlatformWallet.resumeFundFromAssetLock], seeded with the parsed
+ *   [ManagedPlatformWallet.resumeFundFromAssetLockToDestinations], seeded with the parsed
  *   outpoint.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -154,18 +163,18 @@ fun FundFromAssetLockScreen(
     // saved: each opened form asks again (← Swift `confirmedOwnOutPoint`).
     var confirmedOwnOutPoint by remember(resumeOutPointHex) { mutableStateOf<String?>(null) }
 
-    // Fresh unused, zero-balance Platform-payment addresses are the fund
-    // recipient candidates (matching Swift's `recipientCandidates`). Sorted
-    // by (account, index); the first is auto-selected. Crediting an orphan
-    // lock to this wallet reuses the exact same recipient logic; a payment to
-    // someone else uses none of it.
+    // The address of this wallet to credit. Crediting an orphan lock to this
+    // wallet reuses the exact same recipient logic; a payment to someone else
+    // uses none of it.
     val platformAddresses by container.database.platformAddressDao()
         .observeByWallet(walletId)
         .collectAsStateWithLifecycle(initialValue = emptyList())
-    val recipient = remember(platformAddresses) {
-        platformAddresses
-            .filter { !it.isUsed && it.balance == 0L }
-            .minWithOrNull(compareBy({ it.accountIndex }, { it.addressIndex }))
+    val lockToConfirm = resumeLock?.takeUnless { it.paysRecordedRecipients }
+    // Never for a lock that pays, or may pay, someone else.
+    val creditsThisWallet = !isResume || lockToConfirm?.allowsOwnedResume(confirmedOwnOutPoint) == true
+    val ownRecipient = rememberOwnRecipient(walletId, enabled = creditsThisWallet)
+    val recipient = remember(ownRecipient.recipient, platformAddresses) {
+        OwnFundingTarget.of(ownRecipient.recipient, platformAddresses)
     }
 
     var amountText by rememberSaveable { mutableStateOf("") }
@@ -271,7 +280,6 @@ fun FundFromAssetLockScreen(
                 }
             }
 
-            val lockToConfirm = resumeLock?.takeUnless { it.paysRecordedRecipients }
             if (isRecordedPayment) {
                 RecordedPayeesSection(
                     recordedPayees,
@@ -315,30 +323,7 @@ fun FundFromAssetLockScreen(
                 )
             }
 
-            // The address of this wallet to credit: never offered for a lock
-            // that pays, or may pay, someone else.
-            val creditsThisWallet = !isResume || lockToConfirm?.allowsOwnedResume(confirmedOwnOutPoint) == true
-            if (creditsThisWallet) FormSection(title = "Recipient") {
-                if (recipient == null) {
-                    Text(
-                        "No unused Platform-payment address available. Sync " +
-                            "platform addresses first.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                } else {
-                    Text(
-                        "Account ${recipient.accountIndex}, address " +
-                            "#${recipient.addressIndex}",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        recipient.addressHash.toHex().take(24) + "…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            if (creditsThisWallet) OwnTargetSection(recipient, ownRecipient)
 
             if (!isResume) {
                 FormSection(title = "Amount") {
@@ -433,9 +418,9 @@ fun FundFromAssetLockScreen(
                     return@SubmitButton
                 }
                 val rcpt = recipient ?: return@SubmitButton
-                val recipientHash = rcpt.addressHash
+                val recipientHash = rcpt.hash
                 val platformAccountIndex = rcpt.accountIndex
-                val recipientType = rcpt.addressType
+                val recipientType = rcpt.type
 
                 if (isResume) {
                     val (txid, vout) = resumed ?: return@SubmitButton
@@ -449,21 +434,15 @@ fun FundFromAssetLockScreen(
                         // failure holds that lock may restart through it.
                         resuming = PaymentFailure.outPoint(txid, vout),
                     ) {
-                        val updates = w.resumeFundFromAssetLock(
+                        val updates = w.resumeFundFromAssetLockToDestinations(
                             outPointTxid = txid,
                             outPointVout = vout,
                             platformAccountIndex = platformAccountIndex,
-                            recipients = listOf(
-                                ManagedPlatformWallet.FundRecipient(
-                                    addressType = recipientType,
-                                    hash = recipientHash,
-                                    credits = null,
-                                ),
-                            ),
+                            destinations = rcpt.fundings,
                             signerHandle = mgr.signerHandle,
                             coreSignerHandle = mgr.mnemonicResolverHandle,
                         )
-                        AddressFundFromAssetLockController.reportedBalance(recipientHash, updates)
+                        rcpt.balanceAfter(updates) { w.p2pqkhAddresses() }
                     }
                 } else {
                     val amt = amount ?: return@SubmitButton
@@ -475,21 +454,15 @@ fun FundFromAssetLockScreen(
                     ) {
                         // Single remainder recipient (credits = null) absorbs the
                         // whole asset-lock value, matching Swift's submit body.
-                        val updates = w.fundFromAssetLock(
+                        val updates = w.fundFromAssetLockToDestinations(
                             amountDuffs = amt,
                             fundingAccountIndex = 0,
                             platformAccountIndex = platformAccountIndex,
-                            recipients = listOf(
-                                ManagedPlatformWallet.FundRecipient(
-                                    addressType = recipientType,
-                                    hash = recipientHash,
-                                    credits = null,
-                                ),
-                            ),
+                            destinations = rcpt.fundings,
                             signerHandle = mgr.signerHandle,
                             coreSignerHandle = mgr.mnemonicResolverHandle,
                         )
-                        AddressFundFromAssetLockController.reportedBalance(recipientHash, updates)
+                        rcpt.balanceAfter(updates) { w.p2pqkhAddresses() }
                     }
                 }
 
@@ -505,6 +478,48 @@ fun FundFromAssetLockScreen(
     }
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
+}
+
+/**
+ * The address of this wallet the funding credits, or why there is none.
+ * ← Swift `recipientSection`.
+ */
+@Composable
+private fun OwnTargetSection(target: OwnFundingTarget?, ownRecipient: OwnRecipientState) {
+    FormSection(title = "Recipient") {
+        val answer = ownRecipient.recipient
+        if (target != null) {
+            val kind = if (target.isPostQuantum) "post-quantum address" else "address"
+            Text(
+                "Your next unused $kind, account ${target.accountIndex}",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                truncateMiddle(target.text, 18, 10),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag(
+                    if (target.isPostQuantum) {
+                        "fundPlatformAddress.postQuantumRecipient"
+                    } else {
+                        "fundPlatformAddress.recipient"
+                    },
+                ),
+            )
+        } else if (answer == OwnFundingRecipient.Asking) {
+            OwnRecipientAsking("fundPlatformAddress")
+        } else {
+            Text(
+                (answer as? OwnFundingRecipient.Unavailable)
+                    ?.let { "The wallet has no post-quantum Platform address to fund: ${it.message}" }
+                    ?: "No unused Platform-payment address available. Sync platform addresses first.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("fundPlatformAddress.recipientError"),
+            )
+            OwnRecipientActions(ownRecipient, "fundPlatformAddress")
+        }
+    }
 }
 
 /**
