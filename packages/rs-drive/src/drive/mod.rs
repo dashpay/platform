@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::collections::BTreeMap;
 #[cfg(feature = "server")]
 use std::path::PathBuf;
+#[cfg(feature = "server")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(any(feature = "server", feature = "verify"))]
 use crate::config::DriveConfig;
@@ -97,10 +99,16 @@ use crate::error::Error;
 pub struct Checkpoint {
     /// The GroveDb instance for this checkpoint
     pub grove_db: GroveDb,
-    /// The path to the checkpoint directory (for cleanup on drop)
+    /// The checkpoint's directory. Fields drop in declaration order, so it stays after
+    /// `grove_db`: the database is closed before its directory is deleted.
+    directory: CheckpointDirectory,
+}
+
+/// The directory of a [`Checkpoint`], deleted on drop if it was marked.
+#[cfg(feature = "server")]
+struct CheckpointDirectory {
     path: PathBuf,
-    /// Whether to delete the checkpoint directory when this checkpoint is dropped
-    marked_for_deletion: std::sync::atomic::AtomicBool,
+    marked_for_deletion: AtomicBool,
 }
 
 #[cfg(feature = "server")]
@@ -110,27 +118,33 @@ impl Checkpoint {
     pub fn new(grove_db: GroveDb, path: PathBuf) -> Self {
         Self {
             grove_db,
-            path,
-            marked_for_deletion: std::sync::atomic::AtomicBool::new(false),
+            directory: CheckpointDirectory {
+                path,
+                marked_for_deletion: AtomicBool::new(false),
+            },
         }
     }
 
     /// Marks this checkpoint for deletion when it is dropped.
     pub fn mark_for_deletion(&self) {
-        self.marked_for_deletion
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.directory
+            .marked_for_deletion
+            .store(true, Ordering::Release);
     }
 }
 
 #[cfg(feature = "server")]
-impl Drop for Checkpoint {
+impl Drop for CheckpointDirectory {
     fn drop(&mut self) {
         // Only clean up the checkpoint directory if marked for deletion
-        if self
-            .marked_for_deletion
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            let _ = std::fs::remove_dir_all(&self.path);
+        if self.marked_for_deletion.load(Ordering::Acquire) {
+            if let Err(error) = std::fs::remove_dir_all(&self.path) {
+                tracing::warn!(
+                    ?error,
+                    path = ?self.path,
+                    "failed to delete a pruned grovedb checkpoint"
+                );
+            }
         }
     }
 }

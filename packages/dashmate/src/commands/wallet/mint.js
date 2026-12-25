@@ -1,6 +1,7 @@
 import { Listr } from 'listr2';
 import { Args, Flags } from '@oclif/core';
 
+import { isOwnMiner } from '../../config/getLocalSeedConfig.js';
 import { NETWORK_LOCAL } from '../../constants.js';
 import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import MuteOneLineError from '../../oclif/errors/MuteOneLineError.js';
@@ -32,6 +33,9 @@ Mint given amount of tDash to a new or specified address
    * @param {Object} flags
    * @param {generateToAddressTask} generateToAddressTask
    * @param {Config} config
+   * @param {startCore} startCore
+   * @param {waitForMasternodesSync} waitForMasternodesSync
+   * @param {enableSingleNodeQuorumsTask} enableSingleNodeQuorumsTask
    * @return {Promise<void>}
    */
   async runWithDependencies(
@@ -44,6 +48,9 @@ Mint given amount of tDash to a new or specified address
     },
     generateToAddressTask,
     config,
+    startCore,
+    waitForMasternodesSync,
+    enableSingleNodeQuorumsTask,
   ) {
     const network = config.get('network');
 
@@ -51,7 +58,8 @@ Mint given amount of tDash to a new or specified address
       throw new Error('Only local network supports generation of dash');
     }
 
-    if (config.get('core.masternode.enable')) {
+    const single = isOwnMiner(config);
+    if (config.get('core.masternode.enable') && !single) {
       throw new Error('A masternode doesn\'t support generation of dash');
     }
 
@@ -60,6 +68,23 @@ Mint given amount of tDash to a new or specified address
         {
           title: `Generate ${amount} dash to address`,
           task: () => generateToAddressTask(config, amount),
+        },
+        {
+          title: 'Refresh local quorums',
+          enabled: () => single,
+          task: async (ctx) => {
+            try {
+              const signer = await startCore(config, { wallet: false });
+              try {
+                await waitForMasternodesSync(signer.getRpcClient());
+                await enableSingleNodeQuorumsTask(signer, config.get('core.local.chain.profile'), false);
+              } finally {
+                await signer.stop();
+              }
+            } catch (error) {
+              throw new Error(`${amount} DASH were minted to ${ctx.address}. Forming new quorums failed: ${error.message}. Do not mint again. After the network starts, the next DKG cycle repairs this.`);
+            }
+          },
         },
       ],
       {

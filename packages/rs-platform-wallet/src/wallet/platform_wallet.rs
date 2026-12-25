@@ -1428,7 +1428,8 @@ impl PlatformWallet {
         let core = Arc::new(core);
         let asset_locks = Arc::new(
             AssetLockManager::for_core(core, lock_notify, persister)
-                .with_mined_height_locator(locator),
+                .with_mined_height_locator(locator)
+                .with_durable_cursors(Arc::clone(&durable_cursors)),
         );
         let platform = PlatformAddressWallet::for_locks(Arc::clone(&asset_locks));
         #[cfg(feature = "shielded")]

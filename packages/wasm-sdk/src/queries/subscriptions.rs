@@ -137,8 +137,9 @@ export interface SubscribeToEventsOptions {
   /** The longest wait between reconnects, in milliseconds. */
   maxBackoffMs?: bigint | number;
   /**
-   * Failed attempts in a row, on every source, before the subscription gives an
-   * `interrupted` event. At least 1.
+   * Each source counts consecutive failed attempts and, separately, messages refused
+   * for missing Platform quorum keys. When every source reaches this limit on either
+   * count, the subscription gives an `interrupted` event. Minimum 1, default 3.
    */
   interruptedAfterFailures?: number;
 }
@@ -193,17 +194,19 @@ export interface CheckpointSubscriptionEvent {
 }
 
 /**
- * Every source failed `interruptedAfterFailures` attempts in a row. Nothing comes until a
- * `resumed` event: read what the subscription watches another way meanwhile, for example with
- * proved queries on a timer. The subscription keeps reconnecting as long as `next()` is called.
+ * Every source reached `interruptedAfterFailures`. Keep calling `next()` to reconnect
+ * and poll the watched state until `resumed`. A lagging node can still deliver matches
+ * at or below the last checkpoint while the subscription is interrupted.
  */
 export interface InterruptedSubscriptionEvent {
   type: 'interrupted';
 }
 
 /**
- * A source sends again after an `interrupted` event. What was committed in between follows,
- * as the streams resume from the place to resume from.
+ * A source recovered after an interruption. A valid message resets consecutive failures.
+ * A source stalled on missing keys must advance its resume height or verify a message at
+ * or above its highest refused block. A newly remembered match above the last checkpoint
+ * also resumes the subscription and follows this event.
  */
 export interface ResumedSubscriptionEvent {
   type: 'resumed';
@@ -724,9 +727,9 @@ impl StateTransitionSubscriptionWasm {
     /// The next event: a matching transition, a checkpoint, or the news that streaming was
     /// interrupted or resumed. Resolves `undefined` once the subscription is closed, which is
     /// not a failure. Rejects with a `WasmSdkError` when the subscription cannot continue
-    /// (a refused request, a transition this SDK cannot decode, a quorum key the context
-    /// cannot give, or node after node passed over); every later call rejects too. Broken
-    /// streams are resumed without an error.
+    /// (a refused request, a transition this SDK cannot decode, an SDK configuration
+    /// that cannot verify the requested proofs, or node after node passed over).
+    /// Every later call rejects too. Broken streams are resumed without an error.
     #[wasm_bindgen(unchecked_return_type = "Promise<SubscriptionEvent | undefined>")]
     pub fn next(&self) -> Promise {
         let read = self.handle.read();
