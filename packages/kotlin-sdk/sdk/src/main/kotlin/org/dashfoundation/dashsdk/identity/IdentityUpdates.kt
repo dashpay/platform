@@ -535,8 +535,8 @@ class IdentityUpdates internal constructor(
      * the wallet took the refresh in, and the next refresh checks the keys again.
      *
      * The key's private half is derived and stored in the same step. When only that fails, the
-     * refresh still succeeds and the key is a pending identity key, as after a load: repair it,
-     * a further refresh does not store it.
+     * refresh still succeeds and the key is a pending identity key, as after a load. Repair it: a
+     * further refresh checks the key again, and stores it, only once the wallet was loaded anew.
      */
     suspend fun refreshIdentity(walletHandle: Long, identityId: ByteArray) {
         val id = identityId.copyOf()
