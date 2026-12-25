@@ -12,7 +12,8 @@ use dpp::withdrawal::{max_withdrawal_amount_with_core_fee, min_withdrawal_amount
 
 /// The amounts a credit withdrawal of an identity may have. They are for the Core fee rate that the
 /// wallet's identity withdrawals and masternode claims pay
-/// ([`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`]).
+/// ([`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`]), and for a withdrawal without a `user_fee_increase`:
+/// one with it can cost more than [`Self::fee_reserve`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdentityWithdrawalAmounts {
     /// The smallest withdrawal Platform accepts, whatever the balance: its minimum payout and the

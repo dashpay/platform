@@ -50,7 +50,8 @@ pub struct IdentityWithdrawalAmountsFFI {
 }
 
 /// What a withdrawal from an identity that holds `balance_credits` may be, at
-/// the Core fee rate identity withdrawals and masternode claims pay. Local:
+/// the Core fee rate identity withdrawals and masternode claims pay and
+/// without a raised Platform fee, which no withdrawal export takes. Local:
 /// the host reads the balance first. The identity need not belong to a wallet;
 /// a masternode's owner identity (tracked or wallet-owned) follows the same
 /// rules.

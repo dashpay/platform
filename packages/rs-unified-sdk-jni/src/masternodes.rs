@@ -91,7 +91,6 @@ struct WithdrawalKeysJson {
     payout_address: Option<String>,
 }
 
-/// A C string the FFI owns, copied; `None` for null.
 /// What a withdrawal may be as `MasternodesNative.withdrawalAmounts` hands it
 /// to Kotlin: `maximum` is `null` while none is possible.
 #[derive(Serialize, Debug, PartialEq)]
@@ -112,6 +111,7 @@ impl From<IdentityWithdrawalAmountsFFI> for WithdrawalAmountsJson {
     }
 }
 
+/// A C string the FFI owns, copied; `None` for null.
 unsafe fn owned_text(value: *const c_char) -> Option<String> {
     (!value.is_null()).then(|| CStr::from_ptr(value).to_string_lossy().into_owned())
 }
