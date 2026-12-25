@@ -27,7 +27,7 @@ one goes through review like any other change.
 | `release` | Cuts a Platform release from start to finish: the `yarn release` pull request, the GitHub release, its assets, and the signed dashmate checksums. | Publishing a stable version or a prerelease. |
 | `review-rounds` | Reads a pull request's review history, finds why it needed so many rounds, decides whether the cause is architectural, and says what to change. | A pull request has gone through about four rounds or more, or is stuck in review. |
 | `roadmap` | Queries Dash Platform roadmap releases, gates, blockers, and review slots via `dashpay/roadmap`, and dry-runs pull request linking or Project #3 card updates before applying with confirmation. | Checking roadmap progress or blockers, or linking a pull request and updating epic tracking. |
-| `simulator-control` | Drives and inspects SwiftExampleApp on the booted iOS simulator: taps, typing, screenshots, SwiftData, logs, the accessibility tree. | Reproducing a SwiftExampleApp bug, or checking the app's stored state against what it shows. |
+| `simulator-control` | Builds, launches, drives and checks SwiftExampleApp in the iOS Simulator: a simulator of your own, testnet or a local network, wallets and test funds, SwiftData, logs. | Before the first simulator step of any task that runs SwiftExampleApp: verifying a pull request, clicking through a flow, reproducing a bug, running its test plan. |
 
 Each skill's own `SKILL.md` is the reference for how it works. This table only
 says what exists.
