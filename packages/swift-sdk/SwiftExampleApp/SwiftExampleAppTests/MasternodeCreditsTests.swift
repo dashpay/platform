@@ -35,17 +35,6 @@ final class MasternodeCreditsTests: XCTestCase {
         }
     }
 
-    func testShouldRefuseOnlyAKeyThatDoesNotMatchItsRole() {
-        XCTAssertNil(MasternodeCredits.keyRefusalText(.matches, role: .owner))
-        XCTAssertNil(MasternodeCredits.keyRefusalText(.unverifiable, role: .owner))
-        XCTAssertEqual(
-            MasternodeCredits.keyRefusalText(.doesNotMatch, role: .owner),
-            "This key is not the masternode's owner key. Nothing was sent.")
-        XCTAssertEqual(
-            MasternodeCredits.keyRefusalText(.doesNotMatch, role: .ownerPayout),
-            "This key is not the masternode's payout address key. Nothing was sent.")
-    }
-
     func testShouldSayNothingWasSentWhenTheKeyCheckFails() {
         let text = MasternodeCredits.keyCheckFailedText(
             for: PlatformWalletError.invalidParameter("not a valid private key"))

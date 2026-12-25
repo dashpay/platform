@@ -370,17 +370,19 @@ struct TrackedMasternodeDetailView: View {
         destinationAddress: String?
     ) async {
         guard !withdrawing, !outcomeUnconfirmed, !balanceLoading else { return }
-        // Checked first, because the withdraw call reports text that is not a
-        // key without saying that nothing was sent, which reads as an unknown
-        // outcome. This check is local, so its failure never holds the form.
+        withdrawError = nil
+        // Only for reading the key text: the withdraw call reports text that
+        // is not a key without saying that nothing was sent, which reads as an
+        // unknown outcome. This check is local, so its failure never holds the
+        // form. Its verdict is not used: it prefers a loaded wallet's record,
+        // which can be out of date, while the withdraw call checks the key
+        // against the tracked record and reports a mismatch as not sent.
         do {
-            let verification = try walletManager.verifyMasternodeKey(
-                proTxHash: proTxHash, role: role, key: key)
-            withdrawError = MasternodeCredits.keyRefusalText(verification, role: role)
+            _ = try walletManager.verifyMasternodeKey(proTxHash: proTxHash, role: role, key: key)
         } catch {
             withdrawError = MasternodeCredits.keyCheckFailedText(for: error)
+            return
         }
-        guard withdrawError == nil else { return }
 
         let generation = networkGeneration
         withdrawing = true

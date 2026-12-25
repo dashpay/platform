@@ -37,21 +37,6 @@ enum MasternodeCredits {
         return "Couldn't fetch balance (network error). Try Refresh."
     }
 
-    /// Why a typed key is refused after the SDK's local check, `nil` when the
-    /// withdrawal goes on. `.unverifiable` goes on: the withdraw call knows
-    /// what is missing and says so.
-    static func keyRefusalText(
-        _ verification: MasternodeKeyVerification, role: MasternodeKeyRole
-    ) -> String? {
-        switch verification {
-        case .matches, .unverifiable:
-            return nil
-        case .doesNotMatch:
-            let name = MasternodeDisplay.roleName(role).lowercased()
-            return "This key is not the masternode's \(name) key. Nothing was sent."
-        }
-    }
-
     /// Shown when the SDK's local key check itself fails, for example on
     /// text that is not a key. It runs before the withdrawal is submitted.
     static func keyCheckFailedText(for error: Error) -> String {
