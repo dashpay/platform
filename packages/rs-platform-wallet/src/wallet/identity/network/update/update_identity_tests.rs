@@ -456,6 +456,51 @@ async fn should_link_an_added_post_quantum_key_only_to_the_slot_that_derives_it(
     }
 }
 
+/// The seed is read once for all the keys of an update, and not at all when the wallet holds no
+/// index for the identity: it has no slot to check a key against.
+#[tokio::test]
+async fn should_read_the_seed_once_and_only_for_an_identity_at_an_index() {
+    let identity_id = Identifier::default();
+    let post_quantum_key = |id: KeyID| -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            key_type: KeyType::ML_DSA_44,
+            data: vec![id as u8; KeyType::ML_DSA_44.default_size()].into(),
+            ..Default::default()
+        }
+        .into()
+    };
+    for (identity_index, reads) in [(Some(0), 1), (None, 0)] {
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Ok(Zeroizing::new([7; 64]))
+        };
+        let store = Arc::new(CapturingStore::default());
+        let wallet = wallet_at_revision_on(4, store.clone()).await;
+        wallet
+            .identity()
+            .apply_landed_update(
+                &identity_id,
+                identity_index,
+                5,
+                vec![post_quantum_key(3), post_quantum_key(4)],
+                &[],
+                vec![],
+                Some(&resolve),
+            )
+            .await
+            .unwrap();
+        assert_eq!(asked.load(Ordering::SeqCst), reads, "{identity_index:?}");
+        for key_id in [3, 4] {
+            let stored = store.stored_key(identity_id, key_id).unwrap();
+            assert_eq!(stored.derivation_indices, None, "{identity_index:?}");
+        }
+    }
+}
+
 /// An external key id that names no key the update adds, whether the identity holds a key at
 /// it or not, is refused before the network is read (the mock SDK answers nothing) or anything
 /// is signed.

@@ -5244,7 +5244,8 @@ extension ManagedPlatformWallet {
         let addPubkeys = addPublicKeys
         let externalIds = externalKeyIds
         let disableIds = disablePublicKeyIds
-        let resolver = MnemonicResolver()
+        // The signer's own store: the seed must be the one its keys come from.
+        let resolver = MnemonicResolver(storage: signer.mnemonicStorage)
         try await Task.detached(priority: .userInitiated) {
             // Mirror the registration FFI's pubkey-pinning pattern via
             // `withPubkeyFFIArray` so each `pubkey_bytes` pointer the

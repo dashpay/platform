@@ -25,45 +25,20 @@
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
-use platform_wallet::{AssetLockFunding, PlatformWalletError};
+use platform_wallet::AssetLockFunding;
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
-use zeroize::Zeroizing;
 
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
 use crate::error::*;
 use crate::handle::*;
-use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
+use crate::identity_keys_from_mnemonic::resolve_identity_key_seed;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
 use crate::identity_top_up::catch_top_up_panic;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::MnemonicResolverCoreSigner;
 use rs_sdk_ffi::MnemonicResolverHandle;
-
-/// The wallet's BIP39 seed, read through the resolver at `resolver_addr` (a
-/// `*mut MnemonicResolverHandle` carried as an address) keyed by `wallet_id`,
-/// for a registration or an identity update to check the identity's keys
-/// against (`IdentityKeySeedResolver`): after Platform accepted for a new lock
-/// or an update, before submitting for a resumed lock. A failure is reported by
-/// its result code only.
-///
-/// # Safety
-/// `resolver_addr` must be the address of a valid `MnemonicResolverHandle` for
-/// as long as the registration or the update may call this.
-pub(crate) unsafe fn resolve_identity_key_seed(
-    resolver_addr: usize,
-    wallet_id: &[u8; 32],
-) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
-    resolve_seed_from_resolver(resolver_addr as *mut MnemonicResolverHandle, wallet_id).map_err(
-        |failure| {
-            PlatformWalletError::KeyDerivation(format!(
-                "mnemonic resolver failed ({:?})",
-                failure.code
-            ))
-        },
-    )
-}
 
 fn existing_asset_lock_funding(
     out_point: dashcore::OutPoint,

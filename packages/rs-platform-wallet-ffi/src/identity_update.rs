@@ -32,7 +32,7 @@ use rs_sdk_ffi::{MnemonicResolverHandle, SignerHandle, VTableSigner};
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::identity_registration_funded_with_signer::resolve_identity_key_seed;
+use crate::identity_keys_from_mnemonic::resolve_identity_key_seed;
 use crate::identity_registration_with_signer::{
     decode_contract_bounds, key_with_row_limits, IdentityPubkeyFFI,
 };
