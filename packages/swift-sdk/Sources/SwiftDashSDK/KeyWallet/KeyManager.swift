@@ -343,6 +343,27 @@ public final class KeyManager: Sendable {
     ).first { signerCanSign(signer, $0) }
   }
 
+  /// Pick an AUTHENTICATION key that `signer` can sign with and whose level may
+  /// sign a document of a type that requires `requirement`, CRITICAL keys
+  /// first. Rust says which levels may (`dash_sdk_document_signing_level_allowed`):
+  /// not every stronger one, since a MASTER key signs no such document.
+  @MainActor
+  func findDocumentSigningKey(
+    for identity: DPPIdentity,
+    requirement: SecurityLevel,
+    signer: OpaquePointer
+  ) -> IdentityPublicKey? {
+    rankKeys(
+      for: identity,
+      purpose: .authentication,
+      minimumSecurityLevel: nil,
+      preferCritical: true
+    ).first {
+      dash_sdk_document_signing_level_allowed(requirement.rawValue, $0.securityLevel.rawValue)
+        && signerCanSign(signer, $0)
+    }
+  }
+
   /// Return every key on `identity` matching the same filters as
   /// `findKey`, ordered the way `findKey` would prefer one — critical
   /// keys first when `preferCritical`, then everything else, with

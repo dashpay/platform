@@ -1043,6 +1043,7 @@ struct TransitionDetailView: View {
       from: dppIdentity,
       toIdentityId: normalizedToIdentityId,
       amount: amount,
+      publicKeyId: transferKey.id,
       signer: signer.handle
     )
     _ = signer  // keepalive

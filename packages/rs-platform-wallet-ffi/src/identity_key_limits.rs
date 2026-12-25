@@ -20,7 +20,7 @@ use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 
@@ -159,7 +159,8 @@ pub unsafe extern "C" fn platform_wallet_preview_identity_key_limits_update(
 ///
 /// An error result when the wallet, the identity or the key is unknown, or
 /// when the key is bounded and the wallet has proved no block time to count
-/// from: `platform_wallet_refresh_identity` proves one.
+/// from: `platform_wallet_refresh_identity` proves one. Also inside a Tokio
+/// runtime, as in a callback of the wallet, where this cannot block.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_latest_key_expiry(
     wallet_handle: Handle,
@@ -171,6 +172,7 @@ pub unsafe extern "C" fn platform_wallet_latest_key_expiry(
     check_ptr!(out_has_latest);
     check_ptr!(out_latest_expires_at);
     let id = unwrap_result_or_return!(read_identifier(identity_id));
+    unwrap_result_or_return!(ensure_not_on_runtime("latest key expiry"));
 
     let option =
         PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| wallet.identity().clone());
@@ -352,6 +354,31 @@ mod tests {
             };
             assert_eq!(result.code, code);
         }
+        assert!(has_latest);
+        assert_eq!(latest, 7);
+    }
+
+    #[test]
+    fn should_refuse_to_read_the_latest_expiry_inside_a_runtime() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let _inside = runtime.enter();
+        let identity_id = [1u8; 32];
+        let (mut has_latest, mut latest) = (true, 7u64);
+        let result = unsafe {
+            platform_wallet_latest_key_expiry(
+                Handle::MAX,
+                identity_id.as_ptr(),
+                3,
+                &mut has_latest,
+                &mut latest,
+            )
+        };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
         assert!(has_latest);
         assert_eq!(latest, 7);
     }

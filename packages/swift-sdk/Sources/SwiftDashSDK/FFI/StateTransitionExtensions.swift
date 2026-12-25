@@ -42,8 +42,10 @@ private func withSignerCreationOptions<T>(
 }
 
 /// The AUTHENTICATION key a document operation signs with: one the supplied
-/// `signer` can sign with (`KeyManager.findSigningKey`), CRITICAL keys first,
-/// at `minimumSecurityLevel` or higher when given.
+/// `signer` can sign with (`KeyManager.findDocumentSigningKey`), CRITICAL keys
+/// first, at a level that may sign for a document type requiring
+/// `minimumSecurityLevel`, or for one requiring MEDIUM, the weakest
+/// requirement, when it is not given.
 @MainActor
 func selectSigningKey(
     from identity: DPPIdentity,
@@ -52,10 +54,9 @@ func selectSigningKey(
     minimumSecurityLevel: SecurityLevel? = nil
 ) -> IdentityPublicKey? {
     print("🔑 [\(operation)] Selecting public key for identity \(identity.id.toBase58String())")
-    guard let key = KeyManager.withSharedKeychain().findSigningKey(
+    guard let key = KeyManager.withSharedKeychain().findDocumentSigningKey(
         for: identity,
-        purpose: .authentication,
-        minimumSecurityLevel: minimumSecurityLevel,
+        requirement: minimumSecurityLevel ?? .medium,
         signer: signer
     ) else {
         print("❌ [\(operation)] No AUTHENTICATION key the signer can sign with")
@@ -3273,10 +3274,14 @@ extension SDK {
 @MainActor
 extension SDK {
     /// Transfer credits between identities (convenience method with DPPIdentity)
+    ///
+    /// `publicKeyId` is the TRANSFER key to sign with; with 0 Rust takes the
+    /// identity's first one, whether or not `signer` holds it.
     public func transferCredits(
         from identity: DPPIdentity,
         toIdentityId: String,
         amount: UInt64,
+        publicKeyId: KeyID = 0,
         signer: OpaquePointer
     ) async throws -> (senderBalance: UInt64, receiverBalance: UInt64) {
         // Convert DPPIdentity to handle
@@ -3291,7 +3296,7 @@ extension SDK {
             fromIdentity: identityHandle,
             toIdentityId: toIdentityId,
             amount: amount,
-            publicKeyId: 0, // Auto-select TRANSFER key
+            publicKeyId: publicKeyId,
             signer: signer
         )
     }

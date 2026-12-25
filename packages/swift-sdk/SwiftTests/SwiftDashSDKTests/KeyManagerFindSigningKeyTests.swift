@@ -124,4 +124,21 @@ final class KeyManagerFindSigningKeyTests: XCTestCase {
         XCTAssertNil(selected([medium], .high))
         XCTAssertEqual(selected([medium], nil), medium)
     }
+
+    /// Platform takes no MASTER key for a document of a type that requires
+    /// another level, although MASTER is stronger.
+    func testShouldNotSignADocumentWithAMasterKey() throws {
+        let master = key(0, .master, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x66, count: 32)))
+        let high = key(1, .high, .ecdsaSecp256k1, data: Data([0x02] + Array(repeating: 0x77, count: 32)))
+        let signer = try signer([(master, derivable: true), (high, derivable: true)])
+        func selected(_ keys: [IdentityPublicKey], _ level: SecurityLevel?) -> IdentityPublicKey? {
+            selectSigningKey(
+                from: identity(keys), operation: "TEST", signer: signer.handle, minimumSecurityLevel: level)
+        }
+
+        XCTAssertEqual(selected([master, high], .high), high)
+        XCTAssertNil(selected([master], .high))
+        XCTAssertNil(selected([master], nil))
+        XCTAssertEqual(selected([master, high], .master), master)
+    }
 }
