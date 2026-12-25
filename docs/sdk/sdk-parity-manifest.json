@@ -2904,21 +2904,22 @@
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.registerIdentityForTokenSync and syncIdentityTokensNow wrap the FFI entry points; IdentityDetailView.reloadTokenBalances registers the identity with every locally saved token on the active network (ids from calculateTokenId) and runs one sync pass, and the Rust persister writes PersistentTokenBalance rows that TokensView and the token action forms read. Partial because no automated test covers the app wiring; the watched set is registered again each time the screen loads, and the stored rows survive a restart."
+          "reason": "PlatformWalletManager.registerIdentityForTokenSync and syncIdentityTokensNow wrap the FFI entry points. SwiftExampleApp starts the token sync beside the other wallet syncs, and IdentityTokenWatch registers every wallet identity with every locally saved token on the active network (ids from calculateTokenId) at launch and whenever either set changes; the Rust persister writes PersistentTokenBalance rows that IdentityDetailView observes and the token action forms read. Partial because no device run of the running sync has been recorded; the stored rows survive a restart."
         },
         "kotlin": {
           "sdk": "supported",
           "example_app": "partial",
           "restart": "not_applicable",
-          "reason": "PlatformWalletManager.registerIdentityForTokenSync and syncIdentityTokensNow wrap the FFI entry points through JNI (rs-unified-sdk-jni wallet_manager.rs). KotlinExampleApp's Tokens screen registers the selected identity with every locally saved token on the network (ids from calculateTokenId), and a token's action screen registers the acting identity with the displayed token; both register the wallet's other identities with none and run one sync pass, so onPersistTokenBalanceUpsert fills token_balances for the TOKEN BALANCES list and the token action forms (TEST_PLAN TOK-01, TOK-02). Deleting a saved contract clears the watches first. The persistence handler links each row to its saved token through the canonical token id and scopes it to the manager's network. Swift does this from the identity detail screen, which has no Tokens section on Android. Partial because no emulator or network run has been recorded; the stored rows survive a restart."
+          "reason": "PlatformWalletManager.registerIdentityForTokenSync and syncIdentityTokensNow wrap the FFI entry points through JNI (rs-unified-sdk-jni wallet_manager.rs). KotlinExampleApp starts the token sync beside the other wallet syncs, and IdentityTokenSync registers every wallet identity with every locally saved token on the network (ids from calculateTokenId) for each activated manager and whenever either set changes; the Tokens screen and a token's action screen also run one pass when they open. onPersistTokenBalanceUpsert fills token_balances for the TOKEN BALANCES list and the token action forms (TEST_PLAN TOK-01, TOK-02). Deleting a saved contract clears the watches first. The persistence handler links each row to its saved token through the canonical token id and scopes it to the manager's network. Partial because no emulator or network run has been recorded; the stored rows survive a restart."
         }
       },
       "verification": [
         {
           "host": "swift",
-          "kind": "manual",
-          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleApp/Views/IdentityDetailView.swift",
-          "id": "registerIdentityForTokenSync",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftExampleApp/SwiftExampleAppTests/IdentityTokenWatchTests.swift",
+          "id": "testRegistersEveryWalletIdentityWithEverySavedToken",
+          "command": "xcodebuild test -project packages/swift-sdk/SwiftExampleApp/SwiftExampleApp.xcodeproj -scheme SwiftExampleApp -only-testing:SwiftExampleAppTests/IdentityTokenWatchTests",
           "covers_restart": false
         },
         {
@@ -2941,7 +2942,7 @@
           "host": "kotlin",
           "kind": "unit",
           "file": "packages/kotlin-sdk/KotlinExampleApp/app/src/test/java/org/dashfoundation/example/services/tokens/IdentityTokenSyncTest.kt",
-          "id": "shouldWatchEveryLocalTokenForTheIdentityOnScreenThenSyncOnce",
+          "id": "shouldWatchEverySavedTokenForEveryStoredIdentity",
           "command": "cd packages/kotlin-sdk && ./gradlew :app:testDebugUnitTest --tests '*IdentityTokenSyncTest'",
           "covers_restart": false
         }

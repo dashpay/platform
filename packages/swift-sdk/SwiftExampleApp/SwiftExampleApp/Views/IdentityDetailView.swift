@@ -22,6 +22,14 @@ struct IdentityDetailView: View {
     /// the bottom.
     @Query private var dpnsNamesRows: [PersistentDPNSName]
 
+    /// The balances the token sync stores for this identity, observed so an
+    /// open screen follows a transfer. A row names its token by the canonical
+    /// Platform id.
+    @Query private var tokenBalanceRows: [PersistentTokenBalance]
+
+    /// The tokens saved on `network`, which name and scale those balances.
+    @Query private var savedTokens: [PersistentToken]
+
     /// `network` is the app's selected network (`AppState.currentNetwork`),
     /// threaded in by the parent because the `@Query` above is built here,
     /// before environment objects can be read. Same pattern as
@@ -36,6 +44,13 @@ struct IdentityDetailView: View {
             filter: PersistentDPNSName.predicate(identityId: target, network: network),
             sort: [SortDescriptor(\PersistentDPNSName.acquiredAt, order: .reverse)]
         )
+        let networkRaw = network.rawValue
+        _tokenBalanceRows = Query(
+            filter: #Predicate<PersistentTokenBalance> {
+                $0.identityId == target && $0.networkRaw == networkRaw
+            }
+        )
+        _savedTokens = Query(filter: IdentityTokenWatch.tokens(network: network))
     }
 
     private var identity: PersistentIdentity? {
@@ -78,11 +93,8 @@ struct IdentityDetailView: View {
     /// per vote poll.
     @State private var contestedDpnsInfo: [String: Any] = [:]
 
-    /// Tokens this identity holds, paired with their balance + the
-    /// originating PersistentToken for display metadata. Populated on
-    /// appear and on tap of the section's refresh button. Empty during
-    /// the first load and when the identity holds no balances.
-    @State private var tokenBalances: [IdentityTokenEntry] = []
+    // The Tokens section shows the stored balances (`tokenBalances`); these
+    // describe the pass that refreshes them.
     @State private var isLoadingTokens = false
     @State private var tokensError: String?
 
@@ -341,29 +353,26 @@ struct IdentityDetailView: View {
 
             // Tokens Section
             //
-            // Lists every PersistentToken the identity actually holds
-            // a non-zero balance against. Token-id derivation happens
-            // via the FFI `dash_sdk_calculate_token_id` (the protocol
-            // formula must NOT be mirrored in Swift), then we batch
-            // the resulting ids into one `getIdentityTokenBalances`
-            // round-trip. Transient @State only — persistence to
-            // PersistentTokenBalance lives in the platform-wallet
-            // sync path, not here.
+            // Lists every saved token the identity holds a non-zero
+            // stored balance of. The wallet's token sync stores the
+            // balances, so the list follows a transfer while it is open.
             Section {
+                    let tokenBalances = self.tokenBalances
                     if isLoadingTokens && tokenBalances.isEmpty {
                         HStack(spacing: 10) {
                             ProgressView()
                             Text("Loading token balances…")
                                 .foregroundColor(.secondary)
                         }
-                    } else if let err = tokensError {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundColor(.red)
-                    } else if tokenBalances.isEmpty {
+                    } else if tokenBalances.isEmpty && tokensError == nil {
                         Text("No tokens")
                             .foregroundColor(.secondary)
                     } else {
+                        if let err = tokensError {
+                            Text(err)
+                                .font(.caption)
+                                .foregroundColor(.red)
+                        }
                         ForEach(tokenBalances) { entry in
                             // Tapping a token here opens the
                             // permissions view pinned to *this*
@@ -374,8 +383,7 @@ struct IdentityDetailView: View {
                             NavigationLink(
                                 destination: TokenActionPermissionsView(
                                     token: entry.token,
-                                    identity: identity,
-                                    initialBalance: entry.balance
+                                    identity: identity
                                 )
                             ) {
                                 IdentityTokenRow(entry: entry)
@@ -568,17 +576,9 @@ struct IdentityDetailView: View {
                 Task { await refreshDashPayProfilesFromPlatform(for: identity) }
 
                 // Reload the Tokens section on every appear, including
-                // when the user pops back from a token action
-                // (Transfer / Burn). Those flows mutate the on-chain
-                // balance and refresh the local PersistentTokenBalance
-                // rows, but this section reads a transient @State
-                // snapshot — gating the reload on `tokenBalances.isEmpty`
-                // (the old behavior) left a drained sender still showing
-                // its pre-transfer figure until a manual refresh
-                // (MW-02). An unconditional reload keeps the displayed
-                // balance current after returning here; it stays a
-                // single batched round-trip and shows the cached numbers
-                // while it refreshes.
+                // when the user pops back from a token action, so a
+                // change the token sync has not seen yet shows here
+                // (MW-02). The stored balances show while it runs.
                 reloadTokenBalances()
             }
         }
@@ -975,130 +975,61 @@ struct IdentityDetailView: View {
 
     // MARK: - Tokens
 
-    /// Read every locally-known PersistentToken, compute the canonical
-    /// platform token id for each, then ask the SDK for this identity's
-    /// balance against that set in one round trip. Filters to non-zero
-    /// balances for display — the "tokens this identity has" framing
-    /// implies nonzero. The whole pipeline runs in a single Task so
-    /// the UI can show a spinner without blocking.
+    /// What this identity holds: its stored non-zero balances of the tokens
+    /// saved on this network, sorted by token name for stability.
+    private var tokenBalances: [IdentityTokenEntry] {
+        guard let sdk = appState.sdk else { return [] }
+        let balances = Dictionary(
+            tokenBalanceRows.map { ($0.tokenId, $0.unsignedBalance) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return savedTokens.compactMap { token -> IdentityTokenEntry? in
+            guard let tokenId = IdentityTokenWatch.canonicalTokenId(
+                of: token, calculateTokenId: sdk.calculateTokenId(contractId:position:)),
+                  let balance = balances[tokenId], balance > 0
+            else { return nil }
+            return IdentityTokenEntry(tokenId: tokenId, token: token, balance: balance)
+        }.sorted { lhs, rhs in
+            let lname = lhs.token.getPluralForm() ?? lhs.token.displayName
+            let rname = rhs.token.getPluralForm() ?? rhs.token.displayName
+            return lname.localizedCaseInsensitiveCompare(rname) == .orderedAscending
+        }
+    }
+
+    /// Run one token sync pass now. Its proved balances are stored by the
+    /// wallet, and `tokenBalances` shows what is stored.
     @MainActor
     private func reloadTokenBalances() {
         guard let identity = identity,
               let sdk = appState.sdk else { return }
 
-        // In-flight guard: `onAppear` now reloads unconditionally and this
-        // view can re-appear rapidly (background-sync @Query churn), so bail
-        // if a refresh is already running to avoid stacking redundant
-        // network/FFI round-trips that race `tokenBalances`. Reliable on the
-        // main actor — everything up to `isLoadingTokens = true` runs
-        // synchronously, so a second call sees the flag before the first
-        // call's Task yields.
+        // `onAppear` reloads unconditionally and this view can re-appear
+        // rapidly (background-sync @Query churn): one pass at a time.
         guard !isLoadingTokens else { return }
 
-        isLoadingTokens = true
         tokensError = nil
+        guard !savedTokens.isEmpty else { return }
 
+        isLoadingTokens = true
+        let identityId = identity.identityId
+        let network = appState.currentNetwork
+        let startedAt = UInt64(Date().timeIntervalSince1970)
         Task { @MainActor in
             defer { isLoadingTokens = false }
-
-            // Pull tokens off the live PersistentToken store, scoped
-            // to the active network via the parent contract's
-            // `networkRaw`. `PersistentToken` itself has no network
-            // field — every saved contract's tokens are children of
-            // a `PersistentDataContract`, and that's where the
-            // network lives. Without this filter we'd compute token
-            // ids that don't exist on the active network (off-network
-            // ids return zero balances and surface confusing
-            // empty-state UX after a network switch).
-            let target = appState.currentNetwork.rawValue
-            let descriptor = FetchDescriptor<PersistentToken>(
-                predicate: #Predicate<PersistentToken> { token in
-                    token.dataContract?.networkRaw == target
-                }
-            )
-            // Use an explicit do-catch (not `try?`) so a thrown
-            // SwiftData fetch error surfaces in `tokensError`
-            // instead of collapsing into the same "no tokens"
-            // branch as a legitimately empty result. Earlier
-            // `try?` revisions also wiped any previously-loaded
-            // balances on a transient failure; preserve them
-            // here so a flaky reload doesn't blank out the
-            // section.
-            let allTokens: [PersistentToken]
             do {
-                allTokens = try modelContext.fetch(descriptor)
-            } catch {
-                tokensError =
-                    "Failed to load local tokens: \(error.localizedDescription)"
-                return
-            }
-            guard !allTokens.isEmpty else {
-                tokenBalances = []
-                return
-            }
-
-            // Compute token ids in one pass. Skip tokens whose
-            // position is out of u16 range (shouldn't happen — that
-            // would be a malformed row) so we don't crash on a bad
-            // downcast.
-            var idToToken: [String: PersistentToken] = [:]
-            for token in allTokens {
-                guard token.position >= 0, token.position <= Int(UInt16.max) else { continue }
-                let pos = UInt16(token.position)
-                let cidBase58 = token.contractId.toBase58String()
-                if let canonical = try? sdk.calculateTokenId(contractId: cidBase58, position: pos) {
-                    idToToken[canonical] = token
-                }
-            }
-            guard !idToToken.isEmpty else {
-                tokenBalances = []
-                return
-            }
-
-            // Persist balances into `PersistentTokenBalance` via the
-            // manager-level identity-sync pipeline. We register the
-            // identity with this view's token list, kick a single
-            // sync pass, and let the Rust persister fire the
-            // `on_persist_token_balances_fn` callback — the Swift
-            // handler maps that onto SwiftData rows that the rest of
-            // the app reads via @Query (recipient pickers, Burn /
-            // Transfer / DestroyFrozen views). Failures here are
-            // non-fatal: the display fetch below still surfaces the
-            // numbers, and the next reload tries again.
-            //
-            // (`registerIdentityForTokenSync` is idempotent — calling
-            // again with a different token list replaces the watched
-            // set; balances for tokens kept across the swap survive.)
-            let identityBytes = identity.identityId
-            let tokenIdData: [Identifier] = idToToken.keys.compactMap { tokenIdBase58 in
-                Data.identifier(fromBase58: tokenIdBase58)
-            }
-            do {
-                try walletManager.registerIdentityForTokenSync(
-                    identityId: identityBytes,
-                    tokenIds: tokenIdData
+                try await IdentityTokenWatch.syncNow(
+                    walletManager,
+                    sdk: sdk,
+                    in: modelContext,
+                    network: network,
+                    identityId: identityId
                 )
-                try await walletManager.syncIdentityTokensNow()
-            } catch {
-                print("⚠️ identity token sync failed: \(error)")
-            }
-
-            do {
-                let balances = try await sdk.getIdentityTokenBalances(
-                    identityId: identity.identityIdBase58,
-                    tokenIds: Array(idToToken.keys)
-                )
-                // Filter to non-zero, sort by token name for stability.
-                let entries: [IdentityTokenEntry] = balances.compactMap { (tokenId, balance) -> IdentityTokenEntry? in
-                    guard balance > 0, let token = idToToken[tokenId] else { return nil }
-                    return IdentityTokenEntry(tokenId: tokenId, token: token, balance: balance)
-                }.sorted { (lhs, rhs) in
-                    let lname = lhs.token.getPluralForm() ?? lhs.token.displayName
-                    let rname = rhs.token.getPluralForm() ?? rhs.token.displayName
-                    return lname.localizedCaseInsensitiveCompare(rname) == .orderedAscending
+                // The pass goes on when one identity's read fails, and then
+                // leaves that identity's sync time as it was.
+                if try walletManager.lastIdentityTokenSyncUnixSeconds(for: identityId) < startedAt {
+                    tokensError = "Could not read token balances from Platform. "
+                        + "Showing the last stored ones."
                 }
-                tokenBalances = entries
-                tokensError = nil
             } catch {
                 tokensError = "Failed to load token balances: \(error.localizedDescription)"
             }
