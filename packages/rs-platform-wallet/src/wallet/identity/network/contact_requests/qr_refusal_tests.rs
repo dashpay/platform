@@ -37,7 +37,7 @@ fn name_of(owner: Identifier) -> Documents {
 /// The error of a send from the QR `uri`, by a wallet whose network answers as `sdk` does.
 async fn refusal_of(sdk: dash_sdk::Sdk, uri: &str) -> PlatformWalletError {
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
-    let crypto = SeedCryptoProvider::from_seed([7; 64].into(), Network::Testnet);
+    let crypto = SeedCryptoProvider::from_seed([7; 64], Network::Testnet);
     wallet
         .test_dashpay()
         .send_contact_request_from_qr(&Identifier::default(), uri, &KeyFilter(|_| true), &crypto)
