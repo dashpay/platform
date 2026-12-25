@@ -2,9 +2,11 @@
 //! die at any call and come back with what was on their disks, some lose their logs, and some
 //! validators vote twice. The same seed always gives the same run.
 
+pub mod ahead;
 pub mod live;
 pub mod moves;
 mod parts;
+mod platform;
 mod snapshots;
 mod socket;
 mod tenderdash;
@@ -489,6 +491,7 @@ impl Cluster {
             transactions: Box::new(member.pool.clone()),
             bls: self.bls.clone(),
             clock: Box::new(clock),
+            other: None,
         };
         match Node::open(parts) {
             Ok((node, outputs)) => {

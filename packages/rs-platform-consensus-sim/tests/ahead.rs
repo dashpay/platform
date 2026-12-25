@@ -1,0 +1,112 @@
+//! Runs small networks that order blocks ahead of running them. The `ahead` tool runs more of them.
+
+use platform_consensus_sim::cluster::ahead::{AheadCluster, Report, Settings};
+
+fn settings(seed: u64) -> Settings {
+    Settings {
+        seed,
+        validators: 4,
+        threshold: 3,
+        masternodes: 4,
+        quorums: vec![0],
+        byzantine: 0,
+        crashes: false,
+        blackouts: false,
+        bans: false,
+        faults: false,
+        kills: false,
+        slowness: 1,
+        bad_network: false,
+        returns: false,
+        pace: 200,
+        seconds: 20,
+        trace: false,
+    }
+}
+
+/// Runs networks with these settings, which fail when two nodes differ, when a validator signs
+/// twice, when a serial run of the blocks differs, or when anything comes to a stop.
+fn run(seeds: std::ops::RangeInclusive<u64>, change: impl Fn(&mut Settings)) -> Vec<Report> {
+    seeds
+        .map(|seed| {
+            let mut settings = settings(seed);
+            change(&mut settings);
+            AheadCluster::new(settings)
+                .and_then(AheadCluster::run)
+                .unwrap_or_else(|failure| panic!("seed {seed}: {failure}"))
+        })
+        .collect()
+}
+
+fn sum(reports: &[Report], count: impl Fn(&Report) -> usize) -> usize {
+    reports.iter().map(count).sum()
+}
+
+#[test]
+fn should_order_blocks_while_earlier_ones_are_completed() {
+    let reports = run(1..=2, |_| {});
+    assert!(sum(&reports, |report| report.overlaps) > 0);
+    assert_eq!(sum(&reports, |report| report.shortened), 0);
+    let rounds = reports.iter().flat_map(|report| report.rounds.keys());
+    assert_eq!(rounds.max(), Some(&0));
+}
+
+#[test]
+fn should_hand_over_to_quorums_without_a_common_member_while_masternodes_are_banned() {
+    let reports = run(1..=2, |settings| {
+        settings.masternodes = 12;
+        settings.quorums = vec![0, 4, 8];
+        settings.bans = true;
+    });
+    assert!(sum(&reports, |report| report.handovers) >= 4);
+}
+
+#[test]
+fn should_complete_the_same_blocks_after_crashes_and_blackouts() {
+    let reports = run(1..=3, |settings| {
+        settings.crashes = true;
+        settings.blackouts = true;
+        settings.bad_network = true;
+    });
+    assert!(sum(&reports, |report| report.crashes) > 0);
+    assert!(sum(&reports, |report| report.replays) > 0);
+    assert!(sum(&reports, |report| report.locked_blackouts) > 0);
+}
+
+#[test]
+fn should_get_over_transactions_that_some_nodes_cannot_run() {
+    let reports = run(4..=6, |settings| {
+        settings.faults = true;
+        settings.slowness = 4;
+    });
+    assert!(sum(&reports, |report| report.shortened) > 0);
+}
+
+#[test]
+fn should_get_over_transactions_that_kill_every_node() {
+    let reports = run(1..=8, |settings| settings.kills = true);
+    assert!(sum(&reports, |report| report.shortened) > 0);
+    assert!(sum(&reports, |report| report.crashes) > 0);
+}
+
+#[test]
+fn should_go_on_beside_a_validator_that_votes_twice() {
+    run(1..=3, |settings| {
+        settings.byzantine = 1;
+        settings.faults = true;
+        settings.bad_network = true;
+    });
+}
+
+#[test]
+fn should_go_back_to_serial_blocks_and_forward_again() {
+    let reports = run(1..=3, |settings| {
+        settings.masternodes = 6;
+        settings.quorums = vec![0, 1, 2];
+        settings.returns = true;
+        settings.crashes = true;
+        settings.seconds = 40;
+    });
+    assert!(sum(&reports, |report| report.serial) > 0);
+    assert!(sum(&reports, |report| report.activations) > 3);
+}

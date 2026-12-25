@@ -55,7 +55,7 @@ impl Fate {
     }
 
     /// Runs a call, unless the node dies before or right after it.
-    fn run<T>(&self, call: impl FnOnce() -> T) -> Result<T, String> {
+    pub(super) fn run<T>(&self, call: impl FnOnce() -> T) -> Result<T, String> {
         let mut death = lock(&self.0);
         let Some(death) = death.as_mut() else {
             return Ok(call());

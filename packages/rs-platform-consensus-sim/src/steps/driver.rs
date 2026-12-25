@@ -96,6 +96,19 @@ impl StepInput {
             ..Default::default()
         };
         match input {
+            // The Go driver knows no chain that orders blocks ahead.
+            Input::Ready { .. } => Self {
+                kind: "ready",
+                ..step
+            },
+            Input::Restarted => Self {
+                kind: "restarted",
+                ..step
+            },
+            Input::Ran { .. } => Self {
+                kind: "ran",
+                ..step
+            },
             Input::Start => Self {
                 kind: "start",
                 ..step

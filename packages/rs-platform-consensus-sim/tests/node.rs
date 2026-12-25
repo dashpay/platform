@@ -109,6 +109,7 @@ fn open_with(
         logs: Box::new(logs),
         validator: None,
         transactions: Box::new(MemoryPool::default()),
+        other: None,
         bls: Arc::new(Bls),
         clock: Box::new(|| Time(1_800_000_000_000_000_000)),
     })?;
@@ -314,7 +315,7 @@ fn should_not_go_on_with_stored_parameters_that_it_cannot_follow() {
     // From version 3 on, headers commit to the threshold.
     assert!(!stored(3, None));
     // A later version has rules that this engine does not know.
-    assert!(!stored(4, Some(0)) && !stored(-1, None));
+    assert!(stored(5, Some(0)) && !stored(6, Some(0)) && !stored(-1, None));
 }
 
 #[test]

@@ -204,6 +204,7 @@ impl Home {
                 guard,
             }),
             transactions: Box::new(MemoryPool::default()),
+            other: None,
             bls: Arc::new(Pretend),
             clock: Box::new(|| NOW),
         })

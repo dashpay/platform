@@ -163,6 +163,10 @@ pub fn render_outputs(outputs: &[Output]) -> BTreeMap<String, Vec<String>> {
                 ),
             ),
             Output::StopLiveness => ("liveness", "stop".to_string()),
+            // The Go driver knows no such chain.
+            Output::Run(run) => ("runs", format!("run #{}", run.number)),
+            Output::HurryRun { number, within } => ("runs", format!("hurry #{number} {within}")),
+            Output::StopRun => ("runs", "stop".to_string()),
             Output::SignRoundSkip {
                 silence,
                 index,

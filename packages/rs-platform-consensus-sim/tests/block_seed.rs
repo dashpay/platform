@@ -26,6 +26,7 @@ fn validators(vector: &Value) -> ValidatorSet {
         public_key: Some(bytes(&share["public_key"])),
         voting_power: VALIDATOR_POWER,
         node_address: String::new(),
+        only_votes: false,
     };
     ValidatorSet {
         validators: shares.iter().map(member).collect(),

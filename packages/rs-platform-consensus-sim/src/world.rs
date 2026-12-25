@@ -216,6 +216,7 @@ impl World {
                     public_key: Some(share.public_key().to_vec()),
                     voting_power: VALIDATOR_POWER,
                     node_address: String::new(),
+                    only_votes: false,
                 })
                 .collect(),
             threshold_public_key: key.public_key().to_vec(),
@@ -499,6 +500,7 @@ impl App {
             validator_set_update: executed.validators,
             app_version: 7,
             seed_required: executed.needs_seed,
+            ..Default::default()
         })
     }
 
@@ -742,6 +744,7 @@ pub fn genesis_params(consensus_version: i32) -> ConsensusParams {
         proposer_heartbeat: or_none(SECOND),
         proposer_silence: or_none(5 * SECOND),
         recheck_tx: true,
+        ..Default::default()
     }
 }
 
@@ -956,6 +959,7 @@ fn edge_params_update(number: u64) -> pb::ConsensusParams {
                 max_gas: [-1, 57_631_392_000, -2, 10][(variant / 30) % 4],
                 max_witness_bytes,
                 witness_retention,
+                ordered_from: 0,
             })
         }
         15 => {

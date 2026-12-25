@@ -1,0 +1,1960 @@
+//! A network whose nodes order blocks ahead of running them, in one thread and in simulated time.
+//! Each node decides orders and completes their blocks at the same time, with the state machine,
+//! the log, the guard, the stores and the gossip of a real one. The application is made up, see
+//! [`super::platform`]. Quorums take turns, masternodes are banned, come back and leave, nodes
+//! die, and some validators vote twice. The same seed always gives the same run.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::sync::{Arc, Mutex};
+
+use platform_consensus::machine::{
+    Announcement, Config, Input, Output, Run, RunResult, Silence, SkipSignature, Task, Timeout,
+};
+use platform_consensus::proto::consensus::message::Sum;
+use platform_consensus::proto::types as pb;
+use platform_consensus::{
+    digest, order_chain_id, Block, BlockId, ChainState, Changes, Commit, Message, PartSet,
+    Proposal, ProposerHeartbeat, RoundSkipVote, SignatureScheme, Time, ValidatorSet, VerifiedBlock,
+    VoteType, Witnesses, MILLISECOND, SECOND,
+};
+use platform_consensus_node::{
+    describe_log, order_genesis, ready_input, Application, Chain, CompletedChain, Control, Genesis,
+    Gossip, GossipSettings, LogStore, Node, NodeError, OrderedChain, Orderer, OtherChain, Parts,
+    Runner, Store, Validator, View, STATE_CHANNEL,
+};
+use platform_consensus_safety::Guard;
+use prost::Message as _;
+
+use super::parts::{lock, Death, Disk, Disks, Fate, SharedPool, Signed, Signer, CRASH};
+use super::platform::{fault_of, params, Core, Platform, State, Status};
+use super::{index_of, peer, Sent};
+use crate::mutate::Random;
+use crate::steps::render_state;
+use crate::world::{Pretend, Quorum, World};
+
+/// The name of the chain.
+const CHAIN: &str = "ahead";
+/// How long an application takes for a block, and for each transaction.
+const BLOCK_COST: i64 = 8 * MILLISECOND;
+const TRANSACTION_COST: i64 = 4 * MILLISECOND;
+const SLOW_COST: i64 = 1500 * MILLISECOND;
+/// How long a node waits before it tries again what it could not run.
+const RETRY: i64 = 500 * MILLISECOND;
+
+/// What a network goes through.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// The run.
+    pub seed: u64,
+    /// The members of a quorum.
+    pub validators: usize,
+    /// The votes that decide.
+    pub threshold: usize,
+    /// The masternodes. Every member of a quorum is one of them.
+    pub masternodes: usize,
+    /// The numbers of the quorums that take turns. A quorum has the masternodes from its number on.
+    pub quorums: Vec<u64>,
+    /// How many of the first masternodes vote twice. They have no node.
+    pub byzantine: usize,
+    /// Whether nodes die, one at a time.
+    pub crashes: bool,
+    /// Whether all nodes die at once, now and then.
+    pub blackouts: bool,
+    /// Whether masternodes are banned, come back and leave.
+    pub bans: bool,
+    /// Whether some transactions cannot be run on some nodes, or are run differently.
+    pub faults: bool,
+    /// Whether some transactions kill every node that runs them.
+    pub kills: bool,
+    /// How many times slower the last masternode runs blocks.
+    pub slowness: i64,
+    /// Whether messages get lost or take long.
+    pub bad_network: bool,
+    /// Whether ordering ahead is turned off and on again.
+    pub returns: bool,
+    /// The time between two transactions, in milliseconds, on average.
+    pub pace: usize,
+    /// The simulated seconds with faults.
+    pub seconds: i64,
+    /// Whether to print every block when the first node decides it.
+    pub trace: bool,
+}
+
+/// What came of a run.
+#[derive(Debug, Default)]
+pub struct Report {
+    /// The completed height that every node reached.
+    pub height: i64,
+    /// How many blocks were ordered ahead.
+    pub ordered: usize,
+    /// How many blocks were completed in each round.
+    pub rounds: BTreeMap<i32, usize>,
+    /// How many blocks left out transactions that could be paid.
+    pub shortened: usize,
+    /// How many orders were decided while the block below ran or was voted on.
+    pub overlaps: usize,
+    /// The crashes.
+    pub crashes: usize,
+    /// How often a node stopped at a block that it runs differently, until it was repaired.
+    pub halts: usize,
+    /// How often all nodes died at once while one of them was locked on a block.
+    pub locked_blackouts: usize,
+    /// Whether the network stopped for good before ordering ahead began.
+    pub old_stalls: usize,
+    /// The restarts that were checked to end in the state from before.
+    pub replays: usize,
+    /// How often another quorum took over.
+    pub handovers: usize,
+    /// How often ordering ahead was turned on.
+    pub activations: usize,
+    /// How many heights were serial after the first order.
+    pub serial: usize,
+    /// The signatures.
+    pub signatures: usize,
+    /// The transactions that a completed block holds.
+    pub transactions: usize,
+    /// The time from an order to the next, and from an order to its block, in milliseconds, of
+    /// every block that every node saw in time.
+    pub intervals: Vec<i64>,
+    /// See above.
+    pub delays: Vec<i64>,
+}
+
+/// One of the two chains that a node works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Side {
+    Blocks,
+    Orders,
+}
+use Side::*;
+
+const SIDES: [Side; 2] = [Blocks, Orders];
+
+enum Event {
+    Deliver {
+        link: u64,
+        side: Side,
+        to: usize,
+        from: usize,
+        message: Box<Sum>,
+    },
+    Timer(usize, Side, u64, Timeout),
+    Silence(usize, Side, u64, Silence),
+    Heartbeat(usize, Side, u64, Announcement),
+    SkipSigned(usize, Side, u64, Silence, i32),
+    RunEnds(usize, u64),
+    /// A run hangs for so long that the node ends itself.
+    GivesUp(usize, u64),
+    Gossip,
+    Transaction,
+    Activation,
+    Restart(usize),
+    Trouble,
+    Equivocate,
+}
+
+struct Entry {
+    at: Time,
+    number: u64,
+    event: Event,
+}
+
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number
+    }
+}
+
+impl Eq for Entry {}
+
+impl PartialOrd for Entry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Entry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.at, self.number).cmp(&(other.at, other.number))
+    }
+}
+
+/// A node's part in one chain, while the node lives.
+struct Lane {
+    node: Node,
+    gossip: Gossip,
+    timer: u64,
+    watch: u64,
+}
+
+fn height_of(member: &Member) -> i64 {
+    lock(&member.state).height
+}
+
+/// A run in progress.
+struct Running {
+    /// The number of the event that ends it.
+    token: u64,
+    run: Run,
+    started: Time,
+    /// When each of its transactions is done, after the start, up to one that never is.
+    done: Vec<i64>,
+    /// How long it may take from the start when it is to end with what there is.
+    limit: Option<i64>,
+    is_deadly: bool,
+    /// When it gets stuck in a transaction. Nothing can end it from then on but the end of the
+    /// process.
+    stuck_at: Option<Time>,
+    /// Whether it is a check that fails, and starts over.
+    fails: bool,
+}
+
+/// What a node notes before it runs something, to count the deaths.
+#[derive(Debug, Clone, Default)]
+struct Note {
+    height: i64,
+    deaths: usize,
+    is_running: bool,
+}
+
+struct Member {
+    pro_tx_hash: [u8; 32],
+    blocks: Disk,
+    /// The disk of the orders, one for each time that ordering ahead was turned on.
+    orders: Disk,
+    /// The height of the first order on that disk.
+    orders_from: i64,
+    state: Arc<Mutex<State>>,
+    note: Note,
+    fate: Fate,
+    pool: SharedPool,
+    lanes: BTreeMap<Side, Lane>,
+    runner: Option<Runner>,
+    cut: Arc<Mutex<Option<usize>>>,
+    running: Option<Running>,
+    /// What to run once the stuck run is gone, which takes the process with it.
+    waiting: Option<Run>,
+    life: u64,
+    skew: i64,
+    slowness: i64,
+    /// The transactions that came back after their block left them out.
+    returned: BTreeSet<Vec<u8>>,
+}
+
+/// A running network.
+pub struct AheadCluster {
+    settings: Settings,
+    random: Random,
+    world: Arc<Mutex<World>>,
+    bls: Arc<dyn SignatureScheme>,
+    core: Arc<Core>,
+    genesis: Genesis,
+    now: Arc<Mutex<Time>>,
+    members: Vec<Member>,
+    byzantine: Vec<[u8; 32]>,
+    signed: Signed,
+    events: BinaryHeap<Reverse<Entry>>,
+    number: u64,
+    links: BTreeMap<(Side, usize, usize), u64>,
+    arrivals: BTreeMap<(Side, usize, usize, u8), Time>,
+    is_calm: bool,
+    is_repaired: Arc<Mutex<bool>>,
+    transactions: u64,
+    /// The block of each height, and when a node first and last decided it.
+    decided: BTreeMap<(Side, i64), (BlockId, Time, usize, Time)>,
+    /// The transactions that every node must complete some day.
+    promised: BTreeSet<Vec<u8>>,
+    report: Report,
+}
+
+type Failure = String;
+
+impl AheadCluster {
+    /// Sets up a network. Its chain starts without ordering ahead.
+    pub fn new(settings: Settings) -> Result<Self, Failure> {
+        let mut random = Random::new(settings.seed);
+        let mut world = World::new(settings.seed, 100, settings.validators).pretending();
+        let first = settings.quorums.first().copied().unwrap_or_default();
+        let quorum = world.quorum(first).map_err(|error| error.to_string())?;
+        for number in &settings.quorums {
+            world.quorum(*number).map_err(|error| error.to_string())?;
+        }
+        let start = Time(1_700_000_000_000_000_000);
+        let params = params(settings.threshold, 0, 4);
+        let genesis = Genesis {
+            chain: Chain {
+                chain_id: CHAIN.to_string(),
+                initial_height: 1,
+            },
+            time: start,
+            core_height: 1000,
+            quorum_type: 100,
+            validators: Some(ValidatorSet {
+                voting_power_threshold: settings.threshold as u64 * 100,
+                ..quorum.set.clone()
+            }),
+            params,
+            app_state: Vec::new(),
+        };
+        let all: Vec<_> = (0..settings.masternodes as u64)
+            .map(|number| world.masternode(number))
+            .collect();
+        let mut core = Core {
+            changes: BTreeMap::new(),
+            quorums: settings.quorums.clone(),
+            threshold: settings.threshold,
+        };
+        if settings.bans {
+            // About one masternode is banned or gone at any time.
+            let mut at = 1001 + random.below(6) as u32;
+            let mut removed = 0;
+            while at < 1000 + settings.seconds as u32 * 2 {
+                let member = all[random.below(all.len())];
+                let changes = core.changes.entry(member).or_default();
+                let is_removed = matches!(changes.last(), Some((_, Status::Removed)));
+                if !is_removed {
+                    changes.push((at, Status::Banned));
+                    let end = at + 1 + random.below(12) as u32;
+                    // Not so many that a quorum loses its votes.
+                    let spare = settings.validators - settings.threshold;
+                    let leaves = removed + settings.byzantine < spare && random.below(4) == 0;
+                    removed += usize::from(leaves);
+                    changes.push((
+                        end,
+                        match leaves {
+                            true => Status::Removed,
+                            false => Status::Active,
+                        },
+                    ));
+                    at = end;
+                }
+                at += 1 + random.below(6) as u32;
+            }
+        }
+        let count = settings.masternodes - settings.byzantine;
+        let members = (0..count)
+            .map(|index| Member {
+                pro_tx_hash: all[settings.byzantine + index],
+                blocks: Disk::default(),
+                orders: Disk::default(),
+                orders_from: 0,
+                state: Arc::default(),
+                note: Note::default(),
+                fate: Fate::default(),
+                pool: SharedPool::default(),
+                lanes: BTreeMap::new(),
+                runner: None,
+                cut: Arc::default(),
+                running: None,
+                waiting: None,
+                life: 0,
+                skew: random.below(100) as i64 * MILLISECOND - 50 * MILLISECOND,
+                slowness: match index + 1 == count {
+                    true => settings.slowness,
+                    false => 1,
+                },
+                returned: BTreeSet::new(),
+            })
+            .collect();
+        let mut cluster = Self {
+            byzantine: all[..settings.byzantine].to_vec(),
+            random,
+            world: Arc::new(Mutex::new(world)),
+            bls: Arc::new(Pretend),
+            core: Arc::new(core),
+            genesis,
+            now: Arc::new(Mutex::new(start.plus(SECOND))),
+            members,
+            signed: Signed::default(),
+            events: BinaryHeap::new(),
+            number: 0,
+            links: BTreeMap::new(),
+            arrivals: BTreeMap::new(),
+            is_calm: false,
+            is_repaired: Arc::default(),
+            transactions: 0,
+            decided: BTreeMap::new(),
+            promised: BTreeSet::new(),
+            report: Report::default(),
+            settings,
+        };
+        for index in 0..count {
+            cluster.start(index)?;
+        }
+        cluster.connect()?;
+        // Bans can happen before the first list is fixed too.
+        let start = match cluster.settings.bans {
+            true => cluster.random.below(8) as i64 * SECOND,
+            false => 0,
+        };
+        cluster.schedule(start, Event::Activation);
+        cluster.schedule(20 * MILLISECOND, Event::Gossip);
+        cluster.schedule(SECOND, Event::Transaction);
+        cluster.schedule(3 * SECOND, Event::Trouble);
+        cluster.schedule(100 * MILLISECOND, Event::Equivocate);
+        Ok(cluster)
+    }
+
+    fn time(&self) -> Time {
+        *lock(&self.now)
+    }
+
+    fn schedule(&mut self, after: i64, event: Event) -> u64 {
+        self.number += 1;
+        let entry = Entry {
+            at: self.time().plus(after.max(0)),
+            number: self.number,
+            event,
+        };
+        self.events.push(Reverse(entry));
+        self.number
+    }
+
+    /// Runs the network through its faults and then lets it recover. Gives an account, or what
+    /// went wrong.
+    pub fn run(mut self) -> Result<Report, Failure> {
+        let faults_end = self.time().plus(self.settings.seconds * SECOND);
+        self.run_until(faults_end)?;
+        self.is_calm = true;
+        *lock(&self.is_repaired) = true;
+        for index in 0..self.members.len() {
+            self.members[index].fate.set(None);
+            if self.members[index].lanes.is_empty() {
+                self.start(index)?;
+            }
+        }
+        let goal = self.last_decided(Blocks) + 4;
+        let patience = self.time().plus(900 * SECOND);
+        while self.lowest_height() < goal || !self.is_fulfilled() {
+            if self.time() > patience {
+                if self.is_old() {
+                    self.report.old_stalls = 1;
+                    return Ok(self.report);
+                }
+                return Err(self.describe_stall(goal));
+            }
+            let next = self.time().plus(SECOND);
+            self.run_until(next)?;
+        }
+        self.check_signatures()?;
+        self.check_quorums()?;
+        self.replay()?;
+        self.count_changes()?;
+        self.report.height = self.lowest_height();
+        self.report.signatures = lock(&self.signed).len();
+        let state = lock(&self.members[0].state);
+        self.report.handovers = state.handovers;
+        drop(state);
+        Ok(self.report)
+    }
+
+    /// Whether every node is still before the consensus version that can order blocks ahead. That
+    /// one goes by the rules of today, by which a chain can stop for good when power cuts take the
+    /// votes that others wait for.
+    fn is_old(&self) -> bool {
+        let lanes = self.members.iter().map(|member| member.lanes.get(&Blocks));
+        lanes.into_iter().all(|lane| {
+            lane.is_none_or(|lane| !lane.node.machine().chain().params.fixes_validators())
+        })
+    }
+
+    fn last_decided(&self, side: Side) -> i64 {
+        let heights = self.decided.keys().filter(|(one, _)| *one == side);
+        heights.map(|(_, height)| *height).max().unwrap_or(0)
+    }
+
+    fn lowest_height(&self) -> i64 {
+        let heights = self.members.iter().map(|member| lock(&member.state).height);
+        heights.min().unwrap_or(0)
+    }
+
+    /// Whether every transaction that can be paid is in a completed block.
+    fn is_fulfilled(&self) -> bool {
+        self.promised.is_empty()
+    }
+
+    fn describe_stall(&self, goal: i64) -> Failure {
+        let mut lines = vec![format!(
+            "no progress to height {goal} without faults, or {} transactions are lost",
+            self.promised.len()
+        )];
+        for (index, member) in self.members.iter().enumerate() {
+            lines.push(format!(
+                "node {index} completed {}, note {:?}, runs {:?}",
+                height_of(member),
+                member.note,
+                member.running.as_ref().map(|running| running.run.number)
+            ));
+            for (side, lane) in &member.lanes {
+                let machine = lane.node.machine();
+                let state = machine.state();
+                lines.push(format!(
+                    "  {side:?} at {}/{}/{:?}, waits {}, proposal {}, valid {}, locked {}, \
+                     commit {}, block {}, parts {:?}",
+                    state.height,
+                    state.round,
+                    state.step,
+                    machine.is_waiting(),
+                    state.proposal.is_some(),
+                    state.valid_round,
+                    state.locked_round,
+                    state.commit.is_some(),
+                    state.proposal_block.is_some(),
+                    state
+                        .proposal_parts
+                        .as_ref()
+                        .map(|parts| (parts.count(), parts.header().total))
+                ));
+                if height_of(member) < goal {
+                    lines.extend(lane.gossip.describe_peers());
+                }
+            }
+        }
+        lines.push(format!(
+            "lost: {:?}",
+            self.promised
+                .iter()
+                .take(5)
+                .map(|tx| String::from_utf8_lossy(tx).to_string())
+                .collect::<Vec<_>>()
+        ));
+        lines.join("\n  ")
+    }
+
+    fn run_until(&mut self, end: Time) -> Result<(), Failure> {
+        while let Some(Reverse(entry)) = self.events.peek() {
+            if entry.at > end {
+                break;
+            }
+            let Some(Reverse(entry)) = self.events.pop() else {
+                break;
+            };
+            *lock(&self.now) = entry.at;
+            self.happen(entry.event)?;
+            self.connect()?;
+        }
+        *lock(&self.now) = end;
+        Ok(())
+    }
+
+    fn lane(&mut self, index: usize, side: Side) -> Option<&mut Lane> {
+        self.members[index].lanes.get_mut(&side)
+    }
+
+    fn happen(&mut self, event: Event) -> Result<(), Failure> {
+        match event {
+            Event::Deliver {
+                link,
+                side,
+                to,
+                from,
+                message,
+            } => {
+                if self.link(side, from, to) != Some(link) {
+                    return Ok(());
+                }
+                self.deliver(side, from, link, to, *message)
+            }
+            Event::Timer(index, side, number, timeout) => {
+                let lane = self.lane(index, side);
+                if lane.is_some_and(|lane| lane.timer == number) {
+                    self.feed(index, side, Input::Timeout(timeout))?;
+                }
+                Ok(())
+            }
+            Event::Silence(index, side, number, silence) => {
+                let lane = self.lane(index, side);
+                if lane.is_some_and(|lane| lane.watch == number) {
+                    self.feed(index, side, Input::ProposerSilent(silence))?;
+                }
+                Ok(())
+            }
+            Event::Heartbeat(index, side, number, announcement) => {
+                let lane = self.lane(index, side);
+                if lane.is_some_and(|lane| lane.watch == number) {
+                    self.send_heartbeat(index, side, number, announcement)?;
+                }
+                Ok(())
+            }
+            Event::SkipSigned(index, side, life, silence, position) => {
+                self.sign_skip(index, side, life, silence, position)
+            }
+            Event::RunEnds(index, token) => self.end_run(index, token),
+            Event::GivesUp(index, token) => {
+                let running = self.members[index].running.as_ref();
+                match running.is_some_and(|running| running.token == token) {
+                    true => self.fall(index, CRASH),
+                    false => Ok(()),
+                }
+            }
+            Event::Gossip => {
+                self.schedule(20 * MILLISECOND, Event::Gossip);
+                self.gossip()
+            }
+            Event::Transaction => self.add_transaction(),
+            Event::Activation => {
+                self.submit(b"ahead".to_vec());
+                Ok(())
+            }
+            Event::Restart(index) => {
+                if self.members[index].lanes.is_empty() {
+                    self.start(index)?;
+                }
+                Ok(())
+            }
+            Event::Trouble => {
+                self.schedule(700 * MILLISECOND, Event::Trouble);
+                self.make_trouble()
+            }
+            Event::Equivocate => {
+                self.schedule(60 * MILLISECOND, Event::Equivocate);
+                self.equivocate()
+            }
+        }
+    }
+
+    /// The parts of a node for one of its chains.
+    fn parts(
+        &self,
+        index: usize,
+        side: Side,
+        genesis: Genesis,
+        app: Box<dyn Application>,
+        other: Option<Box<dyn OtherChain>>,
+    ) -> Result<Parts, Failure> {
+        let member = &self.members[index];
+        let disk = match side {
+            Blocks => member.blocks.clone(),
+            Orders => member.orders.clone(),
+        };
+        let disks = || Disks {
+            disk: disk.clone(),
+            fate: member.fate.clone(),
+        };
+        let clock = {
+            let (now, skew) = (self.now.clone(), member.skew);
+            move || lock(&now).plus(skew)
+        };
+        let signer = Signer {
+            world: self.world.clone(),
+            member: member.pro_tx_hash,
+            signed: self.signed.clone(),
+            record: disk.record.clone(),
+            fate: member.fate.clone(),
+        };
+        let mut guard = Guard::open(
+            Box::new(disks()) as Box<_>,
+            Box::new(signer) as Box<_>,
+            &genesis.chain.chain_id,
+            member.pro_tx_hash,
+            clock(),
+        )
+        .map_err(|error| error.to_string())?;
+        if guard.record().is_none() {
+            guard
+                .start_new_chain(genesis.chain.initial_height, 0)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(Parts {
+            config: Config {
+                create_empty_blocks: true,
+                create_empty_blocks_interval: 0,
+                proposed_app_version: 7,
+            },
+            genesis,
+            app,
+            store: Store::new(Arc::new(disks())),
+            logs: Box::new(disks()),
+            validator: Some(Validator {
+                pro_tx_hash: member.pro_tx_hash,
+                guard,
+            }),
+            transactions: Box::new(member.pool.clone()),
+            bls: self.bls.clone(),
+            clock: Box::new(clock),
+            other,
+        })
+    }
+
+    fn store(&self, index: usize, side: Side) -> Store {
+        let member = &self.members[index];
+        let disk = match side {
+            Blocks => &member.blocks,
+            Orders => &member.orders,
+        };
+        Store::new(Arc::new(Disks {
+            disk: disk.clone(),
+            fate: member.fate.clone(),
+        }))
+    }
+
+    /// Starts a node from its disks.
+    fn start(&mut self, index: usize) -> Result<(), Failure> {
+        let member = &mut self.members[index];
+        member.life += 1;
+        member.running = None;
+        member.waiting = None;
+        if member.note.is_running {
+            member.note.is_running = false;
+            member.note.deaths += 1;
+        }
+        let runner = Runner::new(Box::new(Platform {
+            world: self.world.clone(),
+            core: self.core.clone(),
+            state: member.state.clone(),
+            fate: member.fate.clone(),
+            node: index,
+            is_repaired: self.is_repaired.clone(),
+            cut: member.cut.clone(),
+            ran: None,
+        }));
+        member.runner = Some(runner.clone());
+        let other = Box::new(OrderedChain(self.store(index, Orders)));
+        self.open(index, Blocks, self.genesis.clone(), Box::new(runner), other)
+    }
+
+    fn open(
+        &mut self,
+        index: usize,
+        side: Side,
+        genesis: Genesis,
+        app: Box<dyn Application>,
+        other: Box<dyn OtherChain>,
+    ) -> Result<(), Failure> {
+        let opened = self
+            .parts(index, side, genesis, app, Some(other))
+            .map_err(NodeError::from_text)
+            .and_then(Node::open);
+        let (node, outputs) = match opened {
+            Ok(opened) => opened,
+            Err(error) => return self.fall(index, &error.to_string()),
+        };
+        let seed = self.random.draw();
+        self.number += 2;
+        let gossip = Gossip::new(
+            GossipSettings {
+                interval: 20,
+                repeat_interval: 400,
+            },
+            Some(self.members[index].pro_tx_hash),
+            node.store().clone(),
+            seed,
+        );
+        let lane = Lane {
+            node,
+            gossip,
+            timer: self.number,
+            watch: self.number,
+        };
+        self.members[index].lanes.insert(side, lane);
+        self.links
+            .retain(|(on, one, other), _| *on != side || (*one != index && *other != index));
+        self.take_result(index, side, Ok(outputs))?;
+        self.follow_other(index)
+    }
+
+    /// Starts or ends the chain of orders, and tells each chain what the other one reached.
+    fn follow_other(&mut self, index: usize) -> Result<(), Failure> {
+        loop {
+            let member = &self.members[index];
+            let Some(blocks) = member.lanes.get(&Blocks) else {
+                return Ok(());
+            };
+            let chain = blocks.node.machine().chain().clone();
+            let Some(orders) = member.lanes.get(&Orders) else {
+                if !chain.params.orders_ahead() {
+                    return Ok(());
+                }
+                self.start_orders(index, &chain)?;
+                continue;
+            };
+            if !chain.params.orders_ahead() {
+                self.members[index].lanes.remove(&Orders);
+                self.links.retain(|(side, one, other), _| {
+                    *side != Orders || (*one != index && *other != index)
+                });
+                return Ok(());
+            }
+            let ordered = orders.node.machine().chain().last_height;
+            let is_careful = member.note.deaths >= 2 && member.note.height == chain.next_height();
+            if let Some(input) = ready_input(&blocks.node, ordered, is_careful) {
+                self.feed_one(index, Blocks, input)?;
+                continue;
+            }
+            let ordering = orders.node.machine().chain();
+            if ordering.params.orders_ahead() {
+                if let Some(input) = ready_input(&orders.node, chain.last_height, false) {
+                    self.feed_one(index, Orders, input)?;
+                    continue;
+                }
+            }
+            return Ok(());
+        }
+    }
+
+    fn start_orders(&mut self, index: usize, chain: &ChainState) -> Result<(), Failure> {
+        let store = self.store(index, Orders);
+        let state = store
+            .state(self.bls.as_ref())
+            .map_err(|error| error.to_string())?;
+        let member = &mut self.members[index];
+        let first_order = chain.params.ordered_from;
+        let is_same_run = |state: &ChainState| state.initial_height == first_order;
+        let genesis = match state.filter(is_same_run) {
+            Some(_) => Genesis {
+                chain: Chain {
+                    chain_id: order_chain_id(&chain.chain_id),
+                    initial_height: first_order,
+                },
+                ..order_genesis(chain)
+            },
+            None if chain.next_height() != first_order => {
+                return Err(format!("node {index} lost its orders"));
+            }
+            None => {
+                // What is there of these orders may hold the block that this validator is locked
+                // on, though none is decided. The record goes on, as heights only rise.
+                if member.orders_from != first_order {
+                    member.orders = Disk {
+                        record: member.orders.record.clone(),
+                        ..Disk::default()
+                    };
+                    member.orders_from = first_order;
+                }
+                order_genesis(chain)
+            }
+        };
+        let store = self.store(index, Orders);
+        let completed = CompletedChain {
+            store: self.store(index, Blocks),
+            first_order,
+            bls: self.bls.clone(),
+        };
+        let orderer = Orderer::new(completed.clone(), store, super::platform::VERSION);
+        // The other chain's files are of a later life than this one's.
+        let blocks = OrderedChain(self.store(index, Orders));
+        if let Some(lane) = self.members[index].lanes.get_mut(&Blocks) {
+            lane.node.link(Box::new(blocks));
+        }
+        self.open(
+            index,
+            Orders,
+            genesis,
+            Box::new(orderer),
+            Box::new(completed),
+        )
+    }
+
+    /// Lets a node die, if that is what the error is about.
+    fn fall(&mut self, index: usize, error: &str) -> Result<(), Failure> {
+        // With a vote of a Byzantine member, a block can be decided that this node runs differently.
+        // As in the serial protocol, it stops there until it is repaired and starts over.
+        let is_wrong = self.settings.faults
+            && self.settings.byzantine > 0
+            && error.contains("wrong application hash");
+        if !error.contains(CRASH) && !is_wrong {
+            let lanes = self.members[index].lanes.iter().map(|(side, lane)| {
+                let state = render_state(lane.node.machine()).join("\n    ");
+                format!("{side:?}\n    {state}")
+            });
+            let state = lanes.collect::<Vec<_>>().join("\n  ");
+            return Err(format!("node {index} stopped: {error}\n  {state}"));
+        }
+        self.report.crashes += 1;
+        let member = &mut self.members[index];
+        member.lanes.clear();
+        member.runner = None;
+        member.running = None;
+        member.fate.set(None);
+        member.blocks.crash(&mut self.random);
+        member.orders.crash(&mut self.random);
+        self.links
+            .retain(|(_, one, other), _| *one != index && *other != index);
+        let pause = match self.is_calm {
+            true => i64::from(is_wrong) * SECOND,
+            false => self.random.below(4000) as i64 * MILLISECOND,
+        };
+        self.report.halts += usize::from(is_wrong);
+        if self.settings.trace && is_wrong {
+            eprintln!("node {index} halts: {error}");
+        }
+        if !is_wrong || self.is_calm {
+            self.schedule(pause, Event::Restart(index));
+        }
+        Ok(())
+    }
+
+    fn feed(&mut self, index: usize, side: Side, input: Input) -> Result<(), Failure> {
+        self.feed_one(index, side, input)?;
+        self.follow_other(index)
+    }
+
+    fn feed_one(&mut self, index: usize, side: Side, input: Input) -> Result<(), Failure> {
+        let Some(lane) = self.lane(index, side) else {
+            return Ok(());
+        };
+        let result = lane.node.handle(input);
+        self.take_result(index, side, result)
+    }
+
+    /// Follows what came of an input, and of the node's own messages after it.
+    fn take_result(
+        &mut self,
+        index: usize,
+        side: Side,
+        mut result: Result<Vec<Output>, NodeError>,
+    ) -> Result<(), Failure> {
+        loop {
+            match result {
+                Ok(outputs) => self.follow(index, side, outputs)?,
+                Err(NodeError(halt)) => return self.fall(index, &halt.to_string()),
+            }
+            self.check_decision(index, side)?;
+            match self.lane(index, side) {
+                Some(lane) if lane.node.has_own() => result = lane.node.go_on(),
+                _ => return Ok(()),
+            }
+        }
+    }
+
+    /// Every node must decide a height on the same block.
+    fn check_decision(&mut self, index: usize, side: Side) -> Result<(), Failure> {
+        let now = self.time();
+        let Some(lane) = self.members[index].lanes.get(&side) else {
+            return Ok(());
+        };
+        let chain = lane.node.machine().chain().clone();
+        if chain.last_height == 0 {
+            return Ok(());
+        }
+        let (height, block_id) = (chain.last_height, chain.last_block_id.clone());
+        let known = self.decided.get_mut(&(side, height));
+        if let Some((known, _, count, last)) = known {
+            if *known != block_id {
+                return Err(format!(
+                    "node {index} decided {side:?} {height} on {block_id:?}, another node on {known:?}"
+                ));
+            }
+            // Its own copy of what follows is taken once.
+            *count += 1;
+            *last = now;
+        } else {
+            if self.settings.trace {
+                let count = self
+                    .store(index, side)
+                    .block(height)
+                    .ok()
+                    .flatten()
+                    .map(|(block, _)| block.transactions.len());
+                eprintln!(
+                    "{:.3} {side:?} {height} by node {index}, {count:?} transactions, round {:?}",
+                    (now.millis() % 100_000_000) as f64 / 1000.0,
+                    chain.previous.as_ref().map(|previous| previous.round)
+                );
+            }
+            let entry = (block_id, now, 1, now);
+            self.decided.insert((side, height), entry);
+            if side == Orders {
+                self.report.ordered += 1;
+                let completed = self.last_decided(Blocks);
+                self.report.overlaps += usize::from(completed + 1 < height);
+                let before = self.decided.get(&(Orders, height - 1));
+                if let Some((_, before, _, _)) = before {
+                    let interval = now.since(*before) / MILLISECOND;
+                    self.report.intervals.push(interval);
+                }
+            } else {
+                self.note_block(index, height, now)?;
+            }
+        }
+        if side == Blocks {
+            self.take_back(index, height)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps account of a block when the first node completes it.
+    fn note_block(&mut self, index: usize, height: i64, now: Time) -> Result<(), Failure> {
+        let store = self.store(index, Blocks);
+        let text = |error: std::io::Error| error.to_string();
+        let block = store.block(height).map_err(text)?;
+        let (block, _) = block.ok_or("a decided block is gone")?;
+        let commit = store.seen_commit(height).map_err(text)?;
+        let round = commit.map_or(0, |commit| commit.round);
+        if let Some((order, _)) = self.store(index, Orders).block(height).map_err(text)? {
+            let mut ordered = order.transactions.iter();
+            let is_in_order = block
+                .transactions
+                .iter()
+                .all(|tx| ordered.any(|other| other == tx));
+            let is_same_header = block.header.time == order.header.time
+                && block.header.proposer_pro_tx_hash == order.header.proposer_pro_tx_hash;
+            if !is_in_order || !is_same_header {
+                return Err(format!("block {height} does not follow from its order"));
+            }
+        }
+        for transaction in &block.transactions {
+            self.promised.remove(transaction);
+            self.report.transactions += 1;
+        }
+        if let Some((_, ordered, _, _)) = self.decided.get(&(Orders, height)) {
+            self.report.delays.push(now.since(*ordered) / MILLISECOND);
+            *self.report.rounds.entry(round).or_default() += 1;
+        }
+        Ok(())
+    }
+
+    /// Gives the transactions back that a node's order had and its block has not.
+    fn take_back(&mut self, index: usize, height: i64) -> Result<(), Failure> {
+        let text = |error: std::io::Error| error.to_string();
+        let order = self.store(index, Orders).block(height).map_err(text)?;
+        let block = self.store(index, Blocks).block(height).map_err(text)?;
+        let (Some((order, _)), Some((block, _))) = (order, block) else {
+            return Ok(());
+        };
+        let member = &mut self.members[index];
+        let left_out = order
+            .transactions
+            .iter()
+            .filter(|tx| !block.transactions.contains(tx) && !tx.starts_with(b"unpaid"));
+        let mut is_short = false;
+        for transaction in left_out {
+            is_short = true;
+            // What kills or breaks nodes is not tried for ever.
+            let is_plain = transaction.starts_with(b"plain") || transaction.starts_with(b"slow");
+            if is_plain || member.returned.insert(transaction.clone()) {
+                lock(&member.pool.0).add(transaction.clone());
+            }
+        }
+        let is_first = matches!(self.decided.get(&(Blocks, height)), Some((_, _, 1, _)));
+        self.report.shortened += usize::from(is_short && is_first);
+        Ok(())
+    }
+
+    /// Two votes of a validator in one round of one chain must not differ, nor two proposals.
+    fn check_signatures(&self) -> Result<(), Failure> {
+        let mut messages = BTreeMap::new();
+        for given in lock(&self.signed).iter() {
+            let Some(step) = given.step else { continue };
+            let first = messages
+                .entry((given.member, given.request, step))
+                .or_insert(given.message);
+            // Withdrawals share a request over all rounds, and heartbeats differ on purpose.
+            if *first != given.message && self.is_vote(&given.request) {
+                return Err(format!("a validator signed twice at {step:?}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn is_vote(&self, request: &[u8; 32]) -> bool {
+        let last = self.last_decided(Orders).max(self.last_decided(Blocks)) + 3;
+        for chain in [CHAIN.to_string(), order_chain_id(CHAIN)] {
+            for height in 1..=last {
+                for round in 0..40 {
+                    let commit = Commit {
+                        height,
+                        round,
+                        ..Commit::empty()
+                    };
+                    let proposal = Proposal {
+                        height,
+                        round,
+                        pol_round: -1,
+                        block_id: BlockId::default(),
+                        timestamp: Time::default(),
+                        signature: Vec::new(),
+                        core_chain_locked_height: 0,
+                        core_chain_lock_update: None,
+                        witnesses: None,
+                    };
+                    let items = [commit.sign_item(&chain), proposal.sign_item(&chain)];
+                    if items.iter().any(|item| item.request_id == *request) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// The same quorum orders and completes a height, by the same list.
+    fn check_quorums(&self) -> Result<(), Failure> {
+        for index in 0..self.members.len() {
+            let (blocks, orders) = (self.store(index, Blocks), self.store(index, Orders));
+            let (last, announced) = {
+                let state = lock(&self.members[index].state);
+                (state.height, state.lists.clone())
+            };
+            for height in 1..=last {
+                let lists = [&orders, &blocks]
+                    .map(|store| store.validators(self.bls.as_ref(), height).ok().flatten());
+                if let [Some(orderers), Some(completers)] = &lists {
+                    if orderers != completers {
+                        return Err(format!("node {index} has two quorums at {height}"));
+                    }
+                }
+                if let (Some(announced), Some(list)) = (announced.get(&height), &lists[1]) {
+                    let voters = list.validators.iter().map(|member| member.pro_tx_hash);
+                    let voters: Vec<_> = voters.collect();
+                    let proposers = list.proposers().into_iter().map(|index| voters[index]);
+                    if *announced != (voters.clone(), proposers.collect()) {
+                        return Err(format!(
+                            "node {index} has another list at {height} than was announced"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs all completed blocks through an application that knows nothing of orders, and through
+    /// the checks of a node that syncs blocks.
+    fn replay(&self) -> Result<(), Failure> {
+        let store = self.store(0, Blocks);
+        let text = |error: std::io::Error| error.to_string();
+        let mut app = Platform {
+            world: self.world.clone(),
+            core: self.core.clone(),
+            state: Arc::default(),
+            fate: Fate::default(),
+            node: 0,
+            is_repaired: Arc::new(Mutex::new(true)),
+            cut: Arc::default(),
+            ran: None,
+        };
+        let genesis = &self.genesis;
+        let validators = genesis.validators.clone().ok_or("no validators")?;
+        let mut chain = ChainState {
+            chain_id: CHAIN.to_string(),
+            initial_height: 1,
+            last_height: 0,
+            last_block_id: BlockId::default(),
+            last_block_time: genesis.time.into(),
+            last_core_chain_locked_height: genesis.core_height,
+            last_validators: validators.clone(),
+            validators,
+            params: genesis.params.clone(),
+            last_app_version: 0,
+            last_app_hash: vec![5; 32],
+            last_results_hash: digest::results_hash(&[]).to_vec(),
+            previous: None,
+        };
+        for height in 1..=lock(&self.members[0].state).height {
+            let (block, parts) = store
+                .block(height)
+                .map_err(text)?
+                .ok_or("a block is gone")?;
+            let commit = store
+                .seen_commit(height)
+                .map_err(text)?
+                .ok_or("a commit is gone")?;
+            let bytes = parts.bytes().ok_or("a part is gone")?;
+            let verified: VerifiedBlock = chain
+                .verify(
+                    self.bls.as_ref(),
+                    &bytes,
+                    &commit.to_proto().encode_to_vec(),
+                )
+                .map_err(|error| format!("the block of height {height}: {error}"))?;
+            let request = platform_consensus::proto::abci::RequestProcessProposal::from_block(
+                &block,
+                commit.round,
+                1,
+                &chain.validators,
+                Witnesses::None,
+            );
+            let response = app.process_proposal(request)?;
+            chain = chain
+                .apply(self.bls.as_ref(), &verified, &response)
+                .map_err(|error| format!("height {height} in a serial run: {error}"))?;
+            app.finalize_block(platform_consensus::proto::abci::RequestFinalizeBlock {
+                height,
+                round: commit.round,
+                hash: block.id.hash.clone(),
+                ..Default::default()
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Counts how often ordering ahead was turned on, and the serial blocks after that.
+    fn count_changes(&mut self) -> Result<(), Failure> {
+        let store = self.store(0, Blocks);
+        let mut before = false;
+        for height in 1..=lock(&self.members[0].state).height {
+            let params = store.params(height).map_err(|error| error.to_string())?;
+            let is_ahead = params.is_some_and(|params| params.orders_ahead());
+            self.report.activations += usize::from(is_ahead && !before);
+            self.report.serial += usize::from(!is_ahead && self.report.activations > 0);
+            before = is_ahead;
+            if is_ahead != self.decided.contains_key(&(Orders, height)) {
+                return Err(format!("height {height} is ordered and serial, or neither"));
+            }
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self, index: usize, side: Side, outputs: Vec<Output>) -> Result<(), Failure> {
+        let now = self.time();
+        let mut sent = Sent::default();
+        let member = &mut self.members[index];
+        let skew = member.skew;
+        if let Some(lane) = member.lanes.get_mut(&side) {
+            lane.gossip
+                .follow(Arc::new(View::of(lane.node.machine())), now.millis());
+            for output in &outputs {
+                lane.gossip.announce(output, now.plus(skew), &mut sent);
+            }
+        }
+        self.dispatch(index, side, sent);
+        for output in outputs {
+            self.number += 1;
+            let number = self.number;
+            let life = self.members[index].life;
+            let Some(lane) = self.lane(index, side) else {
+                return Ok(());
+            };
+            match output {
+                Output::Schedule(timeout) => {
+                    lane.timer = number;
+                    let event = Event::Timer(index, side, number, timeout);
+                    self.schedule(timeout.duration, event);
+                }
+                Output::WatchProposer { silence, duration } => {
+                    lane.watch = number;
+                    let event = Event::Silence(index, side, number, silence);
+                    self.schedule(duration, event);
+                }
+                Output::Announce(announcement) => {
+                    lane.watch = number;
+                    let event = Event::Heartbeat(index, side, number, announcement);
+                    self.schedule(0, event);
+                }
+                Output::StopLiveness => lane.watch = number,
+                Output::SignRoundSkip {
+                    silence, index: at, ..
+                } => {
+                    let event = Event::SkipSigned(index, side, life, silence, at);
+                    self.schedule(10 * MILLISECOND, event);
+                }
+                Output::Run(run) => self.begin_run(index, run),
+                Output::HurryRun { number, within } => self.hurry_run(index, number, within),
+                Output::StopRun => {
+                    let member = &mut self.members[index];
+                    let running = member.running.as_ref();
+                    member.waiting = None;
+                    if running.is_none_or(|one| one.stuck_at.is_none_or(|at| at > now)) {
+                        member.running = None;
+                        member.note.is_running = false;
+                    }
+                }
+                Output::PeerError(peer) if self.byzantine.is_empty() => {
+                    return Err(format!("node {index} blames {peer:?}"))
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn begin_run(&mut self, index: usize, run: Run) {
+        let now = self.time();
+        let is_repaired = *lock(&self.is_repaired);
+        let member = &mut self.members[index];
+        let stuck_at = member.running.as_ref().and_then(|running| running.stuck_at);
+        if stuck_at.is_some_and(|at| at <= now) {
+            member.waiting = Some(run);
+            return;
+        }
+        let empty = BTreeSet::new();
+        let (transactions, without) = match &run.task {
+            Task::Build { order, without } => (&order.txs, without),
+            Task::Check(request) => (&request.txs, &empty),
+        };
+        let mut at = run.pause + BLOCK_COST * member.slowness;
+        let mut done = Vec::new();
+        let (mut is_deadly, mut fails, mut hangs) = (false, false, false);
+        for (place, transaction) in transactions.iter().enumerate() {
+            if !without.contains(&place) {
+                let fault = fault_of(transaction, index).filter(|_| !is_repaired);
+                let is_check = matches!(run.task, Task::Check(_));
+                // A build says what failed. A check has nobody to tell, and tries again.
+                if let Some(is_failure) = fault {
+                    fails = is_failure && is_check;
+                    hangs = !is_failure;
+                    at += RETRY;
+                    break;
+                }
+                is_deadly |= transaction.starts_with(b"kill") && !is_repaired;
+                at += match transaction.starts_with(b"slow") {
+                    true => SLOW_COST,
+                    false => TRANSACTION_COST,
+                } * member.slowness;
+            }
+            done.push(at);
+        }
+        let is_empty = transactions.len() == without.len();
+        if member.note.height != run.height {
+            member.note = Note {
+                height: run.height,
+                ..Note::default()
+            };
+        }
+        member.note.is_running = !is_empty;
+        self.number += 1;
+        let token = self.number;
+        self.members[index].running = Some(Running {
+            token,
+            run,
+            started: now,
+            done,
+            limit: None,
+            is_deadly,
+            stuck_at: hangs.then(|| now.plus(at)),
+            fails,
+        });
+        match hangs {
+            true => self.schedule(at + 60 * SECOND, Event::GivesUp(index, token)),
+            false => self.schedule(at, Event::RunEnds(index, token)),
+        };
+    }
+
+    fn hurry_run(&mut self, index: usize, number: u64, within: i64) {
+        let now = self.time();
+        let Some(running) = &mut self.members[index].running else {
+            return;
+        };
+        if running.run.number != number {
+            return;
+        }
+        // Nothing ends a run that hangs already.
+        if running.stuck_at.is_some_and(|at| at <= now) {
+            return;
+        }
+        let elapsed = now.since(running.started);
+        running.limit = Some(within);
+        // What ran for longer starts over with fewer transactions.
+        let wait = match elapsed <= within {
+            true => within - elapsed,
+            false => within,
+        };
+        let token = running.token;
+        self.schedule(wait, Event::RunEnds(index, token));
+    }
+
+    fn end_run(&mut self, index: usize, token: u64) -> Result<(), Failure> {
+        let now = self.time();
+        let member = &mut self.members[index];
+        let Some(running) = member.running.take_if(|running| running.token == token) else {
+            return Ok(());
+        };
+        if running.is_deadly {
+            return self.fall(index, CRASH);
+        }
+        if running.fails {
+            self.begin_run(index, running.run);
+            return Ok(());
+        }
+        let elapsed = now.since(running.started);
+        let elapsed = running.limit.unwrap_or(elapsed).min(elapsed);
+        let is_over = running.limit.is_some();
+        let count = running.done.iter().filter(|at| **at <= elapsed).count();
+        let total = match &running.run.task {
+            Task::Build { order, .. } => order.txs.len(),
+            Task::Check(request) => request.txs.len(),
+        };
+        *lock(&member.cut) = (is_over && count < total).then_some(count);
+        member.note.is_running = false;
+        let Some(runner) = member.runner.clone() else {
+            return Ok(());
+        };
+        let result: RunResult = match runner.run(&running.run.task, &Control::default()) {
+            Ok(Some(result)) => result,
+            Ok(None) => return Ok(()),
+            Err(error) => return self.fall(index, &error),
+        };
+        let input = Input::Ran {
+            height: running.run.height,
+            number: running.run.number,
+            result,
+        };
+        self.feed(index, Blocks, input)
+    }
+
+    fn link(&self, side: Side, one: usize, other: usize) -> Option<u64> {
+        let key = (side, one.min(other), one.max(other));
+        self.links.get(&key).copied()
+    }
+
+    /// Makes connections, so that all nodes that work on a chain have one to each other.
+    fn connect(&mut self) -> Result<(), Failure> {
+        for side in SIDES {
+            for one in 0..self.members.len() {
+                for other in one + 1..self.members.len() {
+                    let is_up = |index: usize| self.members[index].lanes.contains_key(&side);
+                    let key = (side, one, other);
+                    let can_talk = is_up(one) && is_up(other);
+                    if can_talk == self.links.contains_key(&key) {
+                        continue;
+                    }
+                    self.number += 1;
+                    let number = self.number;
+                    match can_talk {
+                        true => self.links.insert(key, number),
+                        false => self.links.remove(&key),
+                    };
+                    let now = self.time().millis();
+                    for (index, peer_index) in [(one, other), (other, one)] {
+                        let pro_tx_hash = self.members[peer_index].pro_tx_hash.to_vec();
+                        let id = peer(peer_index, 0).id;
+                        let Some(lane) = self.lane(index, side) else {
+                            continue;
+                        };
+                        // It may only have started over.
+                        lane.gossip.peer_down(&id);
+                        let input = match can_talk {
+                            true => {
+                                lane.gossip.peer_up(id.clone(), pro_tx_hash, now);
+                                Input::PeerConnected(id)
+                            }
+                            false => Input::PeerDisconnected(id),
+                        };
+                        self.feed(index, side, input)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn deliver(
+        &mut self,
+        side: Side,
+        from: usize,
+        link: u64,
+        to: usize,
+        message: Sum,
+    ) -> Result<(), Failure> {
+        let time = self.time();
+        let from = peer(from, link);
+        let mut sent = Sent::default();
+        let member = &mut self.members[to];
+        let received = time.plus(member.skew).canonical();
+        let Some(lane) = member.lanes.get_mut(&side) else {
+            return Ok(());
+        };
+        let input = lane
+            .gossip
+            .receive(&from, message, received, time.millis(), &mut sent)
+            .map_err(|fault| format!("node {to} finds fault with {from:?}: {fault}"))?;
+        self.dispatch(to, side, sent);
+        match input {
+            Some(input) => self.feed(to, side, input),
+            None => Ok(()),
+        }
+    }
+
+    /// Puts messages on their way.
+    fn dispatch(&mut self, from: usize, side: Side, sent: Sent) {
+        for (peer, channel, message) in sent.0 {
+            let Some(to) = index_of(&peer) else { continue };
+            let Some(link) = self.link(side, from, to) else {
+                continue;
+            };
+            let is_bad = self.settings.bad_network && !self.is_calm;
+            if channel == STATE_CHANNEL && is_bad && self.random.below(12) == 0 {
+                continue;
+            }
+            let latency = match is_bad && self.random.below(12) == 0 {
+                true => self.random.below(2000),
+                false => 15 + self.random.below(50),
+            };
+            let now = self.time();
+            let last = self
+                .arrivals
+                .entry((side, from, to, channel))
+                .or_insert(now);
+            *last = (*last).max(now.plus(latency as i64 * MILLISECOND));
+            let wait = last.since(now);
+            let message = Box::new(message);
+            self.schedule(
+                wait,
+                Event::Deliver {
+                    link,
+                    side,
+                    to,
+                    from,
+                    message,
+                },
+            );
+        }
+    }
+
+    /// Lets each node send the others what they lack.
+    fn gossip(&mut self) -> Result<(), Failure> {
+        let blackouts = self.settings.blackouts && !self.is_calm;
+        if blackouts && self.random.below(40) == 0 && self.is_locked() {
+            self.report.locked_blackouts += 1;
+            return self.black_out();
+        }
+        let time = self.time();
+        for index in 0..self.members.len() {
+            for side in SIDES {
+                let member = &mut self.members[index];
+                let skew = member.skew;
+                let mut sent = Sent::default();
+                if let Some(lane) = member.lanes.get_mut(&side) {
+                    lane.gossip
+                        .tick(time.plus(skew), time.millis(), &mut sent)
+                        .map_err(|error| error.to_string())?;
+                }
+                self.dispatch(index, side, sent);
+            }
+        }
+        Ok(())
+    }
+
+    fn submit(&mut self, transaction: Vec<u8>) {
+        for member in &self.members {
+            lock(&member.pool.0).add(transaction.clone());
+        }
+    }
+
+    fn add_transaction(&mut self) -> Result<(), Failure> {
+        // The network has to come to an end with those it has.
+        if self.is_calm {
+            return Ok(());
+        }
+        let pause = self.random.below(2 * self.settings.pace) as i64 * MILLISECOND;
+        self.schedule(pause, Event::Transaction);
+        self.transactions += 1;
+        let number = self.transactions;
+        let node = self.random.below(self.members.len());
+        let faults = self.settings.faults;
+        let kills = self.settings.kills;
+        let transaction = match self.random.below(200) {
+            0..=3 if faults => format!("broken{node} {number}"),
+            4..=6 if faults => format!("hang{node} {number}"),
+            7 if faults => format!("differ {number}"),
+            8 if kills => format!("kill {number}"),
+            9..=11 => format!("slow {number}"),
+            12..=30 => format!("unpaid {number}"),
+            _ => format!("plain {number}"),
+        };
+        if transaction.starts_with("plain") {
+            self.promised.insert(transaction.clone().into_bytes());
+        }
+        self.submit(transaction.into_bytes());
+        Ok(())
+    }
+
+    fn make_trouble(&mut self) -> Result<(), Failure> {
+        if self.is_calm {
+            return Ok(());
+        }
+        let is_ahead = self.is_ahead();
+        if self.settings.returns && self.random.below(12) == 0 {
+            // Both are names that a pool takes only once.
+            let word: &[u8] = match is_ahead {
+                true => b"serial",
+                false => b"ahead",
+            };
+            for member in &self.members {
+                let mut pool = lock(&member.pool.0);
+                platform_consensus_node::Transactions::remove(&mut *pool, word);
+                pool.add(word.to_vec());
+            }
+        }
+        if self.settings.blackouts && self.random.below(20) == 0 {
+            return self.black_out();
+        }
+        if !self.settings.crashes {
+            return Ok(());
+        }
+        let index = self.random.below(self.members.len());
+        match self.random.below(3) {
+            0 => {
+                let death = Death {
+                    calls: self.random.below(60) as u64,
+                    is_late: self.random.below(2) == 0,
+                };
+                self.members[index].fate.set(Some(death));
+                Ok(())
+            }
+            1 => self.check_replay(index),
+            _ => Ok(()),
+        }
+    }
+
+    fn black_out(&mut self) -> Result<(), Failure> {
+        for index in 0..self.members.len() {
+            if !self.members[index].lanes.is_empty() {
+                self.fall(index, CRASH)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a node has precommitted a block that is ordered already and not decided yet.
+    fn is_locked(&self) -> bool {
+        self.members.iter().any(|member| {
+            let machine = member.lanes.get(&Blocks).map(|lane| lane.node.machine());
+            machine.is_some_and(|one| one.is_completing() && one.state().locked_round >= 0)
+        })
+    }
+
+    fn is_ahead(&self) -> bool {
+        let lanes = self.members.iter().map(|member| &member.lanes);
+        lanes.into_iter().any(|lanes| lanes.contains_key(&Orders))
+    }
+
+    /// Kills a node between two inputs without losing anything, and checks that both chains come
+    /// back in the same state.
+    fn check_replay(&mut self, index: usize) -> Result<(), Failure> {
+        let states = |member: &Member| -> BTreeMap<Side, Vec<String>> {
+            let lanes = member.lanes.iter();
+            // What ran is forgotten on purpose where blocks run beside the state machine.
+            let is_kept = |line: &String| !line.starts_with("uncommitted");
+            lanes
+                .map(|(side, lane)| {
+                    let state = super::durable_state(&lane.node).into_iter();
+                    (*side, state.filter(is_kept).collect())
+                })
+                .collect()
+        };
+        let before = states(&self.members[index]);
+        if before.is_empty() {
+            return Ok(());
+        }
+        // What waits to be handled is not in the log.
+        self.members[index].lanes.clear();
+        self.members[index].fate.set(None);
+        self.members[index].note.is_running = false;
+        self.links
+            .retain(|(_, one, other), _| *one != index && *other != index);
+        self.start(index)?;
+        let after = states(&self.members[index]);
+        for (side, before) in &before {
+            let Some(after) = after.get(side).filter(|after| *after != before) else {
+                continue;
+            };
+            let lines: Vec<_> = before
+                .iter()
+                .zip(after)
+                .filter(|(before, after)| before != after)
+                .map(|(before, after)| format!("{before}\n    now {after}"))
+                .collect();
+            let member = &self.members[index];
+            let height = member.lanes[side].node.machine().state().height;
+            let disk = match side {
+                Blocks => &member.blocks,
+                Orders => &member.orders,
+            };
+            let log = disk.logs.clone().read(height).ok().flatten();
+            return Err(format!(
+                "node {index} came back in another state of {side:?}:\n  {}\n  its log:\n  {}",
+                lines.join("\n  "),
+                describe_log(&log.unwrap_or_default()).join("\n  ")
+            ));
+        }
+        self.report.replays += 1;
+        Ok(())
+    }
+
+    fn quorum_of(&self, index: usize, side: Side) -> Option<Arc<Quorum>> {
+        let lane = self.members[index].lanes.get(&side)?;
+        let validators = &lane.node.machine().chain().validators;
+        lock(&self.world).quorum_of(validators).cloned()
+    }
+
+    fn chain_id(side: Side) -> String {
+        match side {
+            Blocks => CHAIN.to_string(),
+            Orders => order_chain_id(CHAIN),
+        }
+    }
+
+    fn send_heartbeat(
+        &mut self,
+        index: usize,
+        side: Side,
+        number: u64,
+        announcement: Announcement,
+    ) -> Result<(), Failure> {
+        let member = &self.members[index];
+        let Some(quorum) = self.quorum_of(index, side) else {
+            return Ok(());
+        };
+        let timestamp = self.time().plus(member.skew).canonical();
+        let mut heartbeat = ProposerHeartbeat {
+            height: announcement.height,
+            round: announcement.round,
+            sequence: timestamp.millis() as u64,
+            pro_tx_hash: member.pro_tx_hash,
+            timestamp,
+            signature: Vec::new(),
+        };
+        let item = heartbeat.sign_item(&Self::chain_id(side));
+        heartbeat.signature = quorum.sign(&member.pro_tx_hash, &item).unwrap_or_default();
+        self.schedule(
+            announcement.interval,
+            Event::Heartbeat(index, side, number, announcement),
+        );
+        let input = Input::HeartbeatSigned {
+            generation: announcement.generation,
+            heartbeat,
+        };
+        self.feed(index, side, input)
+    }
+
+    fn sign_skip(
+        &mut self,
+        index: usize,
+        side: Side,
+        life: u64,
+        silence: Silence,
+        position: i32,
+    ) -> Result<(), Failure> {
+        let member = &self.members[index];
+        if member.life != life {
+            return Ok(());
+        }
+        let vote = RoundSkipVote {
+            height: silence.height,
+            round: silence.round,
+            pro_tx_hash: member.pro_tx_hash,
+            index: position,
+            signature: Vec::new(),
+        };
+        let item = vote.sign_item(&Self::chain_id(side));
+        let signature = self
+            .quorum_of(index, side)
+            .and_then(|quorum| quorum.sign(&member.pro_tx_hash, &item));
+        let signature = match signature {
+            Some(signature) => SkipSignature::Signed(signature),
+            None => SkipSignature::Failed,
+        };
+        self.feed(index, side, Input::RoundSkipSigned { silence, signature })
+    }
+
+    /// Lets the validators that vote twice do so: different votes and proposals for each node.
+    fn equivocate(&mut self) -> Result<(), Failure> {
+        if self.is_calm {
+            return Ok(());
+        }
+        for member in self.byzantine.clone() {
+            let target = self.random.below(self.members.len());
+            let side = SIDES[self.random.below(2)];
+            let Some(quorum) = self.quorum_of(target, side) else {
+                continue;
+            };
+            let Some(lane) = self.members[target].lanes.get(&side) else {
+                continue;
+            };
+            let machine = lane.node.machine();
+            let state = machine.state();
+            let (height, round) = (state.height, state.round);
+            let validators = machine.chain().validators.clone();
+            let Some(place) = validators.index_of(&member) else {
+                continue;
+            };
+            let is_proposer = machine.current_proposer() == Some(member);
+            let known = [
+                state.proposal.as_ref().map(|one| one.block_id.clone()),
+                state.valid.as_ref().map(|one| one.id().clone()),
+            ];
+            if is_proposer && state.proposal.is_none() && self.random.below(2) == 0 {
+                if let Some((proposal, parts)) = self.false_proposal(target, side, member) {
+                    let mut proposal = proposal;
+                    let item = proposal.sign_item(&Self::chain_id(side));
+                    proposal.signature = quorum.sign(&member, &item).unwrap_or_default();
+                    self.whisper(target, side, Message::Proposal(proposal));
+                    let parts = (0..parts.count() as usize).filter_map(|at| parts.get(at).cloned());
+                    for part in parts.collect::<Vec<_>>() {
+                        let message = Message::BlockPart {
+                            height,
+                            round,
+                            part,
+                        };
+                        self.whisper(target, side, message);
+                    }
+                }
+                continue;
+            }
+            let block_id = match self.random.below(3) {
+                0 => BlockId::default(),
+                one => known[one - 1].clone().unwrap_or_default(),
+            };
+            let vote_type = match self.random.below(2) {
+                0 => VoteType::Prevote,
+                _ => VoteType::Precommit,
+            };
+            let mut vote = platform_consensus::Vote {
+                vote_type,
+                height,
+                round,
+                block_id,
+                pro_tx_hash: member,
+                index: place as i32,
+                signature: Vec::new(),
+                extensions: Vec::new(),
+            };
+            if quorum.sign_vote(&Self::chain_id(side), &mut vote).is_some() {
+                self.whisper(target, side, Message::Vote(Arc::new(vote)));
+            }
+        }
+        Ok(())
+    }
+
+    /// What a dishonest proposer sends to a node: another order, or a block that leaves something
+    /// out or does not follow from its order.
+    fn false_proposal(
+        &mut self,
+        target: usize,
+        side: Side,
+        member: [u8; 32],
+    ) -> Option<(Proposal, PartSet)> {
+        let time = self.time().canonical();
+        let draw = self.random.draw();
+        let lane = self.members[target].lanes.get(&side)?;
+        let machine = lane.node.machine();
+        let (state, chain) = (machine.state(), machine.chain().clone());
+        let round = state.round;
+        let mut app = Platform {
+            world: self.world.clone(),
+            core: self.core.clone(),
+            state: self.members[target].state.clone(),
+            fate: Fate::default(),
+            node: target,
+            is_repaired: self.is_repaired.clone(),
+            cut: Arc::default(),
+            ran: None,
+        };
+        let last_commit = state.last_commit.as_deref()?.clone();
+        let mut ahead = Vec::new();
+        let (header, transactions, response) = if side == Blocks {
+            if !machine.is_completing() {
+                return None;
+            }
+            let order = machine.order()?.block.clone();
+            let mut transactions = order.transactions.clone();
+            transactions.retain(|tx| !tx.starts_with(b"unpaid"));
+            match draw % 3 {
+                0 => transactions.truncate(transactions.len() / 2),
+                1 => transactions.reverse(),
+                _ => transactions.push(b"plain foreign".to_vec()),
+            }
+            let request = platform_consensus::proto::abci::RequestProcessProposal {
+                txs: transactions.clone(),
+                height: state.height,
+                time: order.header.time,
+                proposer_pro_tx_hash: order.header.proposer_pro_tx_hash.clone(),
+                quorum_hash: chain.validators.quorum_hash.to_vec(),
+                ..Default::default()
+            };
+            let response = app.process_proposal(request).ok()?;
+            (order.header.clone(), transactions, response)
+        } else {
+            if machine.is_waiting() {
+                return None;
+            }
+            let completed = CompletedChain {
+                store: self.store(target, Blocks),
+                first_order: chain.initial_height,
+                bls: self.bls.clone(),
+            };
+            let commit = completed.clone().completed_commit(state.height).ok()?;
+            ahead = pb::OrderedAhead {
+                completed_commit: commit.map(|commit| commit.to_proto()),
+            }
+            .encode_to_vec();
+            let transactions = vec![format!("plain false {draw}").into_bytes()];
+            let store = self.store(target, Orders);
+            let mut orderer = Orderer::new(completed, store, super::platform::VERSION);
+            let request = platform_consensus::proto::abci::RequestProcessProposal {
+                txs: transactions.clone(),
+                height: state.height,
+                ..Default::default()
+            };
+            let response = orderer.process_proposal(request).ok()?;
+            let header = pb::Header {
+                version: Some(platform_consensus::proto::version::Consensus {
+                    block: 14,
+                    app: super::platform::VERSION,
+                }),
+                time: Some(time.into()),
+                proposer_pro_tx_hash: member.to_vec(),
+                core_chain_locked_height: chain.last_core_chain_locked_height,
+                proposed_app_version: 7,
+                ..Default::default()
+            };
+            (header, transactions, response)
+        };
+        let outcome = chain
+            .outcome(self.bls.as_ref(), Changes::from(&response))
+            .ok()?;
+        let last_commit = match state.height == chain.initial_height {
+            true => Commit::empty(),
+            false => last_commit,
+        };
+        let header = pb::Header {
+            chain_id: chain.chain_id.clone(),
+            height: state.height,
+            last_block_id: Some(chain.last_block_id.to_proto()),
+            last_commit_hash: digest::commit_hash(&last_commit.threshold_block_signature).to_vec(),
+            data_hash: digest::data_hash(&transactions).to_vec(),
+            validators_hash: chain.validators.hash().to_vec(),
+            next_validators_hash: outcome.validators.hash().to_vec(),
+            consensus_hash: chain.params.hash().to_vec(),
+            next_consensus_hash: outcome.params.hash().to_vec(),
+            app_hash: outcome.app_hash,
+            results_hash: outcome.results_hash.to_vec(),
+            evidence_hash: digest::evidence_hash(&[]).to_vec(),
+            ..header
+        };
+        let block = pb::Block {
+            header: Some(header),
+            data: Some(pb::Data { txs: transactions }),
+            evidence: Some(pb::EvidenceList::default()),
+            last_commit: Some(last_commit.to_proto()),
+            core_chain_lock: None,
+            witness_part_set_header: None,
+        };
+        let parts = PartSet::from_bytes(&[block.encode_to_vec(), ahead].concat());
+        let block = Block::from_parts(&parts, &chain.params).ok()?;
+        let proposal = Proposal {
+            height: state.height,
+            round,
+            pol_round: -1,
+            block_id: block.id.clone(),
+            witnesses: None,
+            timestamp: block.time(),
+            signature: Vec::new(),
+            core_chain_locked_height: block.header.core_chain_locked_height,
+            core_chain_lock_update: None,
+        };
+        Some((proposal, parts))
+    }
+
+    /// Delivers a message that only one node gets, as if a neighbour had sent it.
+    fn whisper(&mut self, to: usize, side: Side, message: Message) {
+        let from = (to + 1) % self.members.len();
+        let sum = message.to_proto().sum;
+        if let Some((link, message)) = self.link(side, from, to).zip(sum) {
+            let message = Box::new(message);
+            self.schedule(
+                MILLISECOND,
+                Event::Deliver {
+                    link,
+                    side,
+                    to,
+                    from,
+                    message,
+                },
+            );
+        }
+    }
+}

@@ -410,6 +410,7 @@ fn rotation(case: &Case, members: usize) -> ValidatorSetUpdate {
                 power: 100,
                 pro_tx_hash: vec![index as u8 ^ 0x5a; 32],
                 node_address: String::new(),
+                cannot_propose: false,
             })
             .collect(),
         threshold_public_key: Some(key(case.keys.last.public_key())),
@@ -1189,6 +1190,7 @@ fn mutations() -> Vec<(&'static str, Mutation)> {
                     power: [0, 100][r.below(2)],
                     pro_tx_hash: member,
                     node_address: String::new(),
+                    cannot_propose: false,
                 });
                 c.response.validator_set_update = Some(update);
             }),
