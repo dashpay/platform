@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 
 # The control file oclif 4 writes for Dashmate, as shipped in v5.0.0-rc.5: Description is
 # followed by Aliases.

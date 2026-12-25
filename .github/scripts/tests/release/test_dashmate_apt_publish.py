@@ -9,7 +9,7 @@ import tempfile
 import textwrap
 import unittest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 RELEASE = ROOT / '.github/workflows/release.yml'
 JOB = 'publish-dashmate-apt'
 # Says why there is no apt publish while the repository variable leaves it off.

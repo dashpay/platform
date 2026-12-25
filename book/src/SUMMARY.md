@@ -16,6 +16,7 @@
 # Contributing
 
 - [Coding Conventions](contributing/coding-conventions.md)
+- [CI Tiers](contributing/ci-tiers.md)
 
 # Versioning
 

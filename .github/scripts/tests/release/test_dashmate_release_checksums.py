@@ -10,7 +10,7 @@ import tempfile
 import textwrap
 import unittest
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 RELEASE = ROOT / '.github/workflows/release.yml'
 SHA = 'bb78fa2220ae0d58f5a9b5c0f6b0027a292cc3d0'
 
