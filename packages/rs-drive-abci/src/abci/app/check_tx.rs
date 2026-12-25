@@ -102,6 +102,12 @@ pub fn error_into_status(error: Error) -> tonic::Status {
                 "check tx verification capacity is temporarily unavailable",
             )
         }
+        Error::Execution(ExecutionError::CheckTxIdentityNonceCooldown {
+            retry_after_secs,
+            ..
+        }) => tonic::Status::resource_exhausted(format!(
+            "check tx admission for this identity nonce is cooling down; retry_after_secs={retry_after_secs}"
+        )),
         error => tonic::Status::internal(error.to_string()),
     }
 }
@@ -136,6 +142,24 @@ mod tests {
         ));
 
         assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+        assert!(!status.message().contains("proof"));
+    }
+
+    #[test]
+    fn should_map_identity_nonce_cooldown_to_resource_exhausted_without_proof_word() {
+        let status = error_into_status(Error::Execution(
+            ExecutionError::CheckTxIdentityNonceCooldown {
+                retry_after_secs: 42,
+                started: 2,
+                previously_verified: true,
+            },
+        ));
+
+        assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+        assert_eq!(
+            status.message(),
+            "check tx admission for this identity nonce is cooling down; retry_after_secs=42"
+        );
         assert!(!status.message().contains("proof"));
     }
 

@@ -15,6 +15,7 @@ use crate::test::helpers::setup::TempPlatform;
 use dpp::block::epoch::Epoch;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::codes::ErrorWithCode;
+use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
@@ -25,6 +26,7 @@ use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
 use dpp::prelude::IdentityNonce;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::StateTransition;
+use dpp::tests::json_document::json_document_to_json_value;
 use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
 use dpp::version::PlatformVersion;
@@ -103,13 +105,26 @@ impl Fixture {
     /// As [`Fixture::new`], with the document's `message` set to `message`
     /// rather than a random one when given.
     async fn new_with_message(document_type_name: &str, message: Option<&str>) -> Self {
+        Self::new_changed(document_type_name, message, |_| {}).await
+    }
+
+    /// As [`Fixture::new_with_message`], with `change` applied to the contract's JSON before
+    /// it is parsed.
+    async fn new_changed(
+        document_type_name: &str,
+        message: Option<&str>,
+        change: impl FnOnce(&mut serde_json::Value),
+    ) -> Self {
         let platform_version = PlatformVersion::latest();
         let mut platform = TestPlatformBuilder::new()
             .with_initial_protocol_version(platform_version.protocol_version)
             .build_with_mock_rpc()
             .set_initial_state_structure();
 
-        let contract = json_document_to_contract(ERASABLE_CONTRACT, true, platform_version)
+        let mut contract_json = json_document_to_json_value(ERASABLE_CONTRACT)
+            .expect("expected the erasable note contract");
+        change(&mut contract_json);
+        let contract = DataContract::from_json(contract_json, true, platform_version)
             .expect("the erasable note contract must pass full validation");
         platform
             .drive
@@ -1446,4 +1461,91 @@ async fn should_erase_a_type_whose_string_bound_does_not_fit_a_document_size() {
         fixture.lifecycle("longNote"),
         DocumentLifecycleState::Absent
     );
+}
+
+/// The erasable note with `permissions` granting `erase` by `erase_rule`, and its owner the
+/// create and the delete.
+fn note_with_erase_rule(contract: &mut serde_json::Value, erase_rule: serde_json::Value) {
+    contract["config"] = serde_json::json!({ "$formatVersion": "3", "roles": {} });
+    contract["documentSchemas"]["note"]["permissions"] = serde_json::json!({
+        "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+        "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
+        "ownerDeletes": { "roles": "$owner", "actions": ["delete"] },
+        "erases": erase_rule
+    });
+}
+
+/// On a document type with `permissions` the first erase of a deleted document is decided by
+/// the type's rules, judged against the newest revision it retains: a rule granting erase to
+/// anyone lets a stranger start the erasure of the owner's note.
+#[tokio::test]
+async fn should_let_an_erase_grant_start_the_erasure_of_anothers_document() {
+    let mut fixture = Fixture::new_changed("note", None, |contract| {
+        note_with_erase_rule(
+            contract,
+            serde_json::json!({ "roles": "$authenticated", "actions": ["erase"] }),
+        )
+    })
+    .await;
+    assert_successful(&fixture.delete_as_owner("note").await, "the delete");
+
+    let result = fixture.erase("note", false, None).await;
+    assert_successful(&result, "the erase rule grants the stranger the erasure");
+    assert!(
+        !matches!(
+            fixture.lifecycle("note"),
+            DocumentLifecycleState::Deleted(_)
+        ),
+        "the erasure has started"
+    );
+}
+
+/// A rule granting erase to the owner alone refuses a stranger's first erase with the
+/// permissions' refusal, where a type without permissions compares the owner.
+#[tokio::test]
+async fn should_refuse_an_erase_no_rule_grants_the_signer() {
+    let mut fixture = Fixture::new_changed("note", None, |contract| {
+        note_with_erase_rule(
+            contract,
+            serde_json::json!({ "roles": "$owner", "actions": ["erase"] }),
+        )
+    })
+    .await;
+    assert_successful(&fixture.delete_as_owner("note").await, "the delete");
+
+    let result = fixture.erase("note", false, None).await;
+    assert_matches!(
+        result,
+        StateTransitionExecutionResult::PaidConsensusError {
+            error: ConsensusError::StateError(StateError::DocumentActionNotPermittedError(_)),
+            ..
+        }
+    );
+    assert_matches!(
+        fixture.lifecycle("note"),
+        DocumentLifecycleState::Deleted(_)
+    );
+}
+
+/// An erase rule's totals are read as the trees stand once the document is gone, which its
+/// delete already made so: a count of the type's live documents, none left, reads 0, not one
+/// less.
+#[tokio::test]
+async fn should_read_an_erase_rules_totals_without_the_deleted_document_twice() {
+    let mut fixture = Fixture::new_changed("note", None, |contract| {
+        contract["documentSchemas"]["note"]["documentsCountable"] = serde_json::json!(true);
+        note_with_erase_rule(
+            contract,
+            serde_json::json!({
+                "roles": "$authenticated",
+                "actions": ["erase"],
+                "when": { "greaterThanOrEqual": [{ "countOf": ["note"] }, 0] }
+            }),
+        )
+    })
+    .await;
+    assert_successful(&fixture.delete_as_owner("note").await, "the delete");
+
+    let result = fixture.erase("note", false, None).await;
+    assert_successful(&result, "no live note is left, which the rule admits");
 }

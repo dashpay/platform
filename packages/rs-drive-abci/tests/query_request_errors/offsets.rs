@@ -22,6 +22,18 @@ fn key_request(
     .into()
 }
 
+/// Whether nodes at `version` answer a search for keys of request V0. From protocol version 16
+/// they refuse it: V1 is the request whose search finds keys.
+pub(super) fn answers_v0_search(version: &PlatformVersion) -> bool {
+    version
+        .drive_abci
+        .query
+        .identity_based_queries
+        .keys
+        .max_version
+        == 0
+}
+
 pub(super) fn search_kind() -> KeyRequestKind {
     KeyRequestKind::SearchKey(wire::SearchKey {
         purpose_map: [(
@@ -132,12 +144,16 @@ async fn should_refuse_unsupported_positive_offsets_over_tonic() {
                 ("proved SearchKey", search_kind(), true),
                 ("raw SearchKey", search_kind(), false),
             ] {
+                let refused_search =
+                    matches!(kind, KeyRequestKind::SearchKey(_)) && !answers_v0_search(version);
                 let status = client
                     .get_identity_keys(key_request(kind, Some(offset), prove))
                     .await
                     .expect_err("unsupported offset must be refused");
                 if status.code() != Code::InvalidArgument
-                    || !status.message().contains(if prove {
+                    || !status.message().contains(if refused_search {
+                        "needs version 1 of the request"
+                    } else if prove {
                         "requesting proof with offset error: proof requests do not support offsets"
                     } else {
                         "search key requests without a proof do not support offsets"
@@ -212,7 +228,7 @@ async fn should_serve_explicit_zero_search_offsets_like_omitted_offsets() {
     for version in [
         PlatformVersion::get(12).unwrap(),
         PlatformVersion::get(13).unwrap(),
-        PlatformVersion::latest(),
+        PlatformVersion::get(15).unwrap(),
     ] {
         let fixture = QueryFixture::new_with_version(version);
         let identity = Identity::random_identity(5, Some(91823), version).expect("seeded identity");
@@ -524,6 +540,10 @@ async fn should_validate_query_shapes_before_missing_history_lookups() {
                     }
                 }
             }
+        }
+        if !answers_v0_search(version) {
+            server.abort();
+            continue;
         }
         let mut request = key_request(search_kind(), Some(1), true);
         let Some(wire::get_identity_keys_request::Version::V0(v0)) = &mut request.version else {

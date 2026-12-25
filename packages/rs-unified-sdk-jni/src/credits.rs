@@ -20,6 +20,14 @@
 //!   existing identity from a **new Core asset lock** (ID-05); this one
 //!   takes a `MnemonicResolverHandle` (the Core asset-lock signer) rather
 //!   than a plain `SignerHandle`.
+//! - [`platform_wallet_top_up_external_identity_with_funding_signer`] — top
+//!   up an identity this wallet does not manage from a new Core asset lock;
+//!   the lock records the identity it pays.
+//! - [`platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`]
+//!   — resume a tracked identity top-up lock to the identity it pays (no
+//!   identity argument).
+//! - [`platform_wallet_assign_identity_top_up_recipient`] — assign the
+//!   identity an unassigned unbound top-up lock pays.
 //!
 //! ## Result convention
 //!
@@ -29,13 +37,19 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use std::os::raw::c_void;
+
 use crate::destinations::{credit_destinations, decode_rows, parse_destination_credit_rows};
-use crate::support::{guard, read_jcstring, take_pwffi_error, throw_sdk_exception, JCStringError};
-use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jint, jlong};
+use crate::support::{
+    guard, read_jcstring, take_pwffi_error, throw_handback_failure, throw_sdk_exception,
+    JCStringError, HANDBACK_MESSAGE, PWFFI_CODE_OFFSET,
+};
+use crate::wallet_manager::asset_lock_built_trampoline;
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
+use jni::sys::{jboolean, jint, jlong, jobject};
 use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
-use platform_wallet_ffi::error::PlatformWalletFFIResult;
+use platform_wallet_ffi::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration::IdentityFundingInputFFI;
 use platform_wallet_ffi::identity_transfer::PlatformAddressCreditOutputFFI;
@@ -413,13 +427,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
     consume_invitation_voucher: jboolean,
 ) -> jlong {
     guard(&mut env, 0i64, |env| {
-        let Some(txid) = read_id32(env, &outpoint_txid, "outpointTxid") else {
+        let Some(outpoint) = read_outpoint(env, &outpoint_txid, outpoint_vout) else {
             return 0;
         };
-        if outpoint_vout < 0 {
-            throw_sdk_exception(env, 1, "outpointVout must be non-negative");
-            return 0;
-        }
         let Some(id) = read_id32(env, &identity_id, "identityId") else {
             return 0;
         };
@@ -427,10 +437,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
             throw_sdk_exception(env, 1, "coreSignerHandle must be non-zero");
             return 0;
         }
-        let outpoint = OutPointFFI {
-            txid,
-            vout: outpoint_vout as u32,
-        };
         let mut out_balance = 0u64;
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_topup_identity_with_existing_asset_lock_signer(
@@ -503,6 +509,283 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpId
             return 0;
         }
         out_balance as i64
+    })
+}
+
+/// Kotlin's `maxFeeDuffs` as the export's ceiling: -1 (`NO_FEE_CEILING`)
+/// is `u64::MAX`, no ceiling; another negative value is `None`, refused.
+fn fee_ceiling_arg(max_fee_duffs: jlong) -> Option<u64> {
+    match max_fee_duffs {
+        -1 => Some(u64::MAX),
+        fee if fee >= 0 => Some(fee as u64),
+        _ => None,
+    }
+}
+
+/// Top up an identity this wallet does NOT manage by building and
+/// broadcasting a new Core asset lock from the wallet's balance. The lock's
+/// row records `identityId` before the broadcast, so an interrupted top-up
+/// resumes to that identity only (see `resumeTopUpToRecordedRecipient`).
+/// Returns the identity's proved post-transition balance.
+///
+/// `out_outpoint` (a `byte[36]`) receives the built lock's outpoint
+/// (`txid[32] ‖ vout_le[4]`, the wire order `TrackedAssetLock` carries) on
+/// every outcome, success, error or panic, before any exception is thrown.
+/// All zero means nothing was sent and a retry is safe: nothing was built, or
+/// the lock was built but removed with its inputs released before it was sent
+/// (`ErrorAssetLockAbandonedBeforeSend` (93) with a zeroed outpoint). Non-zero with an error
+/// means reconcile or resume that outpoint, never pay again. It is checked
+/// before the call, so a malformed one builds nothing.
+///
+/// Wraps `platform_wallet_top_up_external_identity_with_funding_signer`. Its
+/// errors cross unchanged: `ErrorInvalidParameter` below the top-up minimum,
+/// `ErrorIdentityNotFound` (7) for an identity Platform does not know, a
+/// persistence error when the host does not keep identity recipients, and
+/// `ErrorTransactionBroadcastUnconfirmed` (20) when the lock may have been
+/// sent or its row may survive: resume that outpoint, never re-send.
+/// `max_fee_duffs` is the miner fee ceiling (-1 for none); a lock that would
+/// pay more is refused with `ErrorAssetLockFeeAboveCeiling` (94) and a zeroed
+/// outpoint.
+///
+/// `on_asset_lock_built` is a Kotlin `AssetLockBuiltBridge` (or null). Rust
+/// calls its `onAssetLockBuilt(byte[36])` at most once, as soon as the lock
+/// is built, before its row is stored or it is broadcast, on the SDK's
+/// runtime worker thread (the trampoline attaches it as a daemon and clears
+/// any exception). It is held as a `GlobalRef` until the call returns.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpExternalIdentityFromCore(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    identity_id: JByteArray,
+    amount_duffs: jlong,
+    max_fee_duffs: jlong,
+    account_index: jint,
+    core_signer_handle: jlong,
+    out_outpoint: JByteArray,
+    on_asset_lock_built: JObject,
+) -> jlong {
+    guard(&mut env, 0i64, |env| {
+        // Sign errors only: a negative value would bit-cast to a huge
+        // unsigned one. The amount's minimum is the wallet's to enforce.
+        if amount_duffs < 0 {
+            throw_sdk_exception(env, 1, "amountDuffs must be non-negative");
+            return 0;
+        }
+        let Some(max_fee_duffs) = fee_ceiling_arg(max_fee_duffs) else {
+            throw_sdk_exception(
+                env,
+                1,
+                "maxFeeDuffs must be non-negative, or -1 for no ceiling",
+            );
+            return 0;
+        };
+        if account_index < 0 {
+            throw_sdk_exception(env, 1, "accountIndex must be non-negative");
+            return 0;
+        }
+        let Some(id) = read_id32(env, &identity_id, "identityId") else {
+            return 0;
+        };
+        // Checked before the call so the region write after it cannot fail:
+        // a built lock's outpoint must reach Kotlin.
+        if out_outpoint.is_null()
+            || env
+                .get_array_length(&out_outpoint)
+                .map_or(true, |len| len != OUTPOINT_LEN as i32)
+        {
+            let _ = env.exception_clear();
+            throw_sdk_exception(env, 1, "outOutpoint must be a non-null byte[36]");
+            return 0;
+        }
+        // Boxed so the trampoline gets a stable `*const GlobalRef`, alive
+        // until the blocking call below has returned.
+        let built_global: Option<Box<GlobalRef>> = if on_asset_lock_built.is_null() {
+            None
+        } else {
+            // `NewGlobalRef` reports a failed allocation as a null reference,
+            // not as an error: refuse it before anything is built.
+            match env.new_global_ref(&on_asset_lock_built) {
+                Ok(global) if !global.as_obj().is_null() => Some(Box::new(global)),
+                _ => {
+                    let _ = env.exception_clear();
+                    throw_sdk_exception(env, 99, "NewGlobalRef(asset-lock-built bridge) failed");
+                    return 0;
+                }
+            }
+        };
+        let (built_fn, built_ctx): (platform_wallet_ffi::AssetLockBuiltFn, *mut c_void) =
+            match built_global.as_ref() {
+                Some(global) => (
+                    Some(asset_lock_built_trampoline),
+                    global.as_ref() as *const GlobalRef as *mut c_void,
+                ),
+                None => (None, std::ptr::null_mut()),
+            };
+        let mut out_balance: u64 = 0;
+        let mut built = OutPointFFI {
+            txid: [0; 32],
+            vout: 0,
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_top_up_external_identity_with_funding_signer(
+                wallet_handle as Handle,
+                &id,
+                amount_duffs as u64,
+                max_fee_duffs,
+                account_index as u32,
+                core_signer_handle as *mut MnemonicResolverHandle,
+                &mut out_balance,
+                &mut built,
+                built_fn,
+                built_ctx,
+            )
+        };
+        drop(built_global);
+        // Before the error is raised: no JNI call may run with an exception
+        // pending.
+        let mut raw = [0i8; OUTPOINT_LEN];
+        for (dst, src) in raw
+            .iter_mut()
+            .zip(built.txid.iter().chain(&built.vout.to_le_bytes()))
+        {
+            *dst = *src as i8;
+        }
+        if env.set_byte_array_region(&out_outpoint, 0, &raw).is_err() {
+            // Unreachable after the length check; say a lock may exist so the
+            // caller does not re-send.
+            let _ = env.exception_clear();
+            throw_sdk_exception(
+                env,
+                PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed as i32
+                    + PWFFI_CODE_OFFSET,
+                "the top-up's asset lock outpoint could not be returned; do not re-send",
+            );
+            return 0;
+        }
+        if take_pwffi_error(env, result) {
+            return 0;
+        }
+        out_balance as i64
+    })
+}
+
+/// Resume an interrupted identity top-up from a tracked Core outpoint to the
+/// identity the lock pays: a bound lock pays the wallet's identity at its
+/// registration index, an unbound one the identity its row recorded. The
+/// caller names no identity. Returns an `IdentityTopUpNativeResult`
+/// (`([BJ)V`) carrying the identity paid and its proved new balance.
+///
+/// Wraps `platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`;
+/// `ErrorAssetLockRecipientUnknown` (89) means the lock records no identity
+/// (assign one with `assignTopUpRecipient` first).
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_resumeTopUpToRecordedRecipient(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    outpoint_txid: JByteArray,
+    outpoint_vout: jint,
+    core_signer_handle: jlong,
+) -> jobject {
+    guard(&mut env, std::ptr::null_mut(), |env| {
+        let Some(outpoint) = read_outpoint(env, &outpoint_txid, outpoint_vout) else {
+            return std::ptr::null_mut();
+        };
+        let mut out_identity_id = [0u8; 32];
+        let mut out_balance: u64 = 0;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_resume_identity_top_up_to_recorded_recipient_signer(
+                wallet_handle as Handle,
+                &outpoint,
+                core_signer_handle as *mut MnemonicResolverHandle,
+                &mut out_identity_id,
+                &mut out_balance,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return std::ptr::null_mut();
+        }
+        let built = env.byte_array_from_slice(&out_identity_id).and_then(|id| {
+            env.new_object(
+                "org/dashfoundation/dashsdk/ffi/IdentityTopUpNativeResult",
+                "([BJ)V",
+                &[
+                    JValue::Object(id.as_ref()),
+                    JValue::Long(out_balance as i64),
+                ],
+            )
+        });
+        match built {
+            Ok(object) => object.into_raw(),
+            Err(_) => {
+                // The top-up already happened; only the result could not be
+                // handed back. Thrown with Rust's handback class, through its
+                // preallocated fallback under heap pressure, so the host
+                // holds the payment rather than funding another. The balance
+                // refreshes through persistence.
+                throw_handback_failure(
+                    env,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    HANDBACK_MESSAGE,
+                );
+                std::ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// Assign the identity an unassigned unbound identity top-up lock pays, as
+/// the user chose it. Wraps `platform_wallet_assign_identity_top_up_recipient`:
+/// `ErrorIdentityNotFound` (7) for an identity Platform does not know (nothing
+/// assigned), `ErrorAssetLockRecipientMismatch` (61) when the lock already
+/// records another identity (the same one again is a no-op), and
+/// `ErrorAssetLockConsumptionUnknown` (90) for a lock that records no
+/// recipient, whatever its status, unless `acknowledge_unknown_consumption`
+/// is set.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_assignTopUpRecipient(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    outpoint_txid: JByteArray,
+    outpoint_vout: jint,
+    identity_id: JByteArray,
+    acknowledge_unknown_consumption: jboolean,
+) {
+    guard(&mut env, (), |env| {
+        let Some(outpoint) = read_outpoint(env, &outpoint_txid, outpoint_vout) else {
+            return;
+        };
+        let Some(id) = read_id32(env, &identity_id, "identityId") else {
+            return;
+        };
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_assign_identity_top_up_recipient(
+                wallet_handle as Handle,
+                &outpoint,
+                &id,
+                acknowledge_unknown_consumption != 0,
+            )
+        };
+        take_pwffi_error(env, result);
+    })
+}
+
+/// Length of an outpoint as Kotlin carries it: `txid[32] ‖ vout_le[4]`.
+const OUTPOINT_LEN: usize = 36;
+
+/// Read a tracked-lock outpoint (32-byte wire-order txid + non-negative vout);
+/// throws and returns `None` on a malformed one.
+fn read_outpoint(env: &mut JNIEnv, txid: &JByteArray, vout: jint) -> Option<OutPointFFI> {
+    let txid = read_id32(env, txid, "outpointTxid")?;
+    if vout < 0 {
+        throw_sdk_exception(env, 1, "outpointVout must be non-negative");
+        return None;
+    }
+    Some(OutPointFFI {
+        txid,
+        vout: vout as u32,
     })
 }
 
@@ -600,4 +883,19 @@ fn decode_inputs_blob(env: &mut JNIEnv, arr: &JByteArray) -> Option<Vec<Identity
             })
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fee_ceiling_arg;
+
+    #[test]
+    fn should_read_minus_one_as_no_ceiling_and_refuse_other_negatives() {
+        assert_eq!(fee_ceiling_arg(-1), Some(u64::MAX));
+        assert_eq!(fee_ceiling_arg(0), Some(0));
+        assert_eq!(fee_ceiling_arg(22_600), Some(22_600));
+        assert_eq!(fee_ceiling_arg(i64::MAX), Some(i64::MAX as u64));
+        assert_eq!(fee_ceiling_arg(-2), None);
+        assert_eq!(fee_ceiling_arg(i64::MIN), None);
+    }
 }

@@ -4,7 +4,7 @@ import semver from 'semver';
 import { STOCK_PRERELEASE_IDS } from '../../../../src/config/stockImages.js';
 import Config from '../../../../src/config/Config.js';
 import HomeDir from '../../../../src/config/HomeDir.js';
-import { PACKAGE_ROOT_DIR } from '../../../../src/constants.js';
+import { NETWORK_LOCAL, PACKAGE_ROOT_DIR } from '../../../../src/constants.js';
 import getConfigFormatVersion from '../../../../src/config/configFile/getConfigFormatVersion.js';
 import createDIContainer from '../../../../src/createDIContainer.js';
 import getConfigFileDataV0250 from '../../../../src/test/fixtures/getConfigFileDataV0250.js';
@@ -52,6 +52,21 @@ describe('migrateConfigFileFactory', () => {
         expect(whitelist, 'the default whitelist changed; update this fixture').to.include(method);
         whitelist.splice(whitelist.indexOf(method), 1);
       };
+
+      if (semver.lt(release, '5.2.0-dev.8')) {
+        options.platform.drive.tenderdash.docker.image = 'dashpay/tenderdash:2.0';
+      }
+
+      if (semver.lt(release, '5.2.0-dev.5')) {
+        const { tenderdash } = options.platform.drive;
+        delete tenderdash.storage;
+        delete tenderdash.witnessTrustAnchor;
+        delete tenderdash.p2p.witnessArchivePeers;
+      }
+
+      if (semver.lt(release, '5.2.0-dev.4') && options.network === NETWORK_LOCAL) {
+        delete options.platform.drive.tenderdash.initialProtocolVersion;
+      }
 
       if (semver.lt(release, '5.2.0-dev.2')) {
         options.platform.drive.tenderdash.mempool.maxTxsBytes = 1073741824;
@@ -131,19 +146,19 @@ describe('migrateConfigFileFactory', () => {
     );
 
     for (const [name, defaultConfig] of Object.entries(currentConfigFileData.configs)) {
+      const migratedConfig = migratedConfigFileData.configs[name];
       // Upgrades keep Tor disabled, while new configs default to enabled.
-      expect(migratedConfigFileData.configs[name].core.tor.enabled).to.equal(false);
+      expect(migratedConfig.core.tor.enabled).to.equal(false);
       expect(defaultConfig.core.tor.enabled).to.equal(true);
       defaultConfig.core.tor.enabled = false;
 
       // The Tor control password is generated per node.
-      expect(migratedConfigFileData.configs[name].core.tor.control.password)
+      expect(migratedConfig.core.tor.control.password)
         .to.match(/^[A-Za-z0-9]{12}$/);
-      migratedConfigFileData.configs[name].core.tor.control.password = defaultConfig
-        .core.tor.control.password;
+      migratedConfig.core.tor.control.password = defaultConfig.core.tor.control.password;
 
       expect(defaultConfig).to.be.deep.equal(
-        migratedConfigFileData.configs[name],
+        migratedConfig,
         `Migrated and default ${name} config do not match`,
       );
     }
@@ -325,6 +340,50 @@ describe('migrateConfigFileFactory', () => {
         expect(() => new Config(name, options), `migrated ${written} does not load`).to.not.throw();
       }
     }
+  });
+
+  it('should pin the initial protocol version on a local config written before 5.2.0-dev.4', () => {
+    const release = '5.2.0-dev.3';
+    const configFileData = getConfigFileDataWrittenBy(release, null);
+    expect(configFileData.configs.local.platform.drive.tenderdash)
+      .not.to.have.property('initialProtocolVersion');
+
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.4');
+    expect(migrated.configs.local.platform.drive.tenderdash.initialProtocolVersion).to.equal(16);
+  });
+
+  it('should fill missing Tenderdash witness settings and preserve operator values on 5.2.0-dev.5', () => {
+    const release = '5.2.0-dev.4';
+    const configFileData = getConfigFileDataWrittenBy(release, null);
+    const { tenderdash: local } = configFileData.configs.local.platform.drive;
+    const { tenderdash: mainnet } = configFileData.configs.mainnet.platform.drive;
+    const anchor = {
+      height: 500,
+      hash: 'ab'.repeat(32),
+      partsTotal: 2,
+      partsHash: 'cd'.repeat(32),
+      stateId: 'ef'.repeat(32),
+    };
+    const peers = [{ id: 'a'.repeat(40), host: 'archive.example.org', port: 26656 }];
+    mainnet.storage = { sidecarPruning: true, sidecarRetention: 1200 };
+    mainnet.witnessTrustAnchor = anchor;
+    mainnet.p2p.witnessArchivePeers = peers;
+    local.storage = { sidecarRetention: 900 };
+
+    const migrated = migrateConfigFile(configFileData, release, '5.2.0-dev.5');
+
+    expect(migrated.configFormatVersion)
+      .to.equal(getConfigFormatVersion(container.resolve('getConfigFileMigrations')(), '5.2.0-dev.5'));
+    const { tenderdash: migratedTestnet } = migrated.configs.testnet.platform.drive;
+    expect(migratedTestnet.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 0 });
+    expect(migratedTestnet.witnessTrustAnchor).to.equal(null);
+    expect(migratedTestnet.p2p.witnessArchivePeers).to.deep.equal([]);
+    const { tenderdash: migratedLocal } = migrated.configs.local.platform.drive;
+    expect(migratedLocal.storage).to.deep.equal({ sidecarPruning: false, sidecarRetention: 900 });
+    const { tenderdash: migratedMainnet } = migrated.configs.mainnet.platform.drive;
+    expect(migratedMainnet.storage).to.deep.equal({ sidecarPruning: true, sidecarRetention: 1200 });
+    expect(migratedMainnet.witnessTrustAnchor).to.deep.equal(anchor);
+    expect(migratedMainnet.p2p.witnessArchivePeers).to.deep.equal(peers);
   });
 
   it('should lower the mempool byte budget an earlier release wrote to the one this release ships', async () => {
@@ -542,7 +601,7 @@ describe('migrateConfigFileFactory', () => {
     for (const [name, options] of Object.entries(migrated.configs)) {
       // Existing nodes must opt in, with a password of their own ready to use.
       expect(options.core.tor.enabled, `Tor silently enabled for ${name}`).to.equal(false);
-      expect(options.core.tor.docker).to.deep.equal(baseConfig.get('core.tor.docker'));
+      expect(options.core.tor.docker).to.deep.equal(baseConfig.getStored('core.tor.docker'));
       expect(options.core.tor.control.password).to.match(/^[A-Za-z0-9]{12}$/);
       expect(options.core.tor.control.password).to.not.equal(baseConfig.get('core.tor.control.password'));
       passwords.add(options.core.tor.control.password);
@@ -569,12 +628,12 @@ describe('migrateConfigFileFactory', () => {
 
     expect(migrated.configs.testnet.core.tor).to.deep.equal({
       enabled: false,
-      docker: baseConfig.get('core.tor.docker'),
+      docker: baseConfig.getStored('core.tor.docker'),
       control: { password: 'operator-chosen' },
     });
     expect(migrated.configs.mainnet.core.tor).to.deep.equal({
       enabled: true,
-      docker: baseConfig.get('core.tor.docker'),
+      docker: baseConfig.getStored('core.tor.docker'),
       control: { password: 'operator-enabled' },
     });
   });

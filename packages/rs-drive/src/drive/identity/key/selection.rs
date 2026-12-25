@@ -105,6 +105,34 @@ impl IdentityKeyKind {
         }
     }
 
+    /// The kind a search names, which gives every purpose a security level. TRANSFER and VOTING
+    /// keys are not indexed by one, and need not be: Platform admits TRANSFER keys at CRITICAL
+    /// only, and gives VOTING keys HIGH. A search that names another level for them is refused,
+    /// rather than answered with keys of a level it did not name.
+    pub fn try_from_search_entry(purpose: u32, security_level: u32) -> Result<Self, Error> {
+        let invalid =
+            |message: String| Error::Query(QuerySyntaxError::InvalidKeyParameter(message));
+        let purpose = u8::try_from(purpose)
+            .ok()
+            .and_then(|purpose| Purpose::try_from(purpose).ok())
+            .ok_or_else(|| invalid(format!("purpose {purpose} not recognized")))?;
+        let security_level = u8::try_from(security_level)
+            .ok()
+            .and_then(|security_level| SecurityLevel::try_from(security_level).ok())
+            .ok_or_else(|| invalid(format!("security level {security_level} not recognized")))?;
+        let only_level = match purpose {
+            Purpose::TRANSFER => SecurityLevel::CRITICAL,
+            Purpose::VOTING => SecurityLevel::HIGH,
+            _ => return Self::try_from_purpose_and_security_level(purpose, Some(security_level)),
+        };
+        if security_level != only_level {
+            return Err(invalid(format!(
+                "{purpose} keys have the security level {only_level}, not {security_level}"
+            )));
+        }
+        Self::try_from_purpose_and_security_level(purpose, None)
+    }
+
     /// The purpose of the keys of this kind.
     pub fn purpose(&self) -> Purpose {
         match self {
@@ -123,7 +151,7 @@ impl IdentityKeyKind {
     }
 
     /// Whether `key` is of this kind.
-    fn holds(&self, key: &IdentityPublicKey) -> bool {
+    pub(crate) fn holds(&self, key: &IdentityPublicKey) -> bool {
         key.purpose() == self.purpose()
             && self
                 .security_level()
@@ -131,7 +159,7 @@ impl IdentityKeyKind {
     }
 
     /// Where the index keeps the keys of this kind, by key id.
-    fn index_path(&self, identity_id: &[u8; 32]) -> Vec<Vec<u8>> {
+    pub(crate) fn index_path(&self, identity_id: &[u8; 32]) -> Vec<Vec<u8>> {
         match self {
             IdentityKeyKind::Authentication(security_level) => {
                 identity_query_keys_security_level_tree_path_vec(identity_id, *security_level)

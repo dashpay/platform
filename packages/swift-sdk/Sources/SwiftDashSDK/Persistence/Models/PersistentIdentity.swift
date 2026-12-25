@@ -147,7 +147,7 @@ public final class PersistentIdentity {
     /// `PersistentDPNSName.isOwned == false`. A transfer to another identity in
     /// the same wallet instead rebinds the schema's single unique-name row to
     /// the current owner. Owned-name surfaces use
-    /// `PersistentDPNSName.predicate(identityId:)`.
+    /// `PersistentDPNSName.predicate(identityId:network:)`.
     @Relationship(deleteRule: .cascade, inverse: \PersistentDPNSName.identity)
     public var dpnsNames: [PersistentDPNSName] = []
 

@@ -7,7 +7,10 @@ pub mod v0;
 mod version;
 
 use crate::state_transition::token_shielded_transfer_with_shielded_fee_transition::v0::TokenShieldedTransferWithShieldedFeeTransitionV0;
-use crate::state_transition::token_shielded_transfer_with_shielded_fee_transition::v0::TokenShieldedTransferWithShieldedFeeTransitionV0Signable;
+use crate::state_transition::token_shielded_transfer_with_shielded_fee_transition::v0::{
+    TokenShieldedTransferWithShieldedFeeTransitionV0Signable,
+    TokenShieldedTransferWithShieldedFeeTransitionV0SplitContent,
+};
 use crate::state_transition::StateTransitionFieldTypes;
 
 pub type TokenShieldedTransferWithShieldedFeeTransitionLatest =
@@ -23,6 +26,7 @@ use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformSplitContent,
 };
 use platform_versioning::PlatformVersioned;
 #[cfg(feature = "serde-conversion")]
@@ -40,6 +44,7 @@ use serde::{Deserialize, Serialize};
     PlatformDeserializeUntrusted,
     PlatformSerialize,
     PlatformSignable,
+    PlatformSplitContent,
     PlatformVersioned,
     From,
     PartialEq,
@@ -61,6 +66,7 @@ use serde::{Deserialize, Serialize};
 )]
 pub enum TokenShieldedTransferWithShieldedFeeTransition {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
+    #[platform_split(fields)]
     V0(TokenShieldedTransferWithShieldedFeeTransitionV0),
 }
 

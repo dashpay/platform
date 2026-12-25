@@ -18,8 +18,8 @@ import SwiftDashSDK
 ///
 /// Keyed by `(walletId, identityIndex)`. The slot model enforces
 /// "one registration in flight per identity slot" naturally because
-/// the wallet's `unusedIdentityIndices` invariant only ever
-/// surfaces a slot to the UI once.
+/// the wallet's provisioning (`provisionNewIdentity`) hands a slot to
+/// one new identity at a time.
 @MainActor
 final class RegistrationCoordinator: ObservableObject {
     /// Composite key — needs `Hashable` so the map can index by it.
@@ -45,16 +45,16 @@ final class RegistrationCoordinator: ObservableObject {
     ///   mid-flight tears down the FFI manager and would abort the
     ///   in-flight call mid-stream.
     /// - `.unconfirmed`: the identity is probably live on chain. The
-    ///   picker's `usedIdentityIndices` unions the persisted `isUsed`
-    ///   reservation with the `PersistentIdentity` rows, but that
-    ///   reservation write is best-effort (silent no-op when the slot row
-    ///   is beyond the derived lookahead) — so the live controller remains
+    ///   wallet holds the slot it provisioned in memory, and after a
+    ///   restart skips it only once Platform has an identity there (a
+    ///   create still pending is not seen), so the live controller remains
     ///   a load-bearing guard until the identity row lands via sync.
     ///   Switching networks tears down the `PlatformWalletManager` and
     ///   with it this coordinator, dropping the controller (and the
-    ///   Rust-side note reservation); the same HD slot could become
-    ///   selectable and a re-submission would be rejected by the
-    ///   registered-key-hash stateful check and burn the funded spend.
+    ///   Rust-side note reservation); the wallet could provision the same
+    ///   HD slot again while the create is still pending, and a
+    ///   re-submission would be rejected by the registered-key-hash
+    ///   stateful check and burn the funded spend.
     ///
     /// Reading `isActive` directly (rather than re-listing the cases)
     /// keeps this gate from drifting from the phase model, mirroring
@@ -74,6 +74,21 @@ final class RegistrationCoordinator: ObservableObject {
     /// or reuse the existing one.
     func controller(walletId: Data, identityIndex: UInt32) -> IdentityRegistrationController? {
         controllers[SlotKey(walletId: walletId, identityIndex: identityIndex)]
+    }
+
+    /// What keeps a registration resuming `resuming` (`nil` for a fresh one)
+    /// from starting on the slot: an earlier failure whose class refuses it,
+    /// `nil` when it may start. A form that knows its slot asks before it
+    /// submits and shows `RegistrationHold.message`; `startRegistration`
+    /// would only hand back the earlier attempt.
+    func holdAgainst(
+        walletId: Data,
+        identityIndex: UInt32,
+        resuming: AssetLockBuiltOutPoint?
+    ) -> RegistrationHold? {
+        controller(walletId: walletId, identityIndex: identityIndex)?
+            .phase.holdAgainst(resuming: resuming)
+            .map { RegistrationHold(identityIndex: identityIndex, failure: $0) }
     }
 
     /// Snapshot of every active controller, sorted by recency of
@@ -108,7 +123,9 @@ final class RegistrationCoordinator: ObservableObject {
     /// registration. A failed slot restarts only as its payment class
     /// allows (`PaymentFailure.permitsRestart`): any registration after a
     /// failure that releases the slot (any `.notSent`), a resume only of the
-    /// lock a held failure names, nothing after one that may have left.
+    /// lock a held failure names, nothing after one that may have left. A
+    /// refused one hands back the failed controller and never runs `body`
+    /// (`holdAgainst`).
     func startRegistration(
         walletId: Data,
         identityIndex: UInt32,

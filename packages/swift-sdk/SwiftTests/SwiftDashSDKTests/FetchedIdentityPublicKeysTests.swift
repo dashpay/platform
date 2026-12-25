@@ -310,6 +310,21 @@ final class FetchedIdentityPublicKeysTests: XCTestCase {
                        [newRow.persistentModelID])
     }
 
+    func testShouldStoreAFetchedRevisionOnlyWhenItIsHigher() {
+        let identity = PersistentIdentity(identityId: identityId, balance: 0, revision: 0, network: .testnet)
+
+        identity.raiseRevision(toFetched: ["revision": 3])
+        XCTAssertEqual(identity.revision, 3)
+        // An answer one block behind, and answers that hold no revision.
+        for older: [String: Any] in [["revision": 2], [:], ["revision": "x"], ["revision": NSNull()]] {
+            identity.raiseRevision(toFetched: older)
+            XCTAssertEqual(identity.revision, 3)
+        }
+        // The form of a number above 2^53 - 1.
+        identity.raiseRevision(toFetched: ["revision": "9007199254740993"])
+        XCTAssertEqual(identity.revision, 9_007_199_254_740_993)
+    }
+
     /// A row written by the old load path carries the identity id as HEX,
     /// which the persister's fallback query cannot see. The merge matches it
     /// by key id, type and bytes anyway, keeps its metadata and rewrites the

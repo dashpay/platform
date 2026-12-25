@@ -24,6 +24,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +43,7 @@ import org.dashfoundation.dashsdk.persistence.entities.IdentityEntity
 import org.dashfoundation.dashsdk.persistence.entities.TokenEntity
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
+import org.dashfoundation.example.navigation.BatchTransactions
 import org.dashfoundation.example.navigation.TokenActionPermissions
 import org.dashfoundation.example.navigation.TokenDetail
 import org.dashfoundation.example.navigation.TokenSearch
@@ -189,6 +191,20 @@ fun TokensScreen(navController: NavHostController) {
             }
 
             if (selectedIdentity != null) {
+                selectedIdentity.walletId?.let { walletId ->
+                    item {
+                        TextButton(
+                            onClick = {
+                                navController.navigate(
+                                    BatchTransactions(
+                                        selectedIdentity.identityId.toHex(), walletId.toHex(), selectedIdentity.networkRaw,
+                                    ),
+                                )
+                            },
+                            modifier = Modifier.testTag("tokens.batchTransactions"),
+                        ) { Text("Batch Transactions") }
+                    }
+                }
                 item {
                     Text(
                         "TOKEN BALANCES",

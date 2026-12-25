@@ -1,6 +1,7 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::platform_types::masternode::payout_address::payout_hash;
+use crate::platform_types::masternode::payout_address::MasternodePayout;
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::rpc::core::CoreRPCLike;
@@ -172,7 +173,12 @@ where
                         state_diff
                             .operator_payout_address
                             .as_ref()
-                            .map(|payout| payout_hash(payout.as_ref())),
+                            // Inert for every protocol version selecting this generation: arms 0
+                            // and 1 of the update_operator_identity dispatcher take the 20 bytes
+                            // back out.
+                            .map(|payout| {
+                                payout_hash(payout.as_ref()).map(MasternodePayout::P2pkh)
+                            }),
                         state_diff.platform_node_id,
                         platform_state,
                         transaction,
@@ -261,7 +267,9 @@ where
                     "masternode owner identity key id exhausted",
                 ))?;
                 Some(Self::get_owner_identity_withdrawal_key(
-                    address,
+                    // Inert for every protocol version selecting this generation: generation 0 of
+                    // the key builder takes the 20 bytes back out.
+                    MasternodePayout::P2pkh(address),
                     key_id,
                     platform_version,
                 )?)
@@ -378,7 +386,7 @@ mod tests {
     #[test]
     fn should_add_the_voter_and_operator_identities_but_no_owner_identity_for_a_shared_masternode()
     {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();
@@ -432,7 +440,7 @@ mod tests {
     /// of an owner identity.
     #[test]
     fn should_update_and_remove_a_shared_masternode_without_an_owner_identity() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("PV15");
         let platform = TestPlatformBuilder::new()
             .build_with_mock_rpc()
             .set_genesis_state();

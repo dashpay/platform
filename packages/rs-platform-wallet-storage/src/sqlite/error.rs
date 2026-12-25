@@ -214,6 +214,15 @@ pub enum WalletStorageError {
         source: dashcore::address::Error,
     },
 
+    /// A stored `asset_locks.platform_address_recipients` record did not
+    /// decode. Carries the decoder's reason (unknown format, truncation,
+    /// ordering, …) so a failed restore can be told apart.
+    #[error("stored asset-lock Platform-address recipients are malformed")]
+    PlatformAddressRecipientsDecode {
+        #[source]
+        source: platform_wallet::changeset::PlatformAddressRecipientsDecodeError,
+    },
+
     /// The CLI's `backup` subcommand refuses to overwrite an existing
     /// destination file.
     #[error("backup destination already exists: {}", path.display())]
@@ -769,6 +778,7 @@ impl WalletStorageError {
             | Self::HashDecode { .. }
             | Self::ConsensusCodec { .. }
             | Self::AddressDecode { .. }
+            | Self::PlatformAddressRecipientsDecode { .. }
             | Self::BackupDestinationExists { .. }
             | Self::ForeignKeysNotEnforced
             | Self::JournalModeNotApplied { .. }
@@ -885,6 +895,7 @@ impl WalletStorageError {
             | Self::HashDecode { .. }
             | Self::ConsensusCodec { .. }
             | Self::AddressDecode { .. }
+            | Self::PlatformAddressRecipientsDecode { .. }
             | Self::BackupDestinationExists { .. }
             | Self::ForeignKeysNotEnforced
             | Self::JournalModeNotApplied { .. }
@@ -965,6 +976,7 @@ impl WalletStorageError {
             Self::HashDecode { .. } => "hash_decode",
             Self::ConsensusCodec { .. } => "consensus_codec",
             Self::AddressDecode { .. } => "address_decode",
+            Self::PlatformAddressRecipientsDecode { .. } => "platform_address_recipients_decode",
             Self::WalletRehydrationFailed { .. } => "wallet_rehydration_failed",
             Self::BackupDestinationExists { .. } => "backup_destination_exists",
             Self::ForeignKeysNotEnforced => "foreign_keys_not_enforced",

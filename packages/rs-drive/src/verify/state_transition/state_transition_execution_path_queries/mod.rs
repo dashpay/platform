@@ -3,6 +3,8 @@ use dpp::prelude::DataContract;
 use grovedb::PathQuery;
 use platform_version::version::PlatformVersion;
 
+/// The path query a state transition's proof is of
+pub(crate) mod state_transition;
 /// Token transition module
 pub mod token_transition;
 /// A trait for converting a state transition into a [`PathQuery`] for data retrieval.

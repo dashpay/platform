@@ -82,8 +82,9 @@ fn should_read_the_stored_form_back_at_every_protocol_version_of_its_structure()
 /// (`contract_storage_serialization_version`); in format version 0 or 1 the stored bytes are
 /// the bytes every other serialization gives at that version. Where the table selects format
 /// version 3 (from protocol version 16) the contract is stored in the form it is held in: the
-/// fixture, built from schemas, in format version 2 with the bytes protocol version 15 stores,
-/// and the same contract held as definitions in format version 3.
+/// fixture, built from schemas, in format version 2 as protocol version 15 stores it, its
+/// document types compiled in the form the version selects, and the same contract held as
+/// definitions in format version 3.
 #[test]
 fn should_store_a_contract_in_the_format_each_protocol_version_selects() {
     let contract = fixture_contract();
@@ -107,11 +108,24 @@ fn should_store_a_contract_in_the_format_each_protocol_version_selects() {
             .contract_storage_serialization_version;
         let protocol_version = platform_version.protocol_version;
         if selected == 3 {
-            assert_eq!(
-                stored, stored_at_15,
-                "protocol version {protocol_version} stores a contract held as schemas as \
-                 protocol version 15 does"
-            );
+            // With its schemas in format version 2, as protocol version 15 stores it, its
+            // document types compiled in the form the version selects
+            assert_eq!(stored[0], 2, "protocol version {protocol_version}");
+            let compiled_form = platform_version
+                .dpp
+                .contract_versions
+                .contract_storage_document_type_version;
+            if compiled_form == 0 {
+                assert_eq!(
+                    stored, stored_at_15,
+                    "protocol version {protocol_version} stores a contract held as schemas as \
+                     protocol version 15 does"
+                );
+            }
+            let read_back =
+                DataContract::versioned_deserialize_trusted(&stored, false, platform_version)
+                    .unwrap_or_else(|error| panic!("protocol version {protocol_version}: {error}"));
+            assert_eq!(read_back, contract, "protocol version {protocol_version}");
             let held_as_definitions = contract
                 .holding_definitions(platform_version)
                 .expect("expected the fixture's schemas to read as definitions");

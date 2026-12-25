@@ -23,7 +23,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,8 +37,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.tokens.Dashpay
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
@@ -50,9 +54,9 @@ import org.dashfoundation.example.util.toHex
 
 /**
  * Create-invitation sheet — port of `CreateInvitationSheet.swift`. Amount
- * entry (default **0.03 DASH**; the help copy renders the Rust-enforced
- * bounds from [Dashpay.minInvitationDuffs] / [Dashpay.maxInvitationDuffs]
- * rather than mirroring them) + the "send a contact request back to me"
+ * entry (default **0.03 DASH**; the bounds are Rust's, from
+ * [Dashpay.invitationMinimumDuffs], asked from the network, and
+ * [Dashpay.maxInvitationDuffs]; Create waits for the minimum) + the "send a contact request back to me"
  * toggle (drives the
  * optional inviter info; disabled without a DPNS username), then
  * `dashpay.createInvitation` → QR + share + copy.
@@ -105,7 +109,31 @@ fun CreateInvitationSheet(
     }
     val inviterUsername = inviterIdentity?.let { it.mainDpnsName ?: it.dpnsName }
 
+    // The wallet the voucher is funded from, and the one the minimum is asked of.
+    val fundingWallet = inviterIdentity?.walletId?.let { walletsMap[it.toHex()] }
+        ?: walletsMap.values.firstOrNull()
+
     var amountText by remember { mutableStateOf("0.03") }
+    var minimum by remember { mutableStateOf<InvitationMinimum>(InvitationMinimum.Loading) }
+    var minimumAttempt by remember { mutableIntStateOf(0) }
+    // A network call, run by the SDK on IO. A failure is shown and can be
+    // retried, never replaced by a figure of the app's own.
+    LaunchedEffect(fundingWallet, minimumAttempt) {
+        minimum = InvitationMinimum.Loading
+        val wallet = fundingWallet ?: return@LaunchedEffect
+        minimum = try {
+            InvitationMinimum.Known(wallet.dashpay.invitationMinimumDuffs())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            InvitationMinimum.Failed(
+                (e as? DashSdkError)?.userMessage?.takeIf { it.isNotBlank() }
+                    ?: e.message
+                    ?: "the network could not be asked",
+            )
+        }
+    }
+    val amountDuffs = acceptedInvitationDuffs(amountText, minimum, Dashpay.maxInvitationDuffs)
     var sendRequestBack by remember { mutableStateOf(true) }
     var isCreating by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -133,15 +161,9 @@ fun CreateInvitationSheet(
 
     fun create() {
         if (isCreating || !invitationCreatePermittedAfter(failure)) return
-        val amountDuffs = parseDashToDuffs(amountText)
-        if (amountDuffs == null || amountDuffs <= 0) {
-            errorMessage = "Enter a valid DASH amount."
-            return
-        }
+        val amount = amountDuffs ?: return
         val mgr = manager ?: run { errorMessage = "No wallet manager."; return }
-        val wallet = inviterIdentity?.walletId?.let { mgr.wallet(forWalletId = it) }
-            ?: walletsMap.values.firstOrNull()
-            ?: run { errorMessage = "No wallet loaded."; return }
+        val wallet = fundingWallet ?: run { errorMessage = "No wallet loaded."; return }
         val withInviter = sendRequestBack && inviterUsername != null
         isCreating = true
         onBusyChange(true)
@@ -151,7 +173,7 @@ fun CreateInvitationSheet(
         container.applicationScope.launch {
             try {
                 val link = wallet.dashpay.createInvitation(
-                    amountDuffs = amountDuffs,
+                    amountDuffs = amount,
                     fundingAccountIndex = 0,
                     inviterIdentityId = if (withInviter) inviterIdentity?.identityId else null,
                     inviterUsername = if (withInviter) inviterUsername else null,
@@ -198,11 +220,30 @@ fun CreateInvitationSheet(
             )
             Text(
                 "Funds a one-time voucher your friend uses to register their identity " +
-                    "and a username. Between ${bareDash(Dashpay.minInvitationDuffs)} " +
-                    "and ${bareDash(Dashpay.maxInvitationDuffs)} DASH.",
+                    "and a username.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (fundingWallet != null) {
+                Text(
+                    invitationMinimumNote(minimum, Dashpay.maxInvitationDuffs),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (minimum is InvitationMinimum.Failed ||
+                        (minimum is InvitationMinimum.Known && amountDuffs == null)
+                    ) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.testTag("dashpay.invite.create.minimum"),
+                )
+                if (minimum is InvitationMinimum.Failed) {
+                    TextButton(
+                        onClick = { minimumAttempt++ },
+                        modifier = Modifier.testTag("dashpay.invite.create.minimum.retry"),
+                    ) { Text("Try again") }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -239,7 +280,8 @@ fun CreateInvitationSheet(
             }
             Button(
                 onClick = { create() },
-                enabled = !isCreating && walletsMap.isNotEmpty() && invitationCreatePermittedAfter(failure),
+                enabled = !isCreating && fundingWallet != null && amountDuffs != null &&
+                    invitationCreatePermittedAfter(failure),
                 modifier = Modifier.fillMaxWidth().testTag("dashpay.invite.create.submit"),
             ) {
                 if (isCreating) {
@@ -305,6 +347,38 @@ fun CreateInvitationSheet(
     }
 }
 
+/** What Rust answered about the smallest amount a new invitation may hold. */
+internal sealed interface InvitationMinimum {
+    /** Rust has not answered yet. */
+    data object Loading : InvitationMinimum
+
+    /** Rust's minimum, in duffs ([Dashpay.invitationMinimumDuffs]). */
+    data class Known(val duffs: Long) : InvitationMinimum
+
+    /** Rust could not give the minimum; [message] says why. */
+    data class Failed(val message: String) : InvitationMinimum
+}
+
+/**
+ * [text] (a DASH decimal) in duffs, or null when it is no amount, is above
+ * [maximumDuffs], is below Rust's [minimum], or the minimum is not known: no
+ * figure stands in for it.
+ */
+internal fun acceptedInvitationDuffs(text: String, minimum: InvitationMinimum, maximumDuffs: Long): Long? {
+    val known = minimum as? InvitationMinimum.Known ?: return null
+    return parseDashToDuffs(text)?.takeIf { it in known.duffs..maximumDuffs }
+}
+
+/** The note under the amount: its bounds, or why there are none to show. */
+internal fun invitationMinimumNote(minimum: InvitationMinimum, maximumDuffs: Long): String = when (minimum) {
+    InvitationMinimum.Loading -> "Asking the network for the minimum…"
+    is InvitationMinimum.Known ->
+        "Between ${bareDash(minimum.duffs)} and ${bareDash(maximumDuffs)} DASH. " +
+            "A smaller voucher can't fund identity registration."
+    is InvitationMinimum.Failed ->
+        "The minimum could not be read from the network (${minimum.message.trim().trimEnd('.')})."
+}
+
 /**
  * Whether Create may start an invitation after [failure], the last one the
  * sheet kept: never while it holds its slot (a voucher lock held, a funding
@@ -360,5 +434,5 @@ private fun clearClipboardIfLabelMatches(context: Context, label: String): Boole
  * help copy — [java.math.BigDecimal]-backed like [parseDashToDuffs], so it
  * is exact and locale-independent (the amount field parses "." input).
  */
-private fun bareDash(duffs: Long): String =
+internal fun bareDash(duffs: Long): String =
     java.math.BigDecimal(duffs).movePointLeft(8).stripTrailingZeros().toPlainString()

@@ -38,11 +38,13 @@
 //! Drive's layout that the estimate no longer covers fails those tests. The epoch fee
 //! multiplier is taken at its default.
 
+use crate::fee::archive_fee::{archive_fee, ArchiveBytes};
 use crate::fee::Credits;
 use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use crate::identity::IdentityPublicKey;
 use crate::prelude::UserFeeIncrease;
 use crate::serialization::PlatformSerializable;
+use crate::util::witness_signature::SignatureScheme;
 use crate::ProtocolError;
 use platform_version::version::PlatformVersion;
 
@@ -76,12 +78,31 @@ pub(crate) const PROCESSING_CHARGES_PER_STORED_BYTE: u64 = 2;
 /// The margin, in percent, the estimate adds to the fee the model counts.
 pub(crate) const ESTIMATE_MARGIN_PERCENT: u64 = 10;
 
+/// The bytes an identity create's transaction carries for `key`: the key and, if required, its
+/// length-prefixed proof of possession.
+pub(crate) fn key_transaction_bytes(key: &IdentityPublicKey) -> Result<u64, ProtocolError> {
+    let serialized = key.serialize_to_bytes()?.len() as u64;
+    // Identity creation signs unique keys only. Historical verification
+    // charges also cover some hash keys that carry no signature.
+    if !key.key_type().is_unique_key_type() {
+        return Ok(serialized);
+    }
+    let scheme = SignatureScheme::for_key_type(key.key_type()).ok_or_else(|| {
+        ProtocolError::Generic(format!(
+            "No proof-of-possession signature scheme for {:?}",
+            key.key_type()
+        ))
+    })?;
+    Ok(serialized.saturating_add(scheme.signature_len() as u64 + 3))
+}
+
 /// The fee the model counts for an identity create that stores `fixed_bytes` besides `keys`
 /// and processes `fixed_processing` credits besides theirs, submitted with
 /// `user_fee_increase`, raised by [`ESTIMATE_MARGIN_PERCENT`].
 pub(crate) fn estimated_identity_create_fee<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     fixed_bytes: u64,
+    mut tx_bytes: u64,
     fixed_processing: Credits,
     user_fee_increase: UserFeeIncrease,
     platform_version: &PlatformVersion,
@@ -96,10 +117,11 @@ pub(crate) fn estimated_identity_create_fee<'a>(
         if key.contract_bounds().is_some() {
             stored_bytes = stored_bytes.saturating_add(CONTRACT_BOUND_KEY_STORAGE_OVERHEAD_BYTES);
         }
-        verification = verification.saturating_add(
-            key.key_type()
-                .proof_of_possession_verify_cost(platform_version)?,
-        );
+        let cost = key
+            .key_type()
+            .proof_of_possession_verify_cost(platform_version)?;
+        verification = verification.saturating_add(cost);
+        tx_bytes = tx_bytes.saturating_add(key_transaction_bytes(key)?);
     }
     let storage = &platform_version.fee_version.storage;
     let storage_fee = stored_bytes.saturating_mul(storage.storage_disk_usage_credit_per_byte);
@@ -112,7 +134,10 @@ pub(crate) fn estimated_identity_create_fee<'a>(
         processing_fee,
         user_fee_increase,
     ));
-    Ok(fee.saturating_add(fee.saturating_mul(ESTIMATE_MARGIN_PERCENT) / 100))
+    let archive = archive_fee(ArchiveBytes::legacy(tx_bytes), platform_version)?;
+    Ok(fee
+        .saturating_add(fee.saturating_mul(ESTIMATE_MARGIN_PERCENT) / 100)
+        .saturating_add(archive))
 }
 
 /// `processing_fee` raised by `user_fee_increase` percent, the way Drive raises the processing

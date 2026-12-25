@@ -1,12 +1,4 @@
 //! A wallet's `P2pqkh` addresses in its balance sync pass.
-//!
-//! The SDK's pass works on address key bytes and asks one provider for the addresses to look
-//! for. [`ScanProvider`] is that provider for a wallet that holds addresses of both kinds: it
-//! puts the `P2pqkh` addresses the wallet held when the pass began beside the `P2pkh` ones of
-//! the wallet's own provider, so one pass, with one cursor, covers both. What the pass
-//! learns of the `P2pkh` addresses reaches that provider as it always did; what it learns of
-//! the `P2pqkh` ones comes back in the pass's result ([`split`]) and is recorded when the
-//! pass ends.
 
 use async_trait::async_trait;
 use dash_sdk::platform::address_sync::{
@@ -29,14 +21,6 @@ pub(crate) enum ScanTag {
     P2pqkh(P2pqkhAddressSlot),
 }
 
-/// The configuration of a pass that starts at `cursor_height`, for a wallet whose `P2pqkh`
-/// addresses are `book`.
-///
-/// A pass that only follows balance changes knows what an address holds from the state it is
-/// handed plus the changes from the cursor on. That is right only for states that are
-/// current up to the cursor ([`P2pqkhAddressBook::is_current_up_to`]). Otherwise the pass
-/// has to scan the tree: it is the scan that says what each address holds, or that it holds
-/// nothing.
 pub(crate) fn config_for(
     config: Option<AddressSyncConfig>,
     book: &P2pqkhAddressBook,
@@ -76,8 +60,6 @@ impl AddressProvider for ScanProvider<'_> {
         self.p2pkh.gap_limit()
     }
 
-    /// The `P2pqkh` addresses stay listed for the whole pass: the pass asks for an address
-    /// once, and the list is how it tells an address it resolved neither way.
     fn pending_addresses(&self) -> impl Iterator<Item = (ScanTag, PlatformAddress)> + '_ {
         let p2pkh = self.p2pkh.pending_addresses().map(|(tag, address)| {
             (
@@ -102,7 +84,6 @@ impl AddressProvider for ScanProvider<'_> {
         address: &PlatformAddress,
         funds: AddressFunds,
     ) {
-        // A `P2pqkh` address is recorded from the pass's result, once the pass has ended well.
         if let (ScanTag::P2pkh(tag), PlatformAddress::P2pkh(hash)) = (tag, address) {
             self.p2pkh
                 .on_address_found(tag, &PlatformP2PKHAddress::new(*hash), funds)
@@ -167,12 +148,6 @@ fn scanned((tag, address): (ScanTag, PlatformAddress)) -> Option<Scanned> {
     }
 }
 
-/// Splits the result of a pass over both kinds of addresses: the result as a wallet with
-/// `P2pkh` addresses alone gets it, and what the pass learned of the `P2pqkh` ones.
-///
-/// The cursor, the checkpoint and the metrics are those of the one pass. So the first part
-/// can say that a scan is owed (a zero `new_sync_timestamp`) while it names no unresolved
-/// address: the address the scan could not resolve was a `P2pqkh` one.
 pub(crate) fn split(
     result: AddressSyncResult<ScanTag, PlatformAddress>,
 ) -> (
@@ -183,8 +158,6 @@ pub(crate) fn split(
     let mut p2pqkh = P2pqkhPass {
         checkpoint_height: result.checkpoint_height,
         cursor_height: result.new_sync_height,
-        // The SDK reports no time for a scan that left an address unresolved, and for a
-        // pass that did no work.
         complete: result.new_sync_timestamp > 0,
         ..Default::default()
     };
@@ -221,8 +194,6 @@ pub(crate) fn split(
             None => {}
         }
     }
-    // An unresolved `P2pqkh` address gets no state from the pass, and the book keeps what
-    // it held for it.
     for key in result.unresolved {
         if let Some(Scanned::P2pkh(key)) = scanned(key) {
             p2pkh.unresolved.insert(key);

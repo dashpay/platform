@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod destination_tests;
 mod nonce;
 pub(crate) mod signature_purpose_matches_requirements;
 mod structure;
@@ -24,6 +26,7 @@ use crate::rpc::core::CoreRPCLike;
 
 use crate::execution::validation::state_transition::identity_credit_withdrawal::transform_into_action::v0::IdentityCreditWithdrawalStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::transform_into_action::v1::IdentityCreditWithdrawalStateTransitionStateValidationV1;
+use crate::execution::validation::state_transition::identity_credit_withdrawal::transform_into_action::v2::IdentityCreditWithdrawalStateTransitionStateValidationV2;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v0::IdentityCreditWithdrawalStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v1::IdentityCreditWithdrawalStateTransitionStructureValidationV1;
 use crate::execution::validation::state_transition::identity_credit_withdrawal::structure::v2::IdentityCreditWithdrawalStateTransitionStructureValidationV2;
@@ -67,9 +70,16 @@ impl StateTransitionActionTransformer for IdentityCreditWithdrawalTransition {
                 tx,
                 platform_version,
             ),
+            2 => self.transform_into_action_v2(
+                platform,
+                block_info,
+                execution_context,
+                tx,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity credit withdrawal transition: transform_into_action".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -111,22 +121,30 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreditWithdrawalTrans
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::execution::validation::state_transition) mod tests {
     use crate::config::{PlatformConfig, PlatformTestConfig};
     use crate::execution::validation::state_transition::tests::{
         setup_identity_with_withdrawal_key_and_system_credits, setup_masternode_owner_identity,
+        setup_masternode_owner_identity_with_transfer_key,
     };
+    use crate::platform_types::masternode::payout_address::MasternodePayout;
+    use crate::platform_types::platform::Platform as Node;
     use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+    use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
-    use crate::test::helpers::setup::TestPlatformBuilder;
+    use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
     use assert_matches::assert_matches;
     use dpp::block::block_info::BlockInfo;
     use dpp::consensus::basic::BasicError;
+    use dpp::consensus::signature::SignatureError;
     use dpp::consensus::ConsensusError;
     use dpp::dash_to_credits;
+    use dpp::document::DocumentV0Getters;
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::core_script::CoreScript;
     use dpp::identity::KeyType::{ECDSA_HASH160, ECDSA_SECP256K1};
+    use dpp::identity::{convert_credits_to_duffs, IdentityPublicKey};
+    use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
         IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
@@ -135,10 +153,13 @@ mod tests {
     use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
     use dpp::state_transition::{GetDataContractSecurityLevelRequirementFn, StateTransition};
     use dpp::withdrawal::Pooling;
+    use dpp::withdrawal::{asset_unlock_core_fee_duffs, min_withdrawal_amount_with_core_fee};
+    use drive::grovedb::Transaction;
     use platform_version::version::v1::PROTOCOL_VERSION_1;
     use platform_version::version::PlatformVersion;
     use rand::prelude::StdRng;
     use rand::{Rng, SeedableRng};
+    use simple_signer::signer::SimpleSigner;
 
     #[tokio::test]
     async fn test_identity_credit_withdrawal_is_disabled_on_release() {
@@ -527,13 +548,188 @@ mod tests {
         );
     }
 
+    const SCRIPT_HASH: [u8; 20] = [0xa1; 20];
+
+    /// Build the same unsigned owner withdrawal for legacy and split authorization.
+    pub(in crate::execution::validation::state_transition) fn script_owner_withdrawal(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        amount: u64,
+        version: &PlatformVersion,
+    ) -> (StateTransition, SimpleSigner, IdentityPublicKey) {
+        let mut rpc = MockCoreRPCLike::new();
+        rpc.expect_get_credit_pool_balance()
+            .returning(|_| Ok(5_000_000_000_000));
+        rpc.expect_get_coinbase_payload_version()
+            .returning(|_| Ok(Some(3)));
+        platform.core_rpc = rpc;
+        let key = Node::<MockCoreRPCLike>::get_owner_identity_withdrawal_key(
+            MasternodePayout::P2sh(SCRIPT_HASH),
+            0,
+            version,
+        )
+        .unwrap();
+        let (identity, signer, owner, _) = setup_masternode_owner_identity_with_transfer_key(
+            platform,
+            529,
+            dash_to_credits!(1),
+            Some(key),
+            version,
+        );
+        let st = StateTransition::from(IdentityCreditWithdrawalTransitionV1 {
+            identity_id: identity.id(),
+            amount,
+            core_fee_per_byte: 1,
+            pooling: Pooling::Never,
+            output_script: None,
+            nonce: 1,
+            ..Default::default()
+        });
+        (st, signer, owner)
+    }
+
+    /// Check both the queued document and the actual output sent for signing.
+    pub(in crate::execution::validation::state_transition) fn assert_script_asset_unlock(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        amount: u64,
+        tx: &Transaction,
+        version: &PlatformVersion,
+    ) {
+        let state = platform.state.load();
+        let block = BlockInfo {
+            height: 902,
+            core_height: 10_000,
+            ..BlockInfo::default_with_time(1_200_002_000)
+        };
+        let docs = platform
+            .drive
+            .fetch_oldest_withdrawal_documents(Some(tx), version)
+            .unwrap();
+        let expected = CoreScript::new_p2sh(SCRIPT_HASH).to_bytes();
+        let scripts: Vec<_> = docs
+            .values()
+            .flatten()
+            .map(|doc| doc.properties().get_bytes("outputScript").unwrap())
+            .collect();
+        assert_eq!(scripts, vec![expected.clone()]);
+        platform
+            .drive
+            .record_credit_inflow(dash_to_credits!(100), &block, Some(tx), version)
+            .unwrap();
+        platform
+            .pool_withdrawals_into_transactions_queue(&block, &state, &state, Some(tx), version)
+            .unwrap();
+        let unlocks = platform
+            .dequeue_and_build_unsigned_withdrawal_transactions(
+                [1; 32],
+                &block,
+                &state,
+                Some(tx),
+                version,
+            )
+            .unwrap();
+        assert_eq!(unlocks.len(), 1);
+        let outputs = &unlocks.first().unwrap().output;
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].script_pubkey.as_bytes(), expected);
+        assert_eq!(
+            outputs[0].value,
+            convert_credits_to_duffs(amount).unwrap()
+                - asset_unlock_core_fee_duffs(1, version).unwrap()
+        );
+        assert!(outputs[0].value > outputs[0].script_pubkey.dust_value().to_sat());
+    }
+
+    async fn script_withdrawal(amount: u64, invalid_signer: bool) {
+        let version = PlatformVersion::latest();
+        let mut platform = TestPlatformBuilder::new()
+            .with_latest_protocol_version()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        fast_forward_to_block(&platform, 1_200_000_000, 900, 42, 1, false);
+        let (mut st, signer, owner) = script_owner_withdrawal(&mut platform, amount, version);
+        st.sign_external(
+            &owner,
+            &signer,
+            None::<GetDataContractSecurityLevelRequirementFn>,
+        )
+        .await
+        .unwrap();
+        if invalid_signer {
+            st.set_signature_public_key_id(0);
+        }
+        let state = platform.state.load();
+        let tx = platform.drive.grove.start_transaction();
+        let block = BlockInfo {
+            height: 901,
+            core_height: 10_000,
+            ..BlockInfo::default_with_time(1_200_001_000)
+        };
+        let result = platform
+            .platform
+            .process_raw_state_transitions(
+                &vec![st.serialize_to_bytes().unwrap()],
+                &state,
+                &block,
+                &tx,
+                version,
+                false,
+                None,
+            )
+            .unwrap();
+        if invalid_signer {
+            assert_matches!(
+                result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::SignatureError(
+                        SignatureError::InvalidIdentityPublicKeyTypeError(_)
+                    )
+                )]
+            );
+            return;
+        }
+        assert_matches!(
+            result.execution_results().as_slice(),
+            [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+        );
+        assert_script_asset_unlock(&platform, amount, &tx, version);
+    }
+
+    #[tokio::test]
+    async fn should_pay_a_script_when_a_masternode_owner_paid_to_a_script_withdraws_with_the_owner_key(
+    ) {
+        script_withdrawal(dash_to_credits!(0.1), false).await;
+    }
+
+    #[tokio::test]
+    async fn should_build_an_asset_unlock_paying_the_script() {
+        script_withdrawal(
+            min_withdrawal_amount_with_core_fee(1, PlatformVersion::latest()),
+            false,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn should_refuse_a_withdrawal_signed_with_a_script_hash_key() {
+        script_withdrawal(dash_to_credits!(0.1), true).await;
+    }
+
     mod errors {
         use super::*;
         use dpp::consensus::state::state_error::StateError;
+
         #[tokio::test]
         async fn test_credit_withdrawal_without_withdrawal_address_with_a_non_payable_transfer_key()
         {
-            let platform_version = PlatformVersion::latest();
+            for (version, paid) in [
+                (PlatformVersion::get(15).unwrap(), false),
+                (PlatformVersion::latest(), true),
+            ] {
+                non_payable_transfer_key(version, paid).await;
+            }
+        }
+
+        async fn non_payable_transfer_key(platform_version: &PlatformVersion, paid: bool) {
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
                     disable_instant_lock_signature_verification: true,
@@ -546,7 +742,7 @@ mod tests {
 
             let mut platform = TestPlatformBuilder::new()
                 .with_config(platform_config)
-                .with_latest_protocol_version()
+                .with_initial_protocol_version(platform_version.protocol_version)
                 .build_with_mock_rpc()
                 .set_genesis_state();
 
@@ -600,13 +796,16 @@ mod tests {
                     None,
                 )
                 .expect("expected to process state transition");
+            let error = match processing_result.execution_results().as_slice() {
+                [StateTransitionExecutionResult::PaidConsensusError { error, .. }] if paid => error,
+                [StateTransitionExecutionResult::UnpaidConsensusError(error)] if !paid => error,
+                other => panic!("unexpected refusal {other:?}"),
+            };
             assert_matches!(
-                processing_result.execution_results().as_slice(),
-                [StateTransitionExecutionResult::UnpaidConsensusError(
-                    ConsensusError::StateError(
-                        StateError::NoTransferKeyForCoreWithdrawalAvailableError(_)
-                    )
-                )]
+                error,
+                ConsensusError::StateError(
+                    StateError::NoTransferKeyForCoreWithdrawalAvailableError(_)
+                )
             );
         }
 

@@ -5,9 +5,12 @@ use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::signing_key_limits::SigningKeyLimits;
 use crate::execution::types::state_transition_execution_context::v0::StateTransitionExecutionContextV0;
 use derive_more::From;
+use dpp::fee::archive_fee::{archive_fee, ArchiveBytes};
 use dpp::fee::fee_result::FeeResult;
+use dpp::fee::Credits;
 use dpp::validation::operations::ProtocolValidationOperation;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
+use dpp::ProtocolError;
 
 /// V0 module
 pub mod v0;
@@ -21,6 +24,15 @@ pub enum StateTransitionExecutionContext {
 
 /// The trait defining state transition execution context methods for v0
 pub trait StateTransitionExecutionContextMethodsV0 {
+    /// Record the wire lengths before validation can produce a paid refusal.
+    fn set_archive_bytes(&mut self, bytes: ArchiveBytes);
+    /// Read the recorded lengths for the signer balance check.
+    fn archive_bytes(&self) -> ArchiveBytes;
+    /// Include a witness slot whose size was resolved during validation.
+    fn add_declared_witness_bytes(&mut self, bytes: u64) -> Result<(), Error>;
+    /// Price the recorded lengths, or return zero when the fee is disabled.
+    fn archive_fee(&self, platform_version: &PlatformVersion) -> Result<Credits, Error>;
+
     /// Add an operation to the state transition execution context
     fn add_operation(&mut self, operation: ValidationOperation);
     /// Add operations to the state transition execution context
@@ -49,6 +61,31 @@ pub trait StateTransitionExecutionContextMethodsV0 {
 }
 
 impl StateTransitionExecutionContextMethodsV0 for StateTransitionExecutionContext {
+    fn set_archive_bytes(&mut self, bytes: ArchiveBytes) {
+        let Self::V0(ctx) = self;
+        ctx.archive_bytes = bytes;
+    }
+
+    fn archive_bytes(&self) -> ArchiveBytes {
+        let Self::V0(ctx) = self;
+        ctx.archive_bytes
+    }
+
+    fn add_declared_witness_bytes(&mut self, bytes: u64) -> Result<(), Error> {
+        let Self::V0(ctx) = self;
+        ctx.archive_bytes.declared_witness_bytes = ctx
+            .archive_bytes
+            .declared_witness_bytes
+            .checked_add(bytes)
+            .ok_or(ProtocolError::Overflow("declared witness length overflow"))?;
+        Ok(())
+    }
+
+    fn archive_fee(&self, platform_version: &PlatformVersion) -> Result<Credits, Error> {
+        let Self::V0(ctx) = self;
+        Ok(archive_fee(ctx.archive_bytes, platform_version)?)
+    }
+
     fn add_operation(&mut self, operation: ValidationOperation) {
         match self {
             StateTransitionExecutionContext::V0(v0) => v0.operations.push(operation),
@@ -156,6 +193,38 @@ mod tests {
     use dpp::identity::KeyType;
     use dpp::validation::operations::ProtocolValidationOperation;
     use dpp::version::DefaultForPlatformVersion;
+
+    #[test]
+    fn should_accumulate_declared_lengths_without_wrapping_or_charging_when_disabled() {
+        let mut ctx = make_context();
+        ctx.set_archive_bytes(ArchiveBytes {
+            tx_bytes: 10,
+            declared_witness_bytes: 0,
+        });
+        ctx.add_declared_witness_bytes(5).unwrap();
+        ctx.add_declared_witness_bytes(7).unwrap();
+        assert_eq!(
+            ctx.archive_fee(PlatformVersion::get(15).unwrap()).unwrap(),
+            0
+        );
+        let expected = archive_fee(
+            ArchiveBytes {
+                tx_bytes: 10,
+                declared_witness_bytes: 12,
+            },
+            PlatformVersion::latest(),
+        )
+        .unwrap();
+        assert_eq!(
+            ctx.archive_fee(PlatformVersion::latest()).unwrap(),
+            expected
+        );
+        assert!(ctx.add_declared_witness_bytes(u64::MAX).is_err());
+        assert_eq!(
+            ctx.archive_fee(PlatformVersion::latest()).unwrap(),
+            expected
+        );
+    }
 
     fn make_context() -> StateTransitionExecutionContext {
         StateTransitionExecutionContext::default_for_platform_version(PlatformVersion::latest())

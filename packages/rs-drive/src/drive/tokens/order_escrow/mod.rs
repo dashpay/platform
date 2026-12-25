@@ -1079,6 +1079,7 @@ mod tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into();
             drive
@@ -1171,6 +1172,7 @@ mod tests {
             &where_clauses,
             "remaining",
             &[],
+            platform_version,
         )
         .expect("expected the depth index to serve the query");
         assert_eq!(index.name, "depth");

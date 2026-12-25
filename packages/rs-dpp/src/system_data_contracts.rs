@@ -114,6 +114,13 @@ impl ConfigurationForSystemContract for SystemDataContract {
                 config.set_sized_integer_types_enabled(false);
                 Ok(config)
             }
+            // The stored config includes this flag even though the schema has no integer
+            // properties. Keep its value stable if the default changes.
+            SystemDataContract::KeyExchange => {
+                let mut config = DataContractConfig::default_for_version(platform_version)?;
+                config.set_sized_integer_types_enabled(true);
+                Ok(config)
+            }
         }
     }
 }
@@ -271,6 +278,7 @@ mod tests {
                         contract_versions.decision_proposals == 0
                     }
                     SystemDataContract::TokenMarket => contract_versions.token_market == 0,
+                    SystemDataContract::KeyExchange => contract_versions.key_exchange == 0,
                     SystemDataContract::Withdrawals
                     | SystemDataContract::MasternodeRewards
                     | SystemDataContract::DPNS
@@ -1574,10 +1582,10 @@ mod dpns_v3_tests {
         ]);
 
         let (name_hash, _) = name_key
-            .key_value(domain, None, creator, &data)
+            .key_value(domain, None, creator, None, &data)
             .expect("the name preimage assembles");
         let (owner_name_hash, _) = owner_name_key
-            .key_value(domain, None, creator, &data)
+            .key_value(domain, None, creator, None, &data)
             .expect("the owner and name preimage assembles");
 
         assert_eq!(name_hash, hash_double(b"b0b.dash"));
@@ -2381,6 +2389,447 @@ mod token_market_tests {
                     .is_err(),
                 "protocol version {protocol_version}"
             );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "key-exchange-contract", feature = "validation"))]
+mod key_exchange_tests {
+    use super::*;
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::ConsensusError;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::config::v1::DataContractConfigGettersV1;
+    use crate::data_contract::document_type::accessors::{
+        DocumentTypeV0Getters, DocumentTypeV2Getters,
+    };
+    use crate::data_contract::document_type::DocumentTypeRef;
+    use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
+    use crate::document::transfer::Transferable;
+    use crate::nft::TradeMode;
+    use crate::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+    use crate::util::{ecdsa_p384, ml_kem_768_ecdh_p384};
+
+    /// The key exchange contract, registered as the chain registers it, under full validation.
+    fn contract() -> DataContract {
+        load_system_data_contract(SystemDataContract::KeyExchange, PlatformVersion::latest())
+            .expect("the key exchange contract registers under full validation")
+    }
+
+    fn document_type(contract: &DataContract) -> DocumentTypeRef<'_> {
+        contract
+            .document_type_for_name(key_exchange::NAME)
+            .expect("the keyExchange type")
+    }
+
+    #[test]
+    fn should_register_only_a_private_key_exchange_type() {
+        let contract = contract();
+        assert_eq!(contract.id(), key_exchange_contract::ID);
+        assert_eq!(contract.owner_id(), key_exchange_contract::OWNER_ID);
+        assert!(contract.config().sized_integer_types());
+        assert_eq!(contract.document_types().len(), 1);
+
+        let document_type = document_type(&contract);
+        let private = document_type
+            .private_document()
+            .expect("keyExchange is private");
+        assert_eq!(private.entry_size(), key_exchange::ENTRY_SIZE);
+        assert_eq!(private.buckets(), key_exchange::BUCKETS);
+        assert!(document_type.indexes().is_empty());
+        assert!(!document_type.documents_mutable());
+        assert!(!document_type.documents_can_be_deleted());
+        assert_eq!(document_type.documents_transferable(), Transferable::Never);
+        assert_eq!(document_type.trade_mode(), TradeMode::None);
+        // Any number of decryption keys may be bound to the type, with a pointer to the
+        // newest, and no encryption key: the sender needs none.
+        assert_eq!(
+            document_type.requires_identity_decryption_bounded_key(),
+            Some(StorageKeyRequirements::MultipleReferenceToLatest)
+        );
+        assert_eq!(
+            document_type.requires_identity_encryption_bounded_key(),
+            None
+        );
+    }
+
+    /// An entry is the hybrid encapsulation, the initiator's P-384 signature and the 138 bytes
+    /// the SDK's layout puts around them, with no padding: the version (1), the sealed copy
+    /// of the secret (48), the body's authentication tag (16), and the two identities, the
+    /// two key ids and the bucket (73).
+    #[test]
+    fn should_hold_the_encapsulation_the_signature_and_the_envelope_with_no_padding() {
+        let contract = contract();
+        let entry_size = document_type(&contract)
+            .private_document()
+            .expect("private exchange")
+            .entry_size() as usize;
+        let primitives = ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE + ecdsa_p384::SIGNATURE_SIZE;
+        assert_eq!(entry_size, primitives + 1 + 48 + 16 + 73);
+    }
+
+    /// The entry holds no document property (the exchange id is derived from the secret), but
+    /// the type declares `exchangeId`: a document type with no properties does not register.
+    #[test]
+    fn should_need_a_declared_property_to_register_the_private_type() {
+        let platform_version = PlatformVersion::latest();
+        let source = SystemDataContract::KeyExchange
+            .source(platform_version)
+            .expect("the source");
+        let mut document_schemas = source.document_schemas;
+        let schema = document_schemas[key_exchange::NAME]
+            .as_object_mut()
+            .expect("the type's schema");
+        schema.insert("properties".to_string(), serde_json::json!({}));
+        schema.remove("required");
+        let result = DataContractFactory::new(platform_version.protocol_version)
+            .expect("a factory")
+            .create_own_with_id(
+                Identifier::from(source.id_bytes),
+                Identifier::from(source.owner_id_bytes),
+                0,
+                document_schemas.into(),
+                Some(
+                    SystemDataContract::KeyExchange
+                        .configuration_in_platform_version(platform_version)
+                        .expect("the configuration"),
+                ),
+                None,
+            );
+        assert!(matches!(
+            result,
+            Err(ProtocolError::ConsensusError(error))
+                if matches!(
+                    error.as_ref(),
+                    ConsensusError::BasicError(BasicError::JsonSchemaError(error))
+                        if error.keyword() == "minProperties"
+                )
+        ));
+    }
+
+    #[test]
+    fn should_not_exist_before_protocol_version_16() {
+        for protocol_version in [14, 15] {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected the protocol version");
+            assert!(
+                load_system_data_contract(SystemDataContract::KeyExchange, platform_version)
+                    .is_err(),
+                "protocol version {protocol_version}"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "dashpay-contract", feature = "validation"))]
+mod dashpay_private_contact_request_v2_tests {
+    use super::*;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use crate::data_contract::document_type::accessors::{
+        DocumentTypeV0Getters, DocumentTypeV2Getters,
+    };
+    use crate::data_contract::document_type::encode_private_document_payload;
+    use crate::data_contract::document_type::property_constraints::DocumentSystemValues;
+    use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
+    use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
+    use data_contracts::dashpay_contract;
+    use platform_value::Value;
+
+    const NAME: &str = "privateContactRequestV2";
+
+    /// The bytes an entry of version 2 of the private document envelope (exchange mode) adds
+    /// to its payload: tag, salt, AEAD tag, version and payload length
+    /// (`platform_encryption`'s `PRIVATE_DOCUMENT_EXCHANGE_OVERHEAD_LEN`).
+    const EXCHANGE_ENVELOPE_OVERHEAD: usize = 51;
+
+    /// DashPay as registered from its definitions under full validation, at `platform_version`.
+    fn dashpay(platform_version: &PlatformVersion) -> DataContract {
+        let loaded = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+            .expect("DashPay loads");
+        DataContract::from_value(
+            loaded.to_value(platform_version).expect("as a value"),
+            true,
+            platform_version,
+        )
+        .expect("DashPay registers under full validation")
+    }
+
+    /// The largest request the type takes: every field present, each at its longest.
+    fn largest_request() -> BTreeMap<String, Value> {
+        BTreeMap::from([
+            ("accountReference".to_string(), Value::U32(u32::MAX)),
+            (
+                "addressRoots".to_string(),
+                Value::Bytes(vec![0x11; 16 * 32]),
+            ),
+            ("accountLabel".to_string(), Value::Text("a".repeat(63))),
+            ("autoAcceptProof".to_string(), Value::Bytes(vec![0x22; 102])),
+            ("shieldedAddress".to_string(), Value::Bytes(vec![0x33; 43])),
+        ])
+    }
+
+    fn refusal(
+        contract: &DataContract,
+        properties: BTreeMap<String, Value>,
+        platform_version: &PlatformVersion,
+    ) -> Option<String> {
+        contract
+            .validate_document_properties(
+                NAME,
+                Value::from(properties),
+                &DocumentSystemValues::default(),
+                platform_version,
+            )
+            .expect("validates")
+            .errors
+            .first()
+            .map(|error| error.to_string())
+    }
+
+    /// From protocol version 16 the only contact request that can be created is a
+    /// `privateContactRequestV2`. The public `contactRequest` and the `privateContactRequest` of
+    /// protocol version 15 stay in DashPay v4 with their properties, so that what was sent
+    /// before still reads, and both are closed to new ones. Protocol version 15 takes both.
+    #[test]
+    fn should_close_the_older_contact_request_types_to_new_ones_in_dashpay_v4() {
+        let v4 = dashpay(PlatformVersion::latest());
+        for (name, mode) in [
+            ("contactRequest", CreationRestrictionMode::NoCreationAllowed),
+            (
+                "privateContactRequest",
+                CreationRestrictionMode::NoCreationAllowed,
+            ),
+            (NAME, CreationRestrictionMode::NoRestrictions),
+        ] {
+            let document_type = v4.document_type_for_name(name).expect("the type");
+            assert_eq!(document_type.creation_restriction_mode(), mode, "{name}");
+        }
+        assert!(v4
+            .document_type_for_name("privateContactRequest")
+            .expect("the type")
+            .private_document()
+            .is_some());
+
+        let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let v3 = dashpay(protocol_version_15);
+        for name in ["contactRequest", "privateContactRequest"] {
+            let document_type = v3.document_type_for_name(name).expect("the type");
+            assert_eq!(
+                document_type.creation_restriction_mode(),
+                CreationRestrictionMode::NoRestrictions,
+                "{name}"
+            );
+            let closed = v4.document_type_for_name(name).expect("the type");
+            assert_eq!(
+                closed.properties().keys().collect::<Vec<_>>(),
+                document_type.properties().keys().collect::<Vec<_>>(),
+                "{name} keeps its properties"
+            );
+        }
+    }
+
+    /// The type registers under full validation in DashPay v4 with exactly the decided shape: a
+    /// private type of 784-byte entries in 256 buckets, immutable, not deletable, with no bounded
+    /// key requirement, and these five properties in this order, two of them required.
+    #[test]
+    fn should_register_the_private_contact_request_v2_with_exactly_its_properties() {
+        let platform_version = PlatformVersion::latest();
+        let contract = dashpay(platform_version);
+        let document_type = contract.document_type_for_name(NAME).expect("the type");
+        let private = document_type.private_document().expect("a private type");
+        assert_eq!(private.entry_size(), 784);
+        assert_eq!(private.buckets(), 256);
+        assert!(!document_type.documents_mutable());
+        assert!(!document_type.documents_can_be_deleted());
+        assert_eq!(
+            document_type.requires_identity_encryption_bounded_key(),
+            None
+        );
+        assert_eq!(
+            document_type.requires_identity_decryption_bounded_key(),
+            None
+        );
+        assert_eq!(
+            document_type
+                .properties()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec![
+                "accountReference",
+                "addressRoots",
+                "accountLabel",
+                "autoAcceptProof",
+                "shieldedAddress"
+            ]
+        );
+        assert_eq!(
+            document_type
+                .required_fields()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["accountReference", "addressRoots"]
+        );
+    }
+
+    /// The largest request the type takes encodes to the entry size less version 2's envelope
+    /// overhead, so it fills the entry exactly; each field one byte past its bounds (longer,
+    /// or shorter where it has a minimum, as 16 roots one byte short) is refused by the type's
+    /// schema.
+    #[test]
+    fn should_fill_the_entry_exactly_with_the_largest_request() {
+        let platform_version = PlatformVersion::latest();
+        let contract = dashpay(platform_version);
+        let document_type = contract.document_type_for_name(NAME).expect("the type");
+        let entry_size = document_type
+            .private_document()
+            .expect("a private type")
+            .entry_size() as usize;
+        assert_eq!(
+            refusal(&contract, largest_request(), platform_version),
+            None
+        );
+        let payload =
+            encode_private_document_payload(document_type, largest_request()).expect("the payload");
+        assert_eq!(payload.len() + EXCHANGE_ENVELOPE_OVERHEAD, entry_size);
+
+        for (name, out_of_bounds) in [
+            ("addressRoots", Value::Bytes(vec![0x11; 16 * 32 + 1])),
+            ("addressRoots", Value::Bytes(vec![0x11; 16 * 32 - 1])),
+            ("accountLabel", Value::Text("a".repeat(64))),
+            ("autoAcceptProof", Value::Bytes(vec![0x22; 103])),
+            ("autoAcceptProof", Value::Bytes(vec![0x22; 37])),
+            ("shieldedAddress", Value::Bytes(vec![0x33; 44])),
+            ("shieldedAddress", Value::Bytes(vec![0x33; 42])),
+        ] {
+            let mut request = largest_request();
+            request.insert(name.to_string(), out_of_bounds);
+            assert!(
+                refusal(&contract, request, platform_version).is_some(),
+                "{name} out of its bounds"
+            );
+        }
+    }
+
+    /// DashPay v3, the contract protocol version 15 has, has no such type.
+    #[test]
+    fn should_not_have_the_type_below_protocol_version_16() {
+        let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+        let contract = load_system_data_contract(SystemDataContract::Dashpay, platform_version)
+            .expect("DashPay loads");
+        assert!(contract.document_type_for_name(NAME).is_err());
+        assert!(dashpay(PlatformVersion::latest())
+            .document_type_for_name(NAME)
+            .is_ok());
+    }
+
+    /// The two older contact request types are defined in DashPay v4 as v3 defines them, to
+    /// the byte, but for the `creationRestrictionMode` 2 that closes each to new ones: the new
+    /// type is added beside them and changes nothing they hold. The classical private one
+    /// keeps its 589-byte entries.
+    #[test]
+    fn should_keep_the_older_contact_request_types_as_they_are_but_closed() {
+        let v3 = dashpay_contract::v3::load_documents_schemas().expect("DashPay v3");
+        let v4 = dashpay_contract::v4::load_documents_schemas().expect("DashPay v4");
+        for name in ["contactRequest", "privateContactRequest"] {
+            let mut reopened = v4[name].clone();
+            assert_eq!(
+                reopened
+                    .as_object_mut()
+                    .expect("a type is an object")
+                    .shift_remove("creationRestrictionMode"),
+                Some(serde_json::json!(2)),
+                "{name}"
+            );
+            assert_eq!(
+                serde_json::to_vec(&reopened).expect("serializes"),
+                serde_json::to_vec(&v3[name]).expect("serializes"),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            dashpay(PlatformVersion::latest())
+                .document_type_for_name("privateContactRequest")
+                .expect("the classical type")
+                .private_document()
+                .map(|private| private.entry_size()),
+            Some(589)
+        );
+    }
+}
+
+#[cfg(all(test, feature = "keywords-contract", feature = "random-documents"))]
+mod keyword_search_tests {
+    use super::*;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::accessors::{
+        DocumentTypeV0Getters, DocumentTypeV2Getters,
+    };
+    use crate::data_contract::document_type::random_document::CreateRandomDocument;
+    use crate::data_contract::document_type::DocumentReferenceKind;
+    use crate::document::serialization_traits::DocumentPlatformConversionMethodsV0;
+    use crate::document::Document;
+
+    /// v2 changes what a document type says about deletes and nothing a document stores: a
+    /// client that holds one version of the contract reads the documents written under the
+    /// other, and both write the same bytes.
+    #[test]
+    fn should_store_the_same_bytes_under_both_versions() {
+        let platform_version = PlatformVersion::get(16).expect("protocol version 16");
+        let mut with_version_1 = platform_version.clone();
+        with_version_1.system_data_contracts.keyword_search = 1;
+        let load = |platform_version: &PlatformVersion| {
+            load_system_data_contract(SystemDataContract::KeywordSearch, platform_version)
+                .expect("load the keyword search contract")
+        };
+        let (v1, v2) = (load(&with_version_1), load(platform_version));
+        assert_eq!((v1.version(), v2.version()), (1, 2));
+
+        for name in ["contractKeywords", "shortDescription", "fullDescription"] {
+            let of = |contract: &'_ DataContract| {
+                contract
+                    .document_type_for_name(name)
+                    .expect("the document type")
+                    .to_owned_document_type()
+            };
+            let (type_1, type_2) = (of(&v1), of(&v2));
+            let (type_1, type_2) = (type_1.as_ref(), type_2.as_ref());
+            assert_eq!(
+                type_1.document_reference_kind(),
+                DocumentReferenceKind::Permanent
+            );
+            assert_eq!(
+                type_2.document_reference_kind(),
+                DocumentReferenceKind::Deletable
+            );
+            assert!(!type_1.documents_can_be_deleted() && !type_2.documents_can_be_deleted());
+            assert_eq!(type_1.indexes(), type_2.indexes(), "{name}");
+
+            for seed in 0..10 {
+                let document = type_1
+                    .random_document(Some(seed), platform_version)
+                    .expect("a document");
+                let bytes = document
+                    .serialize(type_1, &v1, platform_version)
+                    .expect("serialized under v1");
+                assert_eq!(
+                    document
+                        .serialize(type_2, &v2, platform_version)
+                        .expect("serialized under v2"),
+                    bytes,
+                    "{name}"
+                );
+                for document_type in [type_1, type_2] {
+                    assert_eq!(
+                        Document::from_bytes(&bytes, document_type, platform_version)
+                            .expect("read back"),
+                        document,
+                        "{name}"
+                    );
+                }
+            }
         }
     }
 }

@@ -3,53 +3,54 @@
 //! operation holds its Core lock, no failure is `NotSent`, and the lock is
 //! named as held only for a refusal that proves nothing reached Platform,
 //! while the lock is resumable.
-//!
-//! Each flow resumes a tracked, chain-locked lock (so no broadcast is needed)
-//! against a mock SDK with no expectations, so the Platform submit fails. A
-//! signer refusal (`NotSent`) names the resumed lock as held; a submit that
-//! may have reached Platform (the mock's transport error, `MaybeSent`) names
-//! none, as the lock may already be spent.
 
-use std::collections::BTreeMap;
+use crate::test_support::prelude::*;
+#[cfg(feature = "shielded")]
+use dpp::balances::credits::CREDITS_PER_DUFF;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 
 use dash_spv::BroadcastResult;
 use dashcore::OutPoint;
-use dpp::address_funds::{AddressWitness, PlatformAddress};
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
-use dpp::prelude::{AssetLockProof, Identifier};
-use dpp::ProtocolError;
-use key_wallet::account::account_collection::PlatformPaymentAccountKey;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-use tokio::sync::Notify;
-
-use dash_sdk::platform::types::epoch::EpochQuery;
-use dash_sdk::platform::LimitQuery;
-use dash_sdk::query_types::ExtendedEpochInfos;
-use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
-use dpp::block::extended_epoch_info::ExtendedEpochInfo;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::version::LATEST_VERSION;
-
-use crate::broadcaster::{BroadcastError, SpvBroadcaster, SpvChannel};
-use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
-use crate::test_support::{
-    fund_test_platform_wallet, test_platform_wallet_manager, test_platform_wallet_manager_on,
-    test_pubkey, NoopTestPersister, WalletSigner, TEST_PLATFORM_WALLET_MNEMONIC,
+use dpp::{
+    address_funds::AddressWitness,
+    identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
+    prelude::AssetLockProof, ProtocolError,
 };
-use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::asset_lock::AssetLockFunding;
-use crate::wallet::identity::network::{classical_new_identity_keys, new_identity_keys};
-use crate::wallet::PlatformWallet;
-use crate::{seed_for_mnemonic, PaymentDelivery, CLASSICAL_NEW_IDENTITY_KEY_COUNT};
+use key_wallet::{
+    account::account_collection::PlatformPaymentAccountKey,
+    wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
+};
+use tokio::sync::Notify;
+use zeroize::Zeroizing;
+
+use dash_sdk::{
+    platform::{types::epoch::EpochQuery, LimitQuery},
+    query_types::ExtendedEpochInfos,
+};
+use dpp::{
+    block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo},
+    version::LATEST_VERSION,
+};
+
+use crate::{
+    broadcaster::{BroadcastError, SpvBroadcaster, SpvChannel},
+    error::SIGNER_KEY_UNAVAILABLE_PREFIX,
+    seed_for_mnemonic,
+    test_support::{
+        fund_test_platform_wallet, test_platform_wallet_manager, test_platform_wallet_manager_on,
+        test_pubkey, NoopTestPersister, WalletSigner, TEST_FRENCH_MNEMONIC,
+        TEST_PLATFORM_WALLET_MNEMONIC,
+    },
+    wallet::{
+        asset_lock::{
+            manager::AssetLockManager,
+            tracked::{AssetLockStatus, TrackedAssetLock},
+            AssetLockFunding,
+        },
+        identity::network::{classical_new_identity_keys, new_identity_keys, IdentityWallet},
+    },
+    IdentityKeySeedResolver, PaymentDelivery, WalletResult, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+};
 
 /// A signer that has no key for anything it is asked to sign: the SDK's
 /// "key unavailable" refusal, which on its own is `NotSent`.
@@ -108,42 +109,36 @@ impl dpp::identity::signer::Signer<PlatformAddress> for KeylessSigner {
     }
 }
 
-/// A funded test wallet and a signer over its seed.
 async fn wallet() -> (
-    std::sync::Arc<crate::PlatformWalletManager<crate::test_support::NoopTestPersister>>,
-    std::sync::Arc<PlatformWallet>,
+    Arc<PlatformWalletManager<crate::test_support::NoopTestPersister>>,
+    Arc<PlatformWallet>,
     WalletSigner,
 ) {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
     (manager, wallet, signer)
 }
 
-/// [`wallet`] on an SDK that builds at the latest protocol version, as an SDK does once a
-/// verified answer showed the network there.
 async fn wallet_building_at_the_latest_version() -> (
-    std::sync::Arc<crate::PlatformWalletManager<NoopTestPersister>>,
-    std::sync::Arc<PlatformWallet>,
+    Arc<PlatformWalletManager<NoopTestPersister>>,
+    Arc<PlatformWallet>,
     WalletSigner,
 ) {
     let (manager, wallet_id) = test_platform_wallet_manager_on(
         dash_sdk::SdkBuilder::new_mock()
-            .with_network(dashcore::Network::Testnet)
-            .with_initial_version(dpp::version::PlatformVersion::latest())
+            .with_network(Network::Testnet)
+            .with_initial_version(PlatformVersion::latest())
             .build()
-            .expect("a mock SDK"),
-        std::sync::Arc::new(NoopTestPersister),
+            .unwrap(),
+        Arc::new(NoopTestPersister),
     )
     .await;
-    let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
     (manager, wallet, signer)
 }
 
-/// Track a chain-locked lock of `funding_type` at `identity_index`, built
-/// from the wallet's own funding account so its credit-output path
-/// re-derives on resume. Returns its outpoint.
 async fn track_chain_locked_lock(
     wallet: &PlatformWallet,
     signer: &WalletSigner,
@@ -155,7 +150,6 @@ async fn track_chain_locked_lock(
         .0
 }
 
-/// [`track_chain_locked_lock`], also returning the lock's credit-output path.
 async fn track_chain_locked_lock_at(
     wallet: &PlatformWallet,
     signer: &WalletSigner,
@@ -173,10 +167,6 @@ async fn track_chain_locked_lock_at(
     .await
 }
 
-/// Track a lock of `amount_duffs` of `funding_type` at `identity_index`, built from the wallet's
-/// own funding account so its credit-output path re-derives on resume, at `status`: holding a
-/// ChainLock proof, unless it is `Built` or `Broadcast`, which hold none and have no record
-/// proving them final. Returns its outpoint and its credit-output path.
 async fn track_lock_of(
     wallet: &PlatformWallet,
     signer: &WalletSigner,
@@ -186,10 +176,10 @@ async fn track_lock_of(
     status: AssetLockStatus,
 ) -> (OutPoint, key_wallet::bip32::DerivationPath) {
     let (transaction, path) = wallet
-        .asset_locks
+        .asset_locks()
         .build_asset_lock_transaction(amount_duffs, 0, funding_type, identity_index, signer)
         .await
-        .expect("build the asset lock");
+        .unwrap();
     let out_point = OutPoint::new(transaction.txid(), 0);
     let proof = (!matches!(status, AssetLockStatus::Built | AssetLockStatus::Broadcast)).then_some(
         AssetLockProof::Chain(ChainAssetLockProof {
@@ -198,38 +188,36 @@ async fn track_lock_of(
         }),
     );
     let mut wm = wallet.wallet_manager().write().await;
-    wm.get_wallet_info_mut(&wallet.wallet_id())
-        .expect("wallet registered")
-        .tracked_asset_locks
-        .insert(
+    wm.info_mut(&wallet.wallet_id()).tracked_asset_locks.insert(
+        out_point,
+        TrackedAssetLock {
+            identity_recipient: None,
+            platform_address_recipients: None,
+            operation_id: None,
+            shielded_recipient: None,
+            minimum_recipient_credits: None,
             out_point,
-            TrackedAssetLock {
-                operation_id: None,
-                shielded_recipient: None,
-                out_point,
-                transaction,
-                account_index: 0,
-                funding_type,
-                identity_index,
-                amount: amount_duffs,
-                status,
-                proof,
-            },
-        );
+            transaction,
+            account_index: 0,
+            funding_type,
+            identity_index,
+            amount: amount_duffs,
+            status,
+            proof,
+        },
+    );
     (out_point, path)
 }
 
-/// The status of the tracked lock at `out_point`.
 async fn tracked_status(wallet: &PlatformWallet, out_point: OutPoint) -> AssetLockStatus {
     wallet
         .wallet_manager()
         .read()
         .await
-        .get_wallet_info(&wallet.wallet_id())
-        .expect("wallet registered")
+        .info(&wallet.wallet_id())
         .tracked_asset_locks
         .get(&out_point)
-        .expect("the lock is still tracked")
+        .unwrap()
         .status
         .clone()
 }
@@ -239,6 +227,36 @@ fn resume(out_point: OutPoint) -> AssetLockFunding {
         out_point,
         consume_invitation_voucher: false,
     }
+}
+
+/// The seed of the wallet [`wallet`] and [`wallet_building_at_the_latest_version`] make, as a
+/// registration reads it.
+fn resolve_test_wallet_seed() -> WalletResult<Zeroizing<[u8; 64]>> {
+    seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "")
+}
+
+/// The test wallet's seed resolver, which a resumed registration needs to check its keys.
+fn test_wallet_seed() -> Option<IdentityKeySeedResolver<'static>> {
+    Some(&resolve_test_wallet_seed)
+}
+
+/// The test wallet's classical keys at identity slot `identity_index`, as a registration takes
+/// them.
+fn classical_keys_at(
+    wallet: &PlatformWallet,
+    identity_index: u32,
+) -> BTreeMap<u32, IdentityPublicKey> {
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
+    classical_new_identity_keys(
+        &seed,
+        wallet.network(),
+        identity_index,
+        CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    )
+    .unwrap()
+    .into_iter()
+    .map(|key| (key.key.id(), key.key))
+    .collect()
 }
 
 fn master_key() -> IdentityPublicKey {
@@ -254,26 +272,77 @@ fn master_key() -> IdentityPublicKey {
     })
 }
 
-/// The class every funded flow must end with here: the resumed lock, held.
 fn assert_holds(error: &PlatformWalletError, out_point: OutPoint) {
     assert_eq!(
         error.payment_delivery(),
-        PaymentDelivery::LockHeld(out_point),
-        "{error:?}"
+        PaymentDelivery::LockHeld(out_point)
     );
     assert!(!error.is_retryable(), "{error:?}");
 }
 
-/// The class of a funded failure whose lock is not the way on: it may have
-/// been sent, and it names no lock.
 fn assert_names_no_lock(error: &PlatformWalletError) {
-    assert_eq!(
-        error.payment_delivery(),
-        PaymentDelivery::MaybeSent,
-        "{error:?}"
-    );
-    assert_eq!(error.held_asset_lock(), None, "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(error.held_asset_lock(), None);
     assert!(!error.is_retryable(), "{error:?}");
+}
+
+/// A registration at a slot the wallet's provisioning holds ends the hold when it is refused
+/// with nothing sent, so the slot is provisioned again, and keeps it when it holds the funded
+/// lock.
+#[tokio::test]
+async fn should_end_a_provisioned_slots_hold_only_when_the_registration_sent_nothing() {
+    let (_manager, wallet, signer) = wallet().await;
+    let identity = wallet.identity();
+
+    assert_eq!(
+        identity.reserve_next_identity_slot().await.unwrap().keep(),
+        0
+    );
+    let error = identity
+        .register_identity_with_funding(
+            resume(OutPoint::null()),
+            0,
+            classical_keys_at(&wallet, 0),
+            &KeylessSigner,
+            &signer,
+            test_wallet_seed(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::AssetLockNotTracked(_));
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(identity.held_identity_slots().is_empty());
+
+    assert_eq!(
+        identity.reserve_next_identity_slot().await.unwrap().keep(),
+        0
+    );
+    let out_point = track_chain_locked_lock(
+        &wallet,
+        &signer,
+        AssetLockFundingType::IdentityRegistration,
+        0,
+    )
+    .await;
+    let error = identity
+        .register_identity_with_funding(
+            resume(out_point),
+            0,
+            classical_keys_at(&wallet, 0),
+            &KeylessSigner,
+            &signer,
+            test_wallet_seed(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_holds(&error, out_point);
+    assert_eq!(identity.held_identity_slots(), vec![0]);
+    assert_eq!(
+        identity.reserve_next_identity_slot().await.unwrap().keep(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -292,21 +361,18 @@ async fn should_hold_the_lock_when_a_resumed_registration_fails_at_platform() {
         .register_identity_with_funding(
             resume(out_point),
             0,
-            BTreeMap::from([(0, master_key())]),
+            classical_keys_at(&wallet, 0),
             &KeylessSigner,
             &signer,
-            None,
+            test_wallet_seed(),
             None,
         )
         .await
-        .expect_err("the mock SDK answers nothing");
+        .unwrap_err();
 
     assert_holds(&error, out_point);
 }
 
-/// A resumed lock still recorded as `Built` is checked before resolving it could broadcast it:
-/// the mock SDK proves no protocol version, so the registration is refused with the lock still
-/// `Built` and named as held for a later resume.
 #[tokio::test]
 async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
     let (_manager, wallet, signer) = wallet().await;
@@ -320,11 +386,10 @@ async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
     {
         let mut wm = wallet.wallet_manager().write().await;
         let lock = wm
-            .get_wallet_info_mut(&wallet.wallet_id())
-            .expect("wallet registered")
+            .info_mut(&wallet.wallet_id())
             .tracked_asset_locks
             .get_mut(&out_point)
-            .expect("the lock is tracked");
+            .unwrap();
         lock.status = AssetLockStatus::Built;
         lock.proof = None;
     }
@@ -334,20 +399,19 @@ async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
         .register_identity_with_funding(
             resume(out_point),
             0,
-            BTreeMap::from([(0, master_key())]),
+            classical_keys_at(&wallet, 0),
             &KeylessSigner,
             &signer,
-            None,
+            test_wallet_seed(),
             None,
         )
         .await
-        .expect_err("the mock SDK proves no protocol version");
+        .unwrap_err();
 
     assert_holds(&error, out_point);
     assert_eq!(
         tracked_status(&wallet, out_point).await,
-        AssetLockStatus::Built,
-        "the lock was not broadcast"
+        AssetLockStatus::Built
     );
 }
 
@@ -358,7 +422,7 @@ struct RecordingKeylessSigner(std::sync::Mutex<Vec<KeyType>>);
 
 impl RecordingKeylessSigner {
     fn asked(&self) -> Vec<KeyType> {
-        self.0.lock().expect("the signer's record").clone()
+        self.0.lock().unwrap().clone()
     }
 }
 
@@ -369,10 +433,7 @@ impl dpp::identity::signer::Signer<IdentityPublicKey> for RecordingKeylessSigner
         key: &IdentityPublicKey,
         _data: &[u8],
     ) -> Result<BinaryData, ProtocolError> {
-        self.0
-            .lock()
-            .expect("the signer's record")
-            .push(key.key_type());
+        self.0.lock().unwrap().push(key.key_type());
         Err(key_unavailable())
     }
 
@@ -389,9 +450,6 @@ impl dpp::identity::signer::Signer<IdentityPublicKey> for RecordingKeylessSigner
     }
 }
 
-/// Answer the proved current-epoch queries the key check sends, and take the latest protocol
-/// version as the network's, on the SDK `wallet` runs on (a clone of a mock SDK shares its
-/// expectations).
 async fn network_at_the_latest_protocol_version(wallet: &PlatformWallet) {
     let mut sdk = wallet.sdk().clone();
     let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
@@ -412,7 +470,7 @@ async fn network_at_the_latest_protocol_version(wallet: &PlatformWallet) {
             Some(epoch.clone()),
         )
         .await
-        .expect("epoch probe expectation");
+        .unwrap();
     sdk.mock()
         .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
             LimitQuery {
@@ -423,15 +481,10 @@ async fn network_at_the_latest_protocol_version(wallet: &PlatformWallet) {
             Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
         )
         .await
-        .expect("epoch confirmation expectation");
-    sdk.mock_verified_protocol_version(LATEST_VERSION)
-        .expect("a mock SDK");
+        .unwrap();
+    sdk.mock_verified_protocol_version(LATEST_VERSION).unwrap();
 }
 
-/// At the latest protocol version, the `ML_DSA_65` keys the wallet makes a new identity
-/// pass the key check and reach the identity signer, which signs the identity create with
-/// them. The classical set is refused before that, as is anything Platform would refuse at
-/// that version. Both leave the resumed lock held.
 #[tokio::test]
 async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_signer() {
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
@@ -443,11 +496,11 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
         0,
     )
     .await;
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the test wallet's seed");
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
     let network = wallet.network();
 
     let keys = new_identity_keys(&seed, network, 0, LATEST_VERSION)
-        .expect("the new identity's keys")
+        .unwrap()
         .keys;
     let identity_signer = RecordingKeylessSigner::default();
     let error = wallet
@@ -460,19 +513,29 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
                 .collect(),
             &identity_signer,
             &signer,
-            None,
+            test_wallet_seed(),
             None,
         )
         .await
-        .expect_err("the identity signer holds no key");
+        .unwrap_err();
     assert_holds(&error, out_point);
     let asked = identity_signer.asked();
-    assert!(!asked.is_empty(), "the create reached the identity signer");
-    assert!(asked.iter().all(|key_type| *key_type == KeyType::ML_DSA_65));
+    assert!(!asked.is_empty());
+    assert_eq!(
+        asked[0],
+        KeyType::ML_DSA_65_ECDSA_P384,
+        "the MASTER key first"
+    );
+    assert!(
+        asked.iter().all(
+            |key_type| keys.iter().any(|key| key.key.key_type() == *key_type)
+                && *key_type != KeyType::ECDSA_SECP256K1
+        ),
+        "only the new identity's post-quantum keys: {asked:?}"
+    );
 
     let classical =
-        classical_new_identity_keys(&seed, network, 0, CLASSICAL_NEW_IDENTITY_KEY_COUNT)
-            .expect("the classical keys");
+        classical_new_identity_keys(&seed, network, 0, CLASSICAL_NEW_IDENTITY_KEY_COUNT).unwrap();
     let identity_signer = RecordingKeylessSigner::default();
     let error = wallet
         .identity()
@@ -485,31 +548,25 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
                 .collect(),
             &identity_signer,
             &signer,
-            None,
+            test_wallet_seed(),
             None,
         )
         .await
-        .expect_err("the network refuses a classical master key");
+        .unwrap_err();
     assert_holds(&error, out_point);
     assert!(
         error.to_string().contains("protocol version"),
         "refused by the key check: {error}"
     );
-    assert!(identity_signer.asked().is_empty(), "nothing was signed");
+    assert!(identity_signer.asked().is_empty());
 }
 
-/// A new lock smaller than the new identity's keys need is refused before it is built: the
-/// estimate at the network's version for the four `ML_DSA_65` keys is above 250,000 duffs. The
-/// refusal is typed, carries the minimum, and nothing was built, tracked or sent. A resumed lock
-/// that already holds its proof is not refused for its amount, however small: it is out, and it
-/// goes on to the identity signer.
 #[tokio::test]
 async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
     network_at_the_latest_protocol_version(&wallet).await;
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the test wallet's seed");
-    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION)
-        .expect("the new identity's keys");
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
+    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION).unwrap();
     let minimum_duffs = keys.funding_minimum_credits.div_ceil(1_000);
     assert!(minimum_duffs > 250_000, "{minimum_duffs}");
     let keys_map: BTreeMap<u32, IdentityPublicKey> = keys
@@ -535,31 +592,20 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
             None,
         )
         .await
-        .expect_err("below the minimum");
-    assert!(
-        matches!(
+        .unwrap_err();
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs,
                 minimum_duffs: minimum,
-            } if *funding_duffs == minimum_duffs - 1 && *minimum == minimum_duffs
-        ),
-        "{error:?}"
-    );
+            } if *funding_duffs == minimum_duffs - 1 && *minimum == minimum_duffs);
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    assert!(identity_signer.asked().is_empty(), "nothing was signed");
+    assert!(identity_signer.asked().is_empty());
     {
         let wm = wallet.wallet_manager().read().await;
-        assert!(
-            wm.get_wallet_info(&wallet.wallet_id())
-                .expect("wallet registered")
-                .tracked_asset_locks
-                .is_empty(),
-            "no lock was built"
-        );
+        assert!(wm.info(&wallet.wallet_id()).tracked_asset_locks.is_empty());
     }
 
-    // A resumed chain-locked lock below the minimum is not refused for its amount.
     let (out_point, _) = track_lock_of(
         &wallet,
         &signer,
@@ -578,18 +624,15 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
             keys_map,
             &identity_signer,
             &signer,
-            None,
+            test_wallet_seed(),
             None,
         )
         .await
-        .expect_err("the identity signer holds no key");
+        .unwrap_err();
     assert_holds(&error, out_point);
-    assert!(!identity_signer.asked().is_empty(), "the create was signed");
+    assert!(!identity_signer.asked().is_empty());
 }
 
-/// The settings' user fee increase, which Drive applies to the processing before it checks the
-/// lock can pay, raises what a new lock must hold: at 2,000 percent, a lock of the default
-/// minimum is refused before anything is built, with the raised minimum.
 #[tokio::test]
 async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_increase() {
     use dash_sdk::platform::transition::put_settings::PutSettings;
@@ -597,17 +640,16 @@ async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_i
 
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
     network_at_the_latest_protocol_version(&wallet).await;
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the test wallet's seed");
-    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION)
-        .expect("the new identity's keys");
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
+    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION).unwrap();
     let default_minimum = keys.funding_minimum_credits.div_ceil(1_000);
     let public_keys: Vec<IdentityPublicKey> = keys.keys.iter().map(|key| key.key.clone()).collect();
     let raised_minimum = IdentityCreateTransition::estimated_funding_for_keys(
         &public_keys,
         2_000,
-        dpp::version::PlatformVersion::latest(),
+        PlatformVersion::latest(),
     )
-    .expect("an estimate")
+    .unwrap()
     .div_ceil(1_000);
     assert!(raised_minimum > default_minimum);
 
@@ -634,38 +676,23 @@ async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_i
             }),
         )
         .await
-        .expect_err("short at the fee increase");
-    assert!(
-        matches!(
+        .unwrap_err();
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum { funding_duffs, minimum_duffs }
-                if *funding_duffs == default_minimum && *minimum_duffs == raised_minimum
-        ),
-        "{error:?}"
-    );
+                if *funding_duffs == default_minimum && *minimum_duffs == raised_minimum);
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    assert!(identity_signer.asked().is_empty(), "nothing was signed");
+    assert!(identity_signer.asked().is_empty());
     let wm = wallet.wallet_manager().read().await;
-    assert!(
-        wm.get_wallet_info(&wallet.wallet_id())
-            .expect("wallet registered")
-            .tracked_asset_locks
-            .is_empty(),
-        "no lock was built"
-    );
+    assert!(wm.info(&wallet.wallet_id()).tracked_asset_locks.is_empty());
 }
 
-/// A resumed lock still `Built`, which the resume would send for the first time, is held to
-/// what the keys need at the network's version: one a duff short, as a lock built before an
-/// upgrade brought larger keys can be, is refused before it is sent, carries its amount and the
-/// minimum, stays `Built` and tracked, and is named as held. Nothing is signed.
 #[tokio::test]
 async fn should_refuse_a_resumed_built_lock_below_what_the_keys_need_before_sending_it() {
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
     network_at_the_latest_protocol_version(&wallet).await;
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the test wallet's seed");
-    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION)
-        .expect("the new identity's keys");
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
+    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION).unwrap();
     let minimum_duffs = keys.funding_minimum_credits.div_ceil(1_000);
     let (out_point, _) = track_lock_of(
         &wallet,
@@ -689,27 +716,22 @@ async fn should_refuse_a_resumed_built_lock_below_what_the_keys_need_before_send
                 .collect(),
             &identity_signer,
             &signer,
-            None,
+            test_wallet_seed(),
             None,
         )
         .await
-        .expect_err("a duff short");
-    assert!(
-        matches!(
+        .unwrap_err();
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs,
                 minimum_duffs: minimum,
-            } if *funding_duffs == minimum_duffs - 1 && *minimum == minimum_duffs
-        ),
-        "{error:?}"
-    );
+            } if *funding_duffs == minimum_duffs - 1 && *minimum == minimum_duffs);
     assert_holds(&error, out_point);
-    assert!(identity_signer.asked().is_empty(), "nothing was signed");
+    assert!(identity_signer.asked().is_empty());
     assert_eq!(
         tracked_status(&wallet, out_point).await,
-        AssetLockStatus::Built,
-        "the lock was not sent"
+        AssetLockStatus::Built
     );
 }
 
@@ -738,18 +760,12 @@ impl SpvChannel for CountingSpvChannel {
     }
 }
 
-/// A resumed lock recorded `Broadcast` with no finality proof, as one is after an attempt whose
-/// outcome was unknown, is relayed again by the resume, and the first relay that gets through
-/// commits it: so it is held to what the keys need before that relay, as a `Built` one is. One
-/// a duff short is refused with its amount and the minimum, stays `Broadcast` and tracked, is
-/// named as held, and is not relayed. Nothing is signed.
 #[tokio::test]
 async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_relaying_it() {
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
     network_at_the_latest_protocol_version(&wallet).await;
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the test wallet's seed");
-    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION)
-        .expect("the new identity's keys");
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
+    let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION).unwrap();
     let minimum_duffs = keys.funding_minimum_credits.div_ceil(1_000);
     let (out_point, _) = track_lock_of(
         &wallet,
@@ -760,16 +776,16 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
         AssetLockStatus::Broadcast,
     )
     .await;
-    // The same wallet, its asset locks relayed through a channel that counts every send.
     let channel = Arc::new(CountingSpvChannel::default());
     let mut identity = wallet.identity().clone();
     identity.asset_locks = Arc::new(AssetLockManager::new(
-        Arc::clone(&identity.sdk),
-        Arc::clone(&identity.wallet_manager),
-        identity.wallet_id,
+        Arc::clone(&identity.core.sdk),
+        Arc::clone(&identity.core.wallet_manager),
+        identity.core.wallet_id,
         Arc::new(Notify::new()),
         Arc::new(SpvBroadcaster::from_channel(channel.clone())),
         identity.persister.clone(),
+        Arc::clone(identity.asset_locks.core.generation()),
     ));
 
     let identity_signer = RecordingKeylessSigner::default();
@@ -783,28 +799,88 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
                 .collect(),
             &identity_signer,
             &signer,
-            None,
+            test_wallet_seed(),
             None,
         )
         .await
-        .expect_err("a duff short");
-    assert!(
-        matches!(
+        .unwrap_err();
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs,
                 minimum_duffs: minimum,
-            } if *funding_duffs == minimum_duffs - 1 && *minimum == minimum_duffs
-        ),
-        "{error:?}"
-    );
+            } if *funding_duffs == minimum_duffs - 1 && *minimum == minimum_duffs);
     assert_holds(&error, out_point);
-    assert!(identity_signer.asked().is_empty(), "nothing was signed");
+    assert!(identity_signer.asked().is_empty());
+    assert_eq!(channel.sends.load(Ordering::SeqCst), 0);
     assert_eq!(
-        channel.sends.load(Ordering::SeqCst),
-        0,
-        "the lock was not relayed"
+        tracked_status(&wallet, out_point).await,
+        AssetLockStatus::Broadcast
     );
+}
+
+/// The identity wallet of `wallet` with an asset-lock manager whose every relay goes to
+/// `channel`, which counts it and sends nothing.
+fn identity_relaying_to(
+    wallet: &PlatformWallet,
+    channel: &Arc<CountingSpvChannel>,
+) -> IdentityWallet<SpvBroadcaster> {
+    let mut identity = wallet.identity().clone();
+    identity.asset_locks = Arc::new(AssetLockManager::new(
+        Arc::clone(&identity.core.sdk),
+        Arc::clone(&identity.core.wallet_manager),
+        identity.core.wallet_id,
+        Arc::new(Notify::new()),
+        Arc::new(SpvBroadcaster::from_channel(channel.clone())),
+        identity.persister.clone(),
+        Arc::clone(identity.asset_locks.core.generation()),
+    ));
+    identity
+}
+
+#[tokio::test]
+async fn should_refuse_a_resume_at_another_slot_than_the_locks_before_relaying_it() {
+    let (_manager, wallet, signer) = wallet().await;
+    let (out_point, _) = track_lock_of(
+        &wallet,
+        &signer,
+        AssetLockFundingType::IdentityRegistration,
+        0,
+        1_000_000,
+        AssetLockStatus::Broadcast,
+    )
+    .await;
+    let channel = Arc::new(CountingSpvChannel::default());
+    let identity = identity_relaying_to(&wallet, &channel);
+
+    // Keys derived at the slot asked for, which is not the lock's.
+    let identity_signer = RecordingKeylessSigner::default();
+    let error = identity
+        .register_identity_with_funding(
+            resume(out_point),
+            1,
+            classical_keys_at(&wallet, 1),
+            &identity_signer,
+            &signer,
+            test_wallet_seed(),
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockRegistrationSlotMismatch {
+            out_point: refused,
+            recorded_identity_index: 0,
+            requested_identity_index: 1,
+        } if *refused == out_point
+    );
+    // Refused as the role check refuses a lock: nothing of this call was sent.
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(!error.is_retryable());
+    assert!(identity_signer.asked().is_empty());
+    assert_eq!(channel.sends.load(Ordering::SeqCst), 0);
     assert_eq!(
         tracked_status(&wallet, out_point).await,
         AssetLockStatus::Broadcast
@@ -812,22 +888,167 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
 }
 
 #[tokio::test]
+async fn should_refuse_resume_keys_not_derived_at_the_locks_slot_before_relaying_it() {
+    let (_manager, wallet, signer) = wallet().await;
+    let (out_point, _) = track_lock_of(
+        &wallet,
+        &signer,
+        AssetLockFundingType::IdentityRegistration,
+        0,
+        1_000_000,
+        AssetLockStatus::Broadcast,
+    )
+    .await;
+    let channel = Arc::new(CountingSpvChannel::default());
+    let identity = identity_relaying_to(&wallet, &channel);
+    let at_the_locks_slot = classical_keys_at(&wallet, 0);
+    let mut one_foreign_key = at_the_locks_slot.clone();
+    one_foreign_key.insert(0, master_key());
+
+    for (keys, expected) in [
+        // Every key derived at another slot, the slot the lock's records asked for.
+        (
+            classical_keys_at(&wallet, 1),
+            at_the_locks_slot.keys().copied().collect::<Vec<_>>(),
+        ),
+        // One key the wallet does not derive at all.
+        (one_foreign_key, vec![0]),
+    ] {
+        let identity_signer = RecordingKeylessSigner::default();
+        let error = identity
+            .register_identity_with_funding(
+                resume(out_point),
+                0,
+                keys,
+                &identity_signer,
+                &signer,
+                test_wallet_seed(),
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::IdentityKeysNotDerivedAtSlot {
+                out_point: refused,
+                identity_index: 0,
+                key_ids,
+            } if *refused == out_point && *key_ids == expected
+        );
+        assert_holds(&error, out_point);
+        assert!(identity_signer.asked().is_empty());
+    }
+    assert_eq!(channel.sends.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        tracked_status(&wallet, out_point).await,
+        AssetLockStatus::Broadcast
+    );
+}
+
+/// Another wallet's seed, as a host's resolver could give it by mistake.
+fn resolve_another_wallets_seed() -> WalletResult<Zeroizing<[u8; 64]>> {
+    seed_for_mnemonic(TEST_FRENCH_MNEMONIC, "")
+}
+
+#[tokio::test]
+async fn should_refuse_a_resume_without_this_wallets_seed_before_relaying_it() {
+    let (_manager, wallet, signer) = wallet().await;
+    let (out_point, _) = track_lock_of(
+        &wallet,
+        &signer,
+        AssetLockFundingType::IdentityRegistration,
+        0,
+        1_000_000,
+        AssetLockStatus::Broadcast,
+    )
+    .await;
+    let channel = Arc::new(CountingSpvChannel::default());
+    let identity = identity_relaying_to(&wallet, &channel);
+    let another_wallets_seed: IdentityKeySeedResolver<'_> = &resolve_another_wallets_seed;
+
+    for key_seed in [None, Some(another_wallets_seed)] {
+        let identity_signer = RecordingKeylessSigner::default();
+        let error = identity
+            .register_identity_with_funding(
+                resume(out_point),
+                0,
+                classical_keys_at(&wallet, 0),
+                &identity_signer,
+                &signer,
+                key_seed,
+                None,
+            )
+            .await
+            .unwrap_err();
+
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::InvalidParameter(_) | PlatformWalletError::SeedMismatch { .. }
+        );
+        assert_holds(&error, out_point);
+        assert!(identity_signer.asked().is_empty());
+    }
+    assert_eq!(channel.sends.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn should_let_a_reclaimed_invitation_lock_register_at_any_slot_with_its_keys() {
+    let (_manager, wallet, signer) = wallet().await;
+    let out_point = track_chain_locked_lock(
+        &wallet,
+        &signer,
+        AssetLockFundingType::IdentityInvitation,
+        0,
+    )
+    .await;
+
+    let error = wallet
+        .identity()
+        .register_identity_with_funding(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point,
+                consume_invitation_voucher: true,
+            },
+            5,
+            classical_keys_at(&wallet, 5),
+            &KeylessSigner,
+            &signer,
+            test_wallet_seed(),
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    // Past the slot and key checks: refused later, by the read of the network's protocol
+    // version this mock SDK has no answer for, with the lock held.
+    assert!(
+        !matches!(
+            error.dispatched_source(),
+            PlatformWalletError::AssetLockRegistrationSlotMismatch { .. }
+                | PlatformWalletError::IdentityKeysNotDerivedAtSlot { .. }
+                | PlatformWalletError::InvalidParameter(_)
+                | PlatformWalletError::SeedMismatch { .. }
+        ),
+        "{error:?}"
+    );
+    assert_holds(&error, out_point);
+}
+
+#[tokio::test]
 async fn should_name_no_lock_when_a_resumed_top_up_may_have_reached_platform() {
     const INDEX: u32 = 3;
     let (_manager, wallet, signer) = wallet().await;
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([4; 32]),
-        public_keys: BTreeMap::from([(0, master_key())]),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(
+        Identifier::from([4; 32]),
+        BTreeMap::from([(0, master_key())]),
+    );
     {
         let mut wm = wallet.wallet_manager().write().await;
-        wm.get_wallet_info_mut(&wallet.wallet_id())
-            .expect("wallet registered")
+        wm.info_mut(&wallet.wallet_id())
             .identity_manager
             .add_identity_unstored(identity, INDEX, wallet.wallet_id())
-            .expect("add the identity");
+            .unwrap();
     }
     let out_point =
         track_chain_locked_lock(&wallet, &signer, AssetLockFundingType::IdentityTopUp, INDEX).await;
@@ -836,7 +1057,7 @@ async fn should_name_no_lock_when_a_resumed_top_up_may_have_reached_platform() {
         .identity()
         .top_up_identity_with_funding(&Identifier::from([4; 32]), resume(out_point), &signer, None)
         .await
-        .expect_err("the mock SDK answers nothing");
+        .unwrap_err();
 
     assert_names_no_lock(&error);
 }
@@ -851,7 +1072,7 @@ async fn should_name_no_lock_when_a_resumed_address_funding_may_have_reached_pla
             key_class: ChildIndex::ZERO,
         })
         .await
-        .expect("owned platform payment address");
+        .unwrap();
     let out_point = track_chain_locked_lock(
         &wallet,
         &signer,
@@ -873,14 +1094,11 @@ async fn should_name_no_lock_when_a_resumed_address_funding_may_have_reached_pla
             None,
         )
         .await
-        .expect_err("the mock SDK answers nothing");
+        .unwrap_err();
 
     assert_names_no_lock(&error);
 }
 
-/// The seam's own boundaries, on a real tracked row: a lock that is consumed,
-/// consumption-unknown or gone is not named (the error is `MaybeSent`), and a
-/// resume refused at its entry keeps its class.
 #[tokio::test]
 async fn should_name_only_a_tracked_unconsumed_lock() {
     let (_manager, wallet, signer) = wallet().await;
@@ -893,25 +1111,19 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
     .await;
     let refused = || PlatformWalletError::Sdk(dash_sdk::Error::Protocol(key_unavailable()));
     assert_eq!(refused().payment_delivery(), PaymentDelivery::NotSent);
-    let locks = &wallet.asset_locks;
+    let locks = &wallet.asset_locks();
 
     let held = locks.funded_lock_error(refused(), Some(out_point)).await;
     assert_holds(&held, out_point);
     assert_eq!(held.to_string(), refused().to_string());
-    assert!(matches!(
-        held.dispatched_source(),
-        PlatformWalletError::Sdk(_)
-    ));
+    assert_matches!(held.dispatched_source(), PlatformWalletError::Sdk(_));
 
-    // A failure that may have reached Platform names no lock, resumable or
-    // not: the lock may already be spent.
     let transport = PlatformWalletError::Sdk(dash_sdk::Error::Generic("transport".into()));
     assert_names_no_lock(&locks.funded_lock_error(transport, Some(out_point)).await);
     let unconfirmed = PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(
         Box::new(dash_sdk::Error::Generic("no proof".into())),
     ));
     assert_names_no_lock(&locks.funded_lock_error(unconfirmed, Some(out_point)).await);
-    // A held-lock error naming this resumable lock keeps it.
     assert_holds(
         &locks
             .funded_lock_error(
@@ -928,10 +1140,7 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
             Some(out_point),
         )
         .await;
-    assert!(matches!(
-        consumed,
-        PlatformWalletError::AssetLockAlreadyConsumed(_)
-    ));
+    assert_matches!(consumed, PlatformWalletError::AssetLockAlreadyConsumed(_));
 
     let untracked = OutPoint::new(dashcore::Txid::from_byte_array([1; 32]), 9);
     let not_named = locks.funded_lock_error(refused(), Some(untracked)).await;
@@ -951,8 +1160,7 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
             )
             .await
             .payment_delivery(),
-        PaymentDelivery::NotSent,
-        "a resume refused at its entry dispatched nothing"
+        PaymentDelivery::NotSent
     );
     assert_holds(&locks.resume_error(refused(), &out_point).await, out_point);
 
@@ -963,11 +1171,10 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
     ] {
         {
             let mut wm = wallet.wallet_manager().write().await;
-            wm.get_wallet_info_mut(&wallet.wallet_id())
-                .expect("wallet registered")
+            wm.info_mut(&wallet.wallet_id())
                 .tracked_asset_locks
                 .get_mut(&out_point)
-                .expect("tracked")
+                .unwrap()
                 .status = status.clone();
         }
         let error = locks.funded_lock_error(refused(), Some(out_point)).await;
@@ -976,9 +1183,6 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
             PaymentDelivery::MaybeSent,
             "{status:?}"
         );
-        // A held-lock error names no lock once the row is not resumable
-        // (the proofless recovered row's finality timeout, for one), through
-        // the funded seam and the resume's.
         let named = || PlatformWalletError::FinalityTimeout(out_point);
         assert_names_no_lock(&locks.funded_lock_error(named(), Some(out_point)).await);
         assert_names_no_lock(&locks.resume_error(named(), &out_point).await);
@@ -994,47 +1198,37 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
 /// everything else.
 struct InvitationRecordRefused;
 
-impl crate::changeset::PlatformWalletPersistence for InvitationRecordRefused {
+impl PlatformWalletPersistence for InvitationRecordRefused {
     fn store(
         &self,
-        _wallet_id: crate::wallet::platform_wallet::WalletId,
-        changeset: crate::changeset::PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+        _wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
         if changeset.invitations.is_some() {
-            return Err(crate::changeset::PersistenceError::backend(
+            return Err(PersistenceError::backend(
                 "simulated invitation store failure",
             ));
         }
         Ok(())
     }
 
-    fn flush(
-        &self,
-        _wallet_id: crate::wallet::platform_wallet::WalletId,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
         Ok(())
     }
 
-    fn load(
-        &self,
-    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
-        Ok(crate::changeset::ClientStartState::default())
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        Ok(ClientStartState::default())
     }
 }
 
-/// The invitation's steps after its voucher lock is broadcast go through the
-/// funded-lock seam, but a voucher is named as held only once its invitation
-/// row is durably saved: the reclaim reads that row. Here the record cannot
-/// be stored, so the failure is `MaybeSent` and names no lock.
 #[tokio::test]
 async fn should_name_no_voucher_lock_when_its_invitation_row_is_not_saved() {
     use crate::wallet::identity::network::SeedCryptoProvider;
 
-    let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager_with(
-        std::sync::Arc::new(InvitationRecordRefused),
-    )
-    .await;
-    let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+    let (manager, wallet_id) =
+        crate::test_support::test_platform_wallet_manager_with(Arc::new(InvitationRecordRefused))
+            .await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
     let (out_point, path) = track_chain_locked_lock_at(
         &wallet,
@@ -1054,24 +1248,18 @@ async fn should_name_no_voucher_lock_when_its_invitation_row_is_not_saved() {
             1,
             None,
             0,
-            &SeedCryptoProvider::from_seed([0; 64], dashcore::Network::Testnet),
+            &SeedCryptoProvider::from_seed([0; 64], Network::Testnet),
         )
         .await
-        .expect_err("the invitation record cannot be stored");
+        .unwrap_err();
 
-    assert!(
-        matches!(
-            error.dispatched_source(),
-            PlatformWalletError::AssetLockTransaction(_)
-        ),
-        "{error:?}"
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::AssetLockTransaction(_)
     );
     assert_names_no_lock(&error);
 }
 
-/// A call that built or resumed a lock but could not hand its proof back
-/// may have been answered by Platform's spend, so it names no lock whatever
-/// the row's status: the host finds it in the tracked asset-lock list.
 #[tokio::test]
 async fn should_name_no_lock_for_a_handed_back_failure() {
     let (_manager, wallet, signer) = wallet().await;
@@ -1082,7 +1270,7 @@ async fn should_name_no_lock_for_a_handed_back_failure() {
         0,
     )
     .await;
-    assert_names_no_lock(&wallet.asset_locks.handoff_failure(out_point).await);
+    assert_names_no_lock(&wallet.asset_locks().handoff_failure(out_point).await);
 
     for status in [
         AssetLockStatus::RecoveredFromChain,
@@ -1090,14 +1278,13 @@ async fn should_name_no_lock_for_a_handed_back_failure() {
     ] {
         {
             let mut wm = wallet.wallet_manager().write().await;
-            wm.get_wallet_info_mut(&wallet.wallet_id())
-                .expect("wallet registered")
+            wm.info_mut(&wallet.wallet_id())
                 .tracked_asset_locks
                 .get_mut(&out_point)
-                .expect("tracked")
+                .unwrap()
                 .status = status.clone();
         }
-        let error = wallet.asset_locks.handoff_failure(out_point).await;
+        let error = wallet.asset_locks().handoff_failure(out_point).await;
         assert_eq!(
             error.payment_delivery(),
             PaymentDelivery::MaybeSent,
@@ -1107,31 +1294,24 @@ async fn should_name_no_lock_for_a_handed_back_failure() {
     }
 }
 
-/// A resumed shielded funding whose lock is too small to pay the pool fee
-/// offers no resume: resuming the same immutable outpoint repeats the
-/// refusal. The diagnostic and the tracked row stay; the failure is
-/// `MaybeSent` and names no lock.
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its_fee() {
-    use crate::wallet::shielded::{
-        prover::CachedOrchardProver, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    };
-    use dpp::balances::credits::CREDITS_PER_DUFF;
+    use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
 
     let (_manager, wallet, signer) = wallet().await;
     let dir = std::env::temp_dir().join(format!("funded_lock_{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shielded.sqlite");
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    let coordinator = std::sync::Arc::new(NetworkShieldedCoordinator::new(
+    let store = fixtures::open_store(&path);
+    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
         wallet.sdk_arc(),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path,
         store,
     ));
     let pool_fee =
-        PlatformWallet::shield_from_asset_lock_pool_fee(2, wallet.sdk.version()).unwrap();
+        PlatformWallet::shield_from_asset_lock_pool_fee(2, wallet.core().sdk.version()).unwrap();
     let out_point = track_chain_locked_lock(
         &wallet,
         &signer,
@@ -1139,16 +1319,13 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
         0,
     )
     .await;
-    // The value a chain-proven lock funds is its row's recorded amount:
-    // record the pool fee, so the funding has nothing left to shield.
     {
         let mut wm = wallet.wallet_manager().write().await;
         let lock = wm
-            .get_wallet_info_mut(&wallet.wallet_id())
-            .expect("wallet registered")
+            .info_mut(&wallet.wallet_id())
             .tracked_asset_locks
             .get_mut(&out_point)
-            .expect("tracked");
+            .unwrap();
         lock.amount = pool_fee / CREDITS_PER_DUFF;
     }
 
@@ -1166,43 +1343,38 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
             None,
         )
         .await
-        .expect_err("the lock cannot pay the pool fee");
+        .unwrap_err();
     let _ = std::fs::remove_dir_all(&dir);
 
-    assert!(
-        matches!(
-            error.dispatched_source(),
-            PlatformWalletError::ShieldedBuildError(_)
-        ),
-        "{error:?}"
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::ShieldedBuildError(_)
     );
     assert_names_no_lock(&error);
 }
 
-/// A fresh shielded funding too small to clear the pool fee is refused before
-/// anything is built: `NotSent`, an invalid amount naming the minimum, and no
-/// lock is tracked.
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent() {
-    use crate::wallet::shielded::{
-        prover::CachedOrchardProver, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    };
-    use dpp::balances::credits::CREDITS_PER_DUFF;
+    use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
 
     let (_manager, wallet, signer) = wallet().await;
+    wallet
+        .sdk()
+        .mock_verified_protocol_version(wallet.sdk().protocol_version_number())
+        .unwrap();
     let dir = std::env::temp_dir().join(format!("funded_lock_{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shielded.sqlite");
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    let coordinator = std::sync::Arc::new(NetworkShieldedCoordinator::new(
+    let store = fixtures::open_store(&path);
+    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
         wallet.sdk_arc(),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path,
         store,
     ));
     let pool_fee =
-        PlatformWallet::shield_from_asset_lock_pool_fee(2, wallet.sdk.version()).unwrap();
+        PlatformWallet::shield_from_asset_lock_pool_fee(2, wallet.core().sdk.version()).unwrap();
 
     let error = wallet
         .shielded_fund_from_asset_lock(
@@ -1222,27 +1394,17 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
             None,
         )
         .await
-        .expect_err("the lock could not pay the pool fee");
+        .unwrap_err();
     let _ = std::fs::remove_dir_all(&dir);
 
-    // A refusal of the requested amount, with the minimum: not a measured
-    // coin-selection shortfall (`AssetLockInsufficientFunds`).
     let requested = pool_fee / CREDITS_PER_DUFF;
     let minimum = requested + 1;
-    assert!(
-        matches!(
+    assert_matches!(
             &error,
             PlatformWalletError::InvalidParameter(message)
                 if message.contains(&format!("{requested} duffs"))
-                    && message.contains(&format!("minimum {minimum} duffs"))
-        ),
-        "{error:?}"
-    );
+                    && message.contains(&format!("minimum {minimum} duffs")));
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     let wm = wallet.wallet_manager().read().await;
-    assert!(wm
-        .get_wallet_info(&wallet.wallet_id())
-        .expect("wallet registered")
-        .tracked_asset_locks
-        .is_empty());
+    assert!(wm.info(&wallet.wallet_id()).tracked_asset_locks.is_empty());
 }

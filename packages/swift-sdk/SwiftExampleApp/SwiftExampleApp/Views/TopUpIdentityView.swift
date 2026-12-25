@@ -4,8 +4,9 @@
 // Stepped UI for topping up an existing identity's credit balance.
 // Mirrors `CreateIdentityView`'s shape but locks the wallet to the
 // identity's owning wallet and skips the identity-pubkey / index
-// sections — top-up is just a funding choice + amount, signed by the
-// input addresses' private keys (no IdentityCreate to register).
+// sections — top-up is just a funding choice + amount (no IdentityCreate
+// to register). Rust picks the paying addresses among the account's P2PKH
+// and post-quantum (P2PQKH) ones.
 //
 // A second funding source, "Shielded Balance", spends notes from the
 // wallet's shielded pool (Type 22 IdentityTopUpFromShieldedPool) for a
@@ -214,6 +215,12 @@ struct TopUpIdentityView: View {
 
     @State private var fundingSelection: FundingSelection? = nil
     @State private var amountDash: String = ""
+    /// Optional "Fee reserve (DASH)" of an account top-up; blank passes 0
+    /// and Rust keeps the protocol's minimum.
+    @State private var feeReserveDash: String = ""
+    /// The wallet's P2PQKH address records as Rust last held them, for the
+    /// accounts' balances.
+    @State private var postQuantumRecords: [ManagedPlatformAddressWallet.P2pqkhAddressRecord] = []
 
     /// Minimum fee of a shielded top-up (`.identityTopUpFromPool` at 2
     /// actions; the wallet prices max(notes selected, 2) actions), resolved
@@ -277,6 +284,14 @@ struct TopUpIdentityView: View {
                 )
             }
             .onAppear { resolveShieldedTopUpFee() }
+            .task { loadPostQuantumRecords() }
+            .onReceive(walletManager.$lastPlatformAddressSyncEvent) { event in
+                // A sync may have brought credits to a post-quantum address.
+                guard let walletId = identity.wallet?.walletId,
+                      event?.result(for: walletId)?.success == true
+                else { return }
+                loadPostQuantumRecords()
+            }
             // The balance is pushed by the wallet; only the fee is resolved
             // here, again after a sync of this wallet (the network's version
             // can have moved).
@@ -290,6 +305,7 @@ struct TopUpIdentityView: View {
             // so a sheet opened meanwhile recovers without being dismissed.
             .onChange(of: ObjectIdentifier(walletManager)) { _, _ in
                 resolveShieldedTopUpFee()
+                loadPostQuantumRecords()
             }
             // The same manager finishing its configuration can now price it.
             .onChange(of: walletManager.isConfigured) { _, configured in
@@ -363,10 +379,12 @@ struct TopUpIdentityView: View {
                     }
                     .accessibleFormPicker("topup.fundingSourcePicker")
                     // Locked while a top-up runs: picking another source
-                    // replaces the amount text.
+                    // clears the amount text.
                     .disabled(isToppingUp)
-                    .onChange(of: fundingSelection) { _, newValue in
-                        amountDash = defaultAmountString(for: newValue)
+                    .onChange(of: fundingSelection) { _, _ in
+                        // Not prefilled with the balance: the fee is paid
+                        // on top of the amount.
+                        amountDash = ""
                     }
                 }
                 if let reason = shieldedSpendable.unavailableReason {
@@ -385,8 +403,9 @@ struct TopUpIdentityView: View {
 
     private static func fundingFooterText(showShielded: Bool) -> String {
         var text = "Pick a Platform Payment account on the identity's wallet. "
-            + "The chosen account's addresses fund the top-up; their "
-            + "private keys sign the funding contributions."
+            + "The wallet picks which of the account's addresses fund the "
+            + "top-up, post-quantum (dash1q) ones included; their "
+            + "keys sign the funding contributions."
         if showShielded {
             text += " Shielded Balance spends notes from this wallet's "
                 + "shielded pool instead; no identity key signs."
@@ -449,18 +468,52 @@ struct TopUpIdentityView: View {
                         .keyboardType(.decimalPad)
                         .textFieldStyle(.roundedBorder)
                         .disabled(isToppingUp)
+                        .accessibilityIdentifier("topup.account.amount")
                     Text("DASH")
                         .foregroundColor(.secondary)
                 }
             } header: {
                 Text("Amount")
             } footer: {
-                let available = Self.formatDash(
-                    raw: accountBalance(account),
-                    divisor: Double(Self.creditsPerDash)
+                let available = PlatformAccountFundsText.balance(accountFunds(account))
+                Text(
+                    "Available: \(available). The amount entered here will be added to the "
+                    + "identity's credit balance. The fee is paid on top of it, so the wallet "
+                    + "refuses an amount that leaves nothing for the fee."
                 )
-                Text("Available: \(available). The amount entered here will be added to the identity's credit balance.")
+                .accessibilityIdentifier("topup.account.available")
             }
+            feeReserveSection
+        }
+    }
+
+    /// Optional reserve the paying address keeps for the fee. Rust has no
+    /// estimate of a top-up's fee, so the caller names it; no default here.
+    private var feeReserveSection: some View {
+        Section {
+            HStack {
+                TextField("Protocol minimum", text: $feeReserveDash)
+                    .keyboardType(.decimalPad)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(isToppingUp)
+                    .accessibilityIdentifier("topup.account.feeReserve")
+                Text("DASH")
+                    .foregroundColor(.secondary)
+            }
+            if let problem = FeeReserveInput.problem(feeReserveDash) {
+                Text(problem)
+                    .font(.caption)
+                    .foregroundColor(.red)
+                    .accessibilityIdentifier("topup.account.feeReserveProblem")
+            }
+        } header: {
+            Text("Fee reserve (DASH)")
+        } footer: {
+            Text(
+                "Optional. The paying address keeps this much for the fee on top of the "
+                + "amount, never less than the protocol's minimum. What is not charged "
+                + "stays on the address."
+            )
         }
     }
 
@@ -671,11 +724,14 @@ struct TopUpIdentityView: View {
         guard
             identity.wallet?.walletId != nil,
             let account = selectedPlatformAccount,
-            let credits = parsedAmountCredits
+            let credits = parsedAmountCredits,
+            FeeReserveInput.credits(from: feeReserveDash) != nil
         else {
             return false
         }
-        return credits > 0 && credits <= accountBalance(account)
+        // The account's total is the limit shown; Rust refuses what
+        // cannot also pay the fee.
+        return credits > 0 && credits <= accountFunds(account).total
     }
 
     private var walletLabel: String {
@@ -697,24 +753,38 @@ struct TopUpIdentityView: View {
         return account
     }
 
-    private func accountBalance(_ account: PersistentAccount) -> UInt64 {
-        account.platformAddresses.reduce(0) { $0 + $1.balance }
+    /// Credits of the wallet's Platform payment accounts over both address
+    /// types, by account index: P2PKH from the SwiftData rows, P2PQKH from
+    /// the records Rust last held.
+    private func platformFunds(for walletId: Data) -> [UInt32: PlatformAccountFunds] {
+        let classical: [OwnPlatformFunds.Entry] = allAccounts
+            .filter { $0.wallet.walletId == walletId && $0.accountType == 14 }
+            .flatMap { account in
+                account.platformAddresses.map {
+                    (accountIndex: account.accountIndex, credits: $0.balance)
+                }
+            }
+        return OwnPlatformFunds.byAccount(
+            classical: classical,
+            postQuantum: OwnPlatformFunds.postQuantumEntries(postQuantumRecords)
+        )
     }
 
-    private func defaultAmountString(for funding: FundingSelection?) -> String {
-        guard
-            case .account(let persistentId) = funding,
-            let account = allAccounts.first(where: {
-                $0.persistentModelID == persistentId
-            }),
-            account.accountType == 14
-        else {
-            return ""
+    private func accountFunds(_ account: PersistentAccount) -> PlatformAccountFunds {
+        platformFunds(for: account.wallet.walletId)[account.accountIndex]
+            ?? PlatformAccountFunds(accountIndex: account.accountIndex, classical: 0, postQuantum: 0)
+    }
+
+    /// Reads the P2PQKH records Rust holds now. No network call.
+    private func loadPostQuantumRecords() {
+        guard let walletId = identity.wallet?.walletId else {
+            postQuantumRecords = []
+            return
         }
-        let balance = accountBalance(account)
-        if balance == 0 { return "" }
-        let dash = Double(balance) / Double(Self.creditsPerDash)
-        return String(format: "%g", dash)
+        postQuantumRecords = OwnPlatformFunds.postQuantumRecords(
+            walletManager: walletManager,
+            walletId: walletId
+        )
     }
 
     /// Account 0's spendable shielded credits as the wallet pushes them for
@@ -755,6 +825,7 @@ struct TopUpIdentityView: View {
             let account = selectedPlatformAccount,
             let targetCredits = parsedAmountCredits,
             targetCredits > 0,
+            let feeReserveCredits = FeeReserveInput.credits(from: feeReserveDash),
             let walletId = identity.wallet?.walletId
         else {
             submitError = .init(message: "Selection is incomplete.")
@@ -766,29 +837,26 @@ struct TopUpIdentityView: View {
         }
 
         // Same KeychainSigner pattern as `CreateIdentityView` — the
-        // address signer trampoline derives each input address's
+        // address signer trampoline derives each P2PKH input address's
         // private key on demand from `(mnemonic, derivation_path)`
         // and zeroes the buffer immediately. No bytes leave Rust.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
-
-        let inputs = buildInputs(
-            from: account,
-            targetCredits: targetCredits
-        )
-        guard !inputs.isEmpty else {
-            submitError = .init(message: "No funded Platform addresses available on this account.")
-            return
-        }
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
 
         isToppingUp = true
         let identityId = identity.identityId
+        // Pinned before the await rather than re-read from the row.
+        let accountIndex = account.accountIndex
 
         Task {
             do {
-                let balance = try await managedWallet.topUpIdentityFromAddresses(
+                // Rust selects the inputs among the account's P2PKH and
+                // P2PQKH addresses and pays the fee on top of the amount.
+                let balance = try await managedWallet.topUpIdentityFromAccountAddresses(
                     identityId: identityId,
-                    inputs: inputs,
-                    addressSigner: signer
+                    accountIndex: accountIndex,
+                    amountCredits: targetCredits,
+                    feeReserveCredits: feeReserveCredits,
+                    signer: signer
                 )
 
                 await MainActor.run {
@@ -891,31 +959,6 @@ struct TopUpIdentityView: View {
         }
     }
 
-    private func buildInputs(
-        from account: PersistentAccount,
-        targetCredits: UInt64
-    ) -> [ManagedPlatformWallet.IdentityAddressInput] {
-        let candidates = account.platformAddresses
-            .filter { $0.balance > 0 }
-            .sorted { $0.balance > $1.balance }
-
-        var remaining = targetCredits
-        var inputs: [ManagedPlatformWallet.IdentityAddressInput] = []
-        for addr in candidates {
-            guard remaining > 0 else { break }
-            let spend = min(addr.balance, remaining)
-            inputs.append(
-                ManagedPlatformWallet.IdentityAddressInput(
-                    addressType: addr.addressType,
-                    hash: addr.addressHash,
-                    credits: spend
-                )
-            )
-            remaining -= spend
-        }
-        return remaining == 0 ? inputs : []
-    }
-
     // MARK: - Helpers
 
     private func shortWalletId(_ walletId: Data) -> String {
@@ -923,24 +966,21 @@ struct TopUpIdentityView: View {
         return prefix.isEmpty ? "Wallet" : "Wallet \(prefix)…"
     }
 
+    /// Platform Payment accounts holding credits on either address type.
     private func accountOptions(for walletId: Data) -> [FundingAccountOption] {
-        allAccounts
-            .filter { account in
-                guard account.wallet.walletId == walletId else { return false }
-                guard account.accountType == 14 else { return false }
-                return account.platformAddresses.contains { $0.balance > 0 }
-            }
+        let funds = platformFunds(for: walletId)
+        return allAccounts
+            .filter { $0.wallet.walletId == walletId && $0.accountType == 14 }
             .sorted { $0.accountIndex < $1.accountIndex }
-            .map { account in
-                let balance = account.platformAddresses.reduce(0) { $0 + $1.balance }
+            .compactMap { account -> FundingAccountOption? in
+                guard let accountFunds = funds[account.accountIndex], accountFunds.total > 0 else {
+                    return nil
+                }
                 return FundingAccountOption(
                     persistentId: account.persistentModelID,
                     accountIndex: account.accountIndex,
                     label: "\(account.accountTypeName) #\(account.accountIndex)",
-                    balanceText: Self.formatDash(
-                        raw: balance,
-                        divisor: Double(Self.creditsPerDash)
-                    )
+                    balanceText: PlatformAccountFundsText.balance(accountFunds)
                 )
             }
     }

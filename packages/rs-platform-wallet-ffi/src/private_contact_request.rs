@@ -1605,7 +1605,9 @@ mod tests {
 
         let mut outcomes = Vec::new();
         for adopt in [true, false] {
-            let platform_version = PlatformVersion::latest();
+            // Protocol version 15: the last whose DashPay takes a new `contactRequest`,
+            // which the public reply is. From 16 the contract closes the type.
+            let platform_version = PlatformVersion::get(15).expect("protocol version 15");
             let contract = Arc::new(
                 dpp::system_data_contracts::load_system_data_contract(
                     dpp::data_contracts::SystemDataContract::Dashpay,

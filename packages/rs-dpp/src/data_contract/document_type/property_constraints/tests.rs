@@ -2617,6 +2617,8 @@ fn should_read_the_system_values_the_rule_is_judged_with() {
         stored: None,
         changed_fields: None,
         referenced_documents: false,
+        actor_id: None,
+        decided_by_moderation: false,
     };
     for (index, property) in SystemProperty::ALL.into_iter().enumerate() {
         let expected = i128::try_from(index + 1).expect("small");
@@ -4853,4 +4855,213 @@ fn should_refuse_a_long_identifier_constant_without_decoding_it() {
             "which is not a base58 identifier of 32 bytes",
         );
     }
+}
+
+// ── the actor ───────────────────────────────────────────────────────────
+
+/// From `parse_property_constraints` 2, `$actorId`, the identity signing the transition, is an
+/// identifier operand of a rule: compared by `equal`, `notEqual`, `in` and `notIn` with an
+/// identifier property, the owner or a constant, and read from the actor the system values
+/// give, which need not be the owner. It is no property of the document.
+#[test]
+fn should_judge_a_rule_reading_the_actor_with_the_actor_given() {
+    let (owner, owner58) = identifier(3);
+    let (actor, actor58) = identifier(4);
+    let (other, other58) = identifier(5);
+    let acting = |actor: Identifier| DocumentSystemValues {
+        actor_id: Some(actor),
+        ..DocumentSystemValues::owned_by(owner)
+    };
+    let owner_acts = parse_rule_value(platform_value!({ "equal": ["$actorId", "$ownerId"] }));
+    let buyer_acts = parse_rule_value(platform_value!({ "equal": ["buyerId", "$actorId"] }));
+    let other_does_not_act = parse_rule_value(platform_value!({
+        "notEqual": ["$actorId", { "const": other58.clone() }]
+    }));
+    let listed_acts = parse_rule_value(platform_value!({
+        "in": ["$actorId", [actor58.clone(), other58.clone()]]
+    }));
+    let unlisted_acts = parse_rule_value(platform_value!({
+        "notIn": ["$actorId", [owner58, other58]]
+    }));
+    let bought_by = |buyer: Identifier| data(&[("buyerId", Value::Identifier(buyer.to_buffer()))]);
+
+    assert_eq!(owner_acts.holds(&data(&[]), &acting(owner)), Ok(true));
+    assert_eq!(owner_acts.holds(&data(&[]), &acting(actor)), Ok(false));
+    assert_eq!(
+        buyer_acts.holds(&bought_by(actor), &acting(actor)),
+        Ok(true)
+    );
+    assert_eq!(
+        buyer_acts.holds(&bought_by(actor), &acting(owner)),
+        Ok(false)
+    );
+    assert_eq!(
+        other_does_not_act.holds(&data(&[]), &acting(actor)),
+        Ok(true)
+    );
+    assert_eq!(
+        other_does_not_act.holds(&data(&[]), &acting(other)),
+        Ok(false)
+    );
+    assert_eq!(listed_acts.holds(&data(&[]), &acting(actor)), Ok(true));
+    assert_eq!(listed_acts.holds(&data(&[]), &acting(owner)), Ok(false));
+    assert_eq!(unlisted_acts.holds(&data(&[]), &acting(actor)), Ok(true));
+    assert_eq!(unlisted_acts.holds(&data(&[]), &acting(owner)), Ok(false));
+    // A document holding a `$actorId` key is never read as the actor
+    let forged = data(&[(ACTOR_ID, Value::Identifier(owner.to_buffer()))]);
+    assert_eq!(owner_acts.holds(&forged, &acting(actor)), Ok(false));
+
+    for rule in [
+        &owner_acts,
+        &buyer_acts,
+        &other_does_not_act,
+        &listed_acts,
+        &unlisted_acts,
+    ] {
+        assert!(rule.reads_actor(), "{rule:?} reads the actor");
+    }
+    assert!(!parse_rule_value(platform_value!({ "equal": ["buyerId", "$ownerId"] })).reads_actor());
+    assert_eq!(
+        buyer_acts.property_reads(),
+        [
+            ("buyerId", PropertyRead::Identifier),
+            (ACTOR_ID, PropertyRead::Identifier)
+        ],
+        "the actor is listed among what the rule reads, which registration checks"
+    );
+}
+
+/// A rule reading the actor can break on every system change and moderator change of fields:
+/// each has an actor of its own, which the document was never judged with when it was last
+/// written. Consensus judges it on a transfer and a price update; a restore and a moderator's
+/// change, which moderation decides, give no actor and leave it unjudged.
+#[test]
+fn should_count_a_rule_reading_the_actor_as_read_by_every_system_and_moderator_change() {
+    let reads_actor = parse_rule_value(platform_value!({
+        "anyOf": [{ "equal": ["fee", 1] }, { "equal": ["$actorId", "buyerId"] }]
+    }));
+    let reads_buyer = parse_rule_value(platform_value!({
+        "anyOf": [{ "equal": ["fee", 1] }, { "equal": ["sellerId", "buyerId"] }]
+    }));
+    for change in [
+        SystemChange::Transfer,
+        SystemChange::PriceUpdate,
+        SystemChange::Restore,
+    ] {
+        assert!(reads_actor.reads_change(change), "{change:?}");
+        assert!(!reads_buyer.reads_change(change), "{change:?}");
+    }
+    let note = BTreeSet::from(["note".to_string()]);
+    assert!(reads_actor.reads_changed_fields(&note));
+    assert!(!reads_buyer.reads_changed_fields(&note));
+}
+
+/// `contains` finds the identity signing the write among an identifier array, as it finds an
+/// identifier property: only the members a document lists may sign it.
+#[test]
+fn should_find_the_actor_among_an_identifier_array() {
+    let (member, _) = identifier(3);
+    let (stranger, _) = identifier(4);
+    let signed_by_a_member =
+        parse_rule_value(platform_value!({ "contains": ["members", "$actorId"] }));
+    assert!(signed_by_a_member.reads_actor());
+    let members = data(&[(
+        "members",
+        Value::Array(vec![Value::Identifier(member.to_buffer())]),
+    )]);
+    let signed_by = |actor: Identifier| DocumentSystemValues {
+        actor_id: Some(actor),
+        ..DocumentSystemValues::owned_by(member)
+    };
+    assert_eq!(
+        signed_by_a_member.violation(&members, &signed_by(member)),
+        None
+    );
+    assert_eq!(
+        signed_by_a_member.violation(&members, &signed_by(stranger)),
+        Some(PropertyConstraintViolation::NotMet)
+    );
+}
+
+/// A create's signer is the document's owner, which a client knows before the block: the
+/// values of a create name it as the actor too, so a rule reading `$actorId` is judged, while
+/// `owned_by`, which names no actor, still skips it.
+#[test]
+fn should_judge_an_actor_rule_on_a_create_by_its_owner_as_the_actor() {
+    let (owner, _) = identifier(3);
+    let (buyer, _) = identifier(4);
+    let to_actor = parse_rule_value(platform_value!({ "equal": ["$actorId", "buyerId"] }));
+    let created = DocumentSystemValues::created_by(owner);
+    assert_eq!(created.owner_id, Some(owner));
+    assert_eq!(created.actor_id, Some(owner));
+    assert_eq!(
+        to_actor.violation(
+            &data(&[("buyerId", Value::Identifier(buyer.to_buffer()))]),
+            &created
+        ),
+        Some(PropertyConstraintViolation::NotMet)
+    );
+    assert_eq!(
+        to_actor.violation(
+            &data(&[("buyerId", Value::Identifier(owner.to_buffer()))]),
+            &created
+        ),
+        None
+    );
+    assert_eq!(
+        to_actor.violation(
+            &data(&[("buyerId", Value::Identifier(buyer.to_buffer()))]),
+            &DocumentSystemValues::owned_by(owner)
+        ),
+        None
+    );
+    // A create in a block names the same owner and actor, with the block's times and heights
+    let in_block = DocumentSystemValues::created_in_block(owner, &BlockInfo::default());
+    assert_eq!(
+        (in_block.owner_id, in_block.actor_id, in_block.stored),
+        (created.owner_id, created.actor_id, created.stored)
+    );
+}
+
+/// A client that does not know who signs skips a rule reading the actor, as it skips one
+/// reading any value it is not given; consensus gives the actor on every write but one
+/// moderation decides, so a rule reading it without one is otherwise a fault in the code
+/// building the write, never a rule to skip.
+#[test]
+fn should_skip_an_actor_rule_for_a_client_not_given_the_actor() {
+    let (owner, _) = identifier(3);
+    let (stranger, _) = identifier(4);
+    let owner_acts = parse_rule_value(platform_value!({ "equal": ["$actorId", "$ownerId"] }));
+    let client = DocumentSystemValues::owned_by(owner);
+    assert_eq!(owner_acts.violation(&data(&[]), &client), None);
+    assert!(!owner_acts.unread_actor(&client));
+    let stranger_acts = DocumentSystemValues {
+        actor_id: Some(stranger),
+        ..client.clone()
+    };
+    assert_eq!(
+        owner_acts.violation(&data(&[]), &stranger_acts),
+        Some(PropertyConstraintViolation::NotMet)
+    );
+
+    let consensus = DocumentSystemValues {
+        consensus: true,
+        ..client
+    };
+    assert!(owner_acts.unread_actor(&consensus));
+    assert!(!owner_acts.unread_actor(&DocumentSystemValues {
+        actor_id: Some(owner),
+        ..consensus.clone()
+    }));
+    let reads_no_actor = parse_rule_value(platform_value!({ "equal": ["buyerId", "$ownerId"] }));
+    assert!(!reads_no_actor.unread_actor(&consensus));
+
+    // A write moderation decides gives no actor on purpose: consensus does not judge the rule
+    // reading it, and finds no fault
+    let moderated = DocumentSystemValues {
+        decided_by_moderation: true,
+        ..consensus
+    };
+    assert!(!owner_acts.unread_actor(&moderated));
+    assert_eq!(owner_acts.violation(&data(&[]), &moderated), None);
 }

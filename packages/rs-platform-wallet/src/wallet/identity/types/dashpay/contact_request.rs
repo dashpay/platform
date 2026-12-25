@@ -1,7 +1,4 @@
 //! Contact request between identities in DashPay
-//!
-//! This module provides the `ContactRequest` struct representing a one-way relationship
-//! between a sender identity and a recipient identity.
 
 use dpp::identity::TimestampMillis;
 use dpp::prelude::{CoreBlockHeight, Identifier};
@@ -28,7 +25,8 @@ pub struct ContactRequest {
     /// Encrypted account label (optional)
     pub encrypted_account_label: Option<Vec<u8>>,
 
-    /// Encrypted extended public key for receiving payments
+    /// Encrypted extended public key for receiving payments. Empty for a request that came
+    /// through a key exchange, which has none ([`Self::came_through_key_exchange`]).
     pub encrypted_public_key: Vec<u8>,
 
     /// Auto accept proof (optional)
@@ -44,9 +42,7 @@ pub struct ContactRequest {
 
     /// The request's `encryptedShieldedAddress` as it stands on Platform: the
     /// sender's shielded payment address for this contact, under the request's
-    /// shared key (DashPay v3, protocol version 15). `None` when the document
-    /// has none. Kept as ciphertext because the key that opens it is only at
-    /// hand when the contact's account is built, which can be a later launch.
+    /// shared key (DashPay v3, protocol version 15).
     pub encrypted_shielded_address: Option<Vec<u8>>,
 }
 
@@ -78,13 +74,17 @@ impl ContactRequest {
         }
     }
 
-    /// Whether the request came as a private contact request (protocol
-    /// version 15) rather than a `contactRequest` document. A document always
-    /// carries its Platform-assigned `$createdAtCoreBlockHeight`, which
-    /// DashPay requires and no Core chain puts at 0; a private request's entry
-    /// carries none, so the wallet records it at 0.
+    /// Whether the request came as a private contact request, of either version
+    /// (protocol versions 15 and 16), rather than a `contactRequest` document.
     pub fn came_privately(&self) -> bool {
         self.core_height_created_at == 0
+    }
+
+    /// Whether the request came as a private contact request through a key exchange
+    /// (`privateContactRequestV2`, protocol version 16). It gives no extended public key, so
+    /// there is no Core account to pay its sender from, and its key indices name no key.
+    pub fn came_through_key_exchange(&self) -> bool {
+        self.came_privately() && self.encrypted_public_key.is_empty()
     }
 
     /// Check if this is an outgoing request for the given identity

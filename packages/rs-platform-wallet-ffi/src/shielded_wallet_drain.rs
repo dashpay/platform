@@ -45,7 +45,7 @@ pub struct WalletDrainPreviewFFI {
     pub has_estimated_recipient_credits: bool,
     pub estimated_recipient_credits: u64,
     /// The asset-lock value the drain would carry. Pass it as the drain's
-    /// `minimum_lock_duffs` so a drain that would deliver less is refused.
+    /// `minimum_lock_duffs` together with the estimated recipient credits as the net minimum.
     pub has_estimated_lock_duffs: bool,
     pub estimated_lock_duffs: u64,
 }
@@ -182,8 +182,9 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_wallet_drain_preview(
 ///
 /// The caller persists its UUID before calling. Reusing a UUID must never
 /// create another lock. `minimum_lock_duffs` is the lowest asset-lock value the
-/// caller accepts, normally the preview's `estimated_lock_duffs`; a build below
-/// it is refused before broadcast. 0 leaves only the pool-fee floor. The result's error and `out_outcome` are complementary:
+/// caller accepts. Pass the preview's `estimated_recipient_credits` as
+/// `minimum_recipient_credits` to protect the payout after repricing. Zero
+/// omits the corresponding minimum. The result's error and `out_outcome` are complementary:
 /// a typed error does not erase the outpoint or authorize another fresh drain.
 ///
 /// # Safety
@@ -191,13 +192,14 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_wallet_drain_preview(
 /// respectively. `out_outcome` is writable. The caller keeps `core_signer_handle`
 /// alive until this synchronous call returns, including worker/proving time.
 #[no_mangle]
-pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain(
+pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain_v2(
     handle: Handle,
     wallet_id_bytes: *const u8,
     operation_id_bytes: *const u8,
     account_index: u32,
     recipient_raw_43: *const u8,
     minimum_lock_duffs: u64,
+    minimum_recipient_credits: u64,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_outcome: *mut WalletDrainOutcomeFFI,
 ) -> PlatformWalletFFIResult {
@@ -254,6 +256,8 @@ pub unsafe extern "C" fn platform_wallet_manager_shielded_fund_from_wallet_drain
                             account_index,
                             minimum_lock_duffs: (minimum_lock_duffs != 0)
                                 .then_some(minimum_lock_duffs),
+                            minimum_recipient_credits: (minimum_recipient_credits != 0)
+                                .then_some(minimum_recipient_credits),
                             operation: worker_operation,
                         },
                         vec![(recipient, None)],
@@ -489,7 +493,7 @@ pub extern "C" fn platform_wallet_wallet_drain_start_offered(network: FFINetwork
 /// `reported_state` is the `state` a successful
 /// `platform_wallet_manager_shielded_wallet_drain_status` returned, and
 /// `host_call_active` says whether the host has a
-/// `platform_wallet_manager_shielded_fund_from_wallet_drain` call for the
+/// `platform_wallet_manager_shielded_fund_from_wallet_drain_v2` call for the
 /// same operation id that has not returned. `out_state` receives the state to
 /// report, in the same encoding; it is 1 (pending) whenever the call fails.
 ///
@@ -600,12 +604,13 @@ mod tests {
             },
         };
         let mut result = unsafe {
-            platform_wallet_manager_shielded_fund_from_wallet_drain(
+            platform_wallet_manager_shielded_fund_from_wallet_drain_v2(
                 0,
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
                 std::ptr::null(),
+                0,
                 0,
                 std::ptr::null_mut(),
                 &mut outcome,

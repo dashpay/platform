@@ -11,9 +11,9 @@
 //! once. The tests of `try_from_definition` hold each to its reader.
 
 use super::common::{
-    desugar_doctype_aggregates, settled_deletion_rule, DeclaredCondition,
-    DeclaredDoctypeAggregates, DoctypeAggregates, DocumentTypeFlags, ImmutableKeyword,
-    ModeratorAbilitiesKeyword,
+    desugar_doctype_aggregates, private_owner_only_creation_error, settled_deletion_rule,
+    DeclaredCondition, DeclaredDoctypeAggregates, DoctypeAggregates, DocumentTypeFlags,
+    ImmutableKeyword, ModeratorAbilitiesKeyword,
 };
 use crate::data_contract::config::v0::DataContractConfigGettersV0;
 use crate::data_contract::config::DataContractConfig;
@@ -22,10 +22,12 @@ use crate::data_contract::document_type::class_methods::consensus_or_protocol_da
 use crate::data_contract::document_type::definition::v0::abilities::{
     CanBeDeleted, DeletionMode, Immutable,
 };
-use crate::data_contract::document_type::definition::v0::BoundedKeys;
+use crate::data_contract::document_type::definition::v0::{BoundedKeys, CreationRestriction};
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
 use crate::data_contract::document_type::property_names;
-use crate::data_contract::document_type::{PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS};
+use crate::data_contract::document_type::{
+    PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS_V1,
+};
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
 use crate::identity::SecurityLevel;
@@ -315,10 +317,11 @@ pub(super) fn bounded_key_requirement(
 /// `declares_private_document_v0` answers for a schema; `common::declares_private_document`
 /// calls one or the other where the protocol version has private document types. A private
 /// type is held to the keywords it may declare before any of them is read: one it may not
-/// declare is refused as such.
-pub(super) fn declares_private_document_v0(
+/// declare is refused as such. `keywords` are the ones the generation of the check admits.
+pub(super) fn declares_private_document(
     definition: &DocumentTypeDefinitionV0,
     name: &str,
+    keywords: &[&str],
 ) -> Result<bool, ProtocolError> {
     if definition.private.is_none() {
         return Ok(false);
@@ -326,7 +329,7 @@ pub(super) fn declares_private_document_v0(
     match definition
         .declared_keywords()
         .into_iter()
-        .find(|keyword| !PRIVATE_DOCUMENT_TYPE_KEYWORDS.contains(keyword))
+        .find(|keyword| !keywords.contains(keyword))
     {
         None => Ok(true),
         Some(keyword) => Err(consensus_or_protocol_data_contract_error(
@@ -334,10 +337,25 @@ pub(super) fn declares_private_document_v0(
                 "private document type \"{name}\" declares `{keyword}`: the chain never reads a \
                  private entry, so it could keep no promise about one; a private type declares \
                  only {}",
-                PRIVATE_DOCUMENT_TYPE_KEYWORDS.join(", "),
+                keywords.join(", "),
             )),
         )),
     }
+}
+
+/// Generation 1 of the check (protocol version 16), as `common::declares_private_document_v1`
+/// makes it on a schema: a private type may also declare `creationRestrictionMode`, as 0 or 2.
+pub(super) fn declares_private_document_v1(
+    definition: &DocumentTypeDefinitionV0,
+    name: &str,
+) -> Result<bool, ProtocolError> {
+    if !declares_private_document(definition, name, &PRIVATE_DOCUMENT_TYPE_KEYWORDS_V1)? {
+        return Ok(false);
+    }
+    if definition.creation_restriction_mode == Some(CreationRestriction::OwnerOnly) {
+        return Err(private_owner_only_creation_error(name));
+    }
+    Ok(true)
 }
 
 /// `private`: the bytes each entry of a private document type takes, refused at zero as

@@ -6,6 +6,7 @@ use crate::mock::MockResponse;
 #[cfg(feature = "mocks")]
 use crate::mock::{provider::GrpcContextProvider, MockDashPlatformSdk};
 use crate::platform::emergency_switches::LastSwitchesRead;
+use crate::platform::transition::own_submissions::{OwnSubmission, OwnSubmissions};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::types::epoch::resolve_current_epoch;
 use crate::platform::Identifier;
@@ -23,10 +24,14 @@ use dpp::bincode::error::DecodeError;
 use dpp::dashcore::Network;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::prelude::IdentityNonce;
+#[cfg(feature = "mocks")]
+use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use drive::grovedb::operations::proof::GroveDBProof;
 use drive_proof_verifier::FromProof;
+#[cfg(feature = "mocks")]
+use drive_proof_verifier::StateBeforeBlockVerification;
 pub use http::Uri;
 #[cfg(feature = "mocks")]
 use rs_dapi_client::mock::MockDapiClient;
@@ -208,6 +213,7 @@ const DEFAULT_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     ban_busy_address: None,
     connect_timeout: None,
     max_decoding_message_size: None,
+    outside_active_set: None,
 };
 
 /// Build the default DAPI bootstrap address list for `network` from
@@ -340,7 +346,11 @@ pub struct Sdk {
     proofs: bool,
 
     /// Nonce cache managed exclusively by the SDK.
-    nonce_cache: Arc<NonceCache>,
+    pub(crate) nonce_cache: Arc<NonceCache>,
+
+    /// The state transitions this SDK sent whose outcome it is learning or has learned; see
+    /// [`Sdk::own_submission`]. Shared between clones, kept in memory only.
+    pub(crate) own_submissions: Arc<OwnSubmissions>,
 
     /// Where the emergency switches stood when this SDK last read them, which it does itself
     /// when a node refuses a state transition by the switch of a key type. Shared between
@@ -415,6 +425,7 @@ impl Clone for Sdk {
             inner: self.inner.clone(),
             proofs: self.proofs,
             nonce_cache: Arc::clone(&self.nonce_cache),
+            own_submissions: Arc::clone(&self.own_submissions),
             last_switches_read: Arc::clone(&self.last_switches_read),
             context_provider: Arc::clone(&self.context_provider),
             cancel_token: self.cancel_token.clone(),
@@ -640,7 +651,9 @@ impl Sdk {
     /// A verified result that cannot be returned as the requested type
     /// ([`drive_proof_verifier::Error::UnusableVerifiedResult`]) has its metadata accepted as
     /// a verified answer's: a fresh answer fails as [`Error::InvalidRequest`], one outside the
-    /// height or time tolerance as stale.
+    /// height or time tolerance as stale. So does one holding a document with properties
+    /// the client's contract does not know ([`drive_proof_verifier::Error::StaleDataContract`]), which fails as
+    /// [`Error::StaleDataContract`] when fresh.
     ///
     /// Document queries are verified only at the protocol version that signed the
     /// answer ([`drive_proof_verifier::Error::ProofProtocolVersionMismatch`]). An answer
@@ -672,7 +685,11 @@ impl Sdk {
         metadata: Option<&ResponseMetadata>,
         arrival: MetadataArrival,
     ) -> Error {
-        if let drive_proof_verifier::Error::UnusableVerifiedResult { .. } = error {
+        if matches!(
+            error,
+            drive_proof_verifier::Error::UnusableVerifiedResult { .. }
+                | drive_proof_verifier::Error::StaleDataContract { .. }
+        ) {
             // Raised only once the proof and its signature verified, so the metadata is
             // verified too. It is accepted as any verified answer's is: an answer from a
             // state the network has left behind fails as stale, and its node is banned,
@@ -808,8 +825,19 @@ impl Sdk {
         Ok(())
     }
 
+    /// The height of the latest block among the responses this SDK, or a clone of it, has
+    /// accepted as fresh: the mark a later response is held to, within the height tolerance.
+    /// 0 before the first response, or the trusted initial height the SDK was built with. An
+    /// SDK built without a height tolerance holds responses to no mark and does not move it.
+    ///
+    /// For a caller that must act on evidence no older than anything it has read: a read
+    /// proved at a block below this one is older than another answer this SDK already took.
+    pub fn last_seen_height(&self) -> u64 {
+        self.metadata_last_seen_height.load(Ordering::Acquire)
+    }
+
     /// The SDK's height and clock anchors now, for a response that has just arrived.
-    fn metadata_arrival(&self) -> MetadataArrival {
+    pub(crate) fn metadata_arrival(&self) -> MetadataArrival {
         MetadataArrival {
             height: self.metadata_last_seen_height.load(Ordering::Acquire),
             time_ms: chrono::Utc::now().timestamp_millis() as u64,
@@ -1040,6 +1068,21 @@ impl Sdk {
         }
     }
 
+    #[cfg(feature = "mocks")]
+    pub(crate) async fn take_mock_batch_snapshot(
+        &self,
+        id: &[u8; 32],
+    ) -> Option<(
+        StateTransitionProofOutcome,
+        ResponseMetadata,
+        StateBeforeBlockVerification,
+    )> {
+        match &self.inner {
+            SdkInstance::Mock { mock, .. } => lock_mock(mock).await.batch_snapshots.remove(id),
+            SdkInstance::Dapi { .. } => None,
+        }
+    }
+
     /// The mock DAPI client, for tests that answer a request with an error, which
     /// [`MockDashPlatformSdk`] expectations cannot express.
     #[cfg(all(test, feature = "mocks"))]
@@ -1128,15 +1171,15 @@ impl Sdk {
     ///
     /// The whole operation is boxed: it holds `sign`, which owns what the builder signs, beside
     /// the nonce read, and every write of the SDK awaits it.
-    pub(crate) fn sign_with_identity_nonce<'a, F, Fut>(
+    pub(crate) fn sign_with_identity_nonce<'a, F, Fut, T: 'a>(
         &'a self,
         identity_id: Identifier,
         settings: Option<PutSettings>,
         sign: F,
-    ) -> Pin<Box<impl Future<Output = Result<StateTransition, Error>> + 'a>>
+    ) -> Pin<Box<impl Future<Output = Result<T, Error>> + 'a>>
     where
         F: FnOnce(IdentityNonce) -> Fut + 'a,
-        Fut: Future<Output = Result<StateTransition, Error>> + 'a,
+        Fut: Future<Output = Result<T, Error>> + 'a,
     {
         Box::pin(async move {
             let reservation = self
@@ -1191,6 +1234,36 @@ impl Sdk {
                 }
             }
         })
+    }
+
+    /// What this SDK, or a clone of it, knows of the state transition `transition_id` (the
+    /// SHA-256 of its bytes as a block holds them, which an event subscription reports as
+    /// `state_transition_hash`), when it sent that transition itself:
+    ///
+    /// - [`OwnSubmission::InFlight`] while a send of it, or a wait for its result, runs;
+    /// - [`OwnSubmission::Executed`] once a wait returned a result that proves it executed;
+    /// - `None` for every other transition: one another client sent, and one this SDK sent
+    ///   whose execution it did not learn of, because the wait failed, timed out or was dropped,
+    ///   or proved only the state the transition affects, or because it was sent without a wait.
+    ///
+    /// A client that also watches the network can use it to leave out what it did itself.
+    /// The answer is advice, not proof: the record holds the last 512 transitions, lives in
+    /// memory only, and forgets a transition to make room, which makes it look like someone
+    /// else's. So treat `None` as news, and never take an answer as a reason to drop a
+    /// change for good.
+    pub fn own_submission(&self, transition_id: &[u8; 32]) -> Option<OwnSubmission> {
+        self.own_submissions.get(transition_id)
+    }
+
+    /// Test-only: record a send or a wait of `transition_id` as running, as the SDK does when
+    /// it sends or waits, until the returned guard is dropped (the outcome was not learned) or
+    /// told that the transition executed.
+    #[cfg(feature = "mocks")]
+    pub fn mock_own_submission(
+        &self,
+        transition_id: [u8; 32],
+    ) -> crate::platform::transition::own_submissions::Running {
+        self.own_submissions.running(transition_id)
     }
 
     /// Marks identity nonce cache entries as stale so they are re-fetched from
@@ -1606,8 +1679,11 @@ impl SdkBuilder {
     ///
     /// In mock/offline testing with recorded vectors, set to false to match dumps
     /// that were captured without proofs.
-    /// Proof-only query builders return [`Error::Config`] when proofs are disabled.
-    /// Queries that force proofs and explicit unproved APIs keep their own proof mode.
+    /// With proofs disabled, a proved fetch ([`Fetch`](crate::platform::Fetch),
+    /// [`FetchMany`](crate::platform::FetchMany)) fails without sending anything, with
+    /// [`Error::Config`] or, where the read has its own check of the request,
+    /// [`Error::InvalidRequest`]. Queries that force proofs and explicit unproved APIs
+    /// ([`FetchUnproved`](crate::platform::FetchUnproved)) keep their own proof mode.
     pub fn with_proofs(mut self, proofs: bool) -> Self {
         self.proofs = proofs;
         self
@@ -1987,6 +2063,7 @@ impl SdkBuilder {
                     context_provider: Arc::new(ArcSwap::from_pointee(context_provider)),
                     cancel_token: self.cancel_token,
                     nonce_cache: Default::default(),
+                    own_submissions: Arc::default(),
                     last_switches_read: Arc::default(),
                     // Seed atomic with the initial version; whether the version is
                     // pinned is controlled separately by `version_pinned`.
@@ -2039,6 +2116,7 @@ impl SdkBuilder {
                     dump_dir: self.dump_dir.clone(),
                     proofs:self.proofs,
                     nonce_cache: Default::default(),
+                    own_submissions: Arc::default(),
                     last_switches_read: Arc::default(),
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,

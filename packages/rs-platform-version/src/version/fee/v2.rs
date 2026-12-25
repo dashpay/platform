@@ -1,3 +1,4 @@
+use crate::version::fee::archive::v1::FEE_ARCHIVE_VERSION1;
 use crate::version::fee::data_contract_registration::v2::FEE_DATA_CONTRACT_REGISTRATION_VERSION2;
 use crate::version::fee::data_contract_validation::v1::FEE_DATA_CONTRACT_VALIDATION_VERSION1;
 use crate::version::fee::document_reference::v1::FEE_DOCUMENT_REFERENCE_VERSION1;
@@ -29,4 +30,6 @@ pub const FEE_VERSION2: FeeVersion = FeeVersion {
     document_reference: FEE_DOCUMENT_REFERENCE_VERSION1,
     // Unread before protocol version 15: no private document entry is admitted there.
     private_document: FEE_PRIVATE_DOCUMENT_VERSION1,
+    archive: FEE_ARCHIVE_VERSION1,
+    batch_rewind_fee: 0,
 };

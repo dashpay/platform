@@ -4,6 +4,8 @@
 //! its schemas build, records the same validation operations, is refused where they are
 //! refused, reads back from its bytes and its JSON, and stores as any contract does.
 
+mod shared_definitions;
+
 use super::DataContractInSerializationFormatV3;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
@@ -940,10 +942,13 @@ fn should_refuse_private_types_of_more_stores_than_a_contract_may_hold_in_a_vali
     );
 }
 
-/// A contract built from schemas with full validation is held to the same total: each private
-/// type of one bucket is one store, so 1,024 of them build and 1,025 are refused, as they are
-/// from definitions. The 1,025 types fit every size limit: their definitions encode to about
-/// 31 kB, under the 65,000 bytes of `max_serialized_size`.
+/// At protocol version 16, full validation accepts 1,024 single-store private types and
+/// refuses 1,025 from both schemas and definitions. Check that the encoded definitions
+/// fit under `max_serialized_size` so the refusal isolates the store limit.
+///
+/// Protocol versions 15 and 16 share generation 1 of the schema builder. Version 15 sets
+/// no store limit, so the shared finish step skips the count there and the same 1,025
+/// types still build from schemas with full validation.
 #[test]
 fn should_refuse_more_single_store_private_types_than_a_contract_may_hold_from_schemas_too() {
     let platform_version = PlatformVersion::latest();
@@ -990,6 +995,19 @@ fn should_refuse_more_single_store_private_types_than_a_contract_may_hold_from_s
             "from {form}: {refusal}"
         );
     }
+
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    assert_eq!(
+        version_15
+            .system_limits
+            .max_private_document_stores_per_contract,
+        None
+    );
+    let mut at_15 = over;
+    at_15.config =
+        DataContractConfig::default_for_version(version_15).expect("expected a default config");
+    DataContract::try_from_platform_versioned(at_15.into(), true, &mut vec![], version_15)
+        .expect("expected 1025 private types of one bucket to build at protocol version 15");
 }
 
 /// Registration refuses from definitions what it refuses from schemas, with the same refusal,

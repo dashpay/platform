@@ -1,38 +1,9 @@
 //! BIP32 path rendering for upstream-emitted [`DerivedAddress`]
 //! event payloads.
 //!
-//! The upstream `key_wallet_manager::DerivedAddress` event payload
-//! deliberately omits the rendered derivation-path string —
-//! consumers that need one are expected to recompute it
-//! deterministically from `(account_type, pool_type,
-//! derivation_index)`. This module is the canonical recomputation
-//! site so the path-shape rules live next to other protocol-aware
-//! address logic in `platform-wallet`, NOT in the FFI shim. The FFI
-//! crates' job is marshaling C ABI shapes; deciding what a path
-//! looks like is a `key-wallet`/`platform-wallet`-level concern.
-//!
-//! The layout mirrors what
-//! `AddressPool::generate_address_at_index` produces internally:
-//!
-//! | Pool             | Path layout                  |
-//! |------------------|------------------------------|
-//! | `External`       | `<account-prefix>/0/<index>` |
-//! | `Internal`       | `<account-prefix>/1/<index>` |
-//! | `Absent`         | `<account-prefix>/<index>`   |
-//! | `AbsentHardened` | `<account-prefix>/<index>'`  |
-//!
-//! `<account-prefix>` comes from
-//! [`AccountType::derivation_path`](key_wallet::account::AccountType::derivation_path).
-//! The path's only network-dependent part is the BIP44 coin type
-//! (`5'` on mainnet, `1'` otherwise), so resolving mainnet-vs-not off
-//! the address is sufficient and callers don't have to thread a
-//! network.
-//!
-//! Returns `None` only when `derivation_index` is not a valid BIP32
-//! child index (2^31 or above). Callers that just want a
-//! display string fall back to the empty string in that case;
-//! correctness is unaffected because the address itself is the
-//! authoritative join key downstream.
+//! The account derivation path is followed by a pool component and the
+//! address index. External uses `0`, internal uses `1`, absent uses the
+//! unhardened index directly, and absent-hardened uses the hardened index.
 
 use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::address_pool::AddressPoolType;
@@ -40,13 +11,8 @@ use key_wallet::Network;
 
 use crate::DerivedAddress;
 
-/// Render the BIP32 derivation path for a `DerivedAddress` event
-/// payload. See module-level docs for the path layout rules.
+/// Render the BIP32 derivation path for a `DerivedAddress` event payload.
 pub fn derivation_path_for_derived_address(derived: &DerivedAddress) -> Option<DerivationPath> {
-    // `Address` does not expose its network directly — its base58/bech32
-    // prefix is ambiguous across testnet/devnet/regtest. The derivation path
-    // only distinguishes mainnet (coin type `5'`) from everything else (`1'`),
-    // so probe for mainnet and fall back to testnet otherwise.
     let network = if derived
         .address
         .as_unchecked()
@@ -74,9 +40,8 @@ pub fn derivation_path_for_derived_address(derived: &DerivedAddress) -> Option<D
     Some(path)
 }
 
-/// Display-string variant of
-/// [`derivation_path_for_derived_address`]. Returns `None` for the
-/// same cases.
+/// Display-string variant of [`derivation_path_for_derived_address`]. Returns `None` for the same
+/// cases.
 pub fn derivation_path_string_for_derived_address(derived: &DerivedAddress) -> Option<String> {
     derivation_path_for_derived_address(derived).map(|p| p.to_string())
 }

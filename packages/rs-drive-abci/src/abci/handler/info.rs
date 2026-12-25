@@ -102,6 +102,7 @@ mod tests {
     use crate::abci::app::FullAbciApplication;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::TestPlatformBuilder;
+    use tenderdash_abci::proto::ABCI_VERSION;
 
     #[test]
     fn info_abci_version_mismatch_returns_error() {
@@ -123,14 +124,11 @@ mod tests {
 
         let result = info::<_, MockCoreRPCLike>(&app, request);
 
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        let err_string = err.to_string();
-        assert!(
-            err_string.contains("ABCI version mismatch"),
-            "Expected ABCI version mismatch error, got: {}",
-            err_string
-        );
+        assert!(matches!(
+            result,
+            Err(Error::Abci(AbciError::AbciVersionMismatch { tenderdash, drive }))
+                if tenderdash == "999.999.999" && drive == ABCI_VERSION
+        ));
     }
 
     #[test]
@@ -145,7 +143,7 @@ mod tests {
             version: "test".to_string(),
             block_version: 0,
             p2p_version: 0,
-            abci_version: tenderdash_abci::proto::ABCI_VERSION.to_string(),
+            abci_version: ABCI_VERSION.to_string(),
         };
 
         let response = info::<_, MockCoreRPCLike>(&app, request).expect("info should succeed");

@@ -56,7 +56,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk.token_claim(builder, signing_key, signer).await
+        let result = self
+            .core
+            .sdk
+            .token_claim(builder, signing_key, signer)
+            .await;
+        self.refresh_balance_after_operation(&identity_id, result.is_ok())
+            .await;
+        result
     }
 
     /// Claim a token distribution with an external signer. Contract
@@ -71,8 +78,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signer: &S,
     ) -> Result<dash_sdk::platform::tokens::transitions::ClaimResult, PlatformWalletError> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
         let (data_contract, public_note) = (&data_contract, &public_note);
         signer
@@ -99,8 +104,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         None,
                     )
                     .await
-                    // Keeps the SDK error, so a consensus rejection reaches the FFI
-                    // boundary with its code instead of as rendered text.
                     .map_err(|e| signer.failure("claim", e))
                 },
             )

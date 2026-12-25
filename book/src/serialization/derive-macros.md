@@ -340,12 +340,12 @@ impl Signable for StateTransition {
 
 The derive also reads a signable struct or enum back. Each generated `...Signable` type
 implements `bincode::DecodeUntrusted` (struct fields in the order they are encoded, each
-decoded owned into its `Cow`; an enum's variant index as the varint its derived `Encode`
-writes, which for any index below 2^16 is the same bytes as the `u16` that `signable_bytes`
-writes) and the marker trait `SignableContent`. `SignableContent` decodes bytes from outside
-the node with the untrusted decoder, refuses bytes left over, and refuses the bytes unless
-the decoded value encodes back to them byte for byte: the platform bincode configuration also
-reads an integer, a length or a variant index from a longer varint than the one it writes.
+decoded into an owned `Cow`) and the marker trait `SignableContent`. For an enum, the
+decoder reads the variant index as the varint written by the derived `Encode`. For indices
+below 2^16 this matches the bytes `signable_bytes` writes for the `u16` index.
+`SignableContent` uses the untrusted decoder and rejects trailing bytes. It also requires
+the decoded value to encode back to the same bytes, since the platform bincode configuration
+can read an integer, length or variant index from a longer varint than the one it writes.
 
 ```rust
 let content: StateTransitionSignable<'static> =
@@ -354,11 +354,12 @@ assert_eq!(content.signable_content_bytes()?, bytes);
 ```
 
 `decode_state_transition_content_untrusted_in_version` adds the bounds of the protocol
-version: bytes longer than `max_state_transition_size` are refused before decoding, and
-values nested in the content are held to `max_document_value_depth` (to the default nesting
-bound of a value where the protocol version sets none). It takes any `SignableContent`, so a
-type that leaves out other fields than `exclude_from_sig_hash` marks decodes through it the
-same way.
+version. The first byte selects the same limit as for the tagged transition. Contract
+creates and updates (tags 0 and 1) use `max_contract_state_transition_size` and other
+kinds use `max_state_transition_size`. The decoder checks the size before reading the
+content. It bounds nested values by `max_document_value_depth` or the default value
+nesting limit when the protocol specifies none. The decoder accepts any `SignableContent`
+with the same transition tags, including types that omit a different set of fields.
 
 Content embedded in longer bytes with no length in front of it decodes with the `_prefix_`
 variants (`decode_signable_content_prefix_untrusted`,

@@ -480,7 +480,10 @@ struct DiagnosticsView: View {
                 }),
 
                 ("getPrefundedSpecializedBalance", "Get Prefunded Specialized Balance", "System", {
-                    try await sdk.getPrefundedSpecializedBalance(id: TestData.testPrefundedSpecializedBalanceId)
+                    // nil: Platform holds no balance at this id, an answer and not a failure
+                    let balance = try await sdk.getPrefundedSpecializedBalance(
+                        id: TestData.testPrefundedSpecializedBalanceId)
+                    return balance.map { String($0) } ?? "No balance at this id"
                 })
             ]
 
@@ -624,6 +627,8 @@ struct DiagnosticsView: View {
             case .internalError(let msg):
                 return "Internal Error: \(msg)"
             case .stateTransitionResultUnconfirmed:
+                return sdkError.localizedDescription
+            case .identityCreateKeysRefused:
                 return sdkError.localizedDescription
             case .consensusRejection(let consensus, let msg):
                 return "Rejected by Platform (code \(consensus.code)): \(msg)"

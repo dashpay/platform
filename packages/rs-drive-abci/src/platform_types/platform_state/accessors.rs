@@ -58,6 +58,17 @@ pub trait PlatformStateV0Methods {
     fn current_platform_version(&self) -> Result<&'static PlatformVersion, Error> {
         PlatformVersion::get(self.current_protocol_version_in_consensus()).map_err(Error::from)
     }
+    /// Whether the activation height has passed for a block built on this committed state.
+    /// Use the state before executing the proposal, so the upgrade block itself stays legacy.
+    /// InitChain installs the initial version before the first block. Callers also check
+    /// the effective block witness limit, which can subsequently disable witnesses.
+    fn split_form_active_at_height(&self, height: u64) -> Result<bool, Error> {
+        Ok(height > self.last_committed_block_height()
+            && self
+                .current_platform_version()?
+                .consensus
+                .segregated_witness_active)
+    }
     /// Returns the upcoming protocol version for the next epoch.
     fn next_epoch_protocol_version(&self) -> ProtocolVersion;
 

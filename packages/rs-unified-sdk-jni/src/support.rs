@@ -8,7 +8,7 @@ use platform_wallet_ffi::error::{
     platform_wallet_ffi_result_free, PlatformWalletFFIConsensusErrorKind,
     PlatformWalletFFIPaymentDelivery, PlatformWalletFFIResult, PlatformWalletFFIResultCode,
 };
-use rs_sdk_ffi::{DashSDKConsensusErrorKind, FFINetwork};
+use rs_sdk_ffi::{DashSDKConsensusErrorKind, DashSDKErrorCode, FFINetwork};
 use std::ffi::{CStr, CString};
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -169,7 +169,35 @@ fn build_pwffi_exception<'local>(
     result: &PlatformWalletFFIResult,
     message: &str,
 ) -> jni::errors::Result<JObject<'local>> {
-    let code = result.code as i32 + PWFFI_CODE_OFFSET;
+    build_classified_exception(env, result.code as i32 + PWFFI_CODE_OFFSET, result, message)
+}
+
+/// A malformed recovery request still concerns an earlier signed payment.
+/// Keep the JNI InvalidParameter code and the same fallback as a failed handback.
+pub(crate) fn throw_recovery_input_error(env: &mut JNIEnv, message: &str) {
+    let mut result = PlatformWalletFFIResult::pending_batch_recovery_failure(
+        PlatformWalletFFIResultCode::ErrorInvalidParameter,
+        message,
+    );
+    throw_built_sdk_exception_or(env, message, fallback_for(result.payment_delivery), |env| {
+        build_classified_exception(
+            env,
+            DashSDKErrorCode::InvalidParameter as i32,
+            &result,
+            message,
+        )
+    });
+    // SAFETY: the exception has copied the message. Freeing it clears the owned pointer.
+    unsafe { platform_wallet_ffi_result_free(&mut result) };
+    debug_assert!(result.message.is_null());
+}
+
+fn build_classified_exception<'local>(
+    env: &mut JNIEnv<'local>,
+    code: jint,
+    result: &PlatformWalletFFIResult,
+    message: &str,
+) -> jni::errors::Result<JObject<'local>> {
     // Consensus codes top out in the 40000s, far inside a `jint`.
     let consensus_code = jint::try_from(result.consensus_code).unwrap_or(jint::MAX);
     let held_asset_lock = held_asset_lock_of(result);
@@ -195,7 +223,8 @@ fn build_pwffi_exception<'local>(
 
 /// The message of the handback failure JNI throws for a paid call's output
 /// it cannot hand to Kotlin.
-const HANDBACK_MESSAGE: &str = "the call succeeded but its result could not be handed to Kotlin";
+pub(crate) const HANDBACK_MESSAGE: &str =
+    "the call succeeded but its result could not be handed to Kotlin";
 
 /// The handback failure (`MaybeSent`, not retryable, under
 /// `ErrorSerialization`), built once in [`crate::JNI_OnLoad`]. Throwing it
@@ -775,8 +804,28 @@ mod tests {
         decode_utf16_strict, encode_c_string_strict, fallback_for, net_from_ord, Fallback,
         JCStringError, JStringError, HANDBACK_PREPARED, UNCLASSIFIED_PREPARED,
     };
-    use platform_wallet_ffi::PlatformWalletFFIPaymentDelivery;
+    use platform_wallet_ffi::{
+        platform_wallet_ffi_result_free, PlatformWalletFFIPaymentDelivery, PlatformWalletFFIResult,
+        PlatformWalletFFIResultCode,
+    };
     use rs_sdk_ffi::FFINetwork;
+
+    #[test]
+    fn should_keep_recovery_input_errors_classified_and_clear_the_owned_message() {
+        let mut result = PlatformWalletFFIResult::pending_batch_recovery_failure(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "invalid intent",
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
+        assert!(!result.message.is_null());
+        // SAFETY: the result owns this message and has not been freed.
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        assert!(result.message.is_null());
+    }
 
     /// Under heap pressure only a possibly sent payment falls back to the
     /// prepared handback failure; an unclassified failure keeps its own

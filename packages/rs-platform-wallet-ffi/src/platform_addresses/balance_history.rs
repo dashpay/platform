@@ -446,6 +446,7 @@ mod tests {
         let wallet = runtime()
             .block_on(manager.create_wallet_from_mnemonic(
                 "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                "",
                 dashcore::Network::Testnet,
                 WalletAccountCreationOptions::Default,
                 None,

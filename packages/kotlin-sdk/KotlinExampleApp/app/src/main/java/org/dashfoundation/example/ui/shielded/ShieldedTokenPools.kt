@@ -104,7 +104,10 @@ internal fun shieldedTokenOrchardRecipient(text: String, network: Network): Byte
     // Longer text cannot be an Orchard address, and the generic parser's
     // Base58 fallback is costly on long input: refuse it before decoding.
     if (trimmed.isEmpty() || trimmed.length > MAX_ORCHARD_ADDRESS_LENGTH) return null
-    return (DashAddress.parse(trimmed, network) as? DashAddressType.Orchard)?.raw43
+    // Only an Orchard result is read, so text that is not one is never sent
+    // to Rust's Core address check.
+    val parsed = DashAddress.parse(trimmed, network, isValidCoreAddress = { _, _ -> false })
+    return (parsed as? DashAddressType.Orchard)?.raw43
 }
 
 /**

@@ -1,5 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::state_transitions::batch::action_validation::document::uniqueness::validate_uniqueness_with_fee;
 use crate::execution::types::execution_operation::{sha256_block_count, ValidationOperation};
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
@@ -1393,7 +1394,8 @@ fn document_deletion_context<C: CoreRPCLike>(
 /// and the document as changed is still one of its type: its schema, the shapes of its
 /// `encryptedFor` properties, its `distinctFrom` properties, the rules of its
 /// `propertyConstraints` the change can break (those reading a field it changes, of either
-/// version, `$revision` or a total, the totals read as they will be), and its unique indexes.
+/// version, `$revision`, a total, or the totals read as they will be; none reading `$actorId`,
+/// as moderation decides who changes the fields), and its unique indexes.
 /// Every refusal is paid for by bumping the signer's contract nonce.
 ///
 /// The fields are the moderators', not the document's owner's, so whoever owns the document,
@@ -1638,6 +1640,8 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
     // through `$old.` reads the one read. Only the rules reading a field the change writes,
     // `$revision` or a total are judged: every other rule reads what the document held when its
     // owner last wrote it, and gave its verdict then, as rules never change once registered.
+    // Moderation's own authority decides who changes these fields, so no rule reading the
+    // actor is judged on the change.
     let aggregates = read_property_constraint_aggregates_for_moderator_change(
         platform.drive,
         contract,
@@ -1657,6 +1661,11 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
             StoredDocument::of_owned_document(stored),
         ))),
         changed_fields: Some(changed_fields.clone()),
+        // No rule reading `$actorId` is judged on a change moderation decides. Only
+        // `parse_property_constraints` 2 (protocol version 16) parses such a rule: inert for
+        // every earlier version this generation serves
+        actor_id: None,
+        decided_by_moderation: true,
         ..DocumentSystemValues::of_document(&changed)
     };
     // Each check runs only on a document the previous ones passed, as a replace's do: the later
@@ -1686,12 +1695,21 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
 
     // Another document may already hold the new value of one of the type's unique indexes.
     if document_type.indexes().values().any(|index| index.unique) {
-        let uniqueness = platform.drive.validate_moderated_document_uniqueness(
-            contract,
-            document_type,
-            &changed,
-            Some(&changed_fields),
-            tx,
+        let uniqueness = validate_uniqueness_with_fee(
+            platform.drive,
+            block_info,
+            execution_context,
+            |operations| {
+                platform.drive.validate_moderated_document_uniqueness(
+                    contract,
+                    document_type,
+                    &changed,
+                    Some(&changed_fields),
+                    tx,
+                    operations,
+                    platform_version,
+                )
+            },
             platform_version,
         )?;
         if !uniqueness.is_valid() {
@@ -1729,7 +1747,8 @@ pub(super) fn transform_document_fields_change_v0<C: CoreRPCLike>(
 /// the record holds, the removal is no deletion the seated team approved together (those
 /// stand), no other document holds a value of one of the type's unique indexes, and the
 /// restored document meets the rules of its type's `propertyConstraints` reading a total,
-/// with the totals after its insertion: the others read only what it held when last written.
+/// with the totals after its insertion: the others read only what it held when last written,
+/// and none reading `$actorId` is judged, as moderation decides who restores.
 /// Every refusal in a block is paid for by bumping the signer's contract nonce.
 ///
 /// The action carries the contract, the decoded document and the record marked restored, so
@@ -1976,12 +1995,21 @@ pub(super) fn transform_document_restore_v0<C: CoreRPCLike>(
     // What the hash does not pin: another document may have taken a value of one of the
     // type's unique indexes while the document was gone, and would clash with it.
     if document_type.indexes().values().any(|index| index.unique) {
-        let uniqueness = platform.drive.validate_moderated_document_uniqueness(
-            contract,
-            document_type,
-            &document,
-            None,
-            tx,
+        let uniqueness = validate_uniqueness_with_fee(
+            platform.drive,
+            block_info,
+            execution_context,
+            |operations| {
+                platform.drive.validate_moderated_document_uniqueness(
+                    contract,
+                    document_type,
+                    &document,
+                    None,
+                    tx,
+                    operations,
+                    platform_version,
+                )
+            },
             platform_version,
         )?;
         if !uniqueness.is_valid() {
@@ -1996,8 +2024,9 @@ pub(super) fn transform_document_restore_v0<C: CoreRPCLike>(
     // alter earlier blocks. The hash pins the document's retained values, but other writes
     // may have changed the totals its rules read while it was absent from the live trees: the
     // rules reading one are judged again, a path through `$old.` reading the document as it
-    // comes back. Every other rule reads only what the document held when it was last written,
-    // and gave its verdict then, as rules never change once registered.
+    // comes back. Every other rule reads only what the document held when it was last
+    // written, and gave its verdict then, as rules never change once registered. Moderation's
+    // own authority decides a restore, so no rule reading the actor is judged on it.
     if !document_type.property_constraints().is_empty() {
         let aggregates = read_property_constraint_aggregates_for_restore(
             platform.drive,
@@ -2017,6 +2046,11 @@ pub(super) fn transform_document_restore_v0<C: CoreRPCLike>(
             stored: Some(StoredVersion::without_properties(
                 StoredSystemValues::of_document(&document),
             )),
+            // No rule reading `$actorId` is judged on a restore moderation decides. Only
+            // `parse_property_constraints` 2 (protocol version 16) parses such a rule: inert for
+            // every earlier version this generation serves
+            actor_id: None,
+            decided_by_moderation: true,
             ..DocumentSystemValues::of_document(&document)
         };
         let result = document_type.validate_property_constraints_for_system_change(

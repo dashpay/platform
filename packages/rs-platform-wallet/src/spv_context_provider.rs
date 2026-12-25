@@ -1,26 +1,4 @@
 //! SPV-based Context Provider
-//!
-//! Thin quorum source that resolves Platform proof quorum public keys
-//! from the SPV runtime owned by the [`PlatformWalletManager`].
-//!
-//! # Architecture
-//!
-//! [`SpvQuorumSource`] holds a shared [`Arc<SpvRuntime>`] — a live reference
-//! to the same runtime the SPV client writes to during sync — and delegates
-//! every lookup to [`SpvRuntime::get_quorum_public_key`], which reads the
-//! in-memory masternode list engine. No quorum data is stored here.
-//!
-//! The [`ContextProvider`] trait method is synchronous, but the runtime lookup
-//! is async. Proof verification runs inside the SDK's multi-threaded Tokio
-//! runtime (`rs-sdk-ffi`'s `BigStackRuntime::block_on`), so the bridge uses
-//! [`tokio::task::block_in_place`] (avoids the nested-runtime panic) plus the
-//! ambient [`Handle::try_current`](tokio::runtime::Handle::try_current) of that
-//! verify runtime. The source is constructed with the wallet manager, outside
-//! any runtime, so the handle is resolved at call time (and a call from outside
-//! a runtime returns an error rather than panicking).
-//!
-//! [`PlatformWalletManager`]: crate::manager::PlatformWalletManager
-//! [`SpvRuntime::get_quorum_public_key`]: crate::spv::SpvRuntime::get_quorum_public_key
 
 use std::future::Future;
 use std::sync::Arc;
@@ -37,10 +15,6 @@ use tokio::runtime::RuntimeFlavor;
 
 use crate::spv::SpvRuntime;
 
-/// Hex-encode the first 8 bytes of a quorum hash for correlation in logs.
-///
-/// A prefix is enough to line a served key up with the proof that requested it
-/// without dumping the full 32 bytes on every lookup.
 fn hex_prefix(bytes: &[u8; 32]) -> String {
     use std::fmt::Write;
     bytes[..8].iter().fold(String::new(), |mut s, b| {
@@ -50,9 +24,6 @@ fn hex_prefix(bytes: &[u8; 32]) -> String {
 }
 
 /// Context provider backed by an SPV client's synced masternode data.
-///
-/// Delegates quorum-key lookups to the shared [`SpvRuntime`]; the same runtime
-/// the SPV client populates during sync is read live for each proof.
 pub struct SpvQuorumSource {
     spv: Arc<SpvRuntime>,
     network: Network,
@@ -61,10 +32,9 @@ pub struct SpvQuorumSource {
 impl SpvQuorumSource {
     /// Create a new SPV quorum source.
     ///
-    /// Only the wallet manager builds one, with its own runtime and its SDK's
-    /// network: the only network that runtime starts a client for, and the
-    /// network the source reports, so a provider of another network refuses
-    /// to read it.
+    /// Only the wallet manager builds one, with its own runtime and its SDK's network: the only
+    /// network that runtime starts a client for, and the network the source reports, so a provider
+    /// of another network refuses to read it.
     ///
     /// # Arguments
     ///
@@ -123,11 +93,6 @@ impl ContextProvider for SpvQuorumSource {
             )));
         }
 
-        // Bridge the sync trait method to the async runtime lookup. Proof
-        // verification runs inside a Tokio runtime; a call from outside one
-        // returns an error rather than panicking. The lookup is pure in-memory
-        // (two brief RwLock reads, no network I/O); on write contention with SPV
-        // sync it waits (fail-slow) rather than erroring.
         let result = self
             .block_on_runtime(self.spv.get_quorum_public_key(
                 quorum_type,
@@ -135,8 +100,6 @@ impl ContextProvider for SpvQuorumSource {
                 core_chain_locked_height,
             ))?
             .map_err(|e| {
-                // A client that stopped or failed between the readiness check
-                // and this lookup is local state too.
                 if self.spv.is_running() {
                     e.quorum_lookup_context_error()
                 } else {
@@ -144,10 +107,6 @@ impl ContextProvider for SpvQuorumSource {
                 }
             });
 
-        // The quorum public key is the trust root of every Platform proof this
-        // SDK verifies; tracing which provider served it lets an operator
-        // confirm proofs are validated against SPV-synced state rather than the
-        // trusted HTTP fallback. Hash prefix only, to correlate without noise.
         match &result {
             Ok(_) => tracing::debug!(
                 quorum_type,
@@ -180,9 +139,6 @@ impl ContextProvider for SpvQuorumSource {
         _data_contract_id: &Identifier,
         _platform_version: &PlatformVersion,
     ) -> Result<Option<Arc<DataContract>>, ContextProviderError> {
-        // This provider is a quorum-only SPV source. A full SDK provider must
-        // compose it with the local contract cache and embedded system
-        // contracts; installing this source alone cannot resolve contracts.
         Ok(None)
     }
 
@@ -190,8 +146,6 @@ impl ContextProvider for SpvQuorumSource {
         &self,
         _token_id: &Identifier,
     ) -> Result<Option<TokenConfiguration>, ContextProviderError> {
-        // Token configuration is supplied by the same auxiliary local resolver
-        // as data contracts, never by the SPV quorum source itself.
         Ok(None)
     }
 }
@@ -225,40 +179,27 @@ mod tests {
         u32::from(u8::from(NETWORK.platform_type()))
     }
 
-    /// Proof verification calls the provider synchronously. Outside a Tokio
-    /// runtime nothing can drive the SPV lookup, so it must fail instead of
-    /// panicking.
     #[test]
     fn should_refuse_a_lookup_outside_a_tokio_runtime() {
         let error = unstarted_source().is_ready().unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
-                if message.contains("outside a Tokio runtime")),
-            "{error}"
-        );
+        std::assert_matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
+                if message.contains("outside a Tokio runtime"),
+            "{error}");
     }
 
-    /// `block_in_place` panics on a current-thread runtime, and blocking that
-    /// thread any other way would starve the SPV writer the lookup waits on,
-    /// so the bridge must refuse.
     #[test]
     fn should_refuse_a_lookup_on_a_current_thread_runtime() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .expect("current-thread runtime");
+            .unwrap();
         let source = unstarted_source();
         let error = runtime.block_on(async { source.is_ready() }).unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
-                if message.contains("multi-threaded Tokio runtime")),
-            "{error}"
-        );
+        std::assert_matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
+                if message.contains("multi-threaded Tokio runtime"),
+            "{error}");
     }
 
-    /// On the multi-threaded runtime the SDK verifies proofs on, the bridge
-    /// reaches the SPV runtime: an unstarted client is not ready and serves no
-    /// key.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn should_reach_the_spv_runtime_from_a_multi_thread_runtime() {
         let source = unstarted_source();
@@ -266,26 +207,19 @@ mod tests {
         let error = source
             .get_quorum_public_key(platform_quorum_type(), [7; 32], 1)
             .unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
-                if message.contains("not started")),
-            "{error}"
-        );
+        std::assert_matches!(error, ContextProviderError::QuorumSourceUnavailable(ref message)
+                if message.contains("not started"),
+            "{error}");
     }
 
-    /// The proof names its own quorum type, so only the network's Platform
-    /// quorum type may be looked up: a lower-threshold quorum must never
-    /// vouch for Platform state.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn should_reject_a_quorum_type_other_than_the_platform_one() {
         let other_type = platform_quorum_type() + 1;
         let error = unstarted_source()
             .get_quorum_public_key(other_type, [7; 32], 1)
             .unwrap_err();
-        assert!(
-            matches!(error, ContextProviderError::InvalidQuorum(ref message)
-                if message.contains("not the Platform quorum")),
-            "{error}"
-        );
+        std::assert_matches!(error, ContextProviderError::InvalidQuorum(ref message)
+                if message.contains("not the Platform quorum"),
+            "{error}");
     }
 }

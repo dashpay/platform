@@ -227,16 +227,15 @@ describe('e2e', () => {
     describe('Alice', () => {
       it('should create user wallet and identity', async () => {
         // Create Alice wallet
-        aliceClient = await createClientWithFundedWallet(800000);
+        aliceClient = await createClientWithFundedWallet(1500000);
 
         aliceClient.getApps().set('contacts', {
           contractId: dataContract.getId(),
           contract: dataContract,
         });
 
-        // An identity create costs about 212,000 duffs more with the ML_DSA_65 keys an
-        // identity registers from protocol version 16
-        aliceIdentity = await aliceClient.platform.identities.register(512000);
+        // Leave enough credits for the profile and contact transitions after registration.
+        aliceIdentity = await aliceClient.platform.identities.register(1000000);
 
         // Additional wait time to mitigate testnet latency
         await waitForSTPropagated();

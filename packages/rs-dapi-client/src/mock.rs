@@ -41,6 +41,7 @@ const EXECUTION_ERROR_PREFIX: &[u8] = b"execution-error-v1\0";
 pub struct MockDapiClient {
     expectations: Expectations,
     request_counts: Mutex<HashMap<Key, usize>>,
+    last_settings: Mutex<HashMap<Key, RequestSettings>>,
 }
 /// Result of executing a mock request
 pub type MockResult<T> = ExecutionResult<<T as TransportRequest>::Response, DapiClientError>;
@@ -59,6 +60,15 @@ impl MockDapiClient {
             .get(&Key::new(request))
             .copied()
             .unwrap_or_default()
+    }
+
+    /// Settings passed to the last execution of this exact request.
+    pub fn last_request_settings<R: Mockable>(&self, request: &R) -> Option<RequestSettings> {
+        self.last_settings
+            .lock()
+            .expect("request settings lock")
+            .get(&Key::new(request))
+            .copied()
     }
 
     /// Add a new expectation for a request
@@ -160,13 +170,17 @@ impl DapiRequestExecutor for MockDapiClient {
     async fn execute<R: TransportRequest>(
         &self,
         request: R,
-        _settings: RequestSettings,
+        settings: RequestSettings,
     ) -> MockResult<R>
     where
         R: Mockable,
         R::Response: Mockable,
     {
         let (key, response) = self.expectations.get::<R, MockResult<R>>(&request);
+        self.last_settings
+            .lock()
+            .expect("request settings lock")
+            .insert(key.clone(), settings);
         *self
             .request_counts
             .lock()

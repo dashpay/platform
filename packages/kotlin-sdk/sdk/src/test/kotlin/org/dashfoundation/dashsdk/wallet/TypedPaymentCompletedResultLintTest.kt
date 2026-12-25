@@ -5,18 +5,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Source-scanning guard: every typed-destination method that moves funds
- * runs its blocking JNI call through `opReturningCompletedResult`, so a
- * transfer or funding that completed natively after its caller was
- * cancelled still hands its result back instead of a
- * `CancellationException`. Dropping it would hide a completed payment, and
- * a retry would move the funds again (a fresh nonce, or a second Core lock).
+ * Source-scanning guard: every typed-destination method that moves funds,
+ * and `Dashpay.sendPayment`, runs its blocking JNI call through
+ * `opReturningCompletedResult`, so a transfer, funding or payment that
+ * completed natively after its caller was cancelled still hands its result
+ * back instead of a `CancellationException`. Dropping it would hide a
+ * completed payment, and a retry would move the funds again (a fresh nonce,
+ * a second Core lock, or a second Core payment).
  *
- * The facades call `WalletManagerNative` directly, which unit tests cannot
- * load, so the opener is checked in the source, as [GateCoverageLintTest]
- * checks the gate. `IdentityCredits.transferToDestinations` and
- * `IdentityRegistration.registerFromAddressesAuto` also have behavioural
- * tests (`IdentityTransferToDestinationsTest`, `NewIdentityKeysTest`).
+ * The facades call native bridges unit tests cannot load, so the opener is
+ * checked in the source, as [GateCoverageLintTest] checks the gate.
+ * `IdentityCredits.transferToDestinations`,
+ * `IdentityRegistration.registerFromAddressesAuto` and `Dashpay.sendPayment`
+ * also have behavioural tests (`IdentityTransferToDestinationsTest`,
+ * `NewIdentityKeysTest`, `DashpaySendPaymentCancellationTest`).
  */
 class TypedPaymentCompletedResultLintTest {
 
@@ -75,8 +77,9 @@ class TypedPaymentCompletedResultLintTest {
         val COMPLETED_RESULT_OPENER =
             Regex("""^\s*:\s*[\w<>?, ]+\s*=\s*gate\.opReturningCompletedResult \{""")
 
-        /** Source file (under the SDK root) to its typed fund-moving methods. */
+        /** Source file (under the SDK root) to its fund-moving methods. */
         val TYPED_PAYMENTS = mapOf(
+            "tokens/Dashpay.kt" to listOf("sendPayment"),
             "credits/IdentityCredits.kt" to listOf("transferToDestinations"),
             "identity/IdentityRegistration.kt" to listOf("registerFromAddressesAuto"),
             "wallet/ManagedPlatformWallet.kt" to listOf(

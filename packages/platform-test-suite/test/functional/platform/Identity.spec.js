@@ -123,7 +123,7 @@ describe('Platform', () => {
 
     it('should fail to create an identity with already used asset lock output', async () => {
       // Create new identity
-      const sourceIdentity = await client.platform.identities.register(500000);
+      const sourceIdentity = await client.platform.identities.register(1000000);
 
       const {
         transaction,
@@ -270,14 +270,13 @@ describe('Platform', () => {
       it('should create identity using chainLock', async () => {
         await client.platform.initialize();
 
-        // Broadcast Asset Lock transaction. An identity create with a chain lock proof costs
-        // about 337,300 duffs with the four ML_DSA_65 keys of protocol version 16
+        // Fund the registration including the archive fee for the keys and their proofs.
         const {
           transaction,
           privateKey,
           outputIndex,
         } = await client.platform.identities.utils.createAssetLockTransaction(
-          identityKeyType === IdentityPublicKey.TYPES.ML_DSA_65 ? 440000 : 228000,
+          identityKeyType === IdentityPublicKey.TYPES.ML_DSA_65 ? 1000000 : 228000,
         );
 
         const account = await client.getWalletAccount();
@@ -358,11 +357,11 @@ describe('Platform', () => {
       });
 
       it('should fail to create more documents if there are no more credits', async () => {
-        // Left with about 112,000 duffs once created, too few for the document: an identity
-        // create costs about 116,000 duffs with four secp256k1 keys, and about 328,000 with the
-        // four ML_DSA_65 keys of protocol version 16
+        // Registration costs about 116,000 duffs with four secp256k1 keys and about
+        // 481,300 with four ML_DSA_65 keys including the protocol 16 archive fee.
+        // Leave about 112,000–114,000 duffs, too little to publish the 3 KB document.
         const lowBalanceIdentity = await client.platform.identities.register(
-          identityKeyType === IdentityPublicKey.TYPES.ML_DSA_65 ? 440000 : 228000,
+          identityKeyType === IdentityPublicKey.TYPES.ML_DSA_65 ? 595000 : 228000,
         );
 
         // Additional wait time to mitigate testnet latency
@@ -496,7 +495,7 @@ describe('Platform', () => {
 
         // Creating ST that tries to spend the same output
 
-        const anotherIdentity = await client.platform.identities.register(500000);
+        const anotherIdentity = await client.platform.identities.register(1000000);
 
         // Additional wait time to mitigate testnet latency
         await waitForSTPropagated();
@@ -530,7 +529,7 @@ describe('Platform', () => {
       describe('Credit transfer', () => {
         let recipient;
         before(async () => {
-          recipient = await client.platform.identities.register(500000);
+          recipient = await client.platform.identities.register(1000000);
 
           // Additional wait time to mitigate testnet latency
           await waitForSTPropagated();

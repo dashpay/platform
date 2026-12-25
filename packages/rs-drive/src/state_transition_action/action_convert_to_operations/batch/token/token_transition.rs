@@ -172,12 +172,18 @@ impl TokenTransitionAction {
             TokenTransitionAction::ShieldedTransferAction(_) => TokenEvent::ShieldedTransfer,
             TokenTransitionAction::MintToPoolAction(action) => TokenEvent::MintToPool(
                 action.amount(),
-                serialized_actions_digest(action.actions()).into(),
+                action
+                    .group_actions_digest()
+                    .unwrap_or_else(|| serialized_actions_digest(action.actions()))
+                    .into(),
                 action.public_note().cloned(),
             ),
             TokenTransitionAction::BurnFromPoolAction(action) => TokenEvent::BurnFromPool(
                 action.amount(),
-                serialized_actions_digest(action.actions()).into(),
+                action
+                    .group_actions_digest()
+                    .unwrap_or_else(|| serialized_actions_digest(action.actions()))
+                    .into(),
                 action.public_note().cloned(),
             ),
             TokenTransitionAction::ClaimToPoolAction(action) => {

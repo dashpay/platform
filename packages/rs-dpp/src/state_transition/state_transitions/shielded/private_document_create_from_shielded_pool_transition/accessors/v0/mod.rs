@@ -1,26 +1,38 @@
 use crate::shielded::SerializedAction;
 use platform_value::{BinaryData, Identifier};
 
-/// Accessors for the fields of a `PrivateDocumentCreateFromShieldedPoolTransition`.
-pub trait PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0 {
+/// One store a `PrivateDocumentCreateFromShieldedPoolTransition` appends to, with its entries,
+/// read the same way from every version of the transition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrivateDocumentEntriesTargetRef<'a> {
     /// The contract that defines the private document type.
-    fn data_contract_id(&self) -> Identifier;
-    /// Set the contract.
-    fn set_data_contract_id(&mut self, data_contract_id: Identifier);
-
+    pub data_contract_id: Identifier,
     /// The private document type the entries are appended to.
-    fn document_type_name(&self) -> &str;
-
-    /// The bucket of the type the entries are appended to: the one version 1 names, and 0 for
-    /// version 0, which has none, as a type without buckets has only bucket 0.
-    fn bucket(&self) -> u16;
-    /// Set the document type name.
-    fn set_document_type_name(&mut self, document_type_name: String);
-
+    pub document_type_name: &'a str,
+    /// The bucket of the type the entries are appended to.
+    pub bucket: u16,
     /// The entries, in the order they are appended.
-    fn entries(&self) -> &[BinaryData];
-    /// Replace the entries.
-    fn set_entries(&mut self, entries: Vec<BinaryData>);
+    pub entries: &'a [BinaryData],
+}
+
+/// Accessors for the fields of a `PrivateDocumentCreateFromShieldedPoolTransition`.
+///
+/// The transition has no accessor for "its" contract, type, bucket or entries: from version 1
+/// it may append to several stores, so a caller goes through [`Self::targets`] and says what
+/// it does with each.
+pub trait PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0 {
+    /// The stores the transition appends to, each with its entries, in the order they are
+    /// appended: the targets version 1 names, and for version 0 its one contract and type at
+    /// bucket 0, as a type without buckets has only bucket 0.
+    fn targets(&self) -> Vec<PrivateDocumentEntriesTargetRef<'_>>;
+
+    /// How many entries the transition appends, over all its targets.
+    fn entry_count(&self) -> usize {
+        self.targets()
+            .iter()
+            .map(|target| target.entries.len())
+            .sum()
+    }
 
     /// Get the serialized Orchard actions (spend/output pairs).
     fn actions(&self) -> &[SerializedAction];

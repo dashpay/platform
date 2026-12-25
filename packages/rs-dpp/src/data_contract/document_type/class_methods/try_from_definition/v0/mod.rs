@@ -106,6 +106,10 @@
 
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+#[cfg(test)]
+use crate::data_contract::document_type::class_methods::shared_validation::testing::{
+    SIZES, WRITE_BACK,
+};
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
 use crate::data_contract::errors::DataContractError;
@@ -139,6 +143,7 @@ impl DocumentType {
         let size = held_to_writing_back(
             definition,
             schema_definitions,
+            &mut None,
             full_validation,
             validation_operations,
             platform_version,
@@ -182,12 +187,15 @@ impl DocumentType {
 /// Holds `definition` and the contract's `schema_definitions` to writing back as a schema, the
 /// way a build of a definition starts, and returns the size registration bills for them: the
 /// bytes the two encode to under the rules of registration (`full_validation`), nothing
-/// otherwise. A definition that does not write is a refusal of the contract, billed first under
+/// otherwise. `written_size` holds the encoded size of the shared definitions once they
+/// have passed the write-back check. Each type is still billed for the full size.
+/// A definition that does not write is a refusal of the contract, billed first under
 /// the rules of registration, as the depth check of a schema bills the size it measured before
 /// it refuses.
 pub(super) fn held_to_writing_back(
     definition: &DocumentTypeDefinition,
     schema_definitions: Option<&SchemaDefinitions>,
+    written_size: &mut Option<u64>,
     full_validation: bool,
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
     platform_version: &PlatformVersion,
@@ -211,7 +219,9 @@ pub(super) fn held_to_writing_back(
     let writes = definition
         .ensure_writes_as_schema(platform_version)
         .and_then(|()| match schema_definitions {
-            Some(definitions) if full_validation => {
+            Some(definitions) if full_validation && written_size.is_none() => {
+                #[cfg(test)]
+                WRITE_BACK.set(WRITE_BACK.get() + 1);
                 definitions.ensure_write_as_schema_defs(platform_version)
             }
             _ => Ok(()),
@@ -221,7 +231,10 @@ pub(super) fn held_to_writing_back(
         Err(error) => {
             if full_validation {
                 // A definition too deep to encode has no size to record
-                if let Ok(size) = registered_size(definition, schema_definitions) {
+                let mut size_on_refusal = *written_size;
+                if let Ok(size) =
+                    registered_size(definition, schema_definitions, &mut size_on_refusal)
+                {
                     validation_operations.extend(std::iter::once(
                         ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
                     ));
@@ -232,7 +245,7 @@ pub(super) fn held_to_writing_back(
     }
     // Only registration records the size it read
     if full_validation {
-        registered_size(definition, schema_definitions)
+        registered_size(definition, schema_definitions, written_size)
     } else {
         Ok(0)
     }
@@ -243,13 +256,23 @@ pub(super) fn held_to_writing_back(
 fn registered_size(
     definition: &DocumentTypeDefinition,
     schema_definitions: Option<&SchemaDefinitions>,
+    written_size: &mut Option<u64>,
 ) -> Result<u64, ProtocolError> {
-    Ok(encoded_size(definition)?.saturating_add(
-        schema_definitions
-            .map(encoded_size)
-            .transpose()?
-            .unwrap_or_default(),
-    ))
+    let size = encoded_size(definition)?;
+    let Some(definitions) = schema_definitions else {
+        return Ok(size);
+    };
+    let shared = match *written_size {
+        Some(bytes) => bytes,
+        None => {
+            #[cfg(test)]
+            SIZES.set(SIZES.get() + 1);
+            let bytes = encoded_size(definitions)?;
+            *written_size = Some(bytes);
+            bytes
+        }
+    };
+    Ok(size.saturating_add(shared))
 }
 
 /// The bytes `value` encodes to, counted without writing them.

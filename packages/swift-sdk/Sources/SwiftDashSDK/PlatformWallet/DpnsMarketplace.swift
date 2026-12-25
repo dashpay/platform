@@ -669,7 +669,7 @@ extension ManagedPlatformWallet {
     ) async throws -> DpnsMarketplaceName {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { () -> DpnsMarketplaceName in
@@ -711,7 +711,7 @@ extension ManagedPlatformWallet {
     ) async throws -> DpnsMarketplaceName {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { () -> DpnsMarketplaceName in
@@ -754,7 +754,7 @@ extension ManagedPlatformWallet {
     ) async throws -> DpnsNameGiveUpChoices {
         try Self.requireGiveUpInputs(name: name, identifiers: [("ownerIdentityId", ownerIdentityId)])
         let handle = self.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { [self] () -> DpnsNameGiveUpChoices in
@@ -829,10 +829,10 @@ extension ManagedPlatformWallet {
         let handle = self.handle
         let signerHandle = signer.handle
         let methodByte = method.ffiValue
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let expectedBytes: [UInt8] = expectedDocumentId.withFFIBytes { ptr in
+        let expectedBytes: [UInt8] = try expectedDocumentId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { [self] () -> DpnsNameGivenUp in
@@ -900,10 +900,10 @@ extension ManagedPlatformWallet {
     ) async throws -> DpnsMarketplaceName {
         let handle = self.handle
         let signerHandle = signer.handle
-        let ownerBytes: [UInt8] = ownerIdentityId.withFFIBytes { ptr in
+        let ownerBytes: [UInt8] = try ownerIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
-        let recipientBytes: [UInt8] = recipientId.withFFIBytes { ptr in
+        let recipientBytes: [UInt8] = try recipientId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { () -> DpnsMarketplaceName in
@@ -953,7 +953,7 @@ extension ManagedPlatformWallet {
     ) async throws -> DpnsMarketplaceName {
         let handle = self.handle
         let signerHandle = signer.handle
-        let purchaserBytes: [UInt8] = purchaserIdentityId.withFFIBytes { ptr in
+        let purchaserBytes: [UInt8] = try purchaserIdentityId.withFFIBytes { ptr in
             Array(UnsafeBufferPointer(start: ptr, count: 32))
         }
         return try await Task.detached(priority: .userInitiated) { () -> DpnsMarketplaceName in

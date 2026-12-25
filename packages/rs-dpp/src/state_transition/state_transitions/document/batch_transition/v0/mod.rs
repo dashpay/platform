@@ -9,7 +9,8 @@ use crate::identity::KeyID;
 use crate::state_transition::state_transitions::document::batch_transition::batched_transition::document_transition::DocumentTransition;
 use crate::ProtocolError;
 use bincode::{Decode, Encode, DecodeUntrusted};
-use platform_serialization_derive::PlatformSignable;
+use platform_serialization_derive::{PlatformSignable, PlatformSplitContent};
+use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionSplitContent;
 
 use crate::prelude::UserFeeIncrease;
 #[cfg(feature = "json-conversion")]
@@ -19,7 +20,9 @@ use platform_value::{BinaryData, Identifier};
 use serde::{Deserialize, Serialize};
 
 #[cfg_attr(feature = "json-conversion", json_safe_fields)]
-#[derive(Debug, Clone, PartialEq, Encode, Decode, PlatformSignable, DecodeUntrusted)]
+#[derive(
+    Debug, Clone, PartialEq, Encode, Decode, PlatformSignable, PlatformSplitContent, DecodeUntrusted,
+)]
 #[cfg_attr(
     feature = "serde-conversion",
     derive(Serialize, Deserialize),
@@ -28,6 +31,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Default)]
 pub struct BatchTransitionV0 {
     pub owner_id: Identifier,
+    #[platform_split(into = "Vec<DocumentTransitionSplitContent>")]
     pub transitions: Vec<DocumentTransition>,
     pub user_fee_increase: UserFeeIncrease,
     #[platform_signable(exclude_from_sig_hash)]

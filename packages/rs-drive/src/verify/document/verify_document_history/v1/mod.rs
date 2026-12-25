@@ -8,7 +8,7 @@ use crate::query::refuse_a_private_document_type;
 use crate::verify::grovedb_proof_envelope::{
     require_supported_grovedb_proof_envelope, MINIMUM_GROVEDB_PROOF_ENVELOPE_VERSION,
 };
-use crate::verify::{with_proved_root_on_budget_exceeded, RootHash};
+use crate::verify::{with_proved_root_on_client_refusal, RootHash};
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::version::PlatformVersion;
@@ -58,7 +58,7 @@ impl Drive {
             Self::verify_document_history_serialized_v1(query, proof, document_type, version)?;
         let result = serialized
             .into_documents(&query.document_id, document_type, version)
-            .map_err(|error| with_proved_root_on_budget_exceeded(root, error))?;
+            .map_err(|error| with_proved_root_on_client_refusal(root, error))?;
         Ok((root, result))
     }
 }

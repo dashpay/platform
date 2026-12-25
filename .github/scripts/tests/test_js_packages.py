@@ -52,6 +52,7 @@ class JsPackagesTest(unittest.TestCase):
                 self.assertNotIn("docker", command)
                 dependencies = {**manifest.get("dependencies", {}), **manifest.get("devDependencies", {})}
                 self.assertNotIn("dockerode", dependencies)
+                self.assertNotIn("@dashevo/dp-services-ctl", dependencies)
 
     def test_should_map_every_filtered_package_to_a_workspace(self):
         known = js.packages_in_filter()
@@ -67,12 +68,13 @@ class JsPackagesTest(unittest.TestCase):
                 self.assertIn("lint", manifests[package]["scripts"])
         grouped = [package for _, members in js.GROUPS for package in members]
         self.assertEqual(len(grouped), len(set(grouped)))
-        for package in (*grouped, *js.TEST_COMMANDS, *js.NIGHTLY_ONLY):
+        for package in (*grouped, *js.TEST_COMMANDS):
             self.assertIn(package, known)
 
-    def test_should_test_each_group_in_one_job_and_dashmate_alone(self):
+    def test_should_group_docker_tests_separately_from_node_and_browser_tests(self):
         jobs = js.test_jobs([
             "@dashevo/dpns-contract",
+            "@dashevo/dapi-grpc",
             "@dashevo/wasm-sdk",
             "dash",
             "@dashevo/dapi",
@@ -82,12 +84,19 @@ class JsPackagesTest(unittest.TestCase):
         self.assertEqual(
             jobs,
             [
-                {"name": "dashmate", "packages": [{"package": "dashmate", "command": "test:ci"}]},
+                {
+                    "name": "Docker packages",
+                    "packages": [
+                        {"package": "@dashevo/dapi", "command": "test"},
+                        {"package": "dashmate", "command": "test:ci"},
+                    ],
+                },
                 {
                     "name": js.NODE_ONLY,
+                    "node_only": True,
                     "packages": [
                         {"package": "@dashevo/dpns-contract", "command": "test"},
-                        {"package": "@dashevo/dapi", "command": "test"},
+                        {"package": "@dashevo/dapi-grpc", "command": "test"},
                     ],
                 },
                 {
@@ -107,43 +116,56 @@ class JsPackagesTest(unittest.TestCase):
             jobs,
             [{
                 "name": "@dashevo/platform-test-suite",
+                "node_only": True,
                 "packages": [{"package": "@dashevo/platform-test-suite", "command": "test:unit"}],
             }],
         )
         self.assertEqual(js.test_jobs([]), [])
 
+    def test_should_only_send_node_tests_to_the_light_pool_even_in_single_package_jobs(self):
+        node_only = set(dict(js.GROUPS)[js.NODE_ONLY])
+        self.assertTrue(node_only.isdisjoint({"@dashevo/dapi", "dashmate"}))
+        for package in [*js.packages_in_filter(), "unknown"]:
+            with self.subTest(package=package):
+                job, = js.test_jobs([package])
+                self.assertEqual(job.get("node_only", False), package in node_only)
+
     def test_should_test_every_pull_request_package_in_four_jobs(self):
-        tested, _ = js.select("pull_request", True, [], [], js.packages_in_filter())
+        tested, _ = js.select("pr", True, True, [], [], js.packages_in_filter())
         jobs = js.test_jobs(tested)
         self.assertEqual(len(jobs), 4)
         self.assertEqual(sorted(item["package"] for job in jobs for item in job["packages"]), sorted(tested))
 
     def test_should_lint_only_tested_packages_that_changed_directly(self):
         self.assertEqual(
-            js.select("push", False, ["dash", "@dashevo/dapi"], ["@dashevo/dapi"], js.packages_in_filter()),
+            js.select("pr", False, True, ["dash", "@dashevo/dapi"], ["@dashevo/dapi"], js.packages_in_filter()),
             (["dash", "@dashevo/dapi"], ["@dashevo/dapi"]),
         )
 
-    def test_should_keep_nightly_only_packages_off_pull_requests(self):
-        changed = ["@dashevo/wasm-dpp", "dash"]
+    def test_should_test_and_lint_every_package_in_the_daily_tier(self):
         known = js.packages_in_filter()
-        self.assertEqual(js.select("pull_request", False, changed, changed, known), (["dash"], ["dash"]))
-        self.assertEqual(js.select("schedule", False, changed, changed, known), (changed, changed))
-        tested, linted = js.select("workflow_dispatch", True, [], [], known)
-        self.assertEqual(tested, known)
-        self.assertEqual(linted, known)
+        self.assertEqual(js.select("daily", False, False, [], [], known), (known, known))
+
+    def test_should_leave_a_rust_only_change_and_a_push_to_the_daily_tier(self):
+        # A change to rs-dpp selects its JS dependents in the paths filters.
+        known = js.packages_in_filter()
+        self.assertEqual(js.select("pr", False, False, ["dash"], [], known), ([], []))
+        self.assertEqual(js.select("push", False, True, ["dash"], ["dash"], known), ([], []))
+
+    def test_should_build_only_what_the_tested_packages_use(self):
+        self.assertEqual(js.build_filter(["dashmate", "@dashevo/evo-sdk"]), "+packages/@(dashmate|js-evo-sdk)")
+        self.assertEqual(js.build_filter([]), "")
+        self.assertTrue(js.build_filter(js.packages_in_filter()))
 
     def test_should_run_every_package_when_a_pull_request_changes_these_jobs(self):
         known = js.packages_in_filter()
-        tested, linted = js.select("pull_request", True, [], [], known)
-        expected = [package for package in known if package not in js.NIGHTLY_ONLY]
-        self.assertEqual(tested, expected)
-        self.assertEqual(linted, expected)
+        self.assertEqual(js.select("pr", True, False, [], [], known), (known, known))
 
     def test_should_write_the_plan_outputs(self):
         env = {
-            "EVENT_NAME": "pull_request",
-            "CHANGED": '["@dashevo/wasm-dpp","dashmate","@dashevo/dpns-contract"]',
+            "TIER": "pr",
+            "JS_CHANGED": "true",
+            "CHANGED": '["dashmate","@dashevo/dpns-contract"]',
             "CHANGED_DIRECT": '["@dashevo/dpns-contract"]',
             "WORKFLOWS_CHANGED": "false",
         }
@@ -153,6 +175,7 @@ class JsPackagesTest(unittest.TestCase):
             js.plan(output)
             values = dict(line.split("=", 1) for line in output.read_text().splitlines())
         self.assertEqual(json.loads(values["packages"]), ["dashmate", "@dashevo/dpns-contract"])
+        self.assertEqual(values["build-filter"], "+packages/@(dashmate|dpns-contract)")
         self.assertEqual(json.loads(values["lint"]), [{"package": "@dashevo/dpns-contract", "command": "lint"}])
         self.assertEqual([job["name"] for job in json.loads(values["test-jobs"])], ["dashmate", "@dashevo/dpns-contract"])
 

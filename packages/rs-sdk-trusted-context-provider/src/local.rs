@@ -11,7 +11,7 @@ use dpp::data_contract::TokenConfiguration;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::version::PlatformVersion;
 
-use crate::known_contracts::hold_unless_newer_held;
+use crate::known_contracts::{held_token_configuration, hold_unless_newer_held};
 use crate::system_contracts::{is_inactive_system_contract, system_data_contract};
 
 /// The data contracts and token configurations a context provider can serve
@@ -160,13 +160,22 @@ impl LocalContextResolver {
         system_data_contract(id, platform_version)
     }
 
-    /// The token configuration registered under `token_id`, if any.
+    /// The token configuration registered under `token_id`, else the one in the known
+    /// contract that defines the token, if any.
     pub fn token_configuration(&self, token_id: &Identifier) -> Option<TokenConfiguration> {
-        let known = self
+        let registered = self
             .known_token_configurations
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        known.get(token_id).cloned()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(token_id)
+            .cloned();
+        registered.or_else(|| {
+            let known = self
+                .known_contracts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            held_token_configuration(&known, token_id)
+        })
     }
 }
 
@@ -281,6 +290,31 @@ mod tests {
         assert_eq!(
             resolver
                 .data_contract(&id, marketplace_version)
+                .unwrap()
+                .map(|contract| contract.id()),
+            Some(id)
+        );
+    }
+
+    /// The key exchange contract does not exist before protocol version 16. A contract
+    /// already held under that id, as a client built for 16 preloads it, is not served to a
+    /// lookup at protocol version 15, and is served from 16.
+    #[test]
+    fn should_refuse_a_preloaded_key_exchange_contract_before_protocol_16() {
+        let resolver = LocalContextResolver::new();
+        let mut contract = app_contract();
+        let id = SystemDataContract::KeyExchange.id();
+        contract.set_id(id);
+        resolver.add_known_data_contract(Arc::new(contract));
+        let pv15 = PlatformVersion::get(15).expect("protocol version 15");
+
+        assert!(resolver.data_contract(&id, pv15).unwrap().is_none());
+        assert!(ContractSource::get_data_contract(&resolver, &id, pv15)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            resolver
+                .data_contract(&id, &dpp::version::v16::PLATFORM_V16)
                 .unwrap()
                 .map(|contract| contract.id()),
             Some(id)

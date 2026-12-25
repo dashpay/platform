@@ -1,7 +1,11 @@
 use super::wrong_lengths;
+#[cfg(feature = "bls-signatures")]
+use crate::bls::{SecretKey, Signature};
 use crate::tests::utils::high_s_twin;
 use crate::util::ecdsa_p384::{self, EcdsaP384Error};
 use crate::util::hash::ripemd160_sha256;
+#[cfg(feature = "bls-signatures")]
+use crate::util::witness_signature::verify_bls;
 use crate::util::witness_signature::{verify_ecdsa_p384, verify_secp256k1, Secp256k1Signer};
 #[cfg(feature = "bls-signatures")]
 use blst::min_pk::Signature as BlstSignature;
@@ -155,9 +159,6 @@ fn should_require_exact_encodings_and_low_s_for_p384() {
 #[cfg(feature = "bls-signatures")]
 #[test]
 fn should_require_a_canonical_nonidentity_subgroup_signature_for_bls() {
-    use crate::bls::{SecretKey, Signature};
-    use crate::util::witness_signature::verify_bls;
-
     let message = b"witness";
     let sk = SecretKey::from_be_bytes(&[7; 32]).expect("test scalar");
     let key = sk.public_key().to_bytes();

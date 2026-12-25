@@ -99,6 +99,11 @@ class GateCoverageLintTest {
         val DELEGATION_OPENER = Regex("""=\s*\w+\(""")
 
         /** `funName@FileName.kt` entries that are intentionally ungated. */
-        val ALLOWLIST = emptySet<String>()
+        val ALLOWLIST = setOf(
+            // An interface member with no body: `sdkHandle` names the argument its block
+            // receives. Its one implementation, the lease `Sdk.subscribeToEvents` builds, runs
+            // the block inside `queryGate.op`.
+            "withSdkHandle@EventSubscription.kt",
+        )
     }
 }

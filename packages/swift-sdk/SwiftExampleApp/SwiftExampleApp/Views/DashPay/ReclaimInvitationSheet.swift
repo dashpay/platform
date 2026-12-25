@@ -227,24 +227,32 @@ struct ReclaimInvitationSheet: View {
                         consumeInvitationVoucher: true
                     )
                 case .register:
-                    let signer = KeychainSigner(modelContainer: modelContext.container)
-                    let identityIndex = nextUnusedIdentityIndex()
+                    let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                     // Pre-broadcast local work — BEFORE the marker is set, so a
-                    // failure here leaves no in-flight marker. The register arm
-                    // registers the new identity's own keys only, the set Rust
-                    // decides from the network's protocol version, as returned;
-                    // no DashPay enc/dec pair is appended, since a reclaim
-                    // recovers funds into a fresh identity and sends no contact
-                    // request.
-                    let keys = try await wallet.prePersistIdentityKeysForRegistration(
-                        identityIndex: identityIndex
+                    // failure here leaves no in-flight marker. The wallet
+                    // provisions the new identity: it picks and holds the slot
+                    // and decides the keys from the network's protocol version,
+                    // registered as returned. No DashPay enc/dec pair is asked
+                    // for, since a reclaim recovers funds into a fresh identity
+                    // and sends no contact request.
+                    let provisioned = try await wallet.provisionNewIdentity(
+                        withClassicalDashPayKeys: false
                     )
-                    try markInFlight()
+                    do {
+                        try markInFlight()
+                    } catch {
+                        // Nothing is registered at the slot the wallet
+                        // provisioned: give it back, so the next attempt may
+                        // take it again. A wallet removed meanwhile holds no
+                        // slot any more, so a failed release is not reported.
+                        _ = try? await wallet.releaseProvisionedIdentitySlot(provisioned.identityIndex)
+                        throw error
+                    }
                     _ = try await wallet.resumeIdentityWithAssetLock(
                         outPointTxid: txid,
                         outPointVout: vout,
-                        identityIndex: identityIndex,
-                        identityPubkeys: keys,
+                        identityIndex: provisioned.identityIndex,
+                        identityPubkeys: provisioned.keys,
                         signer: signer,
                         // Reclaim IS the explicitly authorized voucher-consume
                         // path (see topUp arm above).
@@ -321,14 +329,6 @@ struct ReclaimInvitationSheet: View {
         let voutBytes = raw.suffix(4)
         let vout = voutBytes.reversed().reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
         return (Data(txid), vout)
-    }
-
-    /// One past the highest used registration index on this wallet, else 0.
-    /// Matches `ClaimInvitationSheet.nextUnusedIdentityIndex`.
-    private func nextUnusedIdentityIndex() -> UInt32 {
-        let used = walletIdentities.map(\.identityIndex)
-        guard let highest = used.max() else { return 0 }
-        return highest == UInt32.max ? UInt32.max : highest + 1
     }
 
     /// The state a failed reclaim attempt resolves to.

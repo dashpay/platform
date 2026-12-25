@@ -4,19 +4,29 @@ import DashSDKFFI
 let NULL_HANDLE: Handle = 0
 
 extension Identifier {
-    /// Run `body` with a `*const u8` to this identifier's 32-byte
-    /// payload.
+    /// Run `body` with a `*const u8` to this identifier's 32 bytes, the
+    /// length every Rust function that takes an identifier reads.
     ///
-    /// Preconditions: `count == 32`. Identifiers on Platform are
-    /// always exactly 32 bytes; a precondition here surfaces the
-    /// drift loudly rather than letting Rust read garbage on
-    /// dereference.
+    /// `Identifier` is `Data`, so a caller can pass any length. Any length
+    /// other than 32 throws `PlatformWalletError.invalidParameter` before
+    /// `body` runs, so Rust never reads past the end of a shorter value and
+    /// a malformed value from a host does not end the app.
     @inline(__always)
-    func withFFIBytes<R>(_ body: (UnsafePointer<UInt8>) throws -> R) rethrows -> R {
-        precondition(count == 32, "identifier must be 32 bytes, got \(count)")
+    func withFFIBytes<R>(_ body: (UnsafePointer<UInt8>) throws -> R) throws -> R {
+        guard count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identifier must be 32 bytes, got \(count)"
+            )
+        }
         return try withUnsafeBytes { raw in
             try body(raw.bindMemory(to: UInt8.self).baseAddress!)
         }
+    }
+
+    /// This identifier's 32 bytes as an array, for a Rust call that takes
+    /// them through `withUnsafeBufferPointer`. Throws as `withFFIBytes` does.
+    func toFFIByteArray() throws -> [UInt8] {
+        try withFFIBytes { Array(UnsafeBufferPointer(start: $0, count: 32)) }
     }
 }
 

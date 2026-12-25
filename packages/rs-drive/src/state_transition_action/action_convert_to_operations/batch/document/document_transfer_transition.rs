@@ -93,7 +93,9 @@ impl DriveHighLevelBatchOperationConverter for DocumentTransferTransitionAction 
 
                 // If the document type subscribed to transfer history, record
                 // this transfer in the document history system contract. The
-                // history document is owned and paid for by the sender.
+                // history document is owned and paid for by the identity signing
+                // the transfer: the owner, or one the document type's
+                // permissions let transfer it.
                 let document_history_operation = contract_fetch_info
                     .contract
                     .document_type_for_name(document_type_name.as_str())

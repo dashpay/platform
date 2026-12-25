@@ -43,4 +43,9 @@ class FormattersTest {
         assertFalse(formatCredits(ULong.MAX_VALUE).startsWith("-"))
         assertFalse(formatCredits(Long.MAX_VALUE.toULong() + 1uL).startsWith("-"))
     }
+
+    @Test
+    fun displayHashHexReversesTheStoredBytes() {
+        assertEquals("0302ff", byteArrayOf(-1, 2, 3).toDisplayHashHex())
+    }
 }

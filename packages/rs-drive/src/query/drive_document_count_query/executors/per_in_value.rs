@@ -100,6 +100,7 @@ impl Drive {
                 document_type.indexes(),
                 &clauses_for_value,
                 resolved_time_ranges,
+                platform_version,
             )
             .ok_or_else(|| {
                 Error::Query(QuerySyntaxError::WhereClauseOnNonIndexedProperty(

@@ -15,6 +15,7 @@ use crate::state_transition::batch_transition::batched_transition::document_tran
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
 use crate::state_transition::batch_transition::batched_transition::BatchedTransition;
 use crate::state_transition::batch_transition::document_create_transition::DocumentCreateTransition;
+use crate::state_transition::batch_transition::TokenClaimToPoolTransition;
 use crate::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV0, BatchTransitionV1,
 };
@@ -32,10 +33,12 @@ use crate::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCrea
 use crate::state_transition::public_key_in_creation::{
     IdentityPublicKeyInCreation, IdentityPublicKeyInCreationSignable,
 };
+use crate::state_transition::serialization::tests::sized_contract;
 use crate::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
 use crate::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use crate::state_transition::{StateTransition, StateTransitionSignable};
 use crate::tests::fixtures::get_data_contract_fixture;
+use crate::util::hash::hash_single;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_value::{BinaryData, Identifier, Value};
@@ -402,6 +405,54 @@ fn assert_content_round_trips(label: &str, transition: &StateTransition) -> Vec<
         "{label}: the decoded content encodes to other bytes than it was decoded from"
     );
     signable_bytes
+}
+
+fn claim_to_pool_batch(claim: TokenClaimToPoolTransition) -> StateTransition {
+    StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id: Identifier::from([0x31; 32]),
+        transitions: vec![BatchedTransition::Token(TokenTransition::ClaimToPool(
+            claim,
+        ))],
+        user_fee_increase: 4,
+        signature_public_key_id: 2,
+        signature: BinaryData::new(vec![0x5c; 65]),
+    }))
+}
+
+#[test]
+fn should_keep_claim_to_pool_v0_wire_and_gate_the_nested_v1() {
+    let v0 = claim_to_pool_batch(token_claim_to_pool_transition_fixtures::fixture());
+    let legacy = v0.serialize_to_bytes().unwrap();
+    assert_eq!(
+        hex::encode(hash_single(&legacy)),
+        "dd301c41890244a3d65e51d5d258605c93ed7b66da6a628764a6dc395c5181f7"
+    );
+    // The only differences are the nested discriminant and the amount after claim_up_to.
+    let mut bytes = legacy.clone();
+    bytes[37] = 1;
+    bytes.insert(111, 42);
+    let latest = PlatformVersion::latest();
+    let previous = PlatformVersion::get(15).unwrap();
+    assert_eq!(
+        StateTransition::deserialize_from_bytes_untrusted_exact_in_version(&legacy, previous)
+            .unwrap(),
+        v0
+    );
+    assert!(
+        StateTransition::deserialize_from_bytes_untrusted_exact_in_version(&bytes, previous)
+            .is_err()
+    );
+    let v1 = StateTransition::deserialize_from_bytes_untrusted_exact_in_version(&bytes, latest)
+        .expect("active nested claim version");
+    assert_eq!(v1.serialize_to_bytes().unwrap(), bytes);
+    assert_eq!(*v1.active_version_range().start(), 16);
+    let content = assert_content_round_trips("claim to pool v1", &v1);
+    let mut other_amount = bytes;
+    other_amount[111] = 43;
+    let other =
+        StateTransition::deserialize_from_bytes_untrusted_exact_in_version(&other_amount, latest)
+            .unwrap();
+    assert_ne!(content, other.signable_bytes().unwrap());
 }
 
 /// The content of every kind of transition, in every generation, shielded kinds included,
@@ -814,7 +865,7 @@ fn should_refuse_values_nested_deeper_than_the_protocol_allows() {
 }
 
 /// A contract create of both generations and a contract update, each carrying `carried`.
-fn contract_transitions_carrying(
+pub(in crate::state_transition) fn contract_transitions_carrying(
     carried: DataContractInSerializationFormat,
 ) -> [(&'static str, StateTransition); 3] {
     [
@@ -854,6 +905,40 @@ fn contract_transitions_carrying(
             .into(),
         ),
     ]
+}
+
+#[test]
+fn should_apply_the_contract_limit_to_exact_and_prefixed_content() {
+    let version = PlatformVersion::latest();
+    let limit = version.system_limits.max_contract_state_transition_size as usize;
+    for (label, st) in contract_transitions_carrying(sized_contract(100_000)) {
+        let mut bytes = st.signable_bytes().unwrap();
+        let len = bytes.len();
+        assert!(len as u64 > version.system_limits.max_state_transition_size);
+        assert_eq!(
+            decode(&bytes).unwrap().signable_content_bytes().unwrap(),
+            bytes,
+            "{label}"
+        );
+        bytes.resize(limit, 0);
+        let prefix = |bytes: &[u8]| {
+            decode_state_transition_content_prefix_untrusted_in_version::<Content>(bytes, version)
+        };
+        assert_eq!(prefix(&bytes).unwrap().1, len);
+        bytes.push(0);
+        for error in [decode(&bytes).unwrap_err(), prefix(&bytes).unwrap_err()] {
+            let ProtocolError::ConsensusError(error) = error else {
+                panic!("expected a size error for {label}");
+            };
+            let ConsensusError::BasicError(BasicError::StateTransitionMaxSizeExceededError(error)) =
+                *error
+            else {
+                panic!("expected a size error for {label}");
+            };
+            assert_eq!(error.actual_size_bytes(), limit as u64 + 1);
+            assert_eq!(error.max_size_bytes(), limit as u64);
+        }
+    }
 }
 
 /// The contract a create or update carries is read as the transition decoders read it:

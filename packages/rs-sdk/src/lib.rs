@@ -43,7 +43,9 @@
 //! Data is written to Platform by broadcasting state transitions. The SDK provides traits for common
 //! write operations:
 //!
-//! - [`PutIdentity`](crate::platform::transition::put_identity::PutIdentity) - register a new identity
+//! - [`CheckedIdentityCreate`](crate::platform::transition::checked_identity_create::CheckedIdentityCreate) - register a new
+//!   identity, its keys checked first at the network's protocol version; the puts of
+//!   [`PutIdentity`](crate::platform::transition::put_identity::PutIdentity) do not check them
 //! - [`PutContract`](crate::platform::transition::put_contract::PutContract) - publish a data contract
 //! - [`PutDocument`](crate::platform::transition::put_document::PutDocument) - create or replace a document
 //! - [`TransferToIdentity`](crate::platform::transition::transfer::TransferToIdentity) - transfer credits between identities
