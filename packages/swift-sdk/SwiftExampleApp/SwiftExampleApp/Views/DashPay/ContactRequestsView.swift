@@ -47,6 +47,11 @@ struct ContactRequestsView: View {
     /// with an inline error on the row).
     @State private var rowErrors: [Data: String] = [:]
 
+    /// What the wallet answered when it was asked again about a held reply
+    /// (`HeldRequestRetryButton`). Shown beside the row's pending text, which
+    /// alone would not say that it was asked.
+    @State private var retryAnswers: [Data: String] = [:]
+
     /// Contact ids whose pair the wallet holds for a private request, as a
     /// send decides it, or for a public request awaiting its outcome
     /// (`contactRequestHolds`): the row stays pending or "being checked",
@@ -173,6 +178,10 @@ struct ContactRequestsView: View {
                                         unavailable: walletPending.isUnavailable,
                                         error: rowErrors[row.contactIdentityId]
                                     ),
+                                    retryAnswer: retryAnswers[row.contactIdentityId],
+                                    onRetryHeld: offersRetry(to: row.contactIdentityId)
+                                        ? { retryHeldAccept(contactId: row.contactIdentityId) }
+                                        : nil,
                                     onAccept: { accept(contactId: row.contactIdentityId) },
                                     onIgnore: { ignore(contactId: row.contactIdentityId) }
                                 )
@@ -339,14 +348,35 @@ struct ContactRequestsView: View {
         return wallet
     }
 
+    /// Whether the wallet may be asked again about the reply `contactId`, an
+    /// incoming row and so with no request of ours read yet, is held for.
+    private func offersRetry(to contactId: Data) -> Bool {
+        !inFlightIds.contains(contactId)
+            && walletPending.offersKeyExchangeRetry(to: contactId, isRotation: false)
+    }
+
+    /// The same accept for a contact that is held: the wallet decides whether
+    /// anything is sent, as the user was told (`HeldRequestRetryButton`).
+    private func retryHeldAccept(contactId: Data) {
+        guard offersRetry(to: contactId) else { return }
+        accept(contactId: contactId, confirmedKeyExchange: true, isRetry: true)
+    }
+
     /// Accepts the way Rust says. A reply through a key exchange is paid for,
     /// so the user is asked first, and this runs again once they agreed
     /// (`confirmedKeyExchange`), with the route read again.
-    private func accept(contactId: Data, confirmedKeyExchange: Bool = false) {
+    private func accept(contactId: Data, confirmedKeyExchange: Bool = false, isRetry: Bool = false) {
+        retryAnswers[contactId] = nil
         rowErrors[contactId] = nil
         inFlightIds.insert(contactId)
         Task { @MainActor in
-            defer { inFlightIds.remove(contactId) }
+            defer {
+                inFlightIds.remove(contactId)
+                // A row that stays held does not show its error
+                if isRetry, retryAnswers[contactId] == nil {
+                    retryAnswers[contactId] = rowErrors[contactId]
+                }
+            }
             // The route the accept takes, once it is one
             var acceptingOn: ContactRequestRoute?
             do {
@@ -419,6 +449,8 @@ struct ContactRequestsView: View {
                 reloadPendingReplies()
                 if let notice = walletPending.unheldNotice(of: outcome, for: contactId) {
                     rowErrors[contactId] = notice
+                } else if isRetry {
+                    retryAnswers[contactId] = outcome.text(for: error)
                 }
                 return
             }
@@ -485,6 +517,12 @@ struct IncomingRequestRow: View {
     let createdAtMillis: UInt64
     let isInFlight: Bool
     let errorMessage: String?
+    /// What the wallet answered when it was last asked again, while it still
+    /// holds the contact.
+    let retryAnswer: String?
+    /// Asks the wallet again about a held reply; nil when there is none to ask
+    /// about.
+    let onRetryHeld: (() -> Void)?
     let onAccept: () -> Void
     let onIgnore: () -> Void
 
@@ -530,6 +568,18 @@ struct IncomingRequestRow: View {
                     .font(.caption)
                     .foregroundColor(.red)
                     .accessibilityIdentifier("dashpay.request.message")
+            }
+
+            if let onRetryHeld {
+                if let retryAnswer {
+                    Text(retryAnswer)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .accessibilityIdentifier("dashpay.request.retryAnswer")
+                }
+                HeldRequestRetryButton(identifier: "dashpay.request.retryHeld", onConfirm: onRetryHeld)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
             }
         }
         .padding(.vertical, 4)

@@ -542,6 +542,12 @@ struct AddContactView: View {
                         }
                         .disabled(isSyncingPrivate)
                         .accessibilityIdentifier("dashpay.addContact.syncPrivate")
+                        if offersRetry(to: recipient) {
+                            HeldRequestRetryButton(identifier: "dashpay.addContact.retryHeld") {
+                                retryHeldRequest(to: recipient)
+                            }
+                            .disabled(isSending || isSyncingPrivate)
+                        }
                     }
                 }
             }
@@ -687,6 +693,27 @@ struct AddContactView: View {
         }
     }
 
+    /// Whether the wallet may be asked again about the first request, or the
+    /// reply, `recipient` is held for.
+    private func offersRetry(to recipient: Identifier) -> Bool {
+        routeState.route == .keyExchange && closingNotice == nil
+            && recipientPending.offersKeyExchangeRetry(
+                to: recipient,
+                isRotation: sentThroughKeyExchange(
+                    wallet: try? requireWallet(), identityId: identity.identityId, contactId: recipient))
+    }
+
+    /// The same first send, or the same accept, for a contact that is held:
+    /// the wallet decides whether anything is sent (`HeldRequestRetryButton`).
+    private func retryHeldRequest(to recipient: Identifier) {
+        guard !isSending, offersRetry(to: recipient) else { return }
+        if hasPendingIncomingRequest(from: recipient) {
+            acceptIncoming(from: recipient, isRetry: true)
+        } else {
+            send(to: recipient, isRetry: true)
+        }
+    }
+
     /// A *pending* incoming request = incoming row present with no
     /// outgoing row for the same contact (an established pair has
     /// both, and re-requesting an established contact is pointless
@@ -705,7 +732,9 @@ struct AddContactView: View {
         return rows.contains { !$0.isOutgoing } && !rows.contains { $0.isOutgoing }
     }
 
-    private func send(to recipient: Identifier) {
+    /// `isRetry` for a contact that is held already: its mark alone would not
+    /// tell the user what the wallet answered.
+    private func send(to recipient: Identifier, isRetry: Bool = false) {
         guard let route = routeState.route else { return }
         isSending = true
         errorMessage = nil
@@ -798,6 +827,8 @@ struct AddContactView: View {
                 reloadRecipientPending()
                 if let notice = recipientPending.unheldNotice(of: outcome, for: recipient) {
                     errorMessage = notice
+                } else if isRetry, closingNotice == nil {
+                    errorMessage = outcome.text(for: error)
                 }
             }
         }
@@ -806,9 +837,9 @@ struct AddContactView: View {
     /// Collision-alert "Accept" path: resolve the live incoming
     /// `ContactRequest` and accept it — establishing the contact
     /// directly instead of sending a redundant request.
-    private func acceptIncoming(from recipient: Identifier) {
+    private func acceptIncoming(from recipient: Identifier, isRetry: Bool = false) {
         // A private request to this contact may be pending in the wallet.
-        guard recipientPending.allowsSubmission(to: recipient),
+        guard isRetry || recipientPending.allowsSubmission(to: recipient),
               let route = routeState.route else { return }
         // "Send privately" is the user's choice of a private request, so it
         // holds for the accept too (`CollisionAccept`).
@@ -883,6 +914,8 @@ struct AddContactView: View {
                 reloadRecipientPending()
                 if let notice = recipientPending.unheldNotice(of: outcome, for: recipient) {
                     errorMessage = notice
+                } else if isRetry, closingNotice == nil {
+                    errorMessage = outcome.text(for: error)
                 }
             }
         }

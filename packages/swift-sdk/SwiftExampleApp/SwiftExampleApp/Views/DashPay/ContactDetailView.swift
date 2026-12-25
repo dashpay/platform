@@ -95,13 +95,11 @@ struct ContactDetailView: View {
     /// exchange, as the wallet tracks it: only such a one can be followed by
     /// another. Read again when `pairRows` changes, with the body.
     private var sentThroughKeyExchange: Bool {
-        guard let walletId = identity.wallet?.walletId,
-              let wallet = walletManager.wallet(for: walletId),
-              let managed = try? wallet.managedIdentity(identityId: identity.identityId),
-              let contact = try? managed.getEstablishedContact(contactId: contactId) else {
-            return false
-        }
-        return (try? contact.getOutgoingRequest().cameThroughKeyExchange()) ?? false
+        SwiftExampleApp.sentThroughKeyExchange(
+            wallet: identity.wallet.flatMap { walletManager.wallet(for: $0.walletId) },
+            identityId: identity.identityId,
+            contactId: contactId
+        )
     }
 
     private var dpnsHint: String? {

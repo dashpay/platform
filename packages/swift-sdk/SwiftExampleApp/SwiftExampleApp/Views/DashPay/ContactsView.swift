@@ -261,6 +261,25 @@ func contactRequestHolds(
     )
 }
 
+/// Whether `identityId`'s latest request to `contactId` went through a key
+/// exchange, as the wallet tracks it. Only such a one can be followed by a
+/// rotation. False when it could not be read.
+@MainActor
+func sentThroughKeyExchange(
+    wallet: ManagedPlatformWallet?,
+    identityId: Data,
+    contactId: Data
+) -> Bool {
+    do {
+        guard let managed = try wallet?.managedIdentity(identityId: identityId) else { return false }
+        let request = try managed.getEstablishedContact(contactId: contactId)?.getOutgoingRequest()
+            ?? managed.getSentContactRequest(recipientId: contactId)
+        return try request?.cameThroughKeyExchange() ?? false
+    } catch {
+        return false
+    }
+}
+
 /// The wallet's readiness for `identityId`'s contact requests and, when it
 /// flags a failed restoration, why it failed; a nil readiness when it could
 /// not be read (`PrivateRepliesPendingSnapshot.recordReadiness` keeps the

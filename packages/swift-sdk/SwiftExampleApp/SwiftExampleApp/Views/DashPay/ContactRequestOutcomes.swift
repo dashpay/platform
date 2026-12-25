@@ -65,8 +65,7 @@ enum ContactRequestSubmissionOutcome: Equatable {
     /// The wallet holds the pair for a request through a key exchange, which
     /// another sync ends than the older private kind.
     static let keyExchangeRequestPendingMessage = "Your private request to this contact is "
-        + "still settling. It clears once the request is read back. Sync requests to "
-        + "check; do not send it again."
+        + "still settling. It clears once the request is read back. Sync requests to check."
 
     static let paidNotReadBackMessage = "Your request is paid for, but it has not been read "
         + "back yet. It shows up after the next sync of requests; do not send it again."
@@ -406,6 +405,18 @@ struct PrivateRepliesPendingSnapshot: Equatable {
     /// the last successful read found it.
     func isKeyExchangePending(_ contactId: Data) -> Bool {
         keyExchangePending.contains(contactId)
+    }
+
+    /// Whether the user may have the wallet look again at the request
+    /// `contactId` is held for (`HeldRequestRetryButton`): one through a key
+    /// exchange that may have been sent. The wallet ends the hold of a payment
+    /// that never landed only at that next attempt, so without it the contact
+    /// waits for a restart. `isRotation` says that the contact has a request
+    /// of this identity through a key exchange already, so that what is held is
+    /// another one: that is never tried again, as it would be paid for again.
+    func offersKeyExchangeRetry(to contactId: Data, isRotation: Bool) -> Bool {
+        available && isKeyExchangePending(contactId) && !isRotation
+            && !isAwaitingOutcome(contactId) && !isRestoringPrivatePayments
     }
 
     /// What to say of a send or accept to `contactId` that ended in `outcome`
