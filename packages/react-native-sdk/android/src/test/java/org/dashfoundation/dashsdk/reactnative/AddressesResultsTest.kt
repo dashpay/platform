@@ -203,6 +203,27 @@ class AddressesResultsTest {
     }
 
     @Test
+    fun `should copy the type and the 32 byte hash of a post-quantum address in both history zones`() {
+        val pqHashHex = "22".repeat(32)
+        val history = PlatformAddressBalanceHistory(
+            recent = listOf(BalanceHistoryEntry(10L, 2, pqHashHex, "tdash1qa", BalanceHistoryEntry.Change.Added(3L))),
+            compacted = listOf(
+                CompactedBalanceHistoryEntry(1L, 4L, 2, pqHashHex, "tdash1qa", CompactedBalanceHistoryEntry.Change.SetFinal(8L)),
+            ),
+            provedHeight = 12L,
+        )
+
+        val result = AddressesResults.balanceHistory(history)
+
+        for (zone in listOf("recent", "compacted")) {
+            val entry = (result[zone] as List<*>).single() as Map<*, *>
+            assertEquals(2, entry["addressType"])
+            assertEquals(pqHashHex, entry["hash"])
+            assertEquals("tdash1qa", entry["address"])
+        }
+    }
+
+    @Test
     fun `should copy an asset lock with the field the Kotlin SDK does not store as null`() {
         val row = AssetLockEntity(
             outPointHex = "ab:0",
