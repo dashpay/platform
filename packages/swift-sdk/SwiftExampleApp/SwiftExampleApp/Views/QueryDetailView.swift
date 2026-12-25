@@ -1207,7 +1207,7 @@ struct QueryDetailView: View {
     }
 
     /// The inputs the form of `queryName` offers. A query reads each by the
-    /// name declared here (`QueryInputNamesTests`).
+    /// name declared here (`scripts/test_query_input_names.py`).
     nonisolated static func inputFields(for queryName: String) -> [QueryInput] {
         switch queryName {
         // Identity Queries
