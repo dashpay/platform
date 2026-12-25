@@ -851,7 +851,7 @@ enum DpnsMarketplaceUI {
     /// payment class's, shown through `tradeFailure`.
     static func error(_ error: Error) -> String {
         guard let walletError = error as? PlatformWalletError else {
-            return error.localizedDescription
+            return PlatformRefusalText.detail(for: error)
         }
         switch walletError {
         case .notForSale:
@@ -869,7 +869,7 @@ enum DpnsMarketplaceUI {
         case .signingKeyUnavailable:
             return "The identity signing key is unavailable. Unlock or repair this wallet's keys."
         default:
-            return walletError.localizedDescription
+            return PlatformRefusalText.detail(for: walletError)
         }
     }
 

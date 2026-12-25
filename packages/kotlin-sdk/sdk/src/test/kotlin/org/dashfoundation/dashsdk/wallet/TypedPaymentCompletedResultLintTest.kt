@@ -90,6 +90,7 @@ class TypedPaymentCompletedResultLintTest {
                 "resumeFundFromAssetLockToDestinations",
                 "fundFromAssetLockExternalToDestinations",
                 "resumeFundFromAssetLockExternalToDestinations",
+                "resumeFundFromAssetLockToRecordedRecipients",
                 "transferCreditsToDestinations",
             ),
         )

@@ -193,7 +193,7 @@ class VoteCasting internal constructor() {
         proTxHash: ByteArray,
         voter: MasternodeVotingSigner,
         wantWaitResult: Boolean,
-    ): String? = voter.withSignerHandle { signerHandle ->
+    ): String? = voter.withSignerHandle(sdk.network, proTxHash) { signerHandle, checkedHash ->
         sdk.queryGate.op {
             val contender = (choice as? VoteChoice.TowardsIdentity)?.contenderIdentityId
             mapNativeErrors {
@@ -205,7 +205,7 @@ class VoteCasting internal constructor() {
                     encodeIndexValuesJson(indexValues),
                     choice.discriminant,
                     contender,
-                    proTxHash,
+                    checkedHash,
                     voter.votingAddress,
                     signerHandle,
                     wantWaitResult,

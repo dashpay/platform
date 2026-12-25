@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.ffi.FundingNative
+import org.dashfoundation.dashsdk.ffi.NativeLoader
 
 /**
  * Thin wrapper over the process-global shielded-funding support JNI
@@ -17,7 +18,8 @@ import org.dashfoundation.dashsdk.ffi.FundingNative
  *
  * Only meaningful on a shielded build
  * ([org.dashfoundation.dashsdk.Sdk.hasShielded]); the caller must gate on
- * that before use.
+ * that before use. Neither call needs a manager: an app may warm the key up
+ * as its first SDK call.
  */
 object ShieldedProver {
 
@@ -71,11 +73,13 @@ object ShieldedProver {
      * [isReady] false; the next shielded send builds the key.
      */
     suspend fun warmUp() = withContext(Dispatchers.IO) {
+        NativeLoader.ensureLoaded()
         mapNativeErrors { FundingNative.warmUpProver() }
     }
 
     /** Whether the Halo 2 proving key is already built. */
     suspend fun isReady(): Boolean = withContext(Dispatchers.IO) {
+        NativeLoader.ensureLoaded()
         mapNativeErrors { FundingNative.proverIsReady() }
     }
 }

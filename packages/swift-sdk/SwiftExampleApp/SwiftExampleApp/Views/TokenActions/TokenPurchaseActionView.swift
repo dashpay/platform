@@ -514,7 +514,7 @@ struct TokenPurchaseActionView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.formAlert = FormAlert(title: "Purchase failed", message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Purchase failed", message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }
@@ -579,7 +579,7 @@ struct TokenPurchaseActionView: View {
             } catch {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.formAlert = FormAlert(title: "Purchase failed", message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Purchase failed", message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }
@@ -641,14 +641,14 @@ struct TokenPurchaseActionView: View {
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
                     self.isSubmitting = false
-                    self.formAlert = FormAlert(title: "Shielded purchase", message: "The purchase may have gone through. Run a shielded sync and check the price, this identity's credits and Wallet > Shielded Tokens before buying again.\n\n\(unconfirmed.localizedDescription)", closesForm: true)
+                    self.formAlert = FormAlert(title: "Shielded purchase", message: "The purchase may have gone through. Run a shielded sync and check the price, this identity's credits and Wallet > Shielded Tokens before buying again.\n\n\(PlatformRefusalText.detail(for: unconfirmed))", closesForm: true)
                 }
             } catch {
                 // Every other refusal, an earlier deposit still unsettled
                 // included, carries Rust's reason.
                 await MainActor.run {
                     guard self.submitGeneration == gen else { return }
-                    self.formAlert = FormAlert(title: "Purchase failed", message: error.localizedDescription)
+                    self.formAlert = FormAlert(title: "Purchase failed", message: PlatformRefusalText.describe(error))
                     self.isSubmitting = false
                 }
             }

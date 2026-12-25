@@ -14,6 +14,8 @@ use dpp::address_funds::{validate_credited_address_types, PlatformAddress};
 use dpp::consensus::basic::state_transition::StateTransitionNotActiveError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::identity::Identity;
 use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::state_transition::StateTransitionType;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -26,6 +28,7 @@ pub(crate) use dash_sdk::platform::transition::asset_lock_submission::{
     needs_chain_lock_proof, submit_with_cl_height_retry,
 };
 use dash_sdk::platform::transition::put_settings::PutSettings;
+use dash_sdk::platform::Fetch;
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::{is_asset_lock_already_consumed, sdk_payment_delivery, PlatformWalletError};
@@ -921,6 +924,41 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
+    /// Only a registration creates the identity derived from this outpoint.
+    /// Its existence rules out even a previous top-up whose reply was lost.
+    async fn preflight_invitation_top_up(&self, out_point: OutPoint) -> WalletResult<()> {
+        // Both proof kinds derive the id from the outpoint alone, independent of height.
+        let identity_id = ChainAssetLockProof::new(0, out_point.into()).create_identifier();
+        match Identity::fetch(&self.core.sdk, identity_id).await {
+            Ok(None) => return Ok(()),
+            Err(source) if source.is_quorum_source_unavailable() => {
+                return Err(PlatformWalletError::InvitationNotReady(source));
+            }
+            Err(source) => {
+                return Err(PlatformWalletError::IdentityLookupFailed {
+                    identity_id,
+                    source,
+                });
+            }
+            Ok(Some(_)) => {}
+        }
+
+        // Removal or replacement of the wallet leaves ownership unknown,
+        // but cannot undo the proved registration.
+        let refusal = if self.core.read_info().await.is_ok_and(|info| {
+            info.identity_manager
+                .holds_invitation_identity(&self.core.wallet_id, &identity_id)
+        }) {
+            PlatformWalletError::InvitationClaimedByThisWallet { identity_id }
+        } else {
+            PlatformWalletError::InvitationAlreadyClaimed { identity_id }
+        };
+        if let Err(error) = self.consume_asset_lock(&out_point).await {
+            tracing::warn!(%out_point, %error, "Failed to record a claimed invitation as consumed");
+        }
+        Err(refusal)
+    }
+
     /// Resolves `funding` under `authority` over a tracked lock of another
     /// role. Under [`ExistingLockAuthority::RecordedPlatformAddressRecipients`]
     /// `recipient` is what the caller read from the lock's own row, and the
@@ -1064,14 +1102,25 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .tracked_resume_metadata(&out_point)
                     .await
                     .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
-                if status.is_consumed() {
-                    return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
-                }
                 let invitation_reclaim = authorized_invitation_reclaim(
                     actual_funding_type,
                     funding_type,
                     consume_invitation_voucher,
                 );
+                if invitation_reclaim && funding_type == AssetLockFundingType::IdentityTopUp {
+                    // Only a proved registration rules out an earlier top-up
+                    // whose acknowledgement was lost.
+                    match Box::pin(self.preflight_invitation_top_up(out_point)).await {
+                        Err(
+                            PlatformWalletError::IdentityLookupFailed { .. }
+                            | PlatformWalletError::InvitationNotReady(_),
+                        ) if status.is_consumed() => {}
+                        result => result.map_err(PlatformWalletError::before_dispatch)?,
+                    }
+                }
+                if status.is_consumed() {
+                    return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
+                }
                 let requested_identity = match &recipient {
                     Some(AssetLockRecipient::Identity(identity)) => Some(*identity),
                     Some(

@@ -80,6 +80,45 @@ class PlatformAddressDestinationTest {
         assertArrayEquals(p2pqkh, rows[1].address)
     }
 
+    /**
+     * The recipients a lock recorded come back in the rows a funding sends:
+     * each address whole, 21 or 33 bytes, with its credits, and the remainder
+     * as no credits.
+     */
+    @Test
+    fun shouldReadBackFundingRowsOfBothAddressLengths() {
+        val fundings = listOf(
+            PlatformAddressDestinationFunding(PlatformAddressDestination(p2pkh), 500),
+            PlatformAddressDestinationFunding(PlatformAddressDestination(p2pqkh), 7),
+            PlatformAddressDestinationFunding(PlatformAddressDestination(p2pqkh), null),
+        )
+        assertEquals(fundings, decodeDestinationFundings(encodeDestinationFundings(fundings)))
+        assertEquals(
+            emptyList<PlatformAddressDestinationFunding>(),
+            decodeDestinationFundings(encodeDestinationFundings(emptyList())),
+        )
+    }
+
+    @Test
+    fun shouldNotReadACutOrPaddedBlobAsFewerRecipients() {
+        val blob = encodeDestinationFundings(
+            listOf(
+                PlatformAddressDestinationFunding(PlatformAddressDestination(p2pkh), 500),
+                PlatformAddressDestinationFunding(PlatformAddressDestination(p2pqkh), null),
+            ),
+        )
+        for (size in 0 until blob.size) {
+            assertThrows("cut at $size", IllegalArgumentException::class.java) {
+                decodeDestinationFundings(blob.copyOf(size))
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) { decodeDestinationFundings(blob + 0) }
+        // A count far past the rows fails at the first missing one.
+        assertThrows(IllegalArgumentException::class.java) {
+            decodeDestinationFundings(byteArrayOf(-1, -1, -1, -1) + blob.copyOfRange(4, blob.size))
+        }
+    }
+
     @Test
     fun shouldMarshalBytesItDoesNotUnderstand() {
         // A type byte 0x02 with a 20-byte hash is no address, and an unknown

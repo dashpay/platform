@@ -10,7 +10,7 @@ import SwiftData
 /// `DashSdkVotingMarshal`), then makes its Swift SDK call on the main actor
 /// and converts the result. A stored-key vote is the one call the Swift SDK
 /// documents for it: the vote inside
-/// `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`, which hands
+/// `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`, which hands
 /// it the voting address.
 @objc(DashSdkVotingImpl)
 public final class DashSdkVotingImpl: NSObject, Sendable {
@@ -1032,7 +1032,7 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
 
     /// Runs `cast` with the voting key stored for `voter.identityId` signable,
     /// as the Swift SDK's `_with_signer` votes are made: inside
-    /// `KeychainSigner.withStoredMasternodeVotingKey(identityId:)`, which
+    /// `KeychainSigner.withStoredMasternodeVotingKey(identityId:proTxHash:sdk:)`, which
     /// hands `cast` the key's voting address and zeroes the key afterwards.
     /// Returns what `cast` returns.
     @MainActor
@@ -1043,8 +1043,13 @@ public final class DashSdkVotingImpl: NSObject, Sendable {
     ) async throws -> T {
         let sdk = entry.sdk
         let signer = KeychainSigner(modelContainer: entry.modelContainer, network: entry.network)
-        return try await signer.withStoredMasternodeVotingKey(identityId: voter.identityId) { votingAddress in
-            try await cast(sdk, votingAddress, signer)
+        return try await signer.withStoredMasternodeVotingKey(
+            identityId: voter.identityId, proTxHash: voter.proTxHash, sdk: sdk
+        ) { votingAddress in
+            guard (try? DashSdkCalls.entry(entry.id)) === entry else {
+                throw DashSdkBridgeError("the manager was closed before the vote")
+            }
+            return try await cast(sdk, votingAddress, signer)
         }
     }
 }

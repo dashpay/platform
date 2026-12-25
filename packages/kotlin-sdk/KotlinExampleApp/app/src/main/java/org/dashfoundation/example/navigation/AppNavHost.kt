@@ -317,12 +317,7 @@ fun AppNavHost(
 
         composable<AddressFundProgress> { entry ->
             val route = entry.toRoute<AddressFundProgress>()
-            AddressFundProgressScreen(
-                route.walletIdHex,
-                route.platformAccountIndex,
-                route.recipientHashHex,
-                navController,
-            )
+            AddressFundProgressScreen(route, navController)
         }
 
         // ── Shielded funding graph ─────────────────────────────────────

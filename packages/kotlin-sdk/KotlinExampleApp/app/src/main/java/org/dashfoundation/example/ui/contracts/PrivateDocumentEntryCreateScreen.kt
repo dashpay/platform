@@ -88,6 +88,7 @@ import org.dashfoundation.example.util.hexToBytes
 import org.dashfoundation.example.util.toHex
 import java.util.Collections
 import java.util.IdentityHashMap
+import org.dashfoundation.example.util.errorMessageWithCode
 
 /** The shielded account a create pays from, as on iOS. */
 internal const val PRIVATE_ENTRY_CREATE_ACCOUNT = 0
@@ -728,7 +729,7 @@ sealed class PrivateEntryCreateOutcome {
         fun of(error: Throwable): PrivateEntryCreateOutcome = when {
             paymentMayHaveGoneThrough(error) -> Unconfirmed(UNCONFIRMED_MESSAGE)
             error is DashSdkError.PlatformWallet.ProtocolVersionNotActive -> NotActive
-            else -> Failed(error.message ?: error.toString())
+            else -> Failed(errorMessageWithCode(error) ?: error.toString())
         }
     }
 }
