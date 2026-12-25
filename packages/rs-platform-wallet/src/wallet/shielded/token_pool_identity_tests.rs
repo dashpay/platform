@@ -529,7 +529,7 @@ async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_pr
 }
 
 #[test]
-fn should_ask_for_the_batch_rule_s_credits_and_no_more_than_the_batch_s_archive_fee() {
+fn should_ask_for_the_credits_the_batch_rule_asks_for() {
     let v15 = PlatformVersion::get(15).unwrap();
     assert!(v15.dpp.methods.archive_fee.is_none());
     for version in [v15, PlatformVersion::latest()] {
