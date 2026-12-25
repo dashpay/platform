@@ -11,7 +11,7 @@ use crate::config::PlatformConfig;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::rpc::core::{CoreRPCLike, DefaultCoreRPC};
-use drive::drive::Drive;
+use drive::drive::{CheckpointInfo, Drive};
 use std::fmt::{Debug, Formatter};
 
 use crate::platform_types::check_tx_proof_verifier::CheckTxProofVerifier;
@@ -253,6 +253,25 @@ impl<C> Platform<C> {
                     }
                 }
             }
+
+            // The scan times a checkpoint by its directory's modification time, which is
+            // when the database was last opened. Checkpoints are scheduled by block time.
+            let checkpoints_timed_by_block: BTreeMap<_, _> = checkpoints
+                .iter()
+                .map(|(&block_height, info)| {
+                    let timestamp_ms = checkpoint_platform_states
+                        .get(&block_height)
+                        .and_then(|state| state.last_committed_block_time_ms())
+                        .unwrap_or(info.timestamp_ms);
+                    (
+                        block_height,
+                        CheckpointInfo::new(timestamp_ms, Arc::clone(&info.checkpoint)),
+                    )
+                })
+                .collect();
+            drive
+                .checkpoints
+                .store(Arc::new(checkpoints_timed_by_block));
 
             return Platform::open_with_client_saved_state::<P>(
                 drive,
