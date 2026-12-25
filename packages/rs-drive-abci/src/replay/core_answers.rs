@@ -31,10 +31,10 @@
 //! nothing of it when an answer comes. When Core has given none to any of the tries, the
 //! run has failed, and one of two things follows:
 //!
-//! - Outside `FinalizeBlock` the request ends in an error of the transport that says so, and
-//!   so does every later request. The client and block execution may make of that error
-//!   what they will until the ABCI request has ended, where the replay ends. No block is
-//!   committed outside `FinalizeBlock`.
+//! - Outside `FinalizeBlock` the request ends in an error that says so and that the client
+//!   does not ask again after, and so does every later request. The client and block
+//!   execution may make of that error what they will until the ABCI request has ended, where
+//!   the replay ends. No block is committed outside `FinalizeBlock`.
 //! - `FinalizeBlock` commits the block before it ends. While it is executed, a failure of
 //!   Core's answers is therefore not given to the client at all: it ends the request at
 //!   once, before the block's transaction is committed. See [`CoreAnswers::finalizing`],
@@ -70,7 +70,7 @@ use dpp::dashcore_rpc::jsonrpc::error::RpcError;
 use dpp::dashcore_rpc::jsonrpc::simple_http::Error as HttpError;
 use dpp::dashcore_rpc::jsonrpc::{self, Request, Response, Transport};
 use dpp::dashcore_rpc::{Auth, Client};
-use serde::{Deserialize, Serialize};
+use serde::{de::Error as _, Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
@@ -249,19 +249,10 @@ struct Shared {
     state: Mutex<State>,
 }
 
-#[derive(Debug)]
-struct CoreAnswersError(String);
-
-impl fmt::Display for CoreAnswersError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Error for CoreAnswersError {}
-
-fn transport_error(message: String) -> jsonrpc::Error {
-    jsonrpc::Error::Transport(Box::new(CoreAnswersError(message)))
+/// An error the node's client hands on at once. After an error of the transport it would wait
+/// and ask again (`retry!` in `rpc/core.rs`), and a run that has failed answers no request.
+fn final_error(message: String) -> jsonrpc::Error {
+    jsonrpc::Error::Json(serde_json::Error::custom(message))
 }
 
 impl Shared {
@@ -281,12 +272,12 @@ impl Shared {
             // Without the panic hook: this is no panic, and the reason is logged above
             panic::resume_unwind(Box::new(EndedBeforeCommit));
         }
-        transport_error(message)
+        final_error(message)
     }
 
     fn refuse_after_failure(&self) -> Result<(), jsonrpc::Error> {
         match &self.lock().failure {
-            Some(failure) => Err(transport_error(failure.clone())),
+            Some(failure) => Err(final_error(failure.clone())),
             None => Ok(()),
         }
     }
@@ -372,7 +363,7 @@ impl Shared {
         let params = params_text(request.params);
         let mut state = self.lock();
         if let Some(failure) = &state.failure {
-            return Err(transport_error(failure.clone()));
+            return Err(final_error(failure.clone()));
         }
         *state.asked.entry(request.method.to_owned()).or_default() += 1;
 
@@ -548,7 +539,7 @@ impl Transport for NodeClient {
     }
 
     fn send_batch(&self, _: &[Request]) -> Result<Vec<Response>, jsonrpc::Error> {
-        Err(transport_error(
+        Err(final_error(
             "a batch of requests to Core is not recorded".to_owned(),
         ))
     }
@@ -649,7 +640,7 @@ impl<T: Transport> Transport for Recording<T> {
     }
 
     fn send_batch(&self, _: &[Request]) -> Result<Vec<Response>, jsonrpc::Error> {
-        Err(transport_error(
+        Err(final_error(
             "a batch of requests to Core is not recorded".to_owned(),
         ))
     }
@@ -671,7 +662,7 @@ impl Transport for Serving {
     }
 
     fn send_batch(&self, _: &[Request]) -> Result<Vec<Response>, jsonrpc::Error> {
-        Err(transport_error(
+        Err(final_error(
             "a batch of requests to Core is not answered from a file".to_owned(),
         ))
     }
@@ -874,11 +865,13 @@ impl CoreAnswers {
 mod tests {
     use super::*;
     use crate::rpc::core::CoreRPCLike;
-    use dpp::dashcore::BlockHash;
+    use dpp::dashcore::{BlockHash, QuorumHash};
+    use dpp::dashcore_rpc::dashcore_rpc_json::QuorumType;
     use std::any::Any;
     use std::collections::VecDeque;
     use std::fs;
     use std::str::FromStr;
+    use std::time::Instant;
 
     const HASH_100: &str = "000000000000001bb2f3b1d7b9e1f3c5d7a9b1c3e5f7a9b1c3d5e7f9a1b3c5d7";
     const HASH_101: &str = "00000000000000aa11223344556677889900aabbccddeeff0011223344556677";
@@ -1653,6 +1646,59 @@ mod tests {
         assert_eq!(response.jsonrpc.as_deref(), Some("2.0"));
     }
 
+    #[test]
+    fn should_not_make_the_node_client_wait_once_the_run_has_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = answers_path(&dir);
+        fs::write(&path, FORMAT_LINE).unwrap();
+
+        let (answers, rpc) = CoreAnswers::serve(&path).unwrap();
+        let start = Instant::now();
+        // The request that fails the run, and one after it
+        for height in [100, 101] {
+            let error = rpc.get_block_hash(height).unwrap_err().to_string();
+            assert!(
+                error.contains("holds no answer of Core to `getblockhash` [100]"),
+                "{error}"
+            );
+        }
+        // The client's waits between its tries come to 11 seconds a request
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(answers.failure().is_some());
+    }
+
+    #[test]
+    fn should_record_and_serve_a_request_the_node_asks_within_a_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = answers_path(&dir);
+        let quorum_hash = QuorumHash::from_byte_array([7; 32]);
+        let ask = |rpc: &DefaultCoreRPC| {
+            rpc.get_quorum_info_within_deadline(QuorumType::Llmq100_67, &quorum_hash)
+                .unwrap_err()
+                .to_string()
+        };
+
+        let (core, asked) = scripted_core(vec![rpc_error(-8, "quorum not found")]);
+        let (answers, client) = CoreAnswers::recording(&path, core, Duration::ZERO).unwrap();
+        let rpc = DefaultCoreRPC::with_client(Client::from_jsonrpc(client));
+        let recorded = ask(&rpc);
+        assert!(recorded.contains("quorum not found"), "{recorded}");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![format!("quorum [\"info\",4,\"{quorum_hash}\"]")]
+        );
+        assert_eq!(answers.summary().added, 1);
+        drop(rpc);
+
+        let (answers, rpc) = CoreAnswers::serve(&path).unwrap();
+        assert_eq!(ask(&rpc), recorded);
+        assert_eq!(answers.failure(), None);
+    }
+
     // ---- a request Core does not answer ----
 
     /// An error of the connection: Core did not answer.
@@ -1753,7 +1799,7 @@ mod tests {
         let (core, _) = scripted_core(vec![away(), away(), away(), hash(HASH_100)]);
         let wait = Duration::from_millis(20);
         let (_, client) = CoreAnswers::recording(&answers_path(&dir), core, wait).unwrap();
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         assert_eq!(ask(&client, 100).unwrap(), HASH_100);
         // Once, twice and three times the wait
         assert!(start.elapsed() >= wait * 6, "{:?}", start.elapsed());
