@@ -2,6 +2,7 @@
 //! are held to `validator_set_update` 2, which did both at the end, over random states.
 
 use super::decide_validator_set_rotation;
+use crate::config::PlatformConfig;
 use crate::execution::types::block_execution_context::v0::{
     BlockExecutionContextV0, BlockExecutionContextV0Getters,
 };
@@ -19,7 +20,7 @@ use dpp::core_types::validator::v0::ValidatorV0;
 use dpp::core_types::validator_set::v0::ValidatorSetV0;
 use dpp::core_types::validator_set::ValidatorSet;
 use dpp::dashcore::hashes::Hash;
-use dpp::dashcore::{ProTxHash, PubkeyHash, QuorumHash};
+use dpp::dashcore::{Network, ProTxHash, PubkeyHash, QuorumHash};
 use dpp::version::PlatformVersion;
 use indexmap::IndexMap;
 use rand::rngs::StdRng;
@@ -296,6 +297,56 @@ fn should_decide_what_the_validator_set_update_of_the_last_generation_does() {
             && reached.refused > 0,
         "{reached:?}"
     );
+}
+
+/// A block that hands the chain over takes no random request, so a network where every block did
+/// would never take one. Where each member of a quorum proposes in turn, only the last one's
+/// block does, in the smallest quorums a network is configured with too.
+#[test]
+fn should_hand_over_once_in_the_turn_of_every_configured_quorum() {
+    let platform_version = PlatformVersion::latest();
+    let platform = TestPlatformBuilder::new()
+        .with_latest_protocol_version()
+        .build_with_mock_rpc()
+        .set_genesis_state();
+    let base = platform.state.load().as_ref().clone();
+    let key = SecretKey::random(&mut StdRng::seed_from_u64(5_301)).public_key();
+    for network in [
+        Network::Mainnet,
+        Network::Testnet,
+        Network::Devnet,
+        Network::Regtest,
+    ] {
+        let size = PlatformConfig::default_for_network(network)
+            .validator_set
+            .quorum_size;
+        let members: Vec<u8> = (1..=u8::try_from(size).expect("a small quorum")).collect();
+        let quorums: IndexMap<_, _> = [1, 2].map(|marker| quorum(marker, &members, &key)).into();
+        let (mut current, mut last_quorum, mut last_proposer) = (1, 2, members[members.len() - 1]);
+        let mut proposers = members.iter().cycle();
+        let mut kept = 0;
+        for _ in 0..4 * members.len() {
+            let committed =
+                committed_state(&base, quorums.clone(), current, last_quorum, last_proposer);
+            let proposer = *proposers.next().expect("they take turns");
+            let mut block_state = committed.clone();
+            let rotation = decide_validator_set_rotation(
+                hash(proposer),
+                &committed,
+                &mut block_state,
+                platform_version,
+            )
+            .expect("expected a decision");
+            (last_quorum, last_proposer) = (current, proposer);
+            match rotation.expect("the decision is active") {
+                ValidatorSetRotation::NotDue => kept += 1,
+                ValidatorSetRotation::To(_) => current = 3 - current,
+                ValidatorSetRotation::NoOtherQuorum => panic!("there are two quorums"),
+            }
+        }
+        assert_eq!(kept, 4 * (members.len() - 1), "{network}");
+        assert!(kept > 0, "{network}");
+    }
 }
 
 #[test]

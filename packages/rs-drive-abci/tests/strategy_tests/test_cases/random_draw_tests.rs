@@ -38,6 +38,7 @@ mod tests {
     use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
     use dpp::state_transition::StateTransition;
     use dpp::version::mocks::v8_test::TEST_PROTOCOL_VERSION_8;
+    use dpp::version::mocks::v9_test::TEST_PROTOCOL_VERSION_9;
     use dpp::version::PlatformVersion;
     use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
     use drive::query::DriveDocumentQuery;
@@ -638,32 +639,52 @@ mod tests {
         }
     }
 
-    /// The block that asks for random values is the last one of its protocol version: the next
-    /// one draws them as that version does, before it changes to its own.
-    #[tokio::test]
-    async fn should_draw_the_values_of_the_last_block_before_a_protocol_change() {
-        let mut config = config();
-        // Three blocks a quorum: the last block of the version hands nothing over
-        config.validator_set.quorum_size = 3;
-        let mut platform = platform(&config);
+    /// A chain that changes to `protocol_version` with the first block of epoch 2, and whose
+    /// last block before that creates cards, after `block_count` blocks.
+    async fn chain_changing_to(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        protocol_version: u32,
+        block_count: u64,
+    ) -> ChainExecutionOutcome<'_> {
+        let config = platform.config.clone();
         let mut strategy = strategy(false);
         strategy.strategy.operations[0].frequency.chance_per_block = None;
         // Every evonode proposes, and so votes, in every epoch
         strategy.total_hpmns = 4;
         strategy.upgrading_info = Some(UpgradingInfo {
             current_protocol_version: PlatformVersion::latest().protocol_version,
-            proposed_protocol_versions_with_weight: vec![(TEST_PROTOCOL_VERSION_8, 1)],
+            proposed_protocol_versions_with_weight: vec![(protocol_version, 1)],
             upgrade_three_quarters_life: 0.0,
         });
         // Epoch 1 tallies the signals of epoch 0, and epoch 2 starts at the new version
-        let outcome = run_chain_for_strategy(
-            &mut platform,
-            BLOCKS_BEFORE_EPOCH_2 + 1,
+        run_chain_for_strategy(
+            platform,
+            block_count,
             strategy,
             config,
             19,
             &mut None,
             &mut None,
+        )
+        .await
+    }
+
+    /// Three blocks a quorum: the last block before epoch 2 hands nothing over.
+    fn config_of_quorums_of_three() -> PlatformConfig {
+        let mut config = config();
+        config.validator_set.quorum_size = 3;
+        config
+    }
+
+    /// The block that asks for random values is the last one of its protocol version: the next
+    /// one draws them as that version does, before it changes to its own.
+    #[tokio::test]
+    async fn should_draw_the_values_of_the_last_block_before_a_protocol_change() {
+        let mut platform = platform(&config_of_quorums_of_three());
+        let outcome = chain_changing_to(
+            &mut platform,
+            TEST_PROTOCOL_VERSION_8,
+            BLOCKS_BEFORE_EPOCH_2 + 1,
         )
         .await;
 
@@ -683,6 +704,53 @@ mod tests {
             "the block before asks for random values: pick another chain seed"
         );
         assert_all_but_the_last_blocks_cards_are_drawn(&outcome);
+    }
+
+    /// The events of a protocol change may rewrite what the draw reads, so they come after it.
+    /// Those of this version always fail: a block without the seed is refused for that all the
+    /// same, and only the one that gets past its draw meets them.
+    #[tokio::test]
+    async fn should_draw_before_the_events_of_a_protocol_change() {
+        let mut platform = platform(&config_of_quorums_of_three());
+        let outcome = chain_changing_to(
+            &mut platform,
+            TEST_PROTOCOL_VERSION_9,
+            BLOCKS_BEFORE_EPOCH_2,
+        )
+        .await;
+        let app = &outcome.abci_app;
+        let height = {
+            let state = app.platform.state.load();
+            assert_eq!(state.next_epoch_protocol_version(), TEST_PROTOCOL_VERSION_9);
+            state.last_committed_block_height()
+        };
+        assert_eq!(
+            heights_creating_cards(&outcome).last(),
+            Some(&height),
+            "the last block asks for random values: pick another chain seed"
+        );
+
+        set_last_block_seed(height + 1, None);
+        let without_the_seed = app
+            .process_proposal(next_block(&outcome, 0))
+            .expect("the draw refuses the block before its events run");
+        assert_eq!(
+            without_the_seed.status,
+            ProposalStatus::Reject as i32,
+            "the seed is missing"
+        );
+        set_last_block_seed(height + 1, Some(stand_in_seed(height)));
+        let failure = app
+            .process_proposal(next_block(&outcome, 1))
+            .expect_err("the events of the version fail");
+        assert!(
+            failure
+                .error
+                .contains("perform_events_on_first_block_of_protocol_change"),
+            "{}",
+            failure.error
+        );
+        set_last_block_seed(height + 1, None);
     }
 
     /// With blocks three seconds apart, the genesis block at the start of epoch 0, and epochs
