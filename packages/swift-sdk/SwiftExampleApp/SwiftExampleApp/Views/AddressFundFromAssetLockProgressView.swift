@@ -20,7 +20,7 @@ import SwiftDashSDK
 ///                                      side has fallen back to CL);
 ///                                      also done when
 ///                                      `statusRaw == 3` (CL-locked).
-///   5. Funding platform address      → activeLock `statusRaw ∈ {2, 3}`
+///   5. Funding platform address      → activeLock `statusRaw ∈ {2, 3, 5}`
 ///                                      AND controller still `.inFlight`
 ///
 /// Exactly one of steps 3/4 is `.skipped` on a successful resolution:
@@ -48,12 +48,12 @@ struct AddressFundFromAssetLockProgressSection: View {
     /// between the visually-brief "Broadcasting" step (2) and the
     /// "Waiting for InstantSend proof" step (3). Same value as
     /// the identity-side progress section.
-    private static let broadcastingWindow: TimeInterval = 2.0
+    nonisolated private static let broadcastingWindow: TimeInterval = 2.0
 
     /// Cutoff (seconds since `Broadcast`) where the Rust side falls
     /// back from InstantSend to ChainLock. Mirrors
     /// `AssetLockManager`'s 300 s IS wait.
-    private static let instantLockTimeout: TimeInterval = 300.0
+    nonisolated private static let instantLockTimeout: TimeInterval = 300.0
 
     init(controller: AddressFundFromAssetLockController) {
         self.controller = controller
@@ -70,6 +70,14 @@ struct AddressFundFromAssetLockProgressSection: View {
             },
             sort: [SortDescriptor(\PersistentAssetLock.updatedAt, order: .reverse)]
         )
+    }
+
+    /// The lock this funding drives. A resume names it, so its steps never
+    /// follow a newer lock of the wallet; a fresh funding's lock is the
+    /// newest row, the one it is building.
+    private var trackedLock: PersistentAssetLock? {
+        guard let resumed = controller.resumedLock else { return activeLocks.first }
+        return activeLocks.first { $0.outPointHex == resumed.outPointHex }
     }
 
     var body: some View {
@@ -97,7 +105,7 @@ struct AddressFundFromAssetLockProgressSection: View {
                     }
                 }
             } header: {
-                Text("Top Up Progress")
+                Text(controller.paysSomeoneElse ? "Payment Progress" : "Top Up Progress")
             } footer: {
                 Text(footerText(step: step))
                     .font(.caption2)
@@ -113,6 +121,9 @@ struct AddressFundFromAssetLockProgressSection: View {
     /// the terminal "Address funded" banner is rendered by the
     /// parent view, not by this section.
     private func currentStep(now: Date) -> Int {
+        let lockStep = trackedLock.map {
+            Self.lockStep(statusRaw: $0.statusRaw, secondsSinceUpdate: now.timeIntervalSince($0.updatedAt))
+        }
         switch controller.phase {
         case .idle:
             return 1
@@ -122,54 +133,38 @@ struct AddressFundFromAssetLockProgressSection: View {
             // Return 6 so every step row (1...5) is marked `.done`.
             return 6
         case .failed:
-            if let lock = activeLocks.first {
-                switch lock.statusRaw {
-                case 0: return 1
-                case 1: return broadcastSubStep(for: lock, now: now)
-                case 2, 3: return 5
-                default: return 1
-                }
-            }
-            return 5
+            return lockStep ?? 5
         case .inFlight:
-            guard let lock = activeLocks.first else { return 1 }
-            switch lock.statusRaw {
-            case 0:
-                return 1
-            case 1:
-                return broadcastSubStep(for: lock, now: now)
-            case 2:
-                // InstantSend-locked. Never went through step 4
-                // (CL fallback); it stays as `.skipped`.
-                return 5
-            case 3:
-                // ChainLock-locked. Step 3 (IS) is skipped (no IS
-                // proof was observed — either IS timed out and CL
-                // fallback ran, or `metadata.last_applied_chain_lock`
-                // built a CL proof directly). Step 4 done.
-                return 5
-            default:
-                return 1
-            }
+            return lockStep ?? 1
         }
     }
 
-    /// Resolve which of steps 2/3/4 is "active" while the lock is at
-    /// `statusRaw == 1`. Uses elapsed time since the row's last
-    /// update as the anchor: brief broadcasting window first, then
-    /// IS wait until the Rust-side timeout, then the CL fallback.
-    private func broadcastSubStep(for lock: PersistentAssetLock, now: Date) -> Int {
-        let elapsed = now.timeIntervalSince(lock.updatedAt)
-        if elapsed < Self.broadcastingWindow { return 2 }
-        if elapsed < Self.instantLockTimeout { return 3 }
-        return 4
+    /// The step a lock's row stands at, from its raw status and the seconds
+    /// since its last update.
+    nonisolated static func lockStep(statusRaw: Int, secondsSinceUpdate: TimeInterval) -> Int {
+        switch statusRaw {
+        case 1:
+            // Broadcast: a brief broadcasting window first, then the IS
+            // wait until the Rust-side timeout, then the CL fallback.
+            if secondsSinceUpdate < broadcastingWindow { return 2 }
+            if secondsSinceUpdate < instantLockTimeout { return 3 }
+            return 4
+        case 2, 3, 5:
+            // InstantSend-locked (2), ChainLock-locked (3) or
+            // RecoveredFromChain (5): final on Core, only the funding
+            // on Platform remains.
+            return 5
+        default:
+            // Built (0), or a status without a step of its own.
+            return 1
+        }
     }
 
     /// True when step 4 should appear "skipped" rather than
     /// "active" — i.e. the lock came back InstantSend-locked
     /// (statusRaw == 2) so the CL fallback was never needed.
     private var step4WasSkipped: Bool {
-        guard let lock = activeLocks.first else { return false }
+        guard let lock = trackedLock else { return false }
         return lock.statusRaw == 2
     }
 
@@ -182,14 +177,14 @@ struct AddressFundFromAssetLockProgressSection: View {
     ///   `metadata.last_applied_chain_lock` fallback built a Chain
     ///   proof directly without ever attempting IS.
     /// - `statusRaw == 1` + elapsed past the IS deadline. The lock
-    ///   is still Broadcast but `broadcastSubStep` has advanced to
+    ///   is still Broadcast but `lockStep` has advanced to
     ///   step 4 (CL wait) because IS didn't materialize within
     ///   `instantLockTimeout`. The guard on `idx < currentStep` in
     ///   `stepState` means this branch only matters when we're past
     ///   step 3 anyway, so a simple `statusRaw != 2` covers it
     ///   cleanly.
     private var step3WasSkipped: Bool {
-        guard let lock = activeLocks.first else { return false }
+        guard let lock = trackedLock else { return false }
         return lock.statusRaw != 2
     }
 
@@ -209,7 +204,7 @@ struct AddressFundFromAssetLockProgressSection: View {
         case 2: return "Broadcasting"
         case 3: return "Waiting for InstantSend proof"
         case 4: return "Waiting for ChainLock proof"
-        case 5: return "Funding platform address"
+        case 5: return controller.paysSomeoneElse ? "Paying the recorded recipients" : "Funding platform address"
         default: return ""
         }
     }
@@ -321,16 +316,21 @@ struct AddressFundFromAssetLockProgressSection: View {
 }
 
 /// Standalone navigation destination for an address funding in
-/// flight, completed, or failed. Pushed from `FundFromAssetLockPlatformAddressView`
-/// on submit and (later) from the "Resumable Top Up" surface.
+/// flight, completed, or failed. Takes the place of the form of
+/// `FundFromAssetLockPlatformAddressView` on submit, and is pushed from the
+/// wallet's pending fundings.
 struct AddressFundFromAssetLockProgressView: View {
     @ObservedObject var controller: AddressFundFromAssetLockController
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var walletManager: PlatformWalletManager
     @State private var confirmingRelease = false
+    /// Runs when the funding completes while this view is on screen, or when
+    /// the view appears for one that already completed.
+    private let onCompleted: () -> Void
 
-    init(controller: AddressFundFromAssetLockController) {
+    init(controller: AddressFundFromAssetLockController, onCompleted: @escaping () -> Void = {}) {
         self.controller = controller
+        self.onCompleted = onCompleted
     }
 
     var body: some View {
@@ -338,8 +338,11 @@ struct AddressFundFromAssetLockProgressView: View {
             AddressFundFromAssetLockProgressSection(controller: controller)
             terminalSection
         }
-        .navigationTitle("Top Up Platform Address")
+        .navigationTitle(controller.paysSomeoneElse ? "Payment to Someone Else" : "Top Up Platform Address")
         .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: controller.phase, initial: true) { _, newPhase in
+            if case .completed = newPhase { onCompleted() }
+        }
     }
 
     @ViewBuilder
@@ -348,22 +351,23 @@ struct AddressFundFromAssetLockProgressView: View {
         case .completed(let newBalance):
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Address funded", systemImage: "checkmark.seal.fill")
+                    Label(
+                        controller.paysSomeoneElse ? "Payment completed" : "Address funded",
+                        systemImage: "checkmark.seal.fill"
+                    )
                         .foregroundColor(.green)
                         .font(.headline)
-                    HStack {
-                        Text("New balance")
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text(newBalance.map(formatCredits) ?? "Unavailable")
-                            .font(.system(.body, design: .monospaced))
+                    if !controller.paysSomeoneElse {
+                        HStack {
+                            Text("New balance")
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            Text(newBalance.map(formatCredits) ?? "Unavailable")
+                                .font(.system(.body, design: .monospaced))
+                        }
                     }
                     Button {
-                        walletManager.addressFundFromAssetLockCoordinator.dismiss(
-                            walletId: controller.walletId,
-                            platformAccountIndex: controller.platformAccountIndex,
-                            recipientHash: controller.recipientHash
-                        )
+                        walletManager.addressFundFromAssetLockCoordinator.dismiss(controller)
                         dismiss()
                     } label: {
                         Text("Done")
@@ -383,8 +387,15 @@ struct AddressFundFromAssetLockProgressView: View {
                         .font(.callout)
                         .foregroundColor(.primary)
                         .textSelection(.enabled)
-                    // Dismissal path mirroring the inline terminal
-                    // section in `FundFromAssetLockPlatformAddressView`. Without
+                    // The class says what this attempt sent. A refusal such as
+                    // a lock that is no longer tracked does not say that the
+                    // original payment never went out.
+                    if controller.paysSomeoneElse {
+                        Text("This is only about finishing the payment now. Do not pay these recipients again before the history shows that the original payment did not go through.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    // Without
                     // this the only way to clear a `.failed`
                     // controller from a pushed progress view was to
                     // relaunch the app — the `Pending Platform
@@ -399,11 +410,7 @@ struct AddressFundFromAssetLockProgressView: View {
                     // screen keeps it in the pending list.
                     if !failure.holdsSlot {
                         Button {
-                            walletManager.addressFundFromAssetLockCoordinator.dismiss(
-                                walletId: controller.walletId,
-                                platformAccountIndex: controller.platformAccountIndex,
-                                recipientHash: controller.recipientHash
-                            )
+                            walletManager.addressFundFromAssetLockCoordinator.dismiss(controller)
                             dismiss()
                         } label: {
                             Text("Dismiss")
@@ -431,11 +438,7 @@ struct AddressFundFromAssetLockProgressView: View {
                             titleVisibility: .visible
                         ) {
                             Button("Release", role: .destructive) {
-                                walletManager.addressFundFromAssetLockCoordinator.release(
-                                    walletId: controller.walletId,
-                                    platformAccountIndex: controller.platformAccountIndex,
-                                    recipientHash: controller.recipientHash
-                                )
+                                walletManager.addressFundFromAssetLockCoordinator.release(controller)
                                 dismiss()
                             }
                         }

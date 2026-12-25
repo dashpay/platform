@@ -93,6 +93,18 @@ final class PendingPlatformTopUpResumeTests: XCTestCase {
         }
     }
 
+    /// The row is stored before the lock is sent, so a payment to someone else
+    /// interrupted there is a Built (0) lock and must be offered: it appears on
+    /// no other screen.
+    func testShouldOfferABuiltAddressLockThroughTheWholeRowDecision() {
+        for (status, offered) in [(0, true), (1, true), (2, true), (3, true), (4, false), (5, true), (6, false)] {
+            XCTAssertEqual(
+                PendingPlatformFundFromAssetLocksList.isOfferedForResume(
+                    fundingTypeRaw: 4, statusRaw: status, operationId: nil, markedOperationIds: []),
+                offered, "status \(status)")
+        }
+    }
+
     /// `4` is excluded by NAME, not by an upper bound: `5` sits above
     /// it numerically and is resumable. A `statusRaw <= 3` bound reads
     /// as equivalent and silently drops every restored lock.
