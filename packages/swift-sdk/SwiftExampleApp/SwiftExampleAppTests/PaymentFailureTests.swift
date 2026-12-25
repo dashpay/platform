@@ -90,6 +90,32 @@ final class PaymentFailureTests: XCTestCase {
         XCTAssertEqual(PaymentFailure(SDKError.timeout("timeout")).action, .wait)
     }
 
+    /// A consensus code is shown, never read for the outcome: a rejection
+    /// Rust classed as maybe sent keeps the hold, the title and the
+    /// suggestion of any other maybe-sent failure.
+    func testShouldKeepAMaybeSentConsensusRejectionHeldAndShowItsCode() {
+        let failure = PaymentFailure(PlatformWalletError.consensusRejection(
+            PlatformConsensusError(code: 40156, kind: .state), "refused", payment: .maybeSent))
+        XCTAssertEqual(failure.recovery, .reconcile)
+        XCTAssertEqual(failure.action, .wait)
+        XCTAssertTrue(failure.holdsSlot)
+        XCTAssertTrue(failure.releasableAfterReconciliation)
+        XCTAssertEqual(failure.title, "May have gone through")
+        XCTAssertEqual(
+            failure.message,
+            "\(PaymentFailure.Recovery.reconcile.suggestion) refused\n\nConsensus error code: 40156")
+    }
+
+    /// An SDK error carries no payment class, so its rejection stays unconfirmed.
+    func testShouldKeepAnSdkConsensusRejectionUnconfirmedAndShowItsCode() {
+        let error = SDKError.consensusRejection(PlatformConsensusError(code: 40156, kind: .state), "refused")
+        let failure = PaymentFailure(error)
+        XCTAssertEqual(failure.recovery, .unconfirmed)
+        XCTAssertTrue(PaymentFailure.holdsSubmission(after: error))
+        XCTAssertEqual(failure.title, "Not confirmed")
+        XCTAssertEqual(failure.detail, "Rejected by Platform: refused\n\nConsensus error code: 40156")
+    }
+
     /// Every SDK error is a payment failure, with or without Rust's class: a
     /// wallet error with no class (the FFI's `Unknown` delivery decodes to
     /// none) is unconfirmed and holds its slot. Only the screen's own input
