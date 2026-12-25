@@ -458,6 +458,99 @@ class IdentityDeviceRemovalTest {
             assertTrue(storage.withPrivateKeyExclusion { pendingIdentityKeyDeletes() }.isEmpty())
         }
 
+    /** Store a key for an update of [owner] that adds it, as the add-key flows do; no row names it. */
+    private suspend fun storeForUpdate(key: ByteArray, owner: ByteArray, wallet: ByteArray = walletId) =
+        storage.storePrivateKey(key.hex(), ByteArray(32) { 6 }, ownerWalletId = wallet, forIdentityId = owner)
+
+    private suspend fun storedFor() = storage.withPrivateKeyExclusion { keysStoredForIdentities() }
+
+    @Test
+    fun `should delete a key stored for an update that never landed`() = runBlocking {
+        val unlanded = ByteArray(33) { 0x6c }
+        val siblings = ByteArray(33) { 0x6d }
+        storeForUpdate(unlanded, identityId)
+        storeForUpdate(siblings, siblingId)
+
+        val result = remove()
+
+        assertTrue(result.keysLeft.isEmpty())
+        assertFalse(storage.hasPrivateKey(unlanded.hex()))
+        assertFalse(unlanded.hex() in storage.ownedPrivateKeyAliases(walletId))
+        assertTrue(storage.hasPrivateKey(siblings.hex()))
+        assertEquals(setOf(siblingId.hex()), storedFor().keys)
+    }
+
+    @Test
+    fun `should delete a key stored for an update when Rust's persisted removal took the rows`() = runBlocking {
+        val unlanded = ByteArray(33) { 0x6c }
+        storeForUpdate(unlanded, identityId)
+        liveWallets = {
+            handler.deleteIdentityDataLocked(it, testnet)
+            true
+        }
+
+        val result = remove()
+
+        assertTrue(result.keysLeft.isEmpty())
+        assertFalse(storage.hasPrivateKey(unlanded.hex()))
+        assertTrue(storedFor().isEmpty())
+    }
+
+    @Test
+    fun `should keep a key stored for an update of an identity whose removal was refused`() = runBlocking {
+        val unlanded = ByteArray(33) { 0x6c }
+        storeForUpdate(unlanded, identityId)
+        liveWallets = { throw IllegalStateException("contact request in flight") }
+        assertThrows(IllegalStateException::class.java) { runBlocking { remove() } }
+
+        // The next settle, of another identity's removal, finds the refused one's record.
+        liveWallets = { false }
+        remove(id = siblingId)
+
+        assertTrue(storage.hasPrivateKey(unlanded.hex()))
+        assertTrue(unlanded.hex() in storage.ownedPrivateKeyAliases(walletId))
+        assertTrue(storage.withPrivateKeyExclusion { pendingIdentityKeyDeletes() }.isEmpty())
+
+        remove()
+
+        assertFalse(storage.hasPrivateKey(unlanded.hex()))
+    }
+
+    @Test
+    fun `should keep a key stored for updates of two identities until the last is removed`() = runBlocking {
+        val shared = ByteArray(33) { 0x6c }
+        storeForUpdate(shared, identityId)
+        storeForUpdate(shared, siblingId)
+
+        remove()
+        assertTrue(storage.hasPrivateKey(shared.hex()))
+
+        remove(id = siblingId)
+        assertFalse(storage.hasPrivateKey(shared.hex()))
+        assertTrue(storedFor().isEmpty())
+    }
+
+    @Test
+    fun `should keep a key stored for an update while another wallet claims it`() = runBlocking {
+        val claimed = ByteArray(33) { 0x6c }
+        val otherWallet = ByteArray(32) { 0x12 }
+        storeForUpdate(claimed, identityId)
+        storage.storePrivateKey(claimed.hex(), ByteArray(32) { 6 }, ownerWalletId = otherWallet)
+
+        remove()
+
+        assertTrue(storage.hasPrivateKey(claimed.hex()))
+        assertFalse(claimed.hex() in storage.ownedPrivateKeyAliases(walletId))
+        assertTrue(claimed.hex() in storage.ownedPrivateKeyAliases(otherWallet))
+    }
+
+    @Test
+    fun `should refuse to store a key for an identity without its wallet`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { storage.storePrivateKey("ab", ByteArray(32), forIdentityId = identityId) }
+        }
+    }
+
     @Test
     fun `should leave a pending delete untouched while an open round stages its alias`() = runBlocking {
         val stagedKey = ByteArray(33) { 0x6c }

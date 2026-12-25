@@ -146,9 +146,10 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
 
     /**
      * `PlatformWalletManager.deriveIdentityKeyPair(walletId, keyType, identityIndex, keyIndex)`,
-     * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId)`; the private
-     * key is zeroed. `purpose`, `securityLevel` and `identityId` are read and not used: the Kotlin
-     * SDK stores a key by its public key alone.
+     * then `WalletStorage.storePrivateKey(publicKeyHex, privateKey, ownerWalletId, forIdentityId)`;
+     * the private key is zeroed. `identityId` is recorded with the key, so that removing the
+     * identity from the device deletes it. `purpose` and `securityLevel` are read and not used: the
+     * Kotlin SDK stores a key by its public key alone.
      */
     override fun deriveAndStoreIdentityKey(managerId: String?, walletId: String?, args: ReadableMap?, promise: Promise) =
         calls.run(promise) {
@@ -158,7 +159,7 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
             val keyType = IdentitiesMarshal.keyType(given.args.count("keyType"), "args.keyType")
             IdentitiesMarshal.purpose(given.args.count("purpose"), "args.purpose")
             IdentitiesMarshal.securityLevel(given.args.count("securityLevel"), "args.securityLevel")
-            given.args.optHex("identityId", ByteLength.IDENTITY_ID)
+            val identityId = given.args.optHex("identityId", ByteLength.IDENTITY_ID)
             val entry = entry(managerId)
             val walletBytes = walletIdBytes(walletId)
             val (privateKey, publicKey) = entry.manager.deriveIdentityKeyPair(
@@ -168,7 +169,12 @@ class DashSdkIdentitiesModule(reactContext: ReactApplicationContext) : NativeDas
                 keyIndex = keyId,
             )
             try {
-                entry.walletStorage.storePrivateKey(Marshal.hex(publicKey), privateKey, ownerWalletId = walletBytes)
+                entry.walletStorage.storePrivateKey(
+                    Marshal.hex(publicKey),
+                    privateKey,
+                    ownerWalletId = walletBytes,
+                    forIdentityId = identityId,
+                )
             } finally {
                 privateKey.fill(0)
             }

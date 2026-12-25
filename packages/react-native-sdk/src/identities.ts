@@ -133,7 +133,8 @@ export interface DeriveIdentityKeyArgs {
   securityLevel: number;
   /**
    * The identity the key is for; omit it for a key of an identity not yet
-   * registered. iOS records it in the Keychain metadata; Android does not use it.
+   * registered. Recorded with the stored key, so that removing the identity from
+   * the device deletes the key, also when the update adding it did not land.
    */
   identityId?: IdentityId;
 }
