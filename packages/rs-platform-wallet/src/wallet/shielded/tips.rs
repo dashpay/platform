@@ -64,37 +64,38 @@ pub fn is_shielded_identity_account(account: u32) -> bool {
 ///
 /// The secp256k1 key is the one of DIP-9's BIP32 path, derived from the seed as BIP32 takes it, of
 /// any length BIP32 accepts, as before protocol version 16. A post-quantum key comes from the
-/// seed's hardened trees ([`master_key_hash_of_type`]), which take the 64-byte BIP39 seed only.
+/// seed's hardened trees ([`master_key_hash_of_type`]), which take the 64-byte BIP39 seed only: a
+/// shorter BIP32 seed cannot have made one, so its post-quantum types are left out, and an identity
+/// that also kept its secp256k1 MASTER key (one that rotated to a post-quantum key) is still
+/// proved by that.
 fn seed_master_key_hashes(
     seed: &[u8],
     network: key_wallet::Network,
     identity_index: u32,
     key_types: &[KeyType],
 ) -> WalletResult<Vec<MasterKeyHash>> {
-    key_types
-        .iter()
-        .map(|&key_type| {
-            let hash = if key_type == KeyType::ECDSA_SECP256K1 {
-                let master = ExtendedPrivKey::new_master(network, seed)
-                    .map_err(|e| PlatformWalletError::ShieldedKeyDerivation(e.to_string()))?;
-                derive_identity_auth_key_hash_from_master(
-                    &master,
-                    network,
-                    identity_index,
-                    MASTER_KEY_INDEX,
-                )?
-            } else {
-                let seed: &[u8; 64] = seed.try_into().map_err(|_| {
-                    PlatformWalletError::ShieldedKeyDerivation(format!(
-                        "A {key_type} master key derives from a 64-byte BIP39 seed only"
-                    ))
-                })?;
-                master_key_hash_of_type(seed, network, key_type, identity_index)
-                    .map_err(|e| PlatformWalletError::ShieldedKeyDerivation(e.to_string()))?
+    let bip39_seed: Option<&[u8; 64]> = seed.try_into().ok();
+    let mut hashes = Vec::with_capacity(key_types.len());
+    for &key_type in key_types {
+        let hash = if key_type == KeyType::ECDSA_SECP256K1 {
+            let master = ExtendedPrivKey::new_master(network, seed)
+                .map_err(|e| PlatformWalletError::ShieldedKeyDerivation(e.to_string()))?;
+            derive_identity_auth_key_hash_from_master(
+                &master,
+                network,
+                identity_index,
+                MASTER_KEY_INDEX,
+            )?
+        } else {
+            let Some(bip39_seed) = bip39_seed else {
+                continue;
             };
-            Ok(MasterKeyHash { key_type, hash })
-        })
-        .collect()
+            master_key_hash_of_type(bip39_seed, network, key_type, identity_index)
+                .map_err(|e| PlatformWalletError::ShieldedKeyDerivation(e.to_string()))?
+        };
+        hashes.push(MasterKeyHash { key_type, hash });
+    }
+    Ok(hashes)
 }
 
 impl PlatformWallet {
@@ -420,8 +421,10 @@ mod tests {
     use key_wallet::Network;
 
     /// A wallet restored from an extended key can hold a BIP32 seed shorter than BIP39's 64
-    /// bytes. Its secp256k1 identities are still proved, from the seed as BIP32 takes it; only a
-    /// post-quantum key needs the 64-byte seed its trees derive from.
+    /// bytes. Its secp256k1 identities are still proved, from the seed as BIP32 takes it, also
+    /// one that rotated its MASTER key to a post-quantum type and kept the secp256k1 key: such a
+    /// seed cannot have made a post-quantum key, so that type is left out rather than failing
+    /// the proof. A 64-byte seed derives the post-quantum type.
     #[test]
     fn should_derive_a_secp256k1_master_key_from_a_seed_of_any_bip32_length() {
         let short = [7u8; 32];
@@ -441,13 +444,26 @@ mod tests {
                 .unwrap(),
             vec![secp256k1]
         );
-        assert!(seed_master_key_hashes(
-            &short,
-            Network::Testnet,
-            2,
-            &[KeyType::ML_DSA_65_ECDSA_P384]
-        )
-        .is_err());
+        assert_eq!(
+            seed_master_key_hashes(
+                &short,
+                Network::Testnet,
+                2,
+                &[KeyType::ML_DSA_65_ECDSA_P384, KeyType::ECDSA_SECP256K1]
+            )
+            .unwrap(),
+            vec![secp256k1]
+        );
+        assert_eq!(
+            seed_master_key_hashes(
+                &short,
+                Network::Testnet,
+                2,
+                &[KeyType::ML_DSA_65_ECDSA_P384]
+            )
+            .unwrap(),
+            Vec::<MasterKeyHash>::new()
+        );
 
         let bip39 = [7u8; 64];
         assert_eq!(
