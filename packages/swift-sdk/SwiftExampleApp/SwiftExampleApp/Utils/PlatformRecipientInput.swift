@@ -19,13 +19,17 @@ enum PlatformRecipientInput {
     /// The storage bytes `text` names on `network`, or `nil` when it names no
     /// Platform address there.
     ///
-    /// Two forms are read: a bech32m address of any type (`dash1…` on
-    /// mainnet, `tdash1…` elsewhere), which Rust decodes, and the older bare
-    /// 20-byte hash in hex (40 characters), which names a P2PKH address.
+    /// Three forms are read: a bech32m address of any type (`dash1…` on
+    /// mainnet, `tdash1…` elsewhere), which Rust decodes; the storage bytes
+    /// in hex, which Rust judges; and the older bare 20-byte hash in hex (40
+    /// characters), which names a P2PKH address.
     static func storageBytes(from text: String, network: Network) -> Data? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let hash = hash20(fromHex: trimmed) {
             return p2pkhStorageBytes(hash: hash)
+        }
+        if AddressValidator.validateRecipientAddressHex(trimmed) {
+            return Data(hexString: trimmed)
         }
         guard case .platform(let storageBytes) = DashAddress.parse(trimmed, network: network).type
         else { return nil }

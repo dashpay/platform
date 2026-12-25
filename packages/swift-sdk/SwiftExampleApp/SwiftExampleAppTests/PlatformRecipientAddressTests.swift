@@ -98,6 +98,20 @@ final class PlatformRecipientAddressTests: XCTestCase {
         XCTAssertNil(PlatformRecipientInput.storageBytes(from: orchard, network: .testnet))
     }
 
+    func testShouldReadTheStorageBytesOfEveryAddressTypeInHex() {
+        for type in addressTypes {
+            let bytes = Data([type.storage]) + type.hash
+            XCTAssertEqual(
+                PlatformRecipientInput.storageBytes(from: " \(bytes.toHexString()) ", network: .testnet),
+                bytes, type.name)
+        }
+        // A type byte no address type has, and a post-quantum one over a short hash.
+        for bytes in [Data([4]) + hash20, Data([2]) + hash20] {
+            XCTAssertNil(
+                PlatformRecipientInput.storageBytes(from: bytes.toHexString(), network: .testnet))
+        }
+    }
+
     func testShouldReadABareHashAsAP2pkhAddress() {
         let hex = String(repeating: "ab", count: 20)
         XCTAssertEqual(
