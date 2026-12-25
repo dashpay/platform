@@ -727,7 +727,20 @@ export default class AutoUpdateCommand extends BaseCommand {
     for (const home of homes) {
       this.assertLock();
       if (all && !this.timerEnabled()) { break; }
-      code = Math.max(code, await this.applyHome(home, packageResult, deadline));
+      try {
+        code = Math.max(code, await this.applyHome(home, packageResult, deadline));
+      } catch (error) {
+        this.assertLock();
+        if (!all) { throw error; }
+        this.report({
+          mode: home.plan.mode,
+          outcome: 'failed',
+          message: `Could not start apply for ${home.name}: ${error.message}`,
+          package: packageResult,
+          configs: {},
+        });
+        code = Math.max(code, 1);
+      }
     }
     this.assertLock();
     process.exitCode = code;

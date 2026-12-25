@@ -176,6 +176,27 @@ describe('host auto-update', () => {
     expect(process.exitCode).to.equal(1);
   });
 
+  it('should report a failed apply launch and continue with the remaining homes', async () => {
+    command.applyHome.onFirstCall().rejects(new Error('spawn failed'));
+    await command.tick();
+    expect(applied).to.deep.equal(['other']);
+    const report = JSON.parse(command.log.firstCall.firstArg);
+    expect(report.outcome).to.equal('failed');
+    expect(report.message).to.include('healthy').and.include('spawn failed');
+    expect(report.package.outcome).to.equal('upgraded');
+    expect(process.exitCode).to.equal(1);
+  });
+
+  it('should stop the apply queue on host cancellation during launch', async () => {
+    command.applyHome.onFirstCall().callsFake(async () => {
+      command.cancellation.abort(new Error('host cancelled'));
+      throw new Error('spawn failed');
+    });
+    await expect(command.tick()).to.be.rejectedWith('host cancelled');
+    expect(command.applyHome.calledOnce).to.equal(true);
+    expect(command.log.called).to.equal(false);
+  });
+
   it('should release held leases at expiry even while the installer is preparing to launch', async function it() {
     const clock = this.sinon.useFakeTimers();
     command.packagePhase.callsFake(async (deadline) => {
