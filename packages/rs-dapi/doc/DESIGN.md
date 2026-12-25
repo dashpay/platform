@@ -440,6 +440,11 @@ The `waitForStateTransitionResult` endpoint follows this flow:
 2. **Transaction Monitoring**
    - Wait for transaction to be included in a block
    - Monitor Tenderdash events via WebSocket
+   - Answer from the kept event when the transaction is in the newest block: Tenderdash sends
+     the events of a block before its index holds the block, and an event sent before the wait
+     subscribed does not come again
+   - Otherwise ask Tenderdash's index once for a transaction of an earlier block, and repeat
+     the lookup only while it fails; "not found" means the event is still to come
    - Handle timeout scenarios with appropriate errors
 
 3. **Proof Generation** (if requested)

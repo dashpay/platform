@@ -6,9 +6,9 @@ use crate::{
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use tokio::{sync::broadcast, time::timeout};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{debug, error, info, trace, warn};
@@ -79,10 +79,19 @@ struct EventAttribute {
     value: String,
 }
 
+/// The transaction events of one block, by transaction hash.
+#[derive(Debug, Default)]
+struct BlockTransactionEvents {
+    height: u64,
+    events: HashMap<String, TransactionEvent>,
+}
+
 #[derive(Debug)]
 pub struct TenderdashWebSocketClient {
     ws_url: String,
     event_sender: broadcast::Sender<TransactionEvent>,
+    /// The events of the newest block that had any, see [`Self::newest_block_event`].
+    newest_block_events: Mutex<BlockTransactionEvents>,
     is_connected: Arc<AtomicBool>,
     block_sender: broadcast::Sender<BlockEvent>,
 }
@@ -96,6 +105,7 @@ impl TenderdashWebSocketClient {
         Self {
             ws_url,
             event_sender,
+            newest_block_events: Mutex::default(),
             is_connected: Arc::new(AtomicBool::new(false)),
             block_sender,
         }
@@ -104,6 +114,43 @@ impl TenderdashWebSocketClient {
     /// Subscribe to transaction event updates emitted by the listener.
     pub fn subscribe(&self) -> broadcast::Receiver<TransactionEvent> {
         self.event_sender.subscribe()
+    }
+
+    /// The event of the transaction with this uppercase hex hash, if the newest block with
+    /// transactions holds it and its event has arrived.
+    ///
+    /// These are the transactions Tenderdash's index can still lack after their event was sent.
+    /// Tenderdash sends the events of a block one by one, and writes the whole block to the
+    /// index just before it sends the last one. It sends nothing of a later block before that,
+    /// so the index holds every transaction whose event is no longer kept here.
+    pub(crate) fn newest_block_event(&self, hash: &str) -> Option<TransactionEvent> {
+        self.newest_block_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .events
+            .get(hash)
+            .cloned()
+    }
+
+    /// Keep the event for [`Self::newest_block_event`], then send it to the subscribers.
+    ///
+    /// It is kept first, so that whoever subscribes too late to receive it finds it kept.
+    pub(crate) fn publish(&self, event: TransactionEvent) {
+        {
+            let mut newest = self
+                .newest_block_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            // Any other height starts anew, a lower one too: a chain can be reset
+            if newest.height != event.height {
+                newest.height = event.height;
+                newest.events.clear();
+            }
+            newest.events.insert(event.hash.clone(), event.clone());
+        }
+
+        // Sending fails only when there are no subscribers
+        let _ = self.event_sender.send(event);
     }
 
     /// Indicate whether a WebSocket connection is currently active.
@@ -188,14 +235,13 @@ impl TenderdashWebSocketClient {
 
         debug!("Subscribed to Tenderdash transaction events");
 
-        let event_sender = self.event_sender.clone();
         let is_connected = Arc::clone(&self.is_connected);
 
         // Listen for messages
         while let Some(msg) = ws_receiver.next().await {
             match msg {
                 Ok(Message::Text(text)) => {
-                    if let Err(e) = self.handle_message(&text, &event_sender).await {
+                    if let Err(e) = self.handle_message(&text).await {
                         warn!("Failed to handle WebSocket message: {}", e);
                     }
                 }
@@ -220,11 +266,7 @@ impl TenderdashWebSocketClient {
     }
 
     /// Process a raw WebSocket message, dispatching block and transaction events.
-    async fn handle_message(
-        &self,
-        message: &str,
-        event_sender: &broadcast::Sender<TransactionEvent>,
-    ) -> DAPIResult<()> {
+    async fn handle_message(&self, message: &str) -> DAPIResult<()> {
         let ws_message: TenderdashWsMessage = serde_json::from_str(message).inspect_err(|e| {
             debug!(
                 "Failed to parse WebSocket message as TenderdashWsMessage: {}",
@@ -253,7 +295,7 @@ impl TenderdashWebSocketClient {
             && let Some(data) = result.get("data")
             && let Some(value) = data.get("value")
         {
-            return self.handle_tx_event(value, event_sender, &result).await;
+            return self.handle_tx_event(value, &result).await;
         }
 
         Ok(())
@@ -263,7 +305,6 @@ impl TenderdashWebSocketClient {
     async fn handle_tx_event(
         &self,
         event_data: &serde_json::Value,
-        event_sender: &broadcast::Sender<TransactionEvent>,
         outer_result: &serde_json::Value,
     ) -> DAPIResult<()> {
         let tx_event: TxEvent = serde_json::from_value(event_data.clone())?;
@@ -330,8 +371,7 @@ impl TenderdashWebSocketClient {
 
             debug!(hash = %hash, "Broadcasting transaction event for hash");
 
-            // Broadcast the event (ignore if no subscribers)
-            let _ = event_sender.send(transaction_event);
+            self.publish(transaction_event);
         }
 
         Ok(())
@@ -804,10 +844,10 @@ mod tests {
         });
         let event_data = outer_result["data"]["value"].clone();
         let client = TenderdashWebSocketClient::new("ws://test".to_string(), 100);
-        let (sender, mut receiver) = broadcast::channel(4);
+        let mut receiver = client.subscribe();
 
         client
-            .handle_tx_event(&event_data, &sender, &outer_result)
+            .handle_tx_event(&event_data, &outer_result)
             .await
             .expect("invalid base64 tx must still dispatch event");
 
@@ -816,5 +856,47 @@ mod tests {
         assert_eq!(event.height, 42);
         assert!(matches!(event.result, TransactionResult::Success));
         assert!(matches!(event.tx, TransactionBytes::InvalidBase64(_)));
+    }
+
+    /// The message Tenderdash sends for a transaction in the block at `height`.
+    fn tx_message(hash: &str, height: u64) -> String {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {
+                "query": "tm.event = 'Tx'",
+                "data": {
+                    "type": "tendermint/event/Tx",
+                    "value": { "height": height.to_string(), "tx": "AQI=", "result": {} },
+                },
+                "events": [
+                    { "type": "tx", "attributes": [{ "key": "hash", "value": hash }] },
+                ],
+            },
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn should_keep_the_transaction_events_of_the_newest_block_only() {
+        let client = TenderdashWebSocketClient::new("ws://test".to_string(), 100);
+        let kept_height = |hash: &str| client.newest_block_event(hash).map(|event| event.height);
+
+        for hash in ["AA01", "AA02"] {
+            client.handle_message(&tx_message(hash, 7)).await.unwrap();
+        }
+        assert_eq!(kept_height("AA01"), Some(7));
+        assert_eq!(kept_height("AA02"), Some(7));
+        assert_eq!(kept_height("AA03"), None);
+
+        client.handle_message(&tx_message("AA03", 8)).await.unwrap();
+        assert_eq!(kept_height("AA01"), None);
+        assert_eq!(kept_height("AA02"), None);
+        assert_eq!(kept_height("AA03"), Some(8));
+
+        // A chain that starts over sends lower heights
+        client.handle_message(&tx_message("AA04", 1)).await.unwrap();
+        assert_eq!(kept_height("AA03"), None);
+        assert_eq!(kept_height("AA04"), Some(1));
     }
 }

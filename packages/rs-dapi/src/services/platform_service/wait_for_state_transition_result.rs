@@ -159,6 +159,18 @@ impl PlatformServiceImpl {
                 .add_subscription(FilterType::PlatformTxId(hash_hex.clone()))
                 .await;
 
+            // An event that came before the subscription does not come again, and Tenderdash can
+            // send it before its index holds the transaction. The event itself is still kept
+            // then, and answers this wait as it would have answered an earlier one.
+            if let Some(event) = self.websocket_client.newest_block_event(&hash_hex) {
+                debug!(tx = hash_hex, "Transaction event already received, returning it");
+                let work_deadline =
+                    optional_work_deadline(Instant::now() + wait_timeout, ingress_deadline);
+                return self
+                    .build_response_from_event(event, &state_transition_hash, options, work_deadline)
+                    .await;
+            }
+
             // Check if transaction already exists (after subscription is active). A wait that asks
             // for the state before the block registers with Drive at the same time: that state
             // can only be proved before the block is finalized, which can happen during the
@@ -231,10 +243,12 @@ impl PlatformServiceImpl {
                 timeout_duration
             );
 
-            // Only an answer that the index does not hold the hash says the transaction is in
-            // no block yet. A lookup that failed any other way says nothing: the transaction
-            // can be in a block already, and then its event came before this wait subscribed
-            // and does not come again. Such a lookup is repeated while the wait goes on, until
+            // Only an answer that the index does not hold the hash says the event of the
+            // transaction is still to come: had it come before this wait subscribed, it would
+            // have been found kept above, or the index would hold the transaction by now (see
+            // `TenderdashWebSocketClient::newest_block_event`). A lookup that failed any other
+            // way says nothing: the transaction can be in a block already, and then its event
+            // does not come again. Such a lookup is repeated while the wait goes on, until
             // Tenderdash answers one.
             let lookup_again = async {
                 let mut delay = TX_LOOKUP_RETRY_DELAY;
@@ -270,8 +284,7 @@ impl PlatformServiceImpl {
                                         .build_response_from_event(indexed_event(tx), &state_transition_hash, options, work_deadline)
                                         .await;
                                 }
-                                // In no block yet, and this wait has been subscribed since
-                                // before the lookup: its event is still to come
+                                // Its event is still to come, and this wait is subscribed to it
                                 None => continue,
                             }
                         }
@@ -2110,6 +2123,39 @@ mod tests {
             let calls = fixture.calls();
             let lease = registered_lease(&calls[0]);
             assert_eq!(calls[1], Call::Unregister(vec![15; 32], lease));
+        }
+
+        #[tokio::test]
+        async fn should_register_nothing_with_drive_for_an_event_that_came_before_the_wait() {
+            // The block is finalized already, so the state before it can no longer be proved.
+            // Drive still has the pair when an earlier wait registered the transition
+            let tenderdash = LookupTenderdash::start(Duration::ZERO).await;
+            let mut fixture = Fixture::new(Registration::Take);
+            tenderdash.serve(&mut fixture.service, Duration::from_secs(5));
+            let tx = single_item_batch_bytes();
+            let hash = hash_single(&tx);
+            fixture.service.websocket_client.publish(TransactionEvent {
+                hash: hex::encode_upper(hash),
+                height: EXECUTED_HEIGHT,
+                result: TransactionResult::Success,
+                tx: TransactionBytes::Present(tx),
+            });
+
+            fixture
+                .service
+                .wait_for_state_transition_result_impl(wait_v1_request(hash, true, true))
+                .await
+                .expect("expected the event to answer the wait");
+
+            let calls = fixture.calls();
+            assert!(
+                calls.contains(&Call::GetExecutionProof(hash.to_vec())),
+                "{calls:?}"
+            );
+            assert!(
+                !calls.iter().any(|call| matches!(call, Call::Register(..))),
+                "{calls:?}"
+            );
         }
 
         #[tokio::test]
@@ -4208,7 +4254,9 @@ mod tests {
         use crate::services::streaming_service::StreamingEvent;
         use axum::routing::post;
         use axum::{Json, Router};
-        use dapi_grpc::platform::v0::WaitForStateTransitionResultRequest;
+        use dapi_grpc::platform::v0::{
+            WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+        };
         use dapi_grpc::platform::v0::platform_client::PlatformClient;
         use dapi_grpc::platform::v0::platform_server::PlatformServer;
         use dapi_grpc::platform::v0::wait_for_state_transition_result_request::{
@@ -4217,7 +4265,7 @@ mod tests {
         use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version as ResponseVersion;
         use dapi_grpc::platform::v0::wait_for_state_transition_result_response::wait_for_state_transition_result_response_v0::Result as WaitResult;
         use dapi_grpc::tonic::transport::Server;
-        use dapi_grpc::tonic::{Code, Request};
+        use dapi_grpc::tonic::{Code, Request, Response};
         use serde_json::{Value, json};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -4478,6 +4526,128 @@ mod tests {
             })
         }
 
+        /// The event of the transaction with this hash, executed with an error in the block at
+        /// this height, so that answering with it needs no call to Drive.
+        fn failed_transaction_event(hash: [u8; 32], height: u64) -> TransactionEvent {
+            TransactionEvent {
+                hash: hex::encode_upper(hash),
+                height,
+                result: TransactionResult::Error {
+                    code: 1,
+                    info: String::new(),
+                    data: None,
+                },
+                tx: TransactionBytes::Missing,
+            }
+        }
+
+        /// The code of the execution error a wait answered with.
+        fn execution_error_code(
+            answer: Result<Response<WaitForStateTransitionResultResponse>, DapiError>,
+        ) -> u32 {
+            let response = answer.expect("expected the wait to answer");
+            let Some(ResponseVersion::V0(v0)) = response.into_inner().version else {
+                panic!("expected a v0 response");
+            };
+            match v0.result {
+                Some(WaitResult::Error(error)) => error.code,
+                other => panic!("expected an execution error, got {other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn should_answer_with_an_event_that_came_before_the_wait_and_before_the_index() {
+            // Tenderdash sent the event before it indexed the block, so the first lookup misses
+            // a transaction whose event does not come again
+            let tenderdash = LookupTenderdash::answering_in_turn(vec![
+                Lookup::Missing,
+                Lookup::Found(failed_transaction()),
+            ])
+            .await;
+            let service = tenderdash.service(WAIT_TIMEOUT);
+            let hash = [8u8; 32];
+            service
+                .websocket_client
+                .publish(failed_transaction_event(hash, 7));
+
+            let answer = service
+                .wait_for_state_transition_result_impl(Request::new(unflagged_wait(hash)))
+                .await;
+
+            assert_eq!(execution_error_code(answer), 1);
+            assert_eq!(tenderdash.lookups(), 0);
+        }
+
+        #[tokio::test]
+        async fn should_look_up_a_transaction_whose_event_came_before_a_newer_block() {
+            let tenderdash =
+                LookupTenderdash::answering_in_turn(vec![Lookup::Found(failed_transaction())])
+                    .await;
+            let service = tenderdash.service(WAIT_TIMEOUT);
+            let hash = [9u8; 32];
+            // The event of a later block is sent only once the block before it is indexed
+            for event in [
+                failed_transaction_event(hash, 7),
+                failed_transaction_event([10; 32], 8),
+            ] {
+                service.websocket_client.publish(event);
+            }
+
+            let answer = service
+                .wait_for_state_transition_result_impl(Request::new(unflagged_wait(hash)))
+                .await;
+
+            assert_eq!(execution_error_code(answer), 1);
+            assert_eq!(tenderdash.lookups(), 1);
+        }
+
+        #[tokio::test]
+        async fn should_look_up_a_transaction_in_no_block_yet_only_once() {
+            let tenderdash = LookupTenderdash::start(Duration::ZERO).await;
+            let service = tenderdash.service(Duration::from_secs(30));
+            let hash = [11u8; 32];
+            // The newest block holds another transaction
+            service
+                .websocket_client
+                .publish(failed_transaction_event([12; 32], 7));
+
+            // The event comes after the time a repeated lookup would take to come
+            let deliver_event = async {
+                tenderdash.await_first_lookup().await;
+                tokio::time::sleep(2 * TX_LOOKUP_RETRY_DELAY).await;
+                service
+                    .subscriber_manager
+                    .notify(StreamingEvent::PlatformTx {
+                        event: failed_transaction_event(hash, 8),
+                    })
+                    .await;
+            };
+            let (answer, ()) = tokio::join!(
+                service.wait_for_state_transition_result_impl(Request::new(unflagged_wait(hash))),
+                deliver_event
+            );
+
+            assert_eq!(execution_error_code(answer), 1);
+            assert_eq!(tenderdash.lookups(), 1);
+        }
+
+        #[tokio::test]
+        async fn should_time_out_while_the_lookup_keeps_failing_and_no_event_comes() {
+            let tenderdash = LookupTenderdash::answering_in_turn(vec![Lookup::Failed]).await;
+            // The second lookup comes after one of the delay, the third after three of it
+            let service = tenderdash.service(2 * TX_LOOKUP_RETRY_DELAY);
+
+            let answer = service
+                .wait_for_state_transition_result_impl(Request::new(unflagged_wait([13; 32])))
+                .await;
+
+            assert!(
+                matches!(answer, Err(DapiError::Timeout(_))),
+                "expected the event timeout, got {answer:?}"
+            );
+            assert_eq!(tenderdash.lookups(), 2);
+        }
+
         #[tokio::test]
         async fn should_answer_with_a_transaction_a_repeated_lookup_finds_after_a_failed_one() {
             // The transaction is in a block already, so no event comes for it, and Tenderdash
@@ -4494,15 +4664,7 @@ mod tests {
                 .await;
 
             // Without the second lookup the wait would end with its timeout
-            let response = answer.expect("expected the repeated lookup to end the wait");
-            let Some(ResponseVersion::V0(v0)) = response.into_inner().version else {
-                panic!("expected a v0 response");
-            };
-            assert!(
-                matches!(v0.result, Some(WaitResult::Error(ref error)) if error.code == 1),
-                "{:?}",
-                v0.result
-            );
+            assert_eq!(execution_error_code(answer), 1);
             assert_eq!(tenderdash.lookups(), 2);
         }
 
