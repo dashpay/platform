@@ -454,6 +454,28 @@ impl Sdk {
         }
     }
 
+    /// Latest block time proved by this SDK or a clone, including the response to
+    /// [`Self::network_protocol_version_now`]. No device clock or unproved response advances it.
+    pub fn verified_block_time_ms(&self) -> Option<u64> {
+        let time = self.verified_block_time_ms.load(Ordering::Relaxed);
+        (time != 0).then_some(time)
+    }
+
+    /// Advance a mock SDK's proved block time as a verified answer would.
+    #[cfg(feature = "mocks")]
+    pub fn mock_verified_block_time(&self, time_ms: u64) -> Result<(), Error> {
+        match self.inner {
+            SdkInstance::Mock { .. } => {
+                self.verified_block_time_ms
+                    .fetch_max(time_ms, Ordering::Relaxed);
+                Ok(())
+            }
+            SdkInstance::Dapi { .. } => Err(Error::Config(
+                "only a mock SDK takes a verified block time from a test".to_string(),
+            )),
+        }
+    }
+
     /// Take `protocol_version` as the network's verified version, as if a proved answer had
     /// shown it, for a mock SDK in a test that needs the network's version known: a mock's
     /// expectations are not verified answers. It never lowers the version. The network then

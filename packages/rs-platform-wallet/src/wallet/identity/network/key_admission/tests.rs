@@ -466,3 +466,46 @@ async fn should_refuse_the_classical_dashpay_pair_at_the_networks_version() {
     );
     assert_refused_before_dispatch(refused);
 }
+
+#[tokio::test]
+async fn should_check_temporary_bounds_before_funding_registration() {
+    let version = PlatformVersion::latest();
+    let sdk = sdk_at(version.protocol_version, Some(version.protocol_version));
+    let now = 1_800_000_000_000;
+    let latest = now
+        + version
+            .system_limits
+            .max_temporary_classical_key_lifetime_ms
+            .unwrap();
+    sdk.mock_verified_block_time(now).unwrap();
+    let master = ml_dsa_65_master();
+    let session = key(
+        1,
+        KeyType::ECDSA_SECP256K1,
+        SecurityLevel::HIGH,
+        secp256k1_point(1),
+    );
+    let valid = session.clone().with_limits(Some(100), Some(latest));
+    refuse_keys_the_network_refuses_now(&sdk, [&master, &valid])
+        .await
+        .unwrap();
+    for expiry in [now, now - 1] {
+        let expired = session.clone().with_limits(Some(100), Some(expiry));
+        let error = refuse_keys_the_network_refuses_now(&sdk, [&master, &expired])
+            .await
+            .unwrap_err();
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        assert_matches!(error.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
+            if message.contains("key 1") && message.contains("expired") && message.contains(&expiry.to_string()));
+    }
+    let late = session.with_limits(Some(100), Some(latest + 1));
+    let error = refuse_keys_the_network_refuses_now(&sdk, [&master, &late])
+        .await
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_matches!(error.dispatched_source(), PlatformWalletError::NewIdentityKeysRefused(message)
+        if message.contains("key 1") && message.contains("expiry") && message.contains(&latest.to_string()));
+    refuse_keys_the_network_refuses_now(&sdk_at(15, Some(15)), [&secp256k1_master(), &late])
+        .await
+        .unwrap();
+}
