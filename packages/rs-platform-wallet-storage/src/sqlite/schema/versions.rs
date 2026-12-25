@@ -154,9 +154,7 @@ pub fn touched_domains(cs: &PlatformWalletChangeSet) -> Vec<Domain> {
         identity_scan_state,
         key_exchanges,
         dashpay_backfill,
-        // Not acted on by this backend yet: the stored pool rows of a rebuilt
-        // outbound account are kept, as before the field existed.
-        account_pool_resets: _,
+        account_pool_resets,
         #[cfg(feature = "shielded")]
         shielded,
         #[cfg(not(feature = "shielded"))]
@@ -206,7 +204,7 @@ pub fn touched_domains(cs: &PlatformWalletChangeSet) -> Vec<Domain> {
     if !account_registrations.is_empty() || !provider_key_account_registrations.is_empty() {
         out.push(Domain::AccountRegistrations);
     }
-    if !account_address_pools.is_empty() {
+    if !account_address_pools.is_empty() || !account_pool_resets.is_empty() {
         out.push(Domain::CoreAddressPool);
     }
     if !pending_contact_crypto_added.is_empty() || !pending_contact_crypto_cleared.is_empty() {

@@ -27,9 +27,9 @@ pub(in crate::wallet::shielded) fn queue_shielded_changeset(
     true
 }
 
-/// Hand a row's new status to the host's persister and have it on disk. False when it is not known
-/// to be: refused, or taken by a backend that only buffered it and whose flush did not settle.
-fn store_activity_status_durably(
+/// Hand a changed row to the host's persister and have it on disk. False when it is not known to
+/// be: refused, or taken by a backend that only buffered it and whose flush did not settle.
+fn store_activity_durably(
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
     id: SubwalletId,
@@ -48,7 +48,7 @@ fn store_activity_status_durably(
             wallet_id = %hex::encode(wallet_id),
             entry_id = %hex::encode(entry_id),
             error = %e,
-            "the host does not durably hold a shielded activity status"
+            "the host does not durably hold a changed shielded activity row"
         );
         return false;
     }
@@ -237,6 +237,48 @@ pub(super) async fn record_activity_status<S: ShieldedStore>(
     .await
 }
 
+/// Give a row the `fee` its transition is proved to have paid, and leave its status as it is: the
+/// scan confirms a shield's row, and may have done so already. The host is asked to have it on
+/// disk, as only the receipt tells the fee and no later scan finds it again.
+pub(in crate::wallet::shielded) async fn record_charged_fee<S: ShieldedStore>(
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    id: SubwalletId,
+    entry: &Option<ShieldedActivityEntry>,
+    fee: Credits,
+) {
+    let Some(entry) = entry else {
+        return;
+    };
+    let mut saved = store.write().await;
+    let mut next = match saved.get_activity_by_entry_id(id, &entry.id) {
+        Ok(Some(stored)) => stored,
+        // The account's rows were cleared meanwhile: they must not come back.
+        Ok(None) => return,
+        Err(e) => {
+            warn!(
+                entry_id = %hex::encode(entry.id),
+                error = %e,
+                "a proved fee was not recorded: its activity row could not be read"
+            );
+            return;
+        }
+    };
+    next.fee = Some(fee);
+    if let Err(e) = saved.save_activity(id, &next) {
+        warn!(
+            entry_id = %hex::encode(next.id),
+            error = %e,
+            "a proved fee was not saved in memory; the host still gets it"
+        );
+    }
+    // No writer gets in before the host has the row, so a scan that confirms it next hands the
+    // host its Confirmed row after this one. A pass that copied the row earlier and delivers the
+    // copy later corrects it from the store (`queue_pass_changeset`).
+    let _saved = saved.downgrade();
+    store_activity_durably(persister, id.wallet_id, id, next);
+}
+
 pub(super) async fn confirm_unless_proved_failed<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -322,7 +364,7 @@ pub(super) async fn write_activity_status<S: ShieldedStore>(
     };
     // Durably, since a Confirmed row lets its caller drop the spend's saved record: a buffered row
     // lost at a stop would leave the host with a Pending row nothing else can resolve.
-    if store_activity_status_durably(persister, wallet_id, id, next) {
+    if store_activity_durably(persister, wallet_id, id, next) {
         ActivityWrite::Recorded
     } else {
         ActivityWrite::NotRecorded

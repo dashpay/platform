@@ -6,15 +6,28 @@
  * Opened with `managerId` and `walletId` (each missing one is the
  * session's), it derives under those and takes in only the keys they
  * derived, so a key of another wallet never joins this update.
+ *
+ * An identity without the classical DashPay keys, such as one created at
+ * protocol version 16, or without the keys for key exchanges, such as one
+ * created earlier, gets them here too: from the reference apps' cards
+ * (`MissingKeysCards`), or call by call, where a preparation's rows fill the
+ * keys to add for `updateIdentity`.
  */
-import React, { useState } from 'react';
-import { updateIdentity } from '@dashevo/react-native-sdk';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  identityNeedsClassicalDashPayKeys,
+  identityNeedsKeyExchangeKeys,
+  prepareClassicalDashPayKeys,
+  prepareKeyExchangeKeys,
+  updateIdentity,
+} from '@dashevo/react-native-sdk';
 import type { IdentityKey } from '@dashevo/react-native-sdk';
 import { Action } from '../../components/Action';
 import { Button, Section, TextField } from '../../components/fields';
 import { jsonArg, numberListArg } from '../../inputs';
 import type { ScreenProps } from '../../navigation/types';
 import { useSession } from '../../session';
+import { MissingKeysCards } from './MissingKeysCards';
 import { Link } from './rows';
 import { identitiesStore, stagedKeysOf, useIdentitiesState } from './state';
 
@@ -33,6 +46,24 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
   const identityIndex = identities.find(
     entry => entry.row.identityId === identityId && entry.managerId === managerId,
   )?.row.identityIndex;
+  // Whose keys a preparation gives. Its rows are dropped when the screen
+  // names another identity, wallet or manager, before they arrive or after.
+  const target = `${managerId}\n${walletId}\n${identityId}`;
+  const currentTarget = useRef(target);
+  currentTarget.current = target;
+  const preparedKeys = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const prepared = preparedKeys.current;
+    preparedKeys.current = undefined;
+    // Keys the user typed or took in stay.
+    setAddKeys(current => (current === prepared ? '[]' : current));
+  }, [target]);
+  const takePrepared = (rows: IdentityKey[]) => {
+    if (Array.isArray(rows) && currentTarget.current === target) {
+      preparedKeys.current = JSON.stringify(rows);
+      setAddKeys(preparedKeys.current);
+    }
+  };
 
   return (
     <>
@@ -68,15 +99,55 @@ export function UpdateIdentityScreen({ params }: ScreenProps) {
         />
       </Section>
 
+      <MissingKeysCards managerId={managerId} walletId={walletId} identityId={identityId} />
+
+      <Section
+        title="Classical DashPay keys"
+        note="The two keys contact requests are encrypted with and to. An identity created at protocol version 16 has neither until this adds them. The identity is updateIdentity's identityId below."
+      />
+
+      <Action
+        call="identityNeedsClassicalDashPayKeys"
+        note="Uses managerId, walletId and identityId below. Whether the identity lacks a key to send or to receive a contact request with."
+        run={() => identityNeedsClassicalDashPayKeys(managerId, walletId, identityId)}
+      />
+
+      <Action
+        call="prepareClassicalDashPayKeys"
+        note="Uses managerId, walletId and identityId below. The SDK derives the missing keys and stores their private keys. Replaces addPublicKeys below with their rows: send them unchanged with updateIdentity. An empty list means none is needed: do not press updateIdentity then."
+        run={() => prepareClassicalDashPayKeys(managerId, walletId, identityId)}
+        onSuccess={takePrepared}
+      />
+
+      <Section
+        title="Keys for key exchanges"
+        note="The key others write a key exchange to and the key that signs the ones the identity writes (protocol version 16). An identity created earlier has neither until this adds them. Until one update has landed they get the same key ids as the classical DashPay keys: add one kind, then prepare the other."
+      />
+
+      <Action
+        call="identityNeedsKeyExchangeKeys"
+        note="Uses managerId, walletId and identityId below. Whether the identity lacks a key for key exchanges; false below protocol version 16."
+        run={() => identityNeedsKeyExchangeKeys(managerId, walletId, identityId)}
+      />
+
+      <Action
+        call="prepareKeyExchangeKeys"
+        note="Uses managerId, walletId and identityId below. As prepareClassicalDashPayKeys, for the keys above: replaces addPublicKeys below with their rows."
+        run={() => prepareKeyExchangeKeys(managerId, walletId, identityId)}
+        onSuccess={takePrepared}
+      />
+
       <Action
         call="updateIdentity"
-        note="Uses managerId and walletId. Signed by the identity's MASTER key."
+        note="Uses managerId and walletId. Signed by the identity's MASTER key. Makes no call while another update of this identity runs, from here or from a card above."
         run={() =>
-          updateIdentity(managerId, walletId, identityId, {
-            addPublicKeys: jsonArg(addKeys) as IdentityKey[],
-            ...(externalIds === '' ? {} : { externalKeyIds: numberListArg(externalIds) }),
-            disablePublicKeyIds: disableIds === '' ? [] : numberListArg(disableIds),
-          })
+          identitiesStore.runUpdate(identityId, () =>
+            updateIdentity(managerId, walletId, identityId, {
+              addPublicKeys: jsonArg(addKeys) as IdentityKey[],
+              ...(externalIds === '' ? {} : { externalKeyIds: numberListArg(externalIds) }),
+              disablePublicKeyIds: disableIds === '' ? [] : numberListArg(disableIds),
+            }),
+          )
         }
       >
         <TextField testID="updateIdentity-identityId-input" label="identityId" value={identityId} onChangeText={setIdentityId} />

@@ -101,6 +101,7 @@ enum PlatformRefusalText {
         switch error {
         case let wallet as PlatformWalletError: return wallet.consensusError?.code
         case let sdk as SDKError: return sdk.consensusError?.code
+        case let create as ShieldedIdentityCreateUnconfirmedError: return create.consensusError?.code
         default: return nil
         }
     }
@@ -124,6 +125,12 @@ enum PlatformRefusalText {
     /// The hold that goes with `note` stays either way.
     static func maybeSentNote(_ note: String, for error: Error) -> String {
         isPlatformRefusal(error) ? platformRefusalNote : note
+    }
+
+    /// `maybeSentNote(_:for:)`, then the error's `detail(for:)` below it: the
+    /// whole text of a screen whose submission may have gone through.
+    static func maybeSentMessage(_ note: String, for error: Error) -> String {
+        "\(maybeSentNote(note, for: error))\n\n\(detail(for: error))"
     }
 
     /// Whether Rust classed the error as one where nothing left the device.

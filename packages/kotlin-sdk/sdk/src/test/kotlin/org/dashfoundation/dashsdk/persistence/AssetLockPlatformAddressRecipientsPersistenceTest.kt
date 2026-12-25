@@ -158,11 +158,12 @@ class AssetLockPlatformAddressRecipientsPersistenceTest {
     }
 
     /**
-     * A version 27 store, built from its exported schema, opens at version 28
-     * with its locks as they were, none of them recording recipients, and
-     * under the same triggers a new store has. Room checks the migrated
-     * schema against version 28 when it opens. `DashDatabaseMigrationTest`
-     * covers the same step on a device.
+     * A version 27 store, built from its exported schema, opens at the
+     * current version with its locks as they were, none of them recording
+     * recipients, and under the same triggers a new store has. Version 28
+     * adds the recipients column; the step after it only adds a table. Room
+     * checks the migrated schema against the current version when it opens.
+     * `DashDatabaseMigrationTest` covers the 27 to 28 step alone on a device.
      */
     @Test
     fun shouldKeepTheLocksOfAVersion27StoreAndRecordNoRecipientsForThem() = runTest {
@@ -198,11 +199,11 @@ class AssetLockPlatformAddressRecipientsPersistenceTest {
 
             val migrated = Room.databaseBuilder(context, DashDatabase::class.java, file.absolutePath)
                 .allowMainThreadQueries()
-                .addMigrations(DashDatabase.MIGRATION_27_28)
+                .addMigrations(DashDatabase.MIGRATION_27_28, DashDatabase.MIGRATION_28_29)
                 .build()
             try {
                 val lock = requireNotNull(migrated.assetLockDao().getByOutPointHex(hex))
-                assertEquals(28, migrated.openHelper.readableDatabase.version)
+                assertEquals(29, migrated.openHelper.readableDatabase.version)
                 assertArrayEquals(walletId, lock.walletId)
                 assertArrayEquals(byteArrayOf(1, 2), lock.transactionBytes)
                 assertEquals(

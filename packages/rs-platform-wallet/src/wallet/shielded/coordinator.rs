@@ -1730,14 +1730,16 @@ impl NetworkShieldedCoordinator {
                     .map(|note| (*id, note.nullifier))
             })
             .collect();
+        let delivered_rows = changeset.activity_entries.clone();
         let persisters = self.persisters.read().await;
         Self::deliver(&persisters, changeset);
-        if delivered_unspent.is_empty() {
+        if delivered_unspent.is_empty() && delivered_rows.is_empty() {
             return;
         }
         let mut correction = ShieldedChangeSet::default();
         {
             let store = self.store.read().await;
+            Self::correct_delivered_rows(&store, delivered_rows, &mut correction);
             for (id, nullifier) in delivered_unspent {
                 let spent = store.is_note_spent(id, &nullifier).unwrap_or_else(|e| {
                     tracing::warn!(
@@ -1763,9 +1765,38 @@ impl NetworkShieldedCoordinator {
                 }
                 correction.record_nullifier_spent(id, nullifier);
             }
+            // Under the store's read guard: a row written after it was read here reaches the host
+            // from its own writer, after this.
+            if !correction.is_empty() {
+                Self::deliver(&persisters, correction);
+            }
         }
-        if !correction.is_empty() {
-            Self::deliver(&persisters, correction);
+    }
+
+    /// Add to `correction` each row the pass delivered that the store holds changed by now. The
+    /// pass copied its rows when it derived them, and a fee or a status written since reached the
+    /// host before the copy did.
+    fn correct_delivered_rows(
+        store: &FileBackedShieldedStore,
+        delivered: BTreeMap<SubwalletId, Vec<super::activity::ShieldedActivityEntry>>,
+        correction: &mut ShieldedChangeSet,
+    ) {
+        for (id, rows) in delivered {
+            // The last copy of a row is the one the host is left with.
+            let last: BTreeMap<_, _> = rows.into_iter().map(|row| (row.id, row)).collect();
+            for (entry_id, delivered) in last {
+                match store.get_activity_by_entry_id(id, &entry_id) {
+                    Ok(Some(held)) if held != delivered => {
+                        correction.record_activity_entry(id, held);
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(
+                        entry_id = %hex::encode(entry_id),
+                        error = %e,
+                        "Could not re-read an activity row after queueing it"
+                    ),
+                }
+            }
         }
     }
 

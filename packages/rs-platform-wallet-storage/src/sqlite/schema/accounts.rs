@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use key_wallet::account::AccountType;
 use key_wallet::bip32::ExtendedPubKey;
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use platform_wallet::changeset::{
     AccountRegistrationEntry, ProviderKeyAccountEntry, ProviderKeyExtendedPubKey,
@@ -189,6 +189,45 @@ pub fn apply_registrations(
         )?;
     }
     Ok(())
+}
+
+/// The registration stored for `account_type`, if any. As in the other readers,
+/// one whose blob names another account is an error.
+pub(crate) fn stored_registration(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    account_type: &AccountType,
+) -> Result<Option<AccountRegistrationEntry>, WalletStorageError> {
+    let (user_identity_id, friend_identity_id) = account_dashpay_ids(account_type);
+    let key = params![
+        wallet_id.as_slice(),
+        account_type_db_label(account_type),
+        i64::from(account_index(account_type)),
+        i64::from(account_key_class(account_type)),
+        &user_identity_id[..],
+        &friend_identity_id[..],
+    ];
+    const ROW: &str = "FROM account_registrations \
+        WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
+          AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6";
+    // Gate the length in its own statement: SQLite evaluates every result
+    // column before a row is returned.
+    let Some(len) = conn
+        .prepare_cached(&format!("SELECT length(account_xpub_bytes) {ROW}"))?
+        .query_row(key, |row| row.get(0))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    blob::check_size(len)?;
+    let stored: Vec<u8> = conn
+        .prepare_cached(&format!("SELECT account_xpub_bytes {ROW}"))?
+        .query_row(key, |row| row.get(0))?;
+    let entry: AccountRegistrationEntry = blob::decode(&stored)?;
+    if entry.account_type != *account_type {
+        return Err(WalletStorageError::AccountRegistrationEntryMismatch);
+    }
+    Ok(Some(entry))
 }
 
 fn is_provider_key_material(account_type: &AccountType) -> bool {
